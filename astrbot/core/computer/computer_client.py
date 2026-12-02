@@ -2,9 +2,10 @@ import sys
 import threading
 
 from astrbot import logger
+from astrbot.core.utils.runtime_env import resolve_windows_shell
 
 from .booters.base import ComputerBooter
-from .booters.local import LocalBooter, resolve_windows_shell
+from .booters.local import LocalBooter
 from .process_sandbox.proxy import LocalProxyServer
 
 

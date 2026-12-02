@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer import local_file_security
+from astrbot.core.computer import local_file_security, process_sandbox
 from astrbot.core.computer.local_file_security import (
     open_file_in_allowed_roots,
     read_fd_at,
@@ -31,6 +31,17 @@ def test_detect_local_runtime_info_reports_platform() -> None:
         "unavailable",
         "unsupported",
     }
+
+
+def test_detect_local_runtime_info_reports_appcontainer_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(process_sandbox.platform, "system", lambda: "Windows")
+
+    info = detect_local_runtime_info(probe=False)
+
+    assert info["os"] == "windows"
+    assert info["sandbox"] == {"backend": "appcontainer", "status": "detected"}
 
 
 def test_create_process_sandbox_matches_runtime_probe() -> None:

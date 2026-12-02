@@ -172,6 +172,68 @@ async def test_execution_denial_points_to_authorization_role_binding() -> None:
 
 
 @pytest.mark.asyncio
+async def test_windows_host_execution_requires_network(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        lambda: {"status": "detected", "backend": "appcontainer"},
+    )
+    monkeypatch.setattr(
+        "astrbot.core.tools.computer_tools.util.sys",
+        SimpleNamespace(platform="win32"),
+    )
+    context = _make_context(
+        effective_role=Role.INSTANCE_OPERATOR,
+        permissions={
+            "admin": _role_policy(
+                allow_execution=True,
+                scope="host",
+                mode="off",
+            )
+        },
+    )
+    await resolve_local_permission_role(context)
+    _policy, error = await check_local_execution_permission(context, "Shell execution")
+    assert error is not None
+    assert "workspace scope only" in error
+
+    context = _make_context(
+        effective_role=Role.INSTANCE_OPERATOR,
+        permissions={
+            "admin": _role_policy(
+                allow_execution=True,
+                scope="workspace",
+                mode="off",
+            )
+        },
+    )
+    await resolve_local_permission_role(context)
+    _policy, error = await check_local_execution_permission(context, "Shell execution")
+    assert error is None
+
+
+@pytest.mark.asyncio
+async def test_windows_host_execution_reports_workspace_only(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        lambda: {"status": "detected", "backend": "appcontainer"},
+    )
+    monkeypatch.setattr(
+        "astrbot.core.tools.computer_tools.util.sys",
+        SimpleNamespace(platform="win32"),
+    )
+    context = _make_context(
+        effective_role=Role.INSTANCE_OPERATOR,
+        permissions={
+            "admin": _role_policy(allow_execution=True, scope="host", mode="off")
+        },
+    )
+    await resolve_local_permission_role(context)
+    _policy, error = await check_local_execution_permission(context, "Shell execution")
+    assert error is not None
+    assert "workspace scope only" in error
+
+
+@pytest.mark.asyncio
 async def test_non_local_runtime_skips_permission_matrix() -> None:
     context = _make_context(effective_role=Role.MEMBER, runtime="sandbox")
     policy, error = await check_local_execution_permission(context, "Shell execution")

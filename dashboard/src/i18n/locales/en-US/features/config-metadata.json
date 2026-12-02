@@ -420,6 +420,8 @@
         "role": "Role",
         "execution": "Allow code execution",
         "network": "Allow execution network access",
+        "networkAlwaysOn": "Always on",
+        "windowsHostNetworkHint": "Windows cannot disable networking while executing code with entire-environment access. Switch to workspace access to disable networking.",
         "filesystem": "File access scope",
         "scopes": {
           "workspace": "Workspace",
@@ -461,6 +463,8 @@
             "documentation": "View detailed setup documentation"
           },
           "close": "Close",
+          "windowsSetupHint": "Save the configuration and restart AstrBot. If prompted for administrator approval, allow it to initialize the sandbox.",
+          "errorDetails": "View diagnostic details",
           "setupHint": {
             "missing": "Install {dependency} to enable all local isolation features.",
             "unavailable": "Configure {backend} to enable all local isolation features.",

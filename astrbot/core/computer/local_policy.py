@@ -529,6 +529,16 @@ def sandbox_policy_from_config(
         network = LocalNetworkPolicy(mode="off")
     if network.mode == "off":
         unix_sockets = LocalUnixSocketPolicy(mode="deny")
+    if (
+        platform == "win32"
+        and filesystem_scope == "host"
+        and allow_execution
+        and network.mode == "off"
+    ):
+        error(
+            "Local permission: Windows Local isolation supports workspace scope "
+            "only; host access with networking disabled is unavailable."
+        )
 
     policy = LocalSandboxPolicy(
         allow_execution=allow_execution,

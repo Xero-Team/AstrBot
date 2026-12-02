@@ -42,6 +42,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
 )
 from astrbot.core.utils.process_tree import ProcessTree
+from astrbot.core.utils.runtime_env import resolve_windows_shell
 
 from ..olayer import FileSystemComponent, PythonComponent, ShellComponent
 from .base import ComputerBooter
@@ -129,18 +130,6 @@ def _multi_link_search_error(
                 f"outside allowed directories. Blocked path: {matched_path}."
             )
     return None
-
-
-def resolve_windows_shell() -> str:
-    """Resolve PowerShell 7 when available, with the inbox fallback."""
-    for candidate in ("pwsh", "powershell.exe"):
-        try:
-            resolved = shutil.which(candidate)
-        except AttributeError, OSError:
-            resolved = None
-        if resolved:
-            return resolved
-    return "powershell.exe"
 
 
 def _decode_bytes_with_fallback(
@@ -1012,6 +1001,10 @@ class LocalShellComponent(ShellComponent):
         tree = getattr(session, "process_tree", None)
         if tree is not None:
             await tree.close()
+        if session.sandboxed and (close := getattr(session.process, "close", None)):
+            # The native waiter must finish before its process handle is closed.
+            await session.wait_task
+            await asyncio.to_thread(close)
 
     async def _terminate_process(self, session: _LocalShellSession) -> None:
         process = session.process
@@ -1038,7 +1031,7 @@ class LocalShellComponent(ShellComponent):
                 await tree.close()
                 session.process_tree = None
             return
-        if process.returncode is not None:
+        if not session.sandboxed and process.returncode is not None:
             return
         if session.sandboxed:
             process.terminate()

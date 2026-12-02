@@ -75,8 +75,16 @@
               <v-select
                 :model-value="policy(role, false).network.mode"
                 :items="networkModeItems"
-                :disabled="!runtime || !policy(role, false).allow_execution"
-                :aria-label="`${tm(`roles.${role}`)} · ${tm('network')}`"
+                :disabled="
+                  !runtime ||
+                  !policy(role, false).allow_execution ||
+                  networkLocked(role)
+                "
+                :aria-label="
+                  networkLocked(role)
+                    ? `${tm(`roles.${role}`)} · ${tm('network')} · ${tm('networkAlwaysOn')}`
+                    : `${tm(`roles.${role}`)} · ${tm('network')}`
+                "
                 variant="outlined"
                 density="compact"
                 hide-details
@@ -86,6 +94,11 @@
                   })
                 "
               />
+              <span
+                v-if="networkLocked(role)"
+                class="text-caption text-medium-emphasis"
+                >{{ tm('windowsHostNetworkHint') }}</span
+              >
               <v-btn
                 variant="text"
                 size="small"
@@ -136,6 +149,18 @@
       </tbody>
     </v-table>
 
+    <v-alert
+      v-if="windowsSandbox && sandboxUnavailable"
+      type="warning"
+      variant="tonal"
+      density="compact"
+    >
+      <div>{{ tm('runtime.windowsSetupHint') }}</div>
+      <details v-if="runtime?.sandbox?.error" class="mt-2">
+        <summary>{{ tm('runtime.errorDetails') }}</summary>
+        <pre class="mt-2">{{ runtime.sandbox.error }}</pre>
+      </details>
+    </v-alert>
     <v-alert
       v-if="memberHasElevatedAccess"
       type="warning"
@@ -436,6 +461,11 @@ const defaults = computed(() => localPermissionDefaults);
 const platform = computed(() => runtime.value?.os || '');
 const isLinux = computed(() => platform.value === 'linux');
 const isMacOS = computed(() => platform.value === 'darwin');
+// The runtime reports `platform.system().lower()`, so Windows arrives as
+// "windows"; "win32" stays accepted because saved snapshots may use it.
+const isWindows = computed(
+  () => platform.value === 'windows' || platform.value === 'win32',
+);
 const unsupported = computed(
   () => runtime.value?.sandbox?.status === 'unsupported',
 );
@@ -446,16 +476,46 @@ const sandboxUnavailable = computed(() => {
 const isolationUnavailable = computed(
   () => unsupported.value || sandboxUnavailable.value,
 );
+const windowsSandbox = computed(
+  () => runtime.value?.sandbox?.backend === 'appcontainer',
+);
+const sandboxBackendLabels: Record<string, string> = {
+  seatbelt: 'Seatbelt',
+  bubblewrap: 'bubblewrap',
+  appcontainer: 'AppContainer',
+};
+const sandboxDependencyLabels: Record<string, string> = {
+  seatbelt: 'sandbox-exec',
+  bubblewrap: 'bwrap',
+  appcontainer: 'AppContainer',
+};
+const sandboxBackendLabel = computed(() => {
+  const backend = runtime.value?.sandbox?.backend;
+  return backend ? (sandboxBackendLabels[backend] ?? backend) : '';
+});
+const sandboxDependencyLabel = computed(() => {
+  const backend = runtime.value?.sandbox?.backend;
+  return backend ? (sandboxDependencyLabels[backend] ?? backend) : '';
+});
 const isolationFailureReason = computed(() => {
   const current = runtime.value;
   if (!isolationUnavailable.value || !current) return '';
   const reason = tm(`runtime.isolationFailure.${current.sandbox.status}`, {
-    backend: current.sandbox.backend === 'seatbelt' ? 'Seatbelt' : 'bubblewrap',
-    dependency:
-      current.sandbox.backend === 'seatbelt' ? 'sandbox-exec' : 'bwrap',
+    backend: sandboxBackendLabel.value,
+    dependency: sandboxDependencyLabel.value,
   });
   return current.sandbox.error ? `${reason} ${current.sandbox.error}` : reason;
 });
+// Windows AppContainer isolation only supports workspace scope; host scope
+// keeps networking on because a host-access, network-off policy is invalid.
+function networkLocked(role: PermissionRole): boolean {
+  const current = policy(role, false);
+  return (
+    isWindows.value &&
+    current.filesystem_scope === 'host' &&
+    current.allow_execution
+  );
+}
 const networkModeItems = computed(() => [
   { title: tm('modes.off'), value: 'off' },
   { title: tm('modes.allowlist'), value: 'allowlist' },
@@ -523,6 +583,14 @@ function updatePermission(
     },
     defaults.value[role],
   );
+  if (
+    isWindows.value &&
+    updated.filesystem_scope === 'host' &&
+    updated.allow_execution &&
+    updated.network.mode === 'off'
+  ) {
+    updated.network = { ...updated.network, mode: 'unrestricted' };
+  }
   emit('update:modelValue', {
     ...(props.modelValue || {}),
     [role]: updated,

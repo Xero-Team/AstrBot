@@ -11,6 +11,7 @@
 
 import asyncio
 import os
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -391,6 +392,18 @@ class AstrBotCoreLifecycle:
         )
         self.astrbot_config_mgr = config_manager
         await config_manager.initialize()
+        if sys.platform == "win32" and any(
+            config.get("provider_settings", {}).get("computer_use_runtime") == "local"
+            for config in config_manager.confs.values()
+        ):
+            try:
+                from astrbot.core.computer.process_sandbox.windows_setup import (
+                    initialize_windows_sandbox,
+                )
+
+                await asyncio.to_thread(initialize_windows_sandbox)
+            except Exception as exc:
+                logger.warning(f"Windows Local sandbox is unavailable: {exc}")
         self.temp_dir_cleaner = TempDirCleaner(
             max_size_getter=lambda: config_manager.default_conf.get(
                 TempDirCleaner.CONFIG_KEY,

@@ -17,6 +17,7 @@ from astrbot.core.computer.local_policy import (
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
+from astrbot.core.utils import runtime_env
 
 
 def _powershell_quote(value: str) -> str:
@@ -193,6 +194,7 @@ def test_local_shell_component_falls_back_when_windows_taskkill_fails(monkeypatc
         raising=False,
     )
     monkeypatch.setattr(local_booter.sys, "platform", "win32")
+    monkeypatch.setattr(runtime_env.shutil, "which", lambda _cmd: None)
 
     with pytest.raises(subprocess.TimeoutExpired):
         asyncio.run(LocalShellComponent().exec("dummy", timeout_seconds=1))
@@ -336,6 +338,7 @@ def test_local_shell_component_starts_a_windows_process_group(monkeypatch):
         raising=False,
     )
     monkeypatch.setattr(local_booter.sys, "platform", "win32")
+    monkeypatch.setattr(runtime_env.shutil, "which", lambda _cmd: None)
 
     result = asyncio.run(LocalShellComponent().exec("dummy"))
 
@@ -354,16 +357,16 @@ def test_local_shell_component_prefers_powershell_on_windows(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", fake_run)
     monkeypatch.setattr(local_booter.sys, "platform", "win32")
     monkeypatch.setattr(
-        local_booter.shutil,
+        runtime_env.shutil,
         "which",
-        lambda name: "C:/pwsh.exe" if name == "pwsh" else None,
+        lambda cmd: "C:/pwsh.exe" if cmd == "pwsh" else None,
     )
 
     result = asyncio.run(LocalShellComponent().exec("Get-ChildItem"))
 
     assert result["exit_code"] == 0
     assert calls[0][0][0] == [
-        "C:/pwsh.exe",
+        "pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
@@ -424,9 +427,9 @@ async def test_managed_shell_uses_powershell_exec_on_windows(monkeypatch, tmp_pa
 
     monkeypatch.setattr(local_booter.sys, "platform", "win32")
     monkeypatch.setattr(
-        local_booter.shutil,
+        runtime_env.shutil,
         "which",
-        lambda name: "pwsh" if name == "pwsh" else None,
+        lambda cmd: "C:/pwsh.exe" if cmd == "pwsh" else None,
     )
     monkeypatch.setattr(local_booter.asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(local_booter, "ProcessTree", FakeTree)
@@ -442,7 +445,7 @@ async def test_managed_shell_uses_powershell_exec_on_windows(monkeypatch, tmp_pa
     assert result["status"] == "completed"
     assert result["stdout"] == "done\n"
     assert calls[0][0] == (
-        "pwsh",
+        "pwsh.exe",
         "-NoLogo",
         "-NoProfile",
         "-NonInteractive",

@@ -29,7 +29,11 @@ _LOCAL_RUNTIME_TOOL_CONFIG = {
 @dataclass
 class ExecuteShellTool(FunctionTool):
     name: str = "astrbot_execute_shell"
-    description: str = "Execute a command in the shell."
+    description: str = (
+        "Execute a command in the shell. Restricted calls run inside an "
+        "operating-system sandbox. On Windows, commands use PowerShell; "
+        "restricted commands start on the Workspace: drive."
+    )
     parameters: dict = field(
         default_factory=lambda: {
             "type": "object",

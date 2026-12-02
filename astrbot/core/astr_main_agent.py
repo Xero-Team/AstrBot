@@ -44,7 +44,6 @@ from astrbot.core.astr_main_agent_resources import (
     TOOL_CALL_PROMPT,
     TOOL_CALL_PROMPT_SKILLS_LIKE_MODE,
 )
-from astrbot.core.computer.booters.local import resolve_windows_shell
 from astrbot.core.config.agent_runner import coerce_provider_ids
 from astrbot.core.conversation_mgr import (
     DIALOGUE_LOOP_SCOPE,
@@ -109,6 +108,7 @@ from astrbot.core.utils.quoted_message_parser import (
     extract_quoted_message_images,
     extract_quoted_message_text,
 )
+from astrbot.core.utils.runtime_env import resolve_windows_shell
 from astrbot.core.utils.string_utils import (
     interpolate_placeholders,
     normalize_and_dedupe_strings,
@@ -683,10 +683,30 @@ def _build_local_mode_prompt() -> str:
             "Use Windows PowerShell 5.1-compatible syntax and cmdlets; do not use "
             "PowerShell 7-only syntax or assume Unix commands like cat/ls/grep are available."
         )
+    windows_hint = (
+        " Restricted Windows execution uses AppContainer. "
+        "PowerShell starts at Workspace:\\, a PSDrive mapped to the real workspace. "
+        "Use relative paths or Workspace:\\ paths with cmdlets; native programs "
+        "need relative or actual filesystem paths, not PSDrive paths. "
+        "An InitializeDefaultDrives warning can occur because ancestor directories "
+        "are inaccessible; it does not imply the workspace command failed. "
+        "Access-denied errors on absolute paths can be retried with a workspace-relative "
+        "path or astrbot_execute_python. Python/runtime files "
+        "are read-only; use the workspace for temporary files and caches. "
+        "Network capabilities do not guarantee localhost access, including local "
+        "proxy ports. Host proxy environment variables are not inherited. Console "
+        "interrupts are unavailable; use session terminate when needed. "
+        "Job limits cover CPU time, process count and committed memory; "
+        "per-file size and open-handle limits are unavailable. "
+        "Missing startup authorization requires restarting AstrBot; tool calls "
+        "never request administrator access or retry without isolation."
+        if system_name.lower() == "windows"
+        else ""
+    )
     return (
         "Local computer tools are available subject to your role's file and execution permissions. "
         f"Current operating system: {system_name}. "
-        f"{shell_hint} "
+        f"{shell_hint}{windows_hint} "
         "Long-running commands return managed sessions; use astrbot_shell_session "
         "with write_line for line-oriented programs."
     )

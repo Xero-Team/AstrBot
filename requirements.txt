@@ -61,6 +61,7 @@ python-docx>=1.2.0
 python-dotenv>=1.2.3
 python-pptx>=1.0.2
 python-telegram-bot>=22.8
+pywin32>=306 ; sys_platform == 'win32'
 qrcode>=8.2
 qq-botpy==1.2.1
 rapidfuzz>=3.14.6

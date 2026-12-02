@@ -8,7 +8,7 @@ from pydantic.dataclasses import dataclass
 
 from astrbot.core.agent.loop_policy import work_loop_is_read_only
 from astrbot.core.agent.tool import FunctionTool
-from astrbot.core.astr_agent_runtime.main_agent import (
+from astrbot.core.astr_agent_runtime.main_agent.computer_use import (
     WORK_LOOP_DELEGATION_PROMPT,
     WORK_LOOP_READ_ONLY_PROMPT,
     _apply_btw_work_loop_prompt,

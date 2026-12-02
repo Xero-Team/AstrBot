@@ -33,12 +33,16 @@ from astrbot.core.assistant_history import (
     build_pending_assistant_history,
     make_projection,
 )
-from astrbot.core.astr_agent_runtime.main_agent import (
-    LLM_ERROR_MESSAGE_EXTRA_KEY,
+from astrbot.core.astr_agent_runtime.main_agent.builder import (
     MainAgentBuildResult,
-    _set_llm_error_message,
     build_main_agent,
     local_agent_runtime_from_profile,
+)
+from astrbot.core.astr_agent_runtime.main_agent.config import (
+    LLM_ERROR_MESSAGE_EXTRA_KEY,
+)
+from astrbot.core.astr_agent_runtime.main_agent.providers import (
+    _set_llm_error_message,
 )
 from astrbot.core.astr_agent_runtime.runner import AgentRunner, run_agent
 from astrbot.core.conversation_mgr import load_sanitized_history

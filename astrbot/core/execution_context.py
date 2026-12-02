@@ -431,13 +431,15 @@ class CoreExecutionContext:
             image_compress_args_from_settings,
             prepare_provider_request,
         )
+        from astrbot.core.agent_media import (
+            prepare_event_attachments,
+        )
         from astrbot.core.astr_agent_runtime.context import (
             AgentContextWrapper,
             AstrAgentContext,
         )
-        from astrbot.core.astr_agent_runtime.main_agent import (
+        from astrbot.core.astr_agent_runtime.main_agent.config import (
             MainAgentBuildConfig,
-            prepare_event_attachments,
         )
         from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
         from astrbot.core.astr_agent_runtime.tools.computer_tools import (

@@ -477,7 +477,7 @@ async def test_tool_loop_agent_adds_network_policy_to_system_prompt(
         "astrbot.core.execution_context.ToolLoopAgentRunner", lambda *_a, **_k: runner
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_runtime.main_agent.prepare_event_attachments",
+        "astrbot.core.agent_media.prepare_event_attachments",
         AsyncMock(),
     )
     monkeypatch.setattr(
@@ -571,7 +571,7 @@ async def test_tool_loop_agent_forwards_extra_user_content_parts(monkeypatch):
         "astrbot.core.execution_context.ToolLoopAgentRunner", lambda *_a, **_k: runner
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_runtime.main_agent.prepare_event_attachments",
+        "astrbot.core.agent_media.prepare_event_attachments",
         AsyncMock(),
     )
     monkeypatch.setattr(

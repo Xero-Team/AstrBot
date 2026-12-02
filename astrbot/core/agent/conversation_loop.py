@@ -192,7 +192,7 @@ class ConversationLoop:
         )
 
     async def _classify(self, event: AstrMessageEvent, settings: dict) -> RoutingResult:
-        from astrbot.core.astr_agent_runtime.main_agent import (
+        from astrbot.core.astr_agent_runtime.main_agent.providers import (
             _is_chat_model,
             _select_provider,
         )

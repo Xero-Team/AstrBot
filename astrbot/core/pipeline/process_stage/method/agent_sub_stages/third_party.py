@@ -13,11 +13,13 @@ from astrbot.core.agent.runners.deerflow.deerflow_agent_runner import (
     DeerFlowAgentRunner,
 )
 from astrbot.core.agent.runners.dify.dify_agent_runner import DifyAgentRunner
-from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
-from astrbot.core.astr_agent_runtime.main_agent import (
-    MainAgentBuildConfig,
+from astrbot.core.agent_media import (
     append_message_component_context_to_prompt,
     prepare_event_attachments,
+)
+from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
+from astrbot.core.astr_agent_runtime.main_agent.config import (
+    MainAgentBuildConfig,
 )
 from astrbot.core.message.json_card import coalesce_prompt_with_json_cards
 from astrbot.core.message.message_event_result import (

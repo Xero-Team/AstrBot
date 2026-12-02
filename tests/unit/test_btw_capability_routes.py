@@ -11,8 +11,10 @@ from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.mcp_client import MCPTool
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool
-from astrbot.core.astr_agent_runtime.main_agent import (
+from astrbot.core.astr_agent_runtime.main_agent.config import (
     MainAgentBuildConfig,
+)
+from astrbot.core.astr_agent_runtime.main_agent.web_search import (
     _assemble_request_tool_catalog,
 )
 from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor

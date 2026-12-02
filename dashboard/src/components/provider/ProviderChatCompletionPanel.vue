@@ -48,6 +48,8 @@
           :saving-providers="savingProviderToggles"
           :testing-providers="testingProviders"
           :tm="tm"
+          :resolve-source-icon="resolveSourceIcon"
+          :is-monochrome-source-icon="isMonochromeSourceIcon"
           @save="saveProviderSource"
           @fetch-models="fetchAvailableModels"
           @open-manual-model="openManualModelDialog"
@@ -232,11 +234,13 @@ const { showManualModelDialog, openManualModelDialog, confirmManualModel } =
 
 <style scoped>
 .provider-chat-panel {
+  container: provider-workbench / inline-size;
   flex: 1;
   height: 100%;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 
@@ -246,7 +250,7 @@ const { showManualModelDialog, openManualModelDialog, confirmManualModel } =
   border-radius: 24px;
   background: rgb(var(--v-theme-surface));
   display: grid;
-  grid-template-columns: minmax(280px, 320px) 1px minmax(0, 1fr);
+  grid-template-columns: 264px 1px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
@@ -270,6 +274,10 @@ const { showManualModelDialog, openManualModelDialog, confirmManualModel } =
   height: 100%;
 }
 
+.provider-workbench__sidebar {
+  background: rgba(var(--v-theme-on-surface), 0.025);
+}
+
 .provider-workbench__divider {
   background: rgba(var(--v-theme-on-surface), 0.08);
 }
@@ -278,12 +286,12 @@ const { showManualModelDialog, openManualModelDialog, confirmManualModel } =
   display: flex;
   flex-direction: column;
   height: 100%;
-  overflow: hidden;
+  overflow: auto;
 }
 
-@media (max-width: 960px) {
+@container provider-workbench (max-width: 960px) {
   .provider-workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1px minmax(0, 1fr);
   }
 
@@ -298,22 +306,13 @@ const { showManualModelDialog, openManualModelDialog, confirmManualModel } =
   }
 }
 
-@media (max-width: 600px) {
-  .provider-chat-panel {
-    overflow: auto;
-  }
-
+@container provider-workbench (max-width: 600px) {
   .provider-workbench {
     border-radius: 16px;
-    overflow: visible;
   }
 
   .provider-workbench--borderless {
     border-radius: 0;
-  }
-
-  .provider-workbench__main {
-    overflow: visible;
   }
 }
 </style>

@@ -639,7 +639,7 @@ class LogManager:
             backtrace=False,
             filter=_non_trace_sink_filter,
             format=(
-                "<green>[{time:HH:mm:ss.SSS}]</green> {extra[plugin_tag]} "
+                "<green>[{time:YYYY-MM-DD HH:mm:ss.SSS}]</green> {extra[plugin_tag]} "
                 "<level>[{extra[short_levelname]}]</level>{extra[astrbot_version_tag]} "
                 "[{extra[source_file]}:{extra[source_line]}]: <level>{message}</level>"
             ),
@@ -906,7 +906,7 @@ class LogManager:
                         backtrace=False,
                         filter=_non_trace_sink_filter,
                         format=(
-                            "<green>[{time:HH:mm:ss.SSS}]</green> {extra[plugin_tag]} "
+                            "<green>[{time:YYYY-MM-DD HH:mm:ss.SSS}]</green> {extra[plugin_tag]} "
                             "<level>[{extra[short_levelname]}]</level>"
                             "{extra[astrbot_version_tag]} "
                             "[{extra[source_file]}:{extra[source_line]}]: "

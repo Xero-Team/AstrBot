@@ -4,10 +4,10 @@ from pydantic.dataclasses import dataclass
 from astrbot import logger
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.tools.registry import builtin_tool
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.knowledge_base.kb_helper import KBHelper
-from astrbot.core.tools.registry import builtin_tool
 
 _KNOWLEDGE_BASE_TOOL_CONFIG = {
     "knowledge_base.agentic_mode": True,

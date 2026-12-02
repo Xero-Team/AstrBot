@@ -865,11 +865,11 @@ class TestRunActiveAgentJob:
 
         with (
             patch(
-                "astrbot.core.astr_main_agent._get_session_conv",
+                "astrbot.core.astr_agent_runtime.main_agent._get_session_conv",
                 AsyncMock(return_value=conv),
             ),
             patch(
-                "astrbot.core.astr_main_agent.build_main_agent",
+                "astrbot.core.astr_agent_runtime.main_agent.build_main_agent",
                 side_effect=fake_build_main_agent,
             ),
             patch(
@@ -950,11 +950,11 @@ class TestRunActiveAgentJob:
 
         with (
             patch(
-                "astrbot.core.astr_main_agent._get_session_conv",
+                "astrbot.core.astr_agent_runtime.main_agent._get_session_conv",
                 AsyncMock(return_value=MagicMock(history="[]")),
             ),
             patch(
-                "astrbot.core.astr_main_agent.build_main_agent",
+                "astrbot.core.astr_agent_runtime.main_agent.build_main_agent",
                 side_effect=fake_build_main_agent,
             ),
             patch(
@@ -1008,11 +1008,11 @@ class TestRunActiveAgentJob:
 
         with (
             patch(
-                "astrbot.core.astr_main_agent._get_session_conv",
+                "astrbot.core.astr_agent_runtime.main_agent._get_session_conv",
                 AsyncMock(return_value=MagicMock(history="[]")),
             ),
             patch(
-                "astrbot.core.astr_main_agent.build_main_agent",
+                "astrbot.core.astr_agent_runtime.main_agent.build_main_agent",
                 side_effect=fake_build_main_agent,
             ),
             patch(
@@ -1081,11 +1081,11 @@ class TestRunActiveAgentJob:
 
         with (
             patch(
-                "astrbot.core.astr_main_agent._get_session_conv",
+                "astrbot.core.astr_agent_runtime.main_agent._get_session_conv",
                 AsyncMock(return_value=conv),
             ),
             patch(
-                "astrbot.core.astr_main_agent.build_main_agent",
+                "astrbot.core.astr_agent_runtime.main_agent.build_main_agent",
                 side_effect=fake_build_main_agent,
             ),
             patch(

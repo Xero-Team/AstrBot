@@ -348,19 +348,26 @@ checksum fails startup.
 
 ### Agents, providers, and runners
 
-- `astrbot/core/agent/` contains the local LLM agent runtime. The tool loop is
-  `runners/tool_loop_agent_runner.py`; `conversation_loop.py` only handles
-  opt-in BTW conversation admission, and `tool_executor.py` declares the
-  abstract executor protocol implemented by `astrbot/core/astr_agent_tool_exec.py`.
-  Context management (`context/`), MCP (`mcp_client.py`), and handoffs
-  (`handoff.py`) live here as well.
+- `astrbot/core/agent/` contains the shared local LLM agent runtime. The tool
+  loop is `runners/tool_loop_agent_runner.py`; `conversation_loop.py` only
+  handles opt-in BTW conversation admission, and `tool_executor.py` declares the
+  abstract executor protocol implemented by
+  `astrbot/core/astr_agent_runtime/tool_executor.py`. Context management
+  (`context/`), MCP (`mcp_client.py`), and handoffs (`handoff.py`) live here as
+  well.
+- `astrbot/core/astr_agent_runtime/` owns the built-in agent: `context.py`
+  (`AstrAgentContext`), `hooks.py`, `main_agent.py` (assembly, with prompts in
+  `astrbot/core/astr_main_agent_resources.py`), `runner.py`, `tool_executor.py`,
+  `computer/` (booters, `process_sandbox/`, olayer) and `tools/` (built-in
+  tools, `registry.py`). `astrbot/core/tools/` keeps the non-agent tool helpers
+  (`function_tool_manager.py`, `skill_tools.py`, `coding_tools.py`,
+  `work_tools.py`, the web-search router).
 - `astrbot/core/agent/btw/` is a second, opt-in agent runtime for `/work`:
   classifier routing, `work_loop.py`, coding agents/runners, and work sessions.
   It is reachable through the `astrbot.api` BTW helpers and must stay out of
   default-path module imports.
-- Main-agent assembly lives in `astrbot/core/astr_main_agent.py` with prompts in
-  `astrbot/core/astr_main_agent_resources.py`; `astrbot/core/subagent_orchestrator.py`
-  owns configured sub-agents and registers handoff tools only.
+- `astrbot/core/subagent_orchestrator.py` owns configured sub-agents and
+  registers handoff tools only.
 - `astrbot/core/execution_context.py` (`CoreExecutionContext`) replaced the
   removed `astrbot/core/star/context.py`, and `astrbot/core/tool_catalog.py`
   assembles the per-surface tool catalog from built-in, MCP, and skill tools.
@@ -405,8 +412,9 @@ checksum fails startup.
 - Other major subsystems are `pipeline/`, `platform/` (adapters plus the
   `session_bridge*` transport), `provider/`, `config/`, `message/`,
   `knowledge_base/`, `conversation_mgr.py`, `memory/`, `cron/`, `skills/`,
-  `computer/` (with `process_sandbox/` for bubblewrap/Seatbelt/seccomp plus
-  `fs_policy.py`, `network.py`, and an in-process egress `proxy.py`), `tools/`,
+  `astr_agent_runtime/computer/` (with `process_sandbox/` for
+  bubblewrap/Seatbelt/seccomp plus `fs_policy.py`, `network.py`, and an
+  in-process egress `proxy.py`), `tools/`,
   `webchat/` (request-scoped chat runs), `observability/` (metrics and trace
   runtime), `auth/` (unified `AuthorizationService` for admission and
   preflight), `command/` (command binder and engine, exported through
@@ -494,7 +502,7 @@ Treat these as design constraints, not optional hardening:
   redirect, response-size, and DNS re-validation limits; do not hand-roll
   aiohttp/httpx clients for new download, update, or plugin paths.
 - Restricted Local computer file access goes through
-  `astrbot/core/computer/local_file_security.py` and
+  `astrbot/core/astr_agent_runtime/computer/local_file_security.py` and
   `local_file_security_windows.py`. A dedicated Windows CI job hard-gates
   `tests/unit/test_local_file_security.py`; do not weaken the shared helper to
   make a platform-specific test pass.

@@ -21,19 +21,19 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 from astrbot import logger
-from astrbot.core.computer.file_read_utils import (
+from astrbot.core.astr_agent_runtime.computer.file_read_utils import (
     detect_text_encoding,
     read_local_text_range_sync,
 )
-from astrbot.core.computer.local_file_security import read_fd_at
-from astrbot.core.computer.process_sandbox import (
+from astrbot.core.astr_agent_runtime.computer.local_file_security import read_fd_at
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
     SandboxProcess,
     SandboxProxyEndpoint,
     SandboxSpec,
     SandboxTimeoutError,
     create_process_sandbox,
 )
-from astrbot.core.computer.process_sandbox.bridge import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.bridge import (
     BRIDGE_HTTP_PORT,
     BRIDGE_SOCKS_PORT,
 )

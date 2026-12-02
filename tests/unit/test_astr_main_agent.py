@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from astrbot.core import astr_main_agent as ama
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.message import Message, TextPart, dump_messages_with_checkpoints
 from astrbot.core.agent.request_preparation import (
@@ -17,6 +16,10 @@ from astrbot.core.agent.request_preparation import (
     prepare_provider_request,
 )
 from astrbot.core.agent.tool import FunctionTool, ToolSet
+from astrbot.core.astr_agent_runtime import main_agent as ama
+from astrbot.core.astr_agent_runtime.tools.computer_tools import (
+    LOCAL_NETWORK_POLICY_NOTICE,
+)
 from astrbot.core.auth.models import WEBCHAT_INSTANCE_TOOL_ACTIONS
 from astrbot.core.conversation_mgr import DIALOGUE_LOOP_SCOPE, WORK_LOOP_SCOPE
 from astrbot.core.conversation_models import Conversation
@@ -35,7 +38,6 @@ from astrbot.core.provider import Provider
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.skills.skill_manager import SkillInfo
 from astrbot.core.star.star import StarMetadata
-from astrbot.core.tools.computer_tools import LOCAL_NETWORK_POLICY_NOTICE
 
 
 @pytest.mark.asyncio
@@ -278,12 +280,12 @@ async def test_prepare_event_attachments_materializes_quoted_fallback_http(
 
     with (
         patch(
-            "astrbot.core.astr_main_agent.extract_quoted_message_images",
+            "astrbot.core.astr_agent_runtime.main_agent.extract_quoted_message_images",
             AsyncMock(return_value=[http_url]),
         ),
         patch.object(Image, "convert_to_file_path", _fake_convert),
         patch(
-            "astrbot.core.astr_main_agent._compress_image_for_provider",
+            "astrbot.core.astr_agent_runtime.main_agent._compress_image_for_provider",
             AsyncMock(side_effect=AssertionError("chat path must not compress")),
         ),
     ):
@@ -337,7 +339,7 @@ async def test_prepare_event_attachments_defers_jpeg_to_choke_point(
             _count_prepare,
         ),
         patch(
-            "astrbot.core.astr_main_agent._compress_image_for_provider",
+            "astrbot.core.astr_agent_runtime.main_agent._compress_image_for_provider",
             AsyncMock(side_effect=AssertionError("chat path must not compress")),
         ),
     ):
@@ -368,7 +370,7 @@ async def test_prepare_event_attachments_skips_quoted_fallback_http_on_convert_f
 
     with (
         patch(
-            "astrbot.core.astr_main_agent.extract_quoted_message_images",
+            "astrbot.core.astr_agent_runtime.main_agent.extract_quoted_message_images",
             AsyncMock(return_value=[http_url]),
         ),
         patch.object(Image, "convert_to_file_path", _fail_convert),
@@ -488,7 +490,9 @@ class _FixedDateTime(datetime.datetime):
 
 
 def _append_reminders_at_fixed_now(mock_event, req, cfg, timezone="UTC"):
-    with patch("astrbot.core.astr_main_agent.datetime.datetime", _FixedDateTime):
+    with patch(
+        "astrbot.core.astr_agent_runtime.main_agent.datetime.datetime", _FixedDateTime
+    ):
         ama._append_system_reminders(mock_event, req, cfg, timezone)
 
 
@@ -606,9 +610,12 @@ async def test_datetime_reminder_not_persisted_in_history(mock_event):
 
 def test_local_mode_prompt_uses_windows_powershell_51():
     with (
-        patch("astrbot.core.astr_main_agent.platform.system", return_value="Windows"),
         patch(
-            "astrbot.core.astr_main_agent.resolve_windows_shell",
+            "astrbot.core.astr_agent_runtime.main_agent.platform.system",
+            return_value="Windows",
+        ),
+        patch(
+            "astrbot.core.astr_agent_runtime.main_agent.resolve_windows_shell",
             return_value="powershell.exe",
         ),
     ):
@@ -621,9 +628,12 @@ def test_local_mode_prompt_uses_windows_powershell_51():
 
 def test_local_mode_prompt_hints_pwsh_when_resolved():
     with (
-        patch("astrbot.core.astr_main_agent.platform.system", return_value="Windows"),
         patch(
-            "astrbot.core.astr_main_agent.resolve_windows_shell",
+            "astrbot.core.astr_agent_runtime.main_agent.platform.system",
+            return_value="Windows",
+        ),
+        patch(
+            "astrbot.core.astr_agent_runtime.main_agent.resolve_windows_shell",
             return_value="C:/Program Files/PowerShell/7/pwsh.exe",
         ),
     ):
@@ -635,7 +645,10 @@ def test_local_mode_prompt_hints_pwsh_when_resolved():
 
 
 def test_local_mode_prompt_ignores_windows_shell_on_non_windows():
-    with patch("astrbot.core.astr_main_agent.platform.system", return_value="Linux"):
+    with patch(
+        "astrbot.core.astr_agent_runtime.main_agent.platform.system",
+        return_value="Linux",
+    ):
         prompt = ama._build_local_mode_prompt()
 
     assert "Unix-like" in prompt
@@ -1183,7 +1196,7 @@ class TestApplyKb:
         )
 
         with patch(
-            "astrbot.core.astr_main_agent.retrieve_knowledge_base",
+            "astrbot.core.astr_agent_runtime.main_agent.retrieve_knowledge_base",
             AsyncMock(return_value="KB result"),
         ):
             await module._apply_kb(mock_event, req, mock_context, config)
@@ -1408,7 +1421,9 @@ async def test_apply_kb_blank_prompt(prompt, mock_event, mock_context):
     config = module.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=False)
     retrieve = AsyncMock(return_value="KB result")
 
-    with patch("astrbot.core.astr_main_agent.retrieve_knowledge_base", retrieve):
+    with patch(
+        "astrbot.core.astr_agent_runtime.main_agent.retrieve_knowledge_base", retrieve
+    ):
         await module._apply_kb(mock_event, req, mock_context, config)
 
     retrieve.assert_not_awaited()
@@ -1423,7 +1438,7 @@ async def test_apply_kb_no_result(mock_event, mock_context):
     config = module.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=False)
 
     with patch(
-        "astrbot.core.astr_main_agent.retrieve_knowledge_base",
+        "astrbot.core.astr_agent_runtime.main_agent.retrieve_knowledge_base",
         AsyncMock(return_value=None),
     ):
         await module._apply_kb(mock_event, req, mock_context, config)
@@ -2116,8 +2131,10 @@ class TestEnsurePromptAndSkills:
         req.conversation = MagicMock(prompt_id="locked", history="[]")
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2160,7 +2177,7 @@ class TestEnsurePromptAndSkills:
         isolation_status,
     ):
         monkeypatch.setattr(
-            "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+            "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
             lambda: {"status": isolation_status},
         )
         module = ama
@@ -2202,9 +2219,11 @@ class TestEnsurePromptAndSkills:
         req.conversation = MagicMock(prompt_id="locked", history="[]")
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
             patch(
-                "astrbot.core.astr_main_agent.AstrAgentContext",
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext",
                 return_value=SimpleNamespace(context=mock_context, event=mock_event),
             ),
         ):
@@ -2249,8 +2268,10 @@ class TestEnsurePromptAndSkills:
         req.conversation = MagicMock(prompt_id=None, history="[]")
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2654,8 +2675,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2683,8 +2706,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2717,8 +2742,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2767,8 +2794,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2796,8 +2825,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2838,8 +2869,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2886,8 +2919,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -2940,8 +2975,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
             patch.object(
                 Image,
                 "convert_to_file_path",
@@ -3014,15 +3051,17 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
             patch.object(
                 Image,
                 "convert_to_file_path",
                 AsyncMock(return_value="/tmp/quoted.jpg"),
             ),
             patch(
-                "astrbot.core.astr_main_agent._compress_image_for_provider",
+                "astrbot.core.astr_agent_runtime.main_agent._compress_image_for_provider",
                 AsyncMock(side_effect=lambda path, _settings: [path]),
             ),
         ):
@@ -3085,15 +3124,17 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
             patch.object(
                 Image,
                 "convert_to_file_path",
                 AsyncMock(return_value="/tmp/quoted.jpg"),
             ),
             patch(
-                "astrbot.core.astr_main_agent._compress_image_for_provider",
+                "astrbot.core.astr_agent_runtime.main_agent._compress_image_for_provider",
                 AsyncMock(side_effect=lambda path, _settings: [path]),
             ),
         ):
@@ -3155,8 +3196,10 @@ class TestBuildMainAgent:
         mock_context.get_config.return_value = {}
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -3211,8 +3254,10 @@ class TestBuildMainAgent:
         mock_context.get_config.return_value = {}
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -3260,8 +3305,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -3301,8 +3348,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -3349,11 +3398,13 @@ class TestBuildMainAgent:
             raise RuntimeError("quoted")
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
-            patch("astrbot.core.astr_main_agent.logger") as mock_logger,
             patch(
-                "astrbot.core.astr_main_agent.retrieve_knowledge_base",
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
+            patch("astrbot.core.astr_agent_runtime.main_agent.logger") as mock_logger,
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.retrieve_knowledge_base",
                 AsyncMock(return_value=None),
             ),
             patch.object(
@@ -3483,8 +3534,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -3514,8 +3567,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -3545,8 +3600,10 @@ class TestBuildMainAgent:
         )
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -3595,8 +3652,10 @@ class TestBuildMainAgent:
         conv_mgr.get_conversation = AsyncMock(return_value=refreshed_conv)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.main_agent.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
@@ -3886,7 +3945,7 @@ class TestHandleWebchat:
         mock_db = MagicMock()
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
         mock_db.update_platform_session = AsyncMock()
-        with patch("astrbot.core.astr_main_agent.logger") as mock_logger:
+        with patch("astrbot.core.astr_agent_runtime.main_agent.logger") as mock_logger:
             await module._handle_webchat(mock_event, req, prov, mock_db)
 
         mock_logger.exception.assert_called_once()
@@ -3947,7 +4006,7 @@ class TestApplyLlmSafetyMode:
         )
         req = ProviderRequest(prompt="Test", system_prompt="Original")
 
-        with patch("astrbot.core.astr_main_agent.logger") as mock_logger:
+        with patch("astrbot.core.astr_agent_runtime.main_agent.logger") as mock_logger:
             module._apply_llm_safety_mode(config, req)
 
         mock_logger.warning.assert_called_once()

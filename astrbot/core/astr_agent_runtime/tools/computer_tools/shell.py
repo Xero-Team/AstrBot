@@ -7,9 +7,9 @@ from typing import Any
 
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_context import AstrAgentContext
-from astrbot.core.computer.booters.local import LocalShellComponent
-from astrbot.core.computer.process_sandbox import SandboxSpec
+from astrbot.core.astr_agent_runtime.computer.booters.local import LocalShellComponent
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import SandboxSpec
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 
 from ..registry import builtin_tool
 from .fs import _read_allowed_roots, _write_allowed_roots

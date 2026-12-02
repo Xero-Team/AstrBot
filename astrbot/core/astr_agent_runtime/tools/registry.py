@@ -13,12 +13,12 @@ BUILTIN_TOOL_DECLARATION_ATTR = "__astrbot_builtin_tool_declaration__"
 BUILTIN_TOOL_MODULES = (
     "astrbot.core.memory.tools.memory_tools",
     "astrbot.core.tools.coding_tools",
-    "astrbot.core.tools.computer_tools",
-    "astrbot.core.tools.cron_tools",
-    "astrbot.core.tools.knowledge_base_tools",
-    "astrbot.core.tools.message_tools",
+    "astrbot.core.astr_agent_runtime.tools.computer_tools",
+    "astrbot.core.astr_agent_runtime.tools.cron_tools",
+    "astrbot.core.astr_agent_runtime.tools.knowledge_base_tools",
+    "astrbot.core.astr_agent_runtime.tools.message_tools",
     "astrbot.core.tools.skill_tools",
-    "astrbot.core.tools.web_search_tools",
+    "astrbot.core.astr_agent_runtime.tools.web_search_tools",
     "astrbot.core.tools.web_search_router",
     "astrbot.core.tools.work_tools",
 )

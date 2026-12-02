@@ -6,7 +6,15 @@ import pytest
 from astrbot.core.agent.message import TextPart
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_image_cache import ToolImageCache
-from astrbot.core.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.tools.computer_tools.python import LocalPythonTool
+from astrbot.core.astr_agent_runtime.tools.computer_tools.shell import (
+    ExecuteShellTool,
+    ShellSessionTool,
+)
+from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
+    LOCAL_NETWORK_POLICY_NOTICE,
+)
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageChain
@@ -16,9 +24,6 @@ from astrbot.core.provider.provider import Provider
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.star.plugin_context import PluginContext, PreferenceCapability
 from astrbot.core.star.star import StarMetadata
-from astrbot.core.tools.computer_tools.python import LocalPythonTool
-from astrbot.core.tools.computer_tools.shell import ExecuteShellTool, ShellSessionTool
-from astrbot.core.tools.computer_tools.util import LOCAL_NETWORK_POLICY_NOTICE
 
 
 def make_context() -> CoreExecutionContext:
@@ -453,7 +458,7 @@ async def test_tool_loop_agent_adds_network_policy_to_system_prompt(
     isolation_status,
 ):
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
         lambda: {"status": isolation_status},
     )
 
@@ -472,7 +477,8 @@ async def test_tool_loop_agent_adds_network_policy_to_system_prompt(
         "astrbot.core.execution_context.ToolLoopAgentRunner", lambda *_a, **_k: runner
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent.prepare_event_attachments", AsyncMock()
+        "astrbot.core.astr_agent_runtime.main_agent.prepare_event_attachments",
+        AsyncMock(),
     )
     monkeypatch.setattr(
         "astrbot.core.agent.request_preparation.prepare_provider_request",
@@ -565,7 +571,8 @@ async def test_tool_loop_agent_forwards_extra_user_content_parts(monkeypatch):
         "astrbot.core.execution_context.ToolLoopAgentRunner", lambda *_a, **_k: runner
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent.prepare_event_attachments", AsyncMock()
+        "astrbot.core.astr_agent_runtime.main_agent.prepare_event_attachments",
+        AsyncMock(),
     )
     monkeypatch.setattr(
         "astrbot.core.agent.request_preparation.prepare_provider_request",

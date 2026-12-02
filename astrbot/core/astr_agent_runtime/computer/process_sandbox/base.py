@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from astrbot.core.computer.local_policy import LocalSandboxPolicy
+from astrbot.core.astr_agent_runtime.computer.local_policy import LocalSandboxPolicy
 
 # Caller environment is inherited by platform launchers before the sandbox is
 # active. Dynamic-loader and glibc module variables would execute caller-chosen

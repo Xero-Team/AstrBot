@@ -16,19 +16,21 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.booters.local import LocalShellComponent
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.booters.local import LocalShellComponent
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalFilesystemPolicy,
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.computer.process_sandbox import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
     SandboxSpec,
     create_process_sandbox,
     detect_local_runtime_info,
 )
-from astrbot.core.computer.process_sandbox.proxy import LocalProxyServer
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.proxy import (
+    LocalProxyServer,
+)
 
 _BACKEND_AVAILABLE = (sys.platform.startswith("linux") and shutil.which("bwrap")) or (
     sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists()
@@ -470,7 +472,7 @@ async def test_cancelled_spawn_releases_lease(tmp_path: Path, monkeypatch) -> No
             raise asyncio.CancelledError
 
     monkeypatch.setattr(
-        "astrbot.core.computer.booters.local.create_process_sandbox",
+        "astrbot.core.astr_agent_runtime.computer.booters.local.create_process_sandbox",
         lambda: CancellingSandbox(),
     )
     proxy = LocalProxyServer(platform=sys.platform)

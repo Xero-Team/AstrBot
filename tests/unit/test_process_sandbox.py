@@ -3,12 +3,15 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer import local_file_security, process_sandbox
-from astrbot.core.computer.local_file_security import (
+from astrbot.core.astr_agent_runtime.computer import (
+    local_file_security,
+    process_sandbox,
+)
+from astrbot.core.astr_agent_runtime.computer.local_file_security import (
     open_file_in_allowed_roots,
     read_fd_at,
 )
-from astrbot.core.computer.process_sandbox import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
     SandboxLimits,
     SandboxSpec,
     create_process_sandbox,

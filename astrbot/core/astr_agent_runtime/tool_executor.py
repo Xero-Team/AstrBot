@@ -28,7 +28,17 @@ from astrbot.core.agent.message import Message
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_executor import BaseFunctionToolExecutor
-from astrbot.core.astr_agent_context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.tools.computer_tools import (
+    ExecuteShellTool,
+    FileEditTool,
+    FileReadTool,
+    FileWriteTool,
+    GrepTool,
+    LocalPythonTool,
+    ShellSessionTool,
+)
+from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
 from astrbot.core.astr_main_agent_resources import (
     BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
 )
@@ -42,16 +52,6 @@ from astrbot.core.message.message_event_result import (
 )
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.tool_catalog import tool_blocked_in_loop, tool_is_available_in_loop
-from astrbot.core.tools.computer_tools import (
-    ExecuteShellTool,
-    FileEditTool,
-    FileReadTool,
-    FileWriteTool,
-    GrepTool,
-    LocalPythonTool,
-    ShellSessionTool,
-)
-from astrbot.core.tools.message_tools import SendMessageToUserTool
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
@@ -703,7 +703,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         extra_result_fields: dict[str, T.Any] | None = None,
     ) -> None:
         # Lazy import: astr_main_agent imports this executor at module scope.
-        from astrbot.core.astr_main_agent import (
+        from astrbot.core.astr_agent_runtime.main_agent import (
             _get_session_conv,
             build_main_agent,
             local_agent_runtime_from_profile,

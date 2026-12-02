@@ -27,15 +27,21 @@ from typing import Any, cast
 from astrbot import logger
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_context import AstrAgentContext
-from astrbot.core.computer.file_read_utils import read_file_tool_result
-from astrbot.core.computer.local_file_security import open_file_in_allowed_roots
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.file_read_utils import (
+    read_file_tool_result,
+)
+from astrbot.core.astr_agent_runtime.computer.local_file_security import (
+    open_file_in_allowed_roots,
+)
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalNetworkPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.computer.process_sandbox import SandboxSpec
-from astrbot.core.computer.process_sandbox.fs_policy import DenyRuleSet
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import SandboxSpec
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.fs_policy import (
+    DenyRuleSet,
+)
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_plugin_path,
     get_astrbot_skills_path,

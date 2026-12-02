@@ -171,7 +171,9 @@ def test_import_scanner_resolves_relative_imports() -> None:
 def test_main_agent_does_not_import_the_web_search_router() -> None:
     """The router reaches back to this module through the execution context."""
 
-    modules = _imports(ROOT / "astrbot" / "core" / "astr_main_agent.py")
+    modules = _imports(
+        ROOT / "astrbot" / "core" / "astr_agent_runtime" / "main_agent.py"
+    )
     assert not any(
         _is_module_or_child(module, "astrbot.core.tools.web_search_router")
         for module in modules
@@ -182,7 +184,7 @@ def test_agent_runtime_does_not_import_provider_implementation_layers() -> None:
     """Agent code owns LLM contracts and cannot depend on provider internals."""
     agent_runtime_paths = [
         *(ROOT / "astrbot" / "core" / "agent").rglob("*.py"),
-        ROOT / "astrbot" / "core" / "astr_main_agent.py",
+        ROOT / "astrbot" / "core" / "astr_agent_runtime" / "main_agent.py",
     ]
     for path in agent_runtime_paths:
         modules = _imports(path)
@@ -568,9 +570,9 @@ def test_public_sdk_and_core_leaf_imports_remain_available() -> None:
 
 
 DEFAULT_AGENT_MODULES = (
-    "astrbot.core.astr_main_agent",
-    "astrbot.core.astr_agent_run_util",
-    "astrbot.core.astr_agent_tool_exec",
+    "astrbot.core.astr_agent_runtime.main_agent",
+    "astrbot.core.astr_agent_runtime.runner",
+    "astrbot.core.astr_agent_runtime.tool_executor",
     "astrbot.core.tool_catalog",
     "astrbot.core.pipeline.scheduler",
     "astrbot.core.pipeline.process_stage.method.agent_request",
@@ -580,9 +582,9 @@ DEFAULT_AGENT_MODULES = (
 )
 
 DEFAULT_AGENT_PATHS = (
-    ROOT / "astrbot" / "core" / "astr_main_agent.py",
-    ROOT / "astrbot" / "core" / "astr_agent_run_util.py",
-    ROOT / "astrbot" / "core" / "astr_agent_tool_exec.py",
+    ROOT / "astrbot" / "core" / "astr_agent_runtime" / "main_agent.py",
+    ROOT / "astrbot" / "core" / "astr_agent_runtime" / "runner.py",
+    ROOT / "astrbot" / "core" / "astr_agent_runtime" / "tool_executor.py",
     ROOT / "astrbot" / "core" / "tool_catalog.py",
     ROOT / "astrbot" / "core" / "pipeline" / "scheduler.py",
     ROOT

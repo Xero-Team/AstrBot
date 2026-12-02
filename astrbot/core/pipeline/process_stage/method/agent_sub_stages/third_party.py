@@ -13,8 +13,8 @@ from astrbot.core.agent.runners.deerflow.deerflow_agent_runner import (
     DeerFlowAgentRunner,
 )
 from astrbot.core.agent.runners.dify.dify_agent_runner import DifyAgentRunner
-from astrbot.core.astr_agent_hooks import MainAgentHooks
-from astrbot.core.astr_main_agent import (
+from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
+from astrbot.core.astr_agent_runtime.main_agent import (
     MainAgentBuildConfig,
     append_message_component_context_to_prompt,
     prepare_event_attachments,
@@ -42,12 +42,15 @@ from astrbot.core.agent.run_state import (
     THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY,
     stop_requested,
 )
+from astrbot.core.astr_agent_runtime.context import (
+    AgentContextWrapper,
+    AstrAgentContext,
+)
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.star.star_handler import EventType
 from astrbot.core.utils.config_number import coerce_int_config
 from astrbot.core.utils.error_redaction import safe_error
 
-from .....astr_agent_context import AgentContextWrapper, AstrAgentContext
 from ....context import PipelineContext, call_event_hook
 
 STREAM_CONSUMPTION_CLOSE_TIMEOUT_SEC = 30

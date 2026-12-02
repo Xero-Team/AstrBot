@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from astrbot.core.computer.booters import local as local_booter
-from astrbot.core.computer.booters.local import LocalShellComponent
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.booters import local as local_booter
+from astrbot.core.astr_agent_runtime.computer.booters.local import LocalShellComponent
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,

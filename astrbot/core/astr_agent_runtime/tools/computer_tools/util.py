@@ -5,9 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.astr_agent_context import AstrAgentContext
-from astrbot.core.auth.models import INSTANCE_TOOL_ROLES, Resource, Role
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalFilesystemPolicy,
     LocalNetworkPolicy,
     LocalSandboxPolicy,
@@ -16,7 +14,11 @@ from astrbot.core.computer.local_policy import (
     default_policy,
     sandbox_policy_from_config,
 )
-from astrbot.core.computer.process_sandbox import get_process_sandbox_status
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    get_process_sandbox_status,
+)
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.auth.models import INSTANCE_TOOL_ROLES, Resource, Role
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
     get_astrbot_temp_path,

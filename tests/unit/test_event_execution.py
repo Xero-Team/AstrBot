@@ -267,7 +267,7 @@ async def test_cron_uses_event_scope(frames, monkeypatch, failure_at):
         monkeypatch: Pytest patch manager.
         failure_at: Optional execution step that fails.
     """
-    from astrbot.core import astr_main_agent
+    from astrbot.core.astr_agent_runtime import main_agent as astr_main_agent
     from astrbot.core.cron import manager as cron_module
 
     ctx = MagicMock()

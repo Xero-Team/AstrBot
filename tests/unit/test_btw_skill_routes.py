@@ -7,9 +7,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import astrbot.core.astr_main_agent as main_agent
+import astrbot.core.astr_agent_runtime.main_agent as main_agent
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.astr_agent_runtime.tools.computer_tools import ExecuteShellTool
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.skills._skill_inventory import SkillInfo
 from astrbot.core.skills._skill_read import (
@@ -19,7 +20,6 @@ from astrbot.core.skills._skill_read import (
 )
 from astrbot.core.skills._skill_snapshot import SKILL_SNAPSHOT_EXTRA_KEY
 from astrbot.core.tool_catalog import ToolCatalogInputs, assemble_tool_catalog
-from astrbot.core.tools.computer_tools import ExecuteShellTool
 from astrbot.core.tools.skill_tools import ReadSkillTool
 
 

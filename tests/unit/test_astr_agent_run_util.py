@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import astrbot.core.astr_agent_run_util as util
+import astrbot.core.astr_agent_runtime.runner as util
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.message.components import Json
 from astrbot.core.message.message_event_result import (

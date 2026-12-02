@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from astrbot.core.astr_agent_runtime.tools import web_search_tools as tools
 from astrbot.core.tools import web_search_router
-from astrbot.core.tools import web_search_tools as tools
 
 
 @pytest.mark.asyncio

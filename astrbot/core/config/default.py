@@ -3,7 +3,7 @@
 import os
 
 from astrbot import __version__
-from astrbot.core.computer.local_policy import default_policy_dict
+from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 from astrbot.core.config.migrations import CONFIG_SCHEMA_REVISION
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 

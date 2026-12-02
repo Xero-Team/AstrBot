@@ -7,13 +7,18 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.computer.process_sandbox import SandboxProxyEndpoint, SandboxSpec
-from astrbot.core.computer.process_sandbox.seatbelt import SeatbeltProcessSandbox
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    SandboxProxyEndpoint,
+    SandboxSpec,
+)
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.seatbelt import (
+    SeatbeltProcessSandbox,
+)
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -23,7 +28,7 @@ pytestmark = pytest.mark.skipif(
 
 def _sandbox(monkeypatch) -> SeatbeltProcessSandbox:
     monkeypatch.setattr(
-        "astrbot.core.computer.process_sandbox.seatbelt.shutil.which",
+        "astrbot.core.astr_agent_runtime.computer.process_sandbox.seatbelt.shutil.which",
         lambda _name, **_kwargs: "/usr/bin/sandbox-exec",
     )
     return SeatbeltProcessSandbox()
@@ -197,7 +202,7 @@ def test_socket_allow_rules_are_not_injected_by_control_characters(
 
 def test_profile_budget_fails_before_launch(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
-        "astrbot.core.computer.process_sandbox.seatbelt._MAX_PROFILE_BYTES",
+        "astrbot.core.astr_agent_runtime.computer.process_sandbox.seatbelt._MAX_PROFILE_BYTES",
         1,
     )
     with pytest.raises(RuntimeError, match="size budget"):

@@ -424,7 +424,7 @@ def astrbot_config(temp_config_file: Path):
 @pytest.fixture
 def main_agent_build_config():
     """创建 MainAgentBuildConfig 实例。"""
-    from astrbot.core.astr_main_agent import MainAgentBuildConfig
+    from astrbot.core.astr_agent_runtime.main_agent import MainAgentBuildConfig
 
     return MainAgentBuildConfig(
         tool_call_timeout=60,
@@ -475,7 +475,7 @@ async def mock_context(
     from asyncio import Queue
 
     from astrbot.core.agent.tool_image_cache import ToolImageCache
-    from astrbot.core.computer.computer_client import ComputerRuntime
+    from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
     from astrbot.core.execution_context import CoreExecutionContext
     from astrbot.core.runtime_catalogs import RuntimeCatalogs
 

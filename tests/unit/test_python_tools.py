@@ -5,8 +5,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.astr_agent_runtime.tools.computer_tools.python import (
+    LocalPythonTool,
+    handle_result,
+)
 from astrbot.core.auth.models import Role
-from astrbot.core.tools.computer_tools.python import LocalPythonTool, handle_result
 from tests.fixtures.auth import attach_authorized_tool_context
 
 
@@ -67,7 +70,7 @@ async def test_local_python_tool_uses_session_workspace(tmp_path, monkeypatch):
         return_value={"data": {"output": {"text": "ok", "images": []}, "error": ""}}
     )
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.python.workspace_root",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.python.workspace_root",
         lambda umo: tmp_path / umo.replace(":", "_"),
     )
 
@@ -134,7 +137,7 @@ async def test_local_python_tool_accepts_timeout_alias(tmp_path, monkeypatch):
         return_value={"data": {"output": {"text": "ok", "images": []}, "error": ""}}
     )
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.python.workspace_root",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.python.workspace_root",
         lambda umo: tmp_path / umo.replace(":", "_"),
     )
 
@@ -203,11 +206,11 @@ async def test_local_python_omits_network_policy_notice(tmp_path, monkeypatch):
         },
     )
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.python.workspace_root",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.python.workspace_root",
         lambda umo: tmp_path / umo.replace(":", "_"),
     )
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
         lambda: {"status": "detected"},
     )
     event = SimpleNamespace(

@@ -11,13 +11,15 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.computer.process_sandbox import SandboxProxyEndpoint
-from astrbot.core.computer.process_sandbox.proxy import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    SandboxProxyEndpoint,
+)
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.proxy import (
     MAX_LEASES,
     LocalProxyServer,
     ProxyLimitError,
@@ -303,11 +305,11 @@ async def test_http_proxy_preserves_client_half_close() -> None:
 @pytest.mark.asyncio
 async def test_http_proxy_slow_body_keeps_the_idle_timer_alive(monkeypatch) -> None:
     monkeypatch.setattr(
-        "astrbot.core.computer.process_sandbox.proxy.IDLE_TUNNEL_SECONDS",
+        "astrbot.core.astr_agent_runtime.computer.process_sandbox.proxy.IDLE_TUNNEL_SECONDS",
         0.5,
     )
     monkeypatch.setattr(
-        "astrbot.core.computer.process_sandbox.proxy._IDLE_CHECK_SECONDS",
+        "astrbot.core.astr_agent_runtime.computer.process_sandbox.proxy._IDLE_CHECK_SECONDS",
         0.02,
     )
 
@@ -463,7 +465,7 @@ async def test_connect_closes_upstream_when_relay_never_runs(
 
 def test_global_connection_cap_counts_unauthenticated_slots(monkeypatch) -> None:
     monkeypatch.setattr(
-        "astrbot.core.computer.process_sandbox.proxy.MAX_CONNECTIONS_GLOBAL",
+        "astrbot.core.astr_agent_runtime.computer.process_sandbox.proxy.MAX_CONNECTIONS_GLOBAL",
         2,
     )
     server = LocalProxyServer(platform="linux")
@@ -750,7 +752,7 @@ async def test_stalled_handshakes_release_unauthenticated_slots(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
-        "astrbot.core.computer.process_sandbox.proxy.READINESS_TIMEOUT_SECONDS",
+        "astrbot.core.astr_agent_runtime.computer.process_sandbox.proxy.READINESS_TIMEOUT_SECONDS",
         0.2,
     )
     async with _proxy() as server:

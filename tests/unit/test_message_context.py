@@ -3,8 +3,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from astrbot.core import astr_main_agent as ama
 from astrbot.core.agent.llm_types import ProviderRequest
+from astrbot.core.astr_agent_runtime import main_agent as ama
 from astrbot.core.message.components import (
     Face,
     File,
@@ -410,7 +410,7 @@ async def test_append_message_component_context_makes_forward_only_request_valid
             AsyncMock(return_value=local_path),
         ),
         patch(
-            "astrbot.core.astr_main_agent._compress_image_for_provider",
+            "astrbot.core.astr_agent_runtime.main_agent._compress_image_for_provider",
             AsyncMock(side_effect=AssertionError("chat path must not compress")),
         ),
     ):
@@ -468,7 +468,7 @@ async def test_append_message_component_context_caps_forwarded_image_refs():
     with (
         patch.object(Image, "convert_to_file_path", _fake_convert),
         patch(
-            "astrbot.core.astr_main_agent._compress_image_for_provider",
+            "astrbot.core.astr_agent_runtime.main_agent._compress_image_for_provider",
             AsyncMock(side_effect=AssertionError("chat path must not compress")),
         ),
     ):
@@ -490,7 +490,7 @@ async def test_append_message_component_context_caps_forwarded_image_refs():
     with (
         patch.object(Image, "convert_to_file_path", _fake_convert),
         patch(
-            "astrbot.core.astr_main_agent._compress_image_for_provider",
+            "astrbot.core.astr_agent_runtime.main_agent._compress_image_for_provider",
             AsyncMock(side_effect=AssertionError("chat path must not compress")),
         ),
     ):

@@ -17,7 +17,9 @@ from packaging.version import InvalidVersion, Version
 from sqlmodel import col, func, select
 
 from astrbot import logger
-from astrbot.core.computer.process_sandbox import detect_local_runtime_info
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    detect_local_runtime_info,
+)
 from astrbot.core.config import VERSION
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.core_runtime import CoreControl

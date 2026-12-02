@@ -29,15 +29,20 @@ from pathlib import Path
 from typing import Any
 
 from astrbot import logger
-from astrbot.core.computer.local_policy import LocalSandboxPolicy, normalize_hostname
-from astrbot.core.computer.process_sandbox.network import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
+    LocalSandboxPolicy,
+    normalize_hostname,
+)
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.network import (
     CheckedDestination,
     NetworkPolicyError,
     ResolvedAddressGuard,
     resolve_and_check,
     resolve_host_addresses_async,
 )
-from astrbot.core.computer.process_sandbox.violations import ViolationStore
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.violations import (
+    ViolationStore,
+)
 
 MAX_LEASES = 256
 MAX_CONNECTIONS_PER_LEASE = 32

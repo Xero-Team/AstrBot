@@ -10,7 +10,10 @@ from astrbot.core.agent.agent import Agent
 from astrbot.core.agent.handoff import HandoffTool
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool
-from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor, call_local_llm_tool
+from astrbot.core.astr_agent_runtime.tool_executor import (
+    FunctionToolExecutor,
+    call_local_llm_tool,
+)
 from astrbot.core.auth.models import AuthContext, Resource, Subject
 from astrbot.core.message.components import Image
 from astrbot.core.platform.send_result import PlatformSendResult
@@ -67,8 +70,10 @@ def _build_run_context(message_components: list[object] | None = None):
 async def test_shell_session_wait_fits_inside_tool_timeout(
     monkeypatch, action, yield_time_ms, configured_timeout, expected_timeout
 ):
-    from astrbot.core import astr_agent_tool_exec as tool_exec
-    from astrbot.core.tools.computer_tools.shell import ShellSessionTool
+    from astrbot.core.astr_agent_runtime import tool_executor as tool_exec
+    from astrbot.core.astr_agent_runtime.tools.computer_tools.shell import (
+        ShellSessionTool,
+    )
 
     tool = ShellSessionTool()
     monkeypatch.setattr(tool, "call", AsyncMock(return_value="output"))
@@ -565,7 +570,8 @@ async def test_execute_handoff_skips_renormalize_when_image_urls_prepared(
     )
 
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.normalize_and_dedupe_strings", _boom
+        "astrbot.core.astr_agent_runtime.tool_executor.normalize_and_dedupe_strings",
+        _boom,
     )
 
     results = []
@@ -633,7 +639,8 @@ async def test_collect_handoff_image_urls_keeps_extensionless_existing_event_fil
 
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.get_astrbot_temp_path", lambda: "/tmp"
+        "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_temp_path",
+        lambda: "/tmp",
     )
     monkeypatch.setattr(
         "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: True
@@ -657,7 +664,8 @@ async def test_collect_handoff_image_urls_filters_extensionless_missing_event_fi
 
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.get_astrbot_temp_path", lambda: "/tmp"
+        "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_temp_path",
+        lambda: "/tmp",
     )
     monkeypatch.setattr(
         "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: False
@@ -742,15 +750,15 @@ async def test_background_wakeup_passes_history_and_provider_settings_to_main_ag
         return SimpleNamespace(agent_runner=_DoneRunner())
 
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent._get_session_conv",
+        "astrbot.core.astr_agent_runtime.main_agent._get_session_conv",
         _fake_get_session_conv,
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent.build_main_agent",
+        "astrbot.core.astr_agent_runtime.main_agent.build_main_agent",
         _fake_build_main_agent,
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.persist_agent_history",
+        "astrbot.core.astr_agent_runtime.tool_executor.persist_agent_history",
         AsyncMock(),
     )
 
@@ -852,15 +860,15 @@ async def test_background_wakeup_honors_explicit_runtime_and_safety_mode(
         return SimpleNamespace(agent_runner=_DoneRunner())
 
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent._get_session_conv",
+        "astrbot.core.astr_agent_runtime.main_agent._get_session_conv",
         _fake_get_session_conv,
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent.build_main_agent",
+        "astrbot.core.astr_agent_runtime.main_agent.build_main_agent",
         _fake_build_main_agent,
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.persist_agent_history",
+        "astrbot.core.astr_agent_runtime.tool_executor.persist_agent_history",
         AsyncMock(),
     )
 
@@ -942,15 +950,15 @@ async def test_background_wakeup_applies_max_agent_step(
         return SimpleNamespace(agent_runner=runner)
 
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent._get_session_conv",
+        "astrbot.core.astr_agent_runtime.main_agent._get_session_conv",
         _fake_get_session_conv,
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent.build_main_agent",
+        "astrbot.core.astr_agent_runtime.main_agent.build_main_agent",
         _fake_build_main_agent,
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.persist_agent_history",
+        "astrbot.core.astr_agent_runtime.tool_executor.persist_agent_history",
         AsyncMock(),
     )
 
@@ -1013,7 +1021,9 @@ async def test_background_wakeup_warns_when_result_is_not_sent_to_user(
     delivered: bool,
 ):
     """The user only sees the result if the main agent sends it to them."""
-    from astrbot.core.tools.message_tools import SendMessageToUserTool
+    from astrbot.core.astr_agent_runtime.tools.message_tools import (
+        SendMessageToUserTool,
+    )
 
     send_tool = SendMessageToUserTool()
     send_message = AsyncMock(
@@ -1059,19 +1069,19 @@ async def test_background_wakeup_warns_when_result_is_not_sent_to_user(
         return SimpleNamespace(agent_runner=_Runner(kwargs["event"]))
 
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent._get_session_conv",
+        "astrbot.core.astr_agent_runtime.main_agent._get_session_conv",
         _fake_get_session_conv,
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_main_agent.build_main_agent",
+        "astrbot.core.astr_agent_runtime.main_agent.build_main_agent",
         _fake_build_main_agent,
     )
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.persist_agent_history",
+        "astrbot.core.astr_agent_runtime.tool_executor.persist_agent_history",
         AsyncMock(),
     )
     logger = MagicMock()
-    monkeypatch.setattr("astrbot.core.astr_agent_tool_exec.logger", logger)
+    monkeypatch.setattr("astrbot.core.astr_agent_runtime.tool_executor.logger", logger)
     run_context = ContextWrapper(
         context=SimpleNamespace(event=_DummyEvent([]), context=context),
         tool_call_timeout=120,
@@ -1104,7 +1114,8 @@ async def test_collect_handoff_image_urls_filters_extensionless_file_outside_tem
 
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
     monkeypatch.setattr(
-        "astrbot.core.astr_agent_tool_exec.get_astrbot_temp_path", lambda: "/tmp"
+        "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_temp_path",
+        lambda: "/tmp",
     )
     monkeypatch.setattr(
         "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: True

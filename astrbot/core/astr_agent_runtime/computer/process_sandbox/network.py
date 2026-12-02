@@ -11,13 +11,15 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     DomainRule,
     LocalNetworkPolicy,
     normalize_hostname,
     parse_domain_rule,
 )
-from astrbot.core.computer.process_sandbox.violations import ViolationStore
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.violations import (
+    ViolationStore,
+)
 from astrbot.core.utils.outbound_http import (
     expand_embedded_addresses,
     is_metadata_address,

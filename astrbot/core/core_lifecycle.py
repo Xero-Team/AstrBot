@@ -397,7 +397,7 @@ class AstrBotCoreLifecycle:
             for config in config_manager.confs.values()
         ):
             try:
-                from astrbot.core.computer.process_sandbox.windows_setup import (
+                from astrbot.core.astr_agent_runtime.computer.process_sandbox.windows_setup import (
                     initialize_windows_sandbox,
                 )
 

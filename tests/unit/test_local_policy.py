@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import astrbot.core.computer.local_policy as local_policy
-from astrbot.core.computer.local_policy import (
+import astrbot.core.astr_agent_runtime.computer.local_policy as local_policy
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     MAX_DOMAIN_RULES,
     MAX_PATH_RULES,
     MAX_RULE_CHARACTERS,

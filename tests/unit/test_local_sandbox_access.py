@@ -14,25 +14,27 @@ from types import SimpleNamespace
 import pytest
 
 from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.auth.models import Role
-from astrbot.core.computer.booters import local
-from astrbot.core.computer.computer_client import ComputerRuntime
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.booters import local
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalFilesystemPolicy,
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.computer.process_sandbox import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
     SandboxSpec,
     bubblewrap,
     create_process_sandbox,
     seatbelt,
     unix,
 )
-from astrbot.core.tools.computer_tools import fs, python, shell
-from astrbot.core.tools.computer_tools import util as computer_util
-from astrbot.core.tools.computer_tools.util import normalize_umo_for_workspace
+from astrbot.core.astr_agent_runtime.tools.computer_tools import fs, python, shell
+from astrbot.core.astr_agent_runtime.tools.computer_tools import util as computer_util
+from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
+    normalize_umo_for_workspace,
+)
+from astrbot.core.auth.models import Role
 from tests.fixtures.auth import attach_authorized_tool_context
 
 
@@ -137,7 +139,7 @@ print("original process output")
 @requires_local_sandbox
 def test_runtime_probe_launches_native_sandbox(monkeypatch, tmp_path):
     """Verify the dashboard startup check against each platform's real backend."""
-    from astrbot.core.computer import process_sandbox
+    from astrbot.core.astr_agent_runtime.computer import process_sandbox
 
     monkeypatch.setattr(process_sandbox, "get_astrbot_temp_path", lambda: str(tmp_path))
 

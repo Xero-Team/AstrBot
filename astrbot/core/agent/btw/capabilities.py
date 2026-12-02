@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.loop_policy import LOOP_WORK, resolve_computer_runtime
-from astrbot.core.astr_main_agent import (
+from astrbot.core.astr_agent_runtime.main_agent import (
     _append_skills_prompt,
     _assemble_request_tool_catalog,
     local_agent_runtime_from_profile,

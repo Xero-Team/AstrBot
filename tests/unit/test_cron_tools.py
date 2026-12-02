@@ -8,12 +8,12 @@ import pytest
 import pytest_asyncio
 
 from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+from astrbot.core.astr_agent_runtime.tools.cron_tools import FutureTaskTool
 from astrbot.core.auth.models import AuthContext, Resource, Role, Subject
 from astrbot.core.auth.service import AuthorizationService
 from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.platform.message_type import MessageType
-from astrbot.core.tools.cron_tools import FutureTaskTool
 from astrbot.core.tools.function_tool_manager import FunctionToolManager
 
 _UMO = "telegram:GroupMessage:shared"

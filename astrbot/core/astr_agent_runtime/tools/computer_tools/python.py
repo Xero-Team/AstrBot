@@ -6,9 +6,10 @@ import mcp
 
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_context import AstrAgentContext, AstrMessageEvent
-from astrbot.core.computer.process_sandbox import SandboxSpec
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import SandboxSpec
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
 from ..registry import builtin_tool
 from .fs import _read_allowed_roots, _write_allowed_roots

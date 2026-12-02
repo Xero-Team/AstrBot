@@ -9,12 +9,12 @@ from typing import Any, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from astrbot import logger
-from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
-from astrbot.core.computer.booters.local import LocalShellComponent
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.booters.local import LocalShellComponent
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     MAX_VALIDATION_ERRORS,
     sandbox_policy_from_config,
 )
+from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.config.agent_runner import (
     get_agent_runner_config_default,
     normalize_agent_runner,

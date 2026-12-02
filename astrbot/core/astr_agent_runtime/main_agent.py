@@ -34,10 +34,18 @@ from astrbot.core.agent.request_preparation import (
     prepare_provider_request,
 )
 from astrbot.core.agent.tool import FunctionTool, ToolSet
-from astrbot.core.astr_agent_context import AgentContextWrapper, AstrAgentContext
-from astrbot.core.astr_agent_hooks import MainAgentHooks
-from astrbot.core.astr_agent_run_util import AgentRunner
-from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+from astrbot.core.astr_agent_runtime.context import (
+    AgentContextWrapper,
+    AstrAgentContext,
+)
+from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
+from astrbot.core.astr_agent_runtime.runner import AgentRunner
+from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+from astrbot.core.astr_agent_runtime.tools.computer_tools import (
+    get_local_permission_policy,
+    normalize_umo_for_workspace,
+    resolve_local_permission_role,
+)
 from astrbot.core.astr_main_agent_resources import (
     CHATUI_SPECIAL_DEFAULT_PROMPT,
     LLM_SAFETY_MODE_SYSTEM_PROMPT,
@@ -80,11 +88,6 @@ from astrbot.core.tool_catalog import (
     merge_existing_tools,
     resolve_catalog_surface,
 )
-from astrbot.core.tools.computer_tools import (
-    get_local_permission_policy,
-    normalize_umo_for_workspace,
-    resolve_local_permission_role,
-)
 from astrbot.core.tools.function_tool_manager import FunctionToolManager
 from astrbot.core.tools.web_search_route import fetch_available, normalize_route
 from astrbot.core.utils.astrbot_path import (
@@ -122,7 +125,9 @@ if TYPE_CHECKING:
 
 async def retrieve_knowledge_base(*args: Any, **kwargs: Any) -> str | None:
     """Load the knowledge-base helper lazily to keep agent imports acyclic."""
-    module = importlib.import_module("astrbot.core.tools.knowledge_base_tools")
+    module = importlib.import_module(
+        "astrbot.core.astr_agent_runtime.tools.knowledge_base_tools"
+    )
     retrieve = getattr(module, "retrieve_knowledge_base")
     return await retrieve(*args, **kwargs)
 

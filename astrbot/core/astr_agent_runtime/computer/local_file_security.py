@@ -8,7 +8,7 @@ import stat
 from pathlib import Path
 from typing import Literal, NoReturn
 
-from astrbot.core.computer.local_policy import LocalFilesystemPolicy
+from astrbot.core.astr_agent_runtime.computer.local_policy import LocalFilesystemPolicy
 
 
 def _descriptor_relative_access_available() -> bool:

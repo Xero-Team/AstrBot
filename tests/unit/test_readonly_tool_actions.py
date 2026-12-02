@@ -1,8 +1,10 @@
+from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
+    KnowledgeBaseQueryTool,
+)
+from astrbot.core.astr_agent_runtime.tools.registry import BUILTIN_TOOL_DECLARATION_ATTR
 from astrbot.core.auth.models import Role
 from astrbot.core.auth.registry import ACTION_POLICIES, ROLE_TO_RELATION
 from astrbot.core.memory.tools.memory_tools import QueryEpisodeTool, SearchMemoryTool
-from astrbot.core.tools.knowledge_base_tools import KnowledgeBaseQueryTool
-from astrbot.core.tools.registry import BUILTIN_TOOL_DECLARATION_ATTR
 
 
 def _declared_actions(tool_cls):

@@ -5,7 +5,7 @@ import subprocess  # noqa: S404  # subprocess is an intentional runtime dependen
 import sys
 from pathlib import Path
 
-from astrbot.core.computer.local_policy import expand_path_rule
+from astrbot.core.astr_agent_runtime.computer.local_policy import expand_path_rule
 
 from .base import SandboxSpec, sandbox_ca_file
 from .fs_policy import DenyPolicyError, DenyRuleSet

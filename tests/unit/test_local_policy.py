@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import astrbot.core.computer.local_policy as local_policy
-from astrbot.core.computer.local_policy import (
+import astrbot.core.astr_agent_runtime.computer.local_policy as local_policy
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     MAX_DOMAIN_RULES,
     MAX_PATH_RULES,
     MAX_RULE_CHARACTERS,
@@ -256,6 +256,31 @@ def test_windows_glob_denies_are_case_insensitive(monkeypatch) -> None:
     assert path_rule_matches("C:/Secrets/*.txt", Path("C:/Secrets/A.TXT"))
     assert path_rule_matches(r"C:\Secrets\*.TXT", Path("c:/secrets/a.txt"))
     assert not path_rule_matches("C:/Secrets/*.txt", Path("C:/Other/A.TXT"))
+
+
+def test_windows_host_scope_rejects_network_off_execution() -> None:
+    value = {
+        "allow_execution": True,
+        "filesystem_scope": "host",
+        "network": {"mode": "off"},
+    }
+    _policy, errors = sandbox_policy_from_config(value, role="admin", platform="win32")
+    assert len(errors) == 1
+    assert "workspace scope only" in errors[0]
+
+    _policy, errors = sandbox_policy_from_config(value, role="admin", platform="linux")
+    assert errors == []
+
+
+def test_windows_workspace_scope_keeps_network_off() -> None:
+    value = {
+        "allow_execution": True,
+        "filesystem_scope": "workspace",
+        "network": {"mode": "off"},
+    }
+    policy, errors = sandbox_policy_from_config(value, role="member", platform="win32")
+    assert errors == []
+    assert policy.network.mode == "off"
 
 
 def test_macos_only_socket_paths_are_rejected_on_linux(tmp_path: Path) -> None:

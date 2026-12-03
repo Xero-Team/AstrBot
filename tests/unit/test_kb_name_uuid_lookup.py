@@ -63,8 +63,10 @@ class TestCheckAllKB:
         """Should return False when KB has documents"""
         from unittest.mock import MagicMock
 
+        from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
+            check_all_kb,
+        )
         from astrbot.core.knowledge_base.models import KnowledgeBase
-        from astrbot.core.tools.knowledge_base_tools import check_all_kb
 
         mock_kb = KnowledgeBase(
             kb_id="kb-1",
@@ -86,8 +88,10 @@ class TestCheckAllKB:
         """Should return True when KB is empty"""
         from unittest.mock import MagicMock
 
+        from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
+            check_all_kb,
+        )
         from astrbot.core.knowledge_base.models import KnowledgeBase
-        from astrbot.core.tools.knowledge_base_tools import check_all_kb
 
         mock_kb = KnowledgeBase(
             kb_id="kb-2",
@@ -109,9 +113,13 @@ class TestCheckAllKB:
         """Should return True and log warning when KB is None"""
         from unittest.mock import patch
 
-        from astrbot.core.tools.knowledge_base_tools import check_all_kb
+        from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
+            check_all_kb,
+        )
 
-        with patch("astrbot.core.tools.knowledge_base_tools.logger") as mock_logger:
+        with patch(
+            "astrbot.core.astr_agent_runtime.tools.knowledge_base_tools.logger"
+        ) as mock_logger:
             kb_list = [None]
             result = check_all_kb(kb_list)
 
@@ -125,8 +133,10 @@ class TestCheckAllKB:
         """Should return False when at least one KB has documents"""
         from unittest.mock import MagicMock, patch
 
+        from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
+            check_all_kb,
+        )
         from astrbot.core.knowledge_base.models import KnowledgeBase
-        from astrbot.core.tools.knowledge_base_tools import check_all_kb
 
         mock_kb_empty = KnowledgeBase(
             kb_id="kb-2",
@@ -150,7 +160,9 @@ class TestCheckAllKB:
         mock_helper_non_empty = MagicMock()
         mock_helper_non_empty.kb = mock_kb_non_empty
 
-        with patch("astrbot.core.tools.knowledge_base_tools.logger") as mock_logger:
+        with patch(
+            "astrbot.core.astr_agent_runtime.tools.knowledge_base_tools.logger"
+        ) as mock_logger:
             kb_list = [None, mock_helper_empty, mock_helper_non_empty]
             result = check_all_kb(kb_list)
 
@@ -163,9 +175,13 @@ class TestCheckAllKB:
         """Should return True and log warning when all KBs are None"""
         from unittest.mock import patch
 
-        from astrbot.core.tools.knowledge_base_tools import check_all_kb
+        from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
+            check_all_kb,
+        )
 
-        with patch("astrbot.core.tools.knowledge_base_tools.logger") as mock_logger:
+        with patch(
+            "astrbot.core.astr_agent_runtime.tools.knowledge_base_tools.logger"
+        ) as mock_logger:
             kb_list = [None, None, None]
             result = check_all_kb(kb_list)
 

@@ -276,6 +276,21 @@ The context contains `protocol_version`, `extension_id`, `plugin_name`,
 and `capabilities`. Treat only the IDs in `capabilities.actions` as available to
 the current Page.
 
+`theme` carries `mode` (`light` or `dark`), `is_dark`, and the effective
+`primary` and `secondary` colors as CSS color strings. The Host resends context
+through `onContext()` after theme switches, color edits, and resets. Applying
+those colors is optional and stays the Page's decision:
+
+```js
+const bridge = window.AstrBotPluginPage;
+const off = bridge.onContext((context) => {
+  const primary = context.theme?.primary ?? '#3c96ca';
+  const secondary = context.theme?.secondary ?? '#2f86bd';
+  // Apply the colors to your Page.
+});
+// Call off() when the Page is disposed.
+```
+
 A Page may hold at most 64 pending requests, and a Bridge JSON message is at
 most 256 KiB. The Host manages timeout, cancellation, generation changes,
 logout, reload, disable, uninstall, and route departure. A rejected Promise

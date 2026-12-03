@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from astrbot.core.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
 
 
 @pytest.mark.asyncio

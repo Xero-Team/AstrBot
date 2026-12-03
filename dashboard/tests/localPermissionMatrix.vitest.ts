@@ -43,7 +43,12 @@ function runtimeResponse(status: string, os = 'linux') {
           arch: 'x64',
           sandbox: {
             status,
-            backend: os === 'darwin' ? 'seatbelt' : 'bubblewrap',
+            backend:
+              os === 'darwin'
+                ? 'seatbelt'
+                : os === 'windows'
+                  ? 'appcontainer'
+                  : 'bubblewrap',
           },
         },
       },
@@ -122,5 +127,44 @@ describe('LocalPermissionMatrix', () => {
     await flushPromises();
     expect(wrapper.text()).not.toContain('Inactive');
     expect(wrapper.text()).toContain('Native execution is selected');
+  });
+
+  it.each(['windows', 'win32'])(
+    'locks execution networking for entire-environment access on %s',
+    async (os) => {
+      vi.mocked(statsApi.version).mockResolvedValueOnce(
+        runtimeResponse('detected', os) as never,
+      );
+      const wrapper = mountWithVuetify(LocalPermissionMatrix, {
+        props: {
+          modelValue: {
+            member: {
+              ...restrictedMember,
+              filesystem_scope: 'host',
+            },
+          },
+        },
+      });
+      await flushPromises();
+      expect(wrapper.text()).toContain(
+        'Windows cannot disable networking while executing code with entire-environment access.',
+      );
+    },
+  );
+
+  it('keeps workspace execution networking editable on Windows', async () => {
+    vi.mocked(statsApi.version).mockResolvedValueOnce(
+      runtimeResponse('detected', 'windows') as never,
+    );
+    const wrapper = mountWithVuetify(LocalPermissionMatrix, {
+      props: {
+        modelValue: {
+          member: restrictedMember,
+          admin: { ...restrictedMember },
+        },
+      },
+    });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('Windows cannot disable networking');
   });
 });

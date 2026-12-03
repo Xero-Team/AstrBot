@@ -10,10 +10,14 @@ from typing import TYPE_CHECKING
 
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.loop_policy import LOOP_WORK, resolve_computer_runtime
-from astrbot.core.astr_main_agent import (
-    _append_skills_prompt,
-    _assemble_request_tool_catalog,
+from astrbot.core.astr_agent_runtime.main_agent.builder import (
     local_agent_runtime_from_profile,
+)
+from astrbot.core.astr_agent_runtime.main_agent.persona import (
+    _append_skills_prompt,
+)
+from astrbot.core.astr_agent_runtime.main_agent.web_search import (
+    _assemble_request_tool_catalog,
 )
 from astrbot.core.conversation_mgr import DIALOGUE_LOOP_SCOPE, WORK_LOOP_SCOPE
 from astrbot.core.platform.astr_message_event import AstrMessageEvent

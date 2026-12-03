@@ -1281,6 +1281,19 @@ function formatDuration(seconds: number) {
   margin: 0.25rem 0;
 }
 
+/*
+ * markstream defaults chat messages to `content-visibility: auto` with an
+ * 800x600 intrinsic size and replaces that estimate with the real height on
+ * first paint, which makes Firefox jump while scrolling back through history.
+ * The message list owns its scroll position, so disable the deferred rendering
+ * for renderers that are not part of a virtualized list.
+ */
+.chat-message-list
+  :deep(.markdown-renderer:not(.virtualized):not(.virtual-scroll-coordinated)) {
+  content-visibility: visible;
+  contain-intrinsic-size: auto;
+}
+
 .unknown-part {
   max-width: 100%;
   overflow-x: auto;

@@ -10,11 +10,14 @@ from mcp.types import CallToolResult, ImageContent
 from PIL import Image
 
 from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.astr_agent_runtime.computer import (
+    file_read_utils,
+    local_file_security,
+)
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.tools.computer_tools import fs as fs_tools
+from astrbot.core.astr_agent_runtime.tools.computer_tools import util as computer_util
 from astrbot.core.auth.models import Role
-from astrbot.core.computer import file_read_utils, local_file_security
-from astrbot.core.computer.computer_client import ComputerRuntime
-from astrbot.core.tools.computer_tools import fs as fs_tools
-from astrbot.core.tools.computer_tools import util as computer_util
 from tests.fixtures.auth import attach_authorized_tool_context
 
 

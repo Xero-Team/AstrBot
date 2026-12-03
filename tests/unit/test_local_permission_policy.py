@@ -3,21 +3,21 @@ from types import SimpleNamespace
 import pytest
 
 from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.auth.models import Role
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalFilesystemPolicy,
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.config.default import get_local_permission_defaults
-from astrbot.core.tools.computer_tools.util import (
+from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
     check_admin_permission,
     check_local_execution_permission,
     check_local_file_permission,
     get_local_permission_policy,
     resolve_local_permission_role,
 )
+from astrbot.core.auth.models import Role
+from astrbot.core.config.default import get_local_permission_defaults
 from tests.fixtures.auth import attach_authorized_tool_context
 
 
@@ -172,6 +172,68 @@ async def test_execution_denial_points_to_authorization_role_binding() -> None:
 
 
 @pytest.mark.asyncio
+async def test_windows_host_execution_requires_network(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
+        lambda: {"status": "detected", "backend": "appcontainer"},
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.sys",
+        SimpleNamespace(platform="win32"),
+    )
+    context = _make_context(
+        effective_role=Role.INSTANCE_OPERATOR,
+        permissions={
+            "admin": _role_policy(
+                allow_execution=True,
+                scope="host",
+                mode="off",
+            )
+        },
+    )
+    await resolve_local_permission_role(context)
+    _policy, error = await check_local_execution_permission(context, "Shell execution")
+    assert error is not None
+    assert "workspace scope only" in error
+
+    context = _make_context(
+        effective_role=Role.INSTANCE_OPERATOR,
+        permissions={
+            "admin": _role_policy(
+                allow_execution=True,
+                scope="workspace",
+                mode="off",
+            )
+        },
+    )
+    await resolve_local_permission_role(context)
+    _policy, error = await check_local_execution_permission(context, "Shell execution")
+    assert error is None
+
+
+@pytest.mark.asyncio
+async def test_windows_host_execution_reports_workspace_only(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
+        lambda: {"status": "detected", "backend": "appcontainer"},
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.sys",
+        SimpleNamespace(platform="win32"),
+    )
+    context = _make_context(
+        effective_role=Role.INSTANCE_OPERATOR,
+        permissions={
+            "admin": _role_policy(allow_execution=True, scope="host", mode="off")
+        },
+    )
+    await resolve_local_permission_role(context)
+    _policy, error = await check_local_execution_permission(context, "Shell execution")
+    assert error is not None
+    assert "workspace scope only" in error
+
+
+@pytest.mark.asyncio
 async def test_non_local_runtime_skips_permission_matrix() -> None:
     context = _make_context(effective_role=Role.MEMBER, runtime="sandbox")
     policy, error = await check_local_execution_permission(context, "Shell execution")
@@ -189,7 +251,7 @@ async def test_unknown_permission_operation_fails_loudly() -> None:
 @pytest.mark.asyncio
 async def test_native_admin_policy_does_not_require_isolation(monkeypatch) -> None:
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
         lambda: {"status": "unsupported"},
     )
     context = _make_context(
@@ -219,7 +281,7 @@ async def test_host_unrestricted_with_a_deny_rule_requires_isolation(
     tmp_path,
 ) -> None:
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
         lambda: {"status": "missing", "backend": "bubblewrap"},
     )
     context = _make_context(
@@ -249,7 +311,7 @@ async def test_host_unrestricted_with_a_deny_rule_requires_isolation(
 @pytest.mark.asyncio
 async def test_malformed_saved_policy_fails_closed(monkeypatch) -> None:
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
         lambda: {"status": "detected"},
     )
     context = _make_context(
@@ -267,7 +329,7 @@ async def test_malformed_saved_policy_fails_closed(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_sandbox_policy_notice_is_mode_specific(monkeypatch) -> None:
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
         lambda: {"status": "detected"},
     )
     context = _make_context(

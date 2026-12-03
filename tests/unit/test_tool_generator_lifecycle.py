@@ -13,7 +13,10 @@ from astrbot.core.agent.runners.tool_loop_agent_runner import (
 )
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.agent.tool_image_cache import ToolImageCache
-from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor, call_local_llm_tool
+from astrbot.core.astr_agent_runtime.tool_executor import (
+    FunctionToolExecutor,
+    call_local_llm_tool,
+)
 
 
 @pytest.mark.asyncio

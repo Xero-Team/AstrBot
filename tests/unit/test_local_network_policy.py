@@ -6,8 +6,8 @@ import ipaddress
 
 import pytest
 
-from astrbot.core.computer.local_policy import LocalNetworkPolicy
-from astrbot.core.computer.process_sandbox.network import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import LocalNetworkPolicy
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.network import (
     DomainMatcher,
     NetworkPolicyError,
     ResolvedAddressGuard,

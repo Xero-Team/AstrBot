@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.process_sandbox import seccomp
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import seccomp
 
 
 def test_filter_contains_arch_checks_and_expected_denials() -> None:
@@ -63,7 +63,7 @@ def test_installed_filter_denies_unix_and_allows_inet_and_socketpair() -> None:
         import socket
         import sys
 
-        from astrbot.core.computer.process_sandbox.seccomp import install_socket_filter
+        from astrbot.core.astr_agent_runtime.computer.process_sandbox.seccomp import install_socket_filter
 
         install_socket_filter("deny")
         try:

@@ -4,12 +4,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from astrbot.core.astr_agent_runtime.tools.computer_tools.shell import ExecuteShellTool
+from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
+from astrbot.core.astr_agent_runtime.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
 from astrbot.core.tools import function_tool_manager as ftm
-from astrbot.core.tools.computer_tools.shell import ExecuteShellTool
 from astrbot.core.tools.function_tool_manager import FunctionToolManager
-from astrbot.core.tools.message_tools import SendMessageToUserTool
 from astrbot.core.tools.web_search_router import WebFetchTool, WebSearchTool
-from astrbot.core.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
 
 
 class _MemoryPreferences:
@@ -117,7 +117,9 @@ def test_computer_tools_are_registered_as_builtin_tools():
     ],
 )
 def test_is_self_detached_command_handles_quotes_and_comments(command, expected):
-    from astrbot.core.tools.computer_tools.shell import _is_self_detached_command
+    from astrbot.core.astr_agent_runtime.tools.computer_tools.shell import (
+        _is_self_detached_command,
+    )
 
     assert _is_self_detached_command(command) is expected
 
@@ -325,7 +327,7 @@ def test_log_safe_mcp_debug_config_redacts_command_and_url():
 
 
 def test_shell_session_schema_supports_line_writes():
-    from astrbot.core.tools.computer_tools import ShellSessionTool
+    from astrbot.core.astr_agent_runtime.tools.computer_tools import ShellSessionTool
 
     tool = ShellSessionTool()
     assert "write_line" in tool.parameters["properties"]["action"]["enum"]

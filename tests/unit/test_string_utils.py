@@ -6,10 +6,10 @@ from astrbot.core.utils.string_utils import interpolate_placeholders
 ROOT = Path(__file__).resolve().parents[2]
 LLM_PLACEHOLDER_MODULES = (
     "astrbot/core/utils/string_utils.py",
-    "astrbot/core/astr_main_agent.py",
+    "astrbot/core/astr_agent_runtime/main_agent/request.py",
     "astrbot/core/astr_main_agent_resources.py",
     "astrbot/core/cron/manager.py",
-    "astrbot/core/astr_agent_tool_exec.py",
+    "astrbot/core/astr_agent_runtime/tool_executor.py",
     "astrbot/core/agent/runners/tool_loop_agent_runner.py",
 )
 

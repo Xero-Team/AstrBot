@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from astrbot.core import astr_main_agent as ama
+from astrbot.core import agent_media
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.message import Message, TextPart, dump_messages_with_checkpoints
 from astrbot.core.agent.request_preparation import (
@@ -17,6 +17,21 @@ from astrbot.core.agent.request_preparation import (
     prepare_provider_request,
 )
 from astrbot.core.agent.tool import FunctionTool, ToolSet
+from astrbot.core.astr_agent_runtime.main_agent import builder as ma_builder
+from astrbot.core.astr_agent_runtime.main_agent import computer_use as ma_computer_use
+from astrbot.core.astr_agent_runtime.main_agent import config as ma_config
+from astrbot.core.astr_agent_runtime.main_agent import (
+    knowledge_base as ma_knowledge_base,
+)
+from astrbot.core.astr_agent_runtime.main_agent import persona as ma_persona
+from astrbot.core.astr_agent_runtime.main_agent import plugins as ma_plugins
+from astrbot.core.astr_agent_runtime.main_agent import providers as ma_providers
+from astrbot.core.astr_agent_runtime.main_agent import request as ma_request
+from astrbot.core.astr_agent_runtime.main_agent import web_search as ma_web_search
+from astrbot.core.astr_agent_runtime.main_agent import workspace as ma_workspace
+from astrbot.core.astr_agent_runtime.tools.computer_tools import (
+    LOCAL_NETWORK_POLICY_NOTICE,
+)
 from astrbot.core.auth.models import WEBCHAT_INSTANCE_TOOL_ACTIONS
 from astrbot.core.conversation_mgr import DIALOGUE_LOOP_SCOPE, WORK_LOOP_SCOPE
 from astrbot.core.conversation_models import Conversation
@@ -35,7 +50,6 @@ from astrbot.core.provider import Provider
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.skills.skill_manager import SkillInfo
 from astrbot.core.star.star import StarMetadata
-from astrbot.core.tools.computer_tools import LOCAL_NETWORK_POLICY_NOTICE
 
 
 @pytest.mark.asyncio
@@ -66,7 +80,7 @@ async def test_btw_build_applies_runtime_before_request_preparation(
     mock_context.get_config.return_value = {
         "btw": {"enabled": enabled, "work_loop": {"computer_use_runtime": override}},
     }
-    config = ama.MainAgentBuildConfig(
+    config = ma_config.MainAgentBuildConfig(
         tool_call_timeout=60,
         computer_use_runtime="local",
         provider_settings={
@@ -75,10 +89,10 @@ async def test_btw_build_applies_runtime_before_request_preparation(
         },
     )
     prepare = AsyncMock(return_value=False)
-    monkeypatch.setattr(ama, "_prepare_request_for_agent", prepare)
-    monkeypatch.setattr(ama, "prepare_event_attachments", AsyncMock())
+    monkeypatch.setattr(ma_request, "_prepare_request_for_agent", prepare)
+    monkeypatch.setattr(agent_media, "prepare_event_attachments", AsyncMock())
 
-    await ama.build_main_agent(
+    await ma_builder.build_main_agent(
         event=mock_event,
         plugin_context=mock_context,
         config=config,
@@ -104,11 +118,11 @@ def test_btw_catalog_rejects_reintroduced_computer_tools(mock_event, mock_contex
     ]
     req = ProviderRequest(prompt="test", func_tool=ToolSet(tools))
 
-    ama._assemble_request_tool_catalog(
+    ma_web_search._assemble_request_tool_catalog(
         mock_event,
         req,
         mock_context,
-        ama.MainAgentBuildConfig(
+        ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             computer_use_runtime="none",
             allow_computer_tools=False,
@@ -204,34 +218,38 @@ def test_provider_supports_modality_requires_explicit_list():
     provider = MagicMock(spec=Provider)
 
     provider.provider_config = {"modalities": ["text", "image"]}
-    assert ama._provider_supports_modality(provider, "image")
+    assert ma_providers._provider_supports_modality(provider, "image")
 
     provider.provider_config = {"modalities": ["text"]}
-    assert not ama._provider_supports_modality(provider, "image")
+    assert not ma_providers._provider_supports_modality(provider, "image")
 
     provider.provider_config = {}
-    assert not ama._provider_supports_modality(provider, "image")
+    assert not ma_providers._provider_supports_modality(provider, "image")
 
     provider.provider_config = {"modalities": []}
-    assert not ama._provider_supports_modality(provider, "image")
+    assert not ma_providers._provider_supports_modality(provider, "image")
 
     provider.provider_config = {"modalities": "image"}
-    assert not ama._provider_supports_modality(provider, "image")
+    assert not ma_providers._provider_supports_modality(provider, "image")
 
 
 @pytest.mark.asyncio
 async def test_prepare_event_attachments_is_idempotent(mock_event, mock_context):
     req = ProviderRequest()
-    config = ama.MainAgentBuildConfig(tool_call_timeout=120)
+    config = ma_config.MainAgentBuildConfig(tool_call_timeout=120)
     append_direct = AsyncMock()
     append_quoted = AsyncMock()
 
     with (
-        patch.object(ama, "_append_direct_attachments", append_direct),
-        patch.object(ama, "_append_quoted_reply_components", append_quoted),
+        patch.object(agent_media, "_append_direct_attachments", append_direct),
+        patch.object(agent_media, "_append_quoted_reply_components", append_quoted),
     ):
-        await ama.prepare_event_attachments(mock_event, req, config, mock_context)
-        await ama.prepare_event_attachments(mock_event, req, config, mock_context)
+        await agent_media.prepare_event_attachments(
+            mock_event, req, config, mock_context
+        )
+        await agent_media.prepare_event_attachments(
+            mock_event, req, config, mock_context
+        )
 
     append_direct.assert_awaited_once_with(mock_event, req, config)
     append_quoted.assert_not_awaited()
@@ -242,9 +260,9 @@ async def test_prepare_event_attachments_is_idempotent(mock_event, mock_context)
 async def test_prepare_event_attachments_adds_qq_face_context(mock_event, mock_context):
     mock_event.message_obj.message = [Face(id=111)]
     req = ProviderRequest()
-    config = ama.MainAgentBuildConfig(tool_call_timeout=120)
+    config = ma_config.MainAgentBuildConfig(tool_call_timeout=120)
 
-    await ama.prepare_event_attachments(mock_event, req, config, mock_context)
+    await agent_media.prepare_event_attachments(mock_event, req, config, mock_context)
 
     expected = "<Message Components>\n[QQ Face: 可怜 (id: 111)]\n</Message Components>"
     assert req.message_component_context == expected
@@ -269,8 +287,8 @@ async def test_prepare_event_attachments_materializes_quoted_fallback_http(
         Reply(id="200", chain=None, message_str=""),
     ]
     req = ProviderRequest(prompt="what is this")
-    config = ama.MainAgentBuildConfig(tool_call_timeout=120)
-    monkeypatch.setattr(ama, "get_astrbot_temp_path", lambda: str(tmp_path))
+    config = ma_config.MainAgentBuildConfig(tool_call_timeout=120)
+    monkeypatch.setattr(agent_media, "get_astrbot_temp_path", lambda: str(tmp_path))
 
     async def _fake_convert(self):
         del self
@@ -278,16 +296,18 @@ async def test_prepare_event_attachments_materializes_quoted_fallback_http(
 
     with (
         patch(
-            "astrbot.core.astr_main_agent.extract_quoted_message_images",
+            "astrbot.core.agent_media.extract_quoted_message_images",
             AsyncMock(return_value=[http_url]),
         ),
         patch.object(Image, "convert_to_file_path", _fake_convert),
         patch(
-            "astrbot.core.astr_main_agent._compress_image_for_provider",
+            "astrbot.core.agent_media._compress_image_for_provider",
             AsyncMock(side_effect=AssertionError("chat path must not compress")),
         ),
     ):
-        await ama.prepare_event_attachments(mock_event, req, config, mock_context)
+        await agent_media.prepare_event_attachments(
+            mock_event, req, config, mock_context
+        )
 
     assert req.image_urls == [str(local_path)]
     extra = "\n".join(part.text for part in req.extra_user_content_parts)
@@ -315,7 +335,7 @@ async def test_prepare_event_attachments_defers_jpeg_to_choke_point(
     PILImage.new("RGB", (8, 8), (1, 2, 3)).save(image_path)
     mock_event.message_obj.message = [Image(file=str(image_path))]
     req = ProviderRequest(prompt="look")
-    config = ama.MainAgentBuildConfig(tool_call_timeout=120)
+    config = ma_config.MainAgentBuildConfig(tool_call_timeout=120)
     monkeypatch.setattr(
         media_utils, "get_astrbot_temp_path", lambda: str(tmp_path / "t")
     )
@@ -337,11 +357,13 @@ async def test_prepare_event_attachments_defers_jpeg_to_choke_point(
             _count_prepare,
         ),
         patch(
-            "astrbot.core.astr_main_agent._compress_image_for_provider",
+            "astrbot.core.agent_media._compress_image_for_provider",
             AsyncMock(side_effect=AssertionError("chat path must not compress")),
         ),
     ):
-        await ama.prepare_event_attachments(mock_event, req, config, mock_context)
+        await agent_media.prepare_event_attachments(
+            mock_event, req, config, mock_context
+        )
         assert req.image_urls == [str(image_path)]
         assert calls == []
         prepared = await prepare_provider_request(req)
@@ -360,7 +382,7 @@ async def test_prepare_event_attachments_skips_quoted_fallback_http_on_convert_f
         Reply(id="200", chain=None, message_str=""),
     ]
     req = ProviderRequest(prompt="what is this")
-    config = ama.MainAgentBuildConfig(tool_call_timeout=120)
+    config = ma_config.MainAgentBuildConfig(tool_call_timeout=120)
 
     async def _fail_convert(self):
         del self
@@ -368,12 +390,14 @@ async def test_prepare_event_attachments_skips_quoted_fallback_http_on_convert_f
 
     with (
         patch(
-            "astrbot.core.astr_main_agent.extract_quoted_message_images",
+            "astrbot.core.agent_media.extract_quoted_message_images",
             AsyncMock(return_value=[http_url]),
         ),
         patch.object(Image, "convert_to_file_path", _fail_convert),
     ):
-        await ama.prepare_event_attachments(mock_event, req, config, mock_context)
+        await agent_media.prepare_event_attachments(
+            mock_event, req, config, mock_context
+        )
 
     assert req.image_urls == []
     extra = "\n".join(part.text for part in req.extra_user_content_parts)
@@ -391,10 +415,10 @@ async def test_prompt_only_component_context_excludes_unrelated_attachment_paths
         ],
     )
 
-    await ama.append_message_component_context_to_prompt(
+    await agent_media.append_message_component_context_to_prompt(
         event,
         req,
-        ama.MainAgentBuildConfig(tool_call_timeout=120),
+        ma_config.MainAgentBuildConfig(tool_call_timeout=120),
     )
 
     assert "[QQ Face: 可怜 (id: 111)]" in (req.prompt or "")
@@ -410,7 +434,7 @@ async def test_image_caption_prompt_sanitizes_untrusted_event_context(
     provider.text_chat = AsyncMock(return_value=MagicMock(completion_text="a cat"))
     mock_context.get_provider_by_id.return_value = provider
 
-    result = await ama._request_img_caption(
+    result = await agent_media._request_img_caption(
         mock_event,
         "caption-provider",
         {},
@@ -435,7 +459,7 @@ async def test_image_caption_normalizes_missing_completion_text(
     provider.text_chat = AsyncMock(return_value=MagicMock(completion_text=None))
     mock_context.get_provider_by_id.return_value = provider
 
-    result = await ama._request_img_caption(
+    result = await agent_media._request_img_caption(
         mock_event,
         "caption-provider",
         {},
@@ -449,8 +473,7 @@ async def test_image_caption_normalizes_missing_completion_text(
 @pytest.fixture
 def sample_config():
     """Create a sample MainAgentBuildConfig."""
-    module = ama
-    return module.MainAgentBuildConfig(
+    return ma_config.MainAgentBuildConfig(
         tool_call_timeout=60,
         streaming_response=True,
     )
@@ -488,8 +511,11 @@ class _FixedDateTime(datetime.datetime):
 
 
 def _append_reminders_at_fixed_now(mock_event, req, cfg, timezone="UTC"):
-    with patch("astrbot.core.astr_main_agent.datetime.datetime", _FixedDateTime):
-        ama._append_system_reminders(mock_event, req, cfg, timezone)
+    with patch(
+        "astrbot.core.astr_agent_runtime.main_agent.request.datetime.datetime",
+        _FixedDateTime,
+    ):
+        ma_request._append_system_reminders(mock_event, req, cfg, timezone)
 
 
 def test_append_system_reminders_includes_weekday(mock_event):
@@ -606,13 +632,16 @@ async def test_datetime_reminder_not_persisted_in_history(mock_event):
 
 def test_local_mode_prompt_uses_windows_powershell_51():
     with (
-        patch("astrbot.core.astr_main_agent.platform.system", return_value="Windows"),
         patch(
-            "astrbot.core.astr_main_agent.resolve_windows_shell",
+            "astrbot.core.astr_agent_runtime.main_agent.computer_use.platform.system",
+            return_value="Windows",
+        ),
+        patch(
+            "astrbot.core.astr_agent_runtime.main_agent.computer_use.resolve_windows_shell",
             return_value="powershell.exe",
         ),
     ):
-        prompt = ama._build_local_mode_prompt()
+        prompt = ma_computer_use._build_local_mode_prompt()
 
     assert "Windows PowerShell 5.1 (powershell.exe)" in prompt
     assert "PowerShell 7-only syntax" in prompt
@@ -621,13 +650,16 @@ def test_local_mode_prompt_uses_windows_powershell_51():
 
 def test_local_mode_prompt_hints_pwsh_when_resolved():
     with (
-        patch("astrbot.core.astr_main_agent.platform.system", return_value="Windows"),
         patch(
-            "astrbot.core.astr_main_agent.resolve_windows_shell",
+            "astrbot.core.astr_agent_runtime.main_agent.computer_use.platform.system",
+            return_value="Windows",
+        ),
+        patch(
+            "astrbot.core.astr_agent_runtime.main_agent.computer_use.resolve_windows_shell",
             return_value="C:/Program Files/PowerShell/7/pwsh.exe",
         ),
     ):
-        prompt = ama._build_local_mode_prompt()
+        prompt = ma_computer_use._build_local_mode_prompt()
 
     assert "PowerShell 7 (pwsh.exe)" in prompt
     assert "Windows PowerShell 5.1" not in prompt
@@ -635,8 +667,11 @@ def test_local_mode_prompt_hints_pwsh_when_resolved():
 
 
 def test_local_mode_prompt_ignores_windows_shell_on_non_windows():
-    with patch("astrbot.core.astr_main_agent.platform.system", return_value="Linux"):
-        prompt = ama._build_local_mode_prompt()
+    with patch(
+        "astrbot.core.astr_agent_runtime.main_agent.computer_use.platform.system",
+        return_value="Linux",
+    ):
+        prompt = ma_computer_use._build_local_mode_prompt()
 
     assert "Unix-like" in prompt
     assert "POSIX-compatible" in prompt
@@ -648,8 +683,7 @@ class TestMainAgentBuildConfig:
 
     def test_config_initialization(self):
         """Test MainAgentBuildConfig initialization with defaults."""
-        module = ama
-        config = module.MainAgentBuildConfig(tool_call_timeout=60)
+        config = ma_config.MainAgentBuildConfig(tool_call_timeout=60)
         assert config.tool_call_timeout == 60
         assert config.tool_schema_mode == "full"
         assert config.streaming_response is True
@@ -660,8 +694,7 @@ class TestMainAgentBuildConfig:
 
     def test_config_with_custom_values(self):
         """Test MainAgentBuildConfig with custom values."""
-        module = ama
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=120,
             tool_schema_mode="skills-like",
             streaming_response=False,
@@ -687,7 +720,7 @@ class TestSelectProvider:
         mock_context.get_provider_by_id.return_value = mock_provider
 
         assert (
-            ama._select_provider(mock_event, mock_context, "loop-model")
+            ma_providers._select_provider(mock_event, mock_context, "loop-model")
             is mock_provider
         )
         mock_context.get_provider_by_id.assert_called_once_with("loop-model")
@@ -703,13 +736,13 @@ class TestSelectProvider:
         mock_context.get_using_provider.return_value = mock_provider
 
         assert (
-            ama._select_provider(mock_event, mock_context, "loop-model")
+            ma_providers._select_provider(mock_event, mock_context, "loop-model")
             is mock_provider
         )
         mock_context.get_using_provider.assert_called_once_with(
             umo=mock_event.unified_msg_origin
         )
-        assert mock_event.get_extra(ama.LLM_ERROR_MESSAGE_EXTRA_KEY) is None
+        assert mock_event.get_extra(ma_config.LLM_ERROR_MESSAGE_EXTRA_KEY) is None
 
     @pytest.mark.parametrize("provider", [None, "not-a-chat-provider"])
     def test_unavailable_loop_override_keeps_the_request_selection(
@@ -722,7 +755,7 @@ class TestSelectProvider:
         )
 
         assert (
-            ama._select_provider(mock_event, mock_context, "loop-model")
+            ma_providers._select_provider(mock_event, mock_context, "loop-model")
             is mock_provider
         )
         mock_context.get_using_provider.assert_not_called()
@@ -735,55 +768,55 @@ class TestSelectProvider:
         mock_event.set_extra("selected_provider", "session-model")
         mock_context.get_provider_by_id.return_value = unusable
 
-        assert ama._select_provider(mock_event, mock_context, "loop-model") is None
+        assert (
+            ma_providers._select_provider(mock_event, mock_context, "loop-model")
+            is None
+        )
         assert [
             call.args[0] for call in mock_context.get_provider_by_id.call_args_list
         ] == ["loop-model", "session-model"]
-        assert mock_event.get_extra(ama.LLM_ERROR_MESSAGE_EXTRA_KEY)
+        assert mock_event.get_extra(ma_config.LLM_ERROR_MESSAGE_EXTRA_KEY)
         mock_context.get_using_provider.assert_not_called()
 
     def test_select_provider_by_id(self, mock_event, mock_context, mock_provider):
         """Test selecting provider by ID from event extra."""
-        module = ama
         mock_event.get_extra.side_effect = lambda k: (
             "test-provider" if k == "selected_provider" else None
         )
         mock_context.get_provider_by_id.return_value = mock_provider
 
-        result = module._select_provider(mock_event, mock_context)
+        result = ma_providers._select_provider(mock_event, mock_context)
 
         assert result == mock_provider
         mock_context.get_provider_by_id.assert_called_once_with("test-provider")
 
     def test_select_provider_not_found(self, mock_event, mock_context):
         """Test selecting provider when ID is not found."""
-        module = ama
         mock_event.get_extra.side_effect = lambda k: (
             "non-existent" if k == "selected_provider" else None
         )
         mock_context.get_provider_by_id.return_value = None
 
-        result = module._select_provider(mock_event, mock_context)
+        result = ma_providers._select_provider(mock_event, mock_context)
 
         assert result is None
         mock_event.set_extra.assert_called_with(
-            module.LLM_ERROR_MESSAGE_EXTRA_KEY,
+            ma_config.LLM_ERROR_MESSAGE_EXTRA_KEY,
             "LLM 请求失败：未找到指定的提供商 `non-existent`。请检查提供商配置或重新选择可用模型。",
         )
 
     def test_select_provider_invalid_type(self, mock_event, mock_context):
         """Test selecting provider when result is not a Provider instance."""
-        module = ama
         mock_event.get_extra.side_effect = lambda k: (
             "invalid" if k == "selected_provider" else None
         )
         mock_context.get_provider_by_id.return_value = "not a provider"
 
-        result = module._select_provider(mock_event, mock_context)
+        result = ma_providers._select_provider(mock_event, mock_context)
 
         assert result is None
         mock_event.set_extra.assert_called_with(
-            module.LLM_ERROR_MESSAGE_EXTRA_KEY,
+            ma_config.LLM_ERROR_MESSAGE_EXTRA_KEY,
             "LLM 请求失败：选择的提供商类型无效（str），已跳过本次请求。",
         )
 
@@ -793,7 +826,6 @@ class TestSelectProvider:
         mock_context,
     ):
         """A chat model must provide metadata used by Agent telemetry."""
-        module = ama
         mock_event.get_extra.side_effect = lambda key: (
             "incomplete" if key == "selected_provider" else None
         )
@@ -804,18 +836,17 @@ class TestSelectProvider:
             text_chat_stream=lambda **_: None,
         )
 
-        result = module._select_provider(mock_event, mock_context)
+        result = ma_providers._select_provider(mock_event, mock_context)
 
         assert result is None
         mock_event.set_extra.assert_called_once()
 
     def test_select_provider_fallback(self, mock_event, mock_context, mock_provider):
         """Test provider selection fallback to using provider."""
-        module = ama
         mock_event.get_extra.return_value = None
         mock_context.get_using_provider.return_value = mock_provider
 
-        result = module._select_provider(mock_event, mock_context)
+        result = ma_providers._select_provider(mock_event, mock_context)
 
         assert result == mock_provider
         mock_context.get_using_provider.assert_called_once_with(
@@ -824,15 +855,14 @@ class TestSelectProvider:
 
     def test_select_provider_fallback_error(self, mock_event, mock_context):
         """Test provider selection when fallback raises ValueError."""
-        module = ama
         mock_event.get_extra.return_value = None
         mock_context.get_using_provider.side_effect = ValueError("Test error")
 
-        result = module._select_provider(mock_event, mock_context)
+        result = ma_providers._select_provider(mock_event, mock_context)
 
         assert result is None
         mock_event.set_extra.assert_called_with(
-            module.LLM_ERROR_MESSAGE_EXTRA_KEY,
+            ma_config.LLM_ERROR_MESSAGE_EXTRA_KEY,
             "LLM 请求失败：Test error",
         )
 
@@ -845,12 +875,11 @@ class TestGetSessionConv:
         self, mock_event, mock_context, mock_conversation
     ):
         """Test getting existing conversation."""
-        module = ama
         conv_mgr = mock_context.conversation_manager
         conv_mgr.get_curr_conversation_id = AsyncMock(return_value="existing-conv-id")
         conv_mgr.get_conversation = AsyncMock(return_value=mock_conversation)
 
-        result = await module._get_session_conv(mock_event, mock_context)
+        result = await ma_request._get_session_conv(mock_event, mock_context)
 
         assert result == mock_conversation
         conv_mgr.get_curr_conversation_id.assert_called_once_with(
@@ -863,7 +892,6 @@ class TestGetSessionConv:
     @pytest.mark.asyncio
     async def test_get_session_conv_create_new(self, mock_event, mock_context):
         """Test creating new conversation when none exists."""
-        module = ama
         conv_mgr = mock_context.conversation_manager
         conv_mgr.get_curr_conversation_id = AsyncMock(return_value=None)
         conv_mgr.new_conversation = AsyncMock(return_value="new-conv-id")
@@ -873,7 +901,7 @@ class TestGetSessionConv:
         mock_conversation.history = "[]"
         conv_mgr.get_conversation = AsyncMock(return_value=mock_conversation)
 
-        result = await module._get_session_conv(mock_event, mock_context)
+        result = await ma_request._get_session_conv(mock_event, mock_context)
 
         assert result == mock_conversation
         conv_mgr.new_conversation.assert_called_once_with(
@@ -887,12 +915,11 @@ class TestGetSessionConv:
         self, mock_event, mock_context, mock_conversation
     ):
         """A work run resolves the work loop's conversation, not the chat's."""
-        module = ama
         conv_mgr = mock_context.conversation_manager
         conv_mgr.get_curr_conversation_id = AsyncMock(return_value="work-conv-id")
         conv_mgr.get_conversation = AsyncMock(return_value=mock_conversation)
 
-        result = await module._get_session_conv(
+        result = await ma_request._get_session_conv(
             mock_event, mock_context, WORK_LOOP_SCOPE
         )
 
@@ -907,7 +934,6 @@ class TestGetSessionConv:
     @pytest.mark.asyncio
     async def test_get_session_conv_retry(self, mock_event, mock_context):
         """Test retrying conversation creation after failure."""
-        module = ama
         conv_mgr = mock_context.conversation_manager
         conv_mgr.get_curr_conversation_id = AsyncMock(return_value="conv-id")
         conv_mgr.get_conversation = AsyncMock(return_value=None)
@@ -918,7 +944,7 @@ class TestGetSessionConv:
         mock_conversation.history = "[]"
         conv_mgr.get_conversation.side_effect = [None, mock_conversation]
 
-        result = await module._get_session_conv(mock_event, mock_context)
+        result = await ma_request._get_session_conv(mock_event, mock_context)
 
         assert result == mock_conversation
         assert conv_mgr.new_conversation.call_count == 1
@@ -927,14 +953,13 @@ class TestGetSessionConv:
     @pytest.mark.asyncio
     async def test_get_session_conv_failure(self, mock_event, mock_context):
         """Test RuntimeError when conversation creation fails."""
-        module = ama
         conv_mgr = mock_context.conversation_manager
         conv_mgr.get_curr_conversation_id = AsyncMock(return_value=None)
         conv_mgr.new_conversation = AsyncMock(return_value="new-conv-id")
         conv_mgr.get_conversation = AsyncMock(return_value=None)
 
         with pytest.raises(RuntimeError, match="无法创建新的对话。"):
-            await module._get_session_conv(mock_event, mock_context)
+            await ma_request._get_session_conv(mock_event, mock_context)
 
 
 def _loop_conversation(*, cid: str, history: list[dict]) -> MagicMock:
@@ -985,7 +1010,7 @@ class TestPrepareLoopContexts:
             work=None,
         )
 
-        contexts = await ama._prepare_loop_contexts(
+        contexts = await ma_request._prepare_loop_contexts(
             mock_event,
             mock_context,
             conversation,
@@ -1012,7 +1037,7 @@ class TestPrepareLoopContexts:
             work=work,
         )
 
-        contexts = await ama._prepare_loop_contexts(
+        contexts = await ma_request._prepare_loop_contexts(
             mock_event,
             mock_context,
             work,
@@ -1042,7 +1067,7 @@ class TestPrepareLoopContexts:
             work=work,
         )
 
-        contexts = await ama._prepare_loop_contexts(
+        contexts = await ma_request._prepare_loop_contexts(
             mock_event,
             mock_context,
             dialogue,
@@ -1068,7 +1093,7 @@ class TestPrepareLoopContexts:
             work=None,
         )
 
-        contexts = await ama._prepare_loop_contexts(
+        contexts = await ma_request._prepare_loop_contexts(
             mock_event,
             mock_context,
             dialogue,
@@ -1097,7 +1122,7 @@ class TestPrepareLoopContexts:
         manager.get_conversation = AsyncMock(return_value=None)
         mock_context.conversation_manager = manager
 
-        contexts = await ama._prepare_loop_contexts(
+        contexts = await ma_request._prepare_loop_contexts(
             mock_event,
             mock_context,
             dialogue,
@@ -1129,7 +1154,7 @@ class TestPrepareLoopContexts:
             work=work,
         )
 
-        contexts = await ama._prepare_loop_contexts(
+        contexts = await ma_request._prepare_loop_contexts(
             mock_event,
             mock_context,
             dialogue,
@@ -1148,7 +1173,7 @@ class TestPrepareLoopContexts:
         own: list[dict] = []
         dialogue = _loop_conversation(cid="conv-chat", history=own)
         history: list[dict] = []
-        for index in range(ama._LOOP_HANDOFF_TURNS + 3):
+        for index in range(ma_request._LOOP_HANDOFF_TURNS + 3):
             history.append({"role": "user", "content": f"q{index}"})
             history.append({"role": "assistant", "content": f"a{index}"})
         work = _loop_conversation(cid="conv-work", history=history)
@@ -1157,7 +1182,7 @@ class TestPrepareLoopContexts:
             work=work,
         )
 
-        contexts = await ama._prepare_loop_contexts(
+        contexts = await ma_request._prepare_loop_contexts(
             mock_event,
             mock_context,
             dialogue,
@@ -1165,9 +1190,9 @@ class TestPrepareLoopContexts:
             dual_loop_enabled=True,
         )
 
-        assert len(contexts) == 2 * ama._LOOP_HANDOFF_TURNS
+        assert len(contexts) == 2 * ma_request._LOOP_HANDOFF_TURNS
         assert contexts[0]["content"] == "q3"
-        assert contexts[-1]["content"] == f"a{ama._LOOP_HANDOFF_TURNS + 2}"
+        assert contexts[-1]["content"] == f"a{ma_request._LOOP_HANDOFF_TURNS + 2}"
 
 
 class TestApplyKb:
@@ -1176,17 +1201,16 @@ class TestApplyKb:
     @pytest.mark.asyncio
     async def test_apply_kb_without_agentic_mode(self, mock_event, mock_context):
         """Test applying knowledge base in non-agentic mode."""
-        module = ama
         req = ProviderRequest(prompt="test question", system_prompt="System prompt")
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60, kb_agentic_mode=False
         )
 
         with patch(
-            "astrbot.core.astr_main_agent.retrieve_knowledge_base",
+            "astrbot.core.astr_agent_runtime.main_agent.knowledge_base.retrieve_knowledge_base",
             AsyncMock(return_value="KB result"),
         ):
-            await module._apply_kb(mock_event, req, mock_context, config)
+            await ma_knowledge_base._apply_kb(mock_event, req, mock_context, config)
 
         assert req.system_prompt == "System prompt"
         assert len(req.extra_user_content_parts) == 1
@@ -1204,16 +1228,19 @@ class TestApplyKb:
     @pytest.mark.asyncio
     async def test_apply_kb_with_agentic_mode(self, mock_event, mock_context):
         """Test applying knowledge base in agentic mode."""
-        module = ama
         kb_tool = _named_tool("astr_kb_search")
         tmgr = mock_context.get_llm_tool_manager.return_value
         tmgr.get_full_tool_set.return_value = ToolSet()
         tmgr.iter_builtin_tools.return_value = [kb_tool]
         req = ProviderRequest(prompt="test question")
-        config = module.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=True)
+        config = ma_config.MainAgentBuildConfig(
+            tool_call_timeout=60, kb_agentic_mode=True
+        )
 
-        await module._apply_kb(mock_event, req, mock_context, config)
-        module._assemble_request_tool_catalog(mock_event, req, mock_context, config)
+        await ma_knowledge_base._apply_kb(mock_event, req, mock_context, config)
+        ma_web_search._assemble_request_tool_catalog(
+            mock_event, req, mock_context, config
+        )
 
         assert req.func_tool is not None
         assert "astr_kb_search" in req.func_tool.names()
@@ -1221,13 +1248,12 @@ class TestApplyKb:
     @pytest.mark.asyncio
     async def test_apply_kb_no_prompt(self, mock_event, mock_context):
         """Test applying knowledge base when prompt is None."""
-        module = ama
         req = ProviderRequest(prompt=None, system_prompt="System")
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60, kb_agentic_mode=False
         )
 
-        await module._apply_kb(mock_event, req, mock_context, config)
+        await ma_knowledge_base._apply_kb(mock_event, req, mock_context, config)
 
         assert req.system_prompt == "System"
 
@@ -1261,12 +1287,12 @@ async def test_memory_context_is_extra_user_part(
     class MemoryManager:
         async def inject_context(self, *, req, event, query=None):
             req.extra_user_content_parts.append(
-                ama.TextPart(text=f"<memory>{query}</memory>").mark_as_temp()
+                TextPart(text=f"<memory>{query}</memory>").mark_as_temp()
             )
 
     mock_context.memory_manager = MemoryManager()
 
-    await ama._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+    await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
 
     assert "Stable seed." in req.system_prompt
     assert "<memory>" not in req.system_prompt
@@ -1298,8 +1324,10 @@ async def test_memory_retrieval_tools_are_available_for_default_prompt(
 
     mock_context.memory_manager = MemoryManager()
 
-    await ama._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
-    ama._assemble_request_tool_catalog(mock_event, req, mock_context, _catalog_config())
+    await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+    ma_web_search._assemble_request_tool_catalog(
+        mock_event, req, mock_context, _catalog_config()
+    )
 
     assert req.func_tool is not None
     assert {
@@ -1347,8 +1375,10 @@ async def test_memory_retrieval_builtin_tools_survive_empty_prompt_tools(
 
     mock_context.memory_manager = MemoryManager()
 
-    await ama._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
-    ama._assemble_request_tool_catalog(mock_event, req, mock_context, _catalog_config())
+    await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+    ma_web_search._assemble_request_tool_catalog(
+        mock_event, req, mock_context, _catalog_config()
+    )
 
     assert req.func_tool is not None
     assert {
@@ -1392,8 +1422,10 @@ async def test_memory_retrieval_tool_can_be_enabled_by_explicit_prompt_tool(
 
     mock_context.memory_manager = MemoryManager()
 
-    await ama._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
-    ama._assemble_request_tool_catalog(mock_event, req, mock_context, _catalog_config())
+    await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+    ma_web_search._assemble_request_tool_catalog(
+        mock_event, req, mock_context, _catalog_config()
+    )
 
     assert req.func_tool is not None
     assert req.func_tool.names() == ["search_memory"]
@@ -1403,13 +1435,15 @@ async def test_memory_retrieval_tool_can_be_enabled_by_explicit_prompt_tool(
 @pytest.mark.parametrize("prompt", ["", "   \n\t"])
 async def test_apply_kb_blank_prompt(prompt, mock_event, mock_context):
     """Test applying knowledge base when prompt is blank."""
-    module = ama
     req = ProviderRequest(prompt=prompt, system_prompt="System")
-    config = module.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=False)
+    config = ma_config.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=False)
     retrieve = AsyncMock(return_value="KB result")
 
-    with patch("astrbot.core.astr_main_agent.retrieve_knowledge_base", retrieve):
-        await module._apply_kb(mock_event, req, mock_context, config)
+    with patch(
+        "astrbot.core.astr_agent_runtime.main_agent.knowledge_base.retrieve_knowledge_base",
+        retrieve,
+    ):
+        await ma_knowledge_base._apply_kb(mock_event, req, mock_context, config)
 
     retrieve.assert_not_awaited()
     assert req.system_prompt == "System"
@@ -1418,15 +1452,14 @@ async def test_apply_kb_blank_prompt(prompt, mock_event, mock_context):
 @pytest.mark.asyncio
 async def test_apply_kb_no_result(mock_event, mock_context):
     """Test applying knowledge base when no result is returned."""
-    module = ama
     req = ProviderRequest(prompt="test", system_prompt="System")
-    config = module.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=False)
+    config = ma_config.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=False)
 
     with patch(
-        "astrbot.core.astr_main_agent.retrieve_knowledge_base",
+        "astrbot.core.astr_agent_runtime.main_agent.knowledge_base.retrieve_knowledge_base",
         AsyncMock(return_value=None),
     ):
-        await module._apply_kb(mock_event, req, mock_context, config)
+        await ma_knowledge_base._apply_kb(mock_event, req, mock_context, config)
 
     assert req.system_prompt == "System"
 
@@ -1434,17 +1467,16 @@ async def test_apply_kb_no_result(mock_event, mock_context):
 @pytest.mark.asyncio
 async def test_apply_kb_with_existing_tools(mock_event, mock_context):
     """Test applying knowledge base with existing toolset."""
-    module = ama
     existing_tools = ToolSet()
     req = ProviderRequest(prompt="test", func_tool=existing_tools)
-    config = module.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=True)
+    config = ma_config.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=True)
 
-    await module._apply_kb(mock_event, req, mock_context, config)
+    await ma_knowledge_base._apply_kb(mock_event, req, mock_context, config)
     kb_tool = _named_tool("astr_kb_search")
     tmgr = mock_context.get_llm_tool_manager.return_value
     tmgr.get_full_tool_set.return_value = ToolSet()
     tmgr.iter_builtin_tools.return_value = [kb_tool]
-    module._assemble_request_tool_catalog(mock_event, req, mock_context, config)
+    ma_web_search._assemble_request_tool_catalog(mock_event, req, mock_context, config)
 
     assert req.func_tool is not None
     assert "astr_kb_search" in req.func_tool.names()
@@ -1458,7 +1490,7 @@ def _catalog_config(**overrides):
         "add_cron_tools": False,
     }
     values.update(overrides)
-    return ama.MainAgentBuildConfig(**values)
+    return ma_config.MainAgentBuildConfig(**values)
 
 
 def _named_tool(
@@ -1490,7 +1522,7 @@ class TestBuiltinToolInjection:
                 },
             )
         }
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event,
             req,
             mock_context,
@@ -1523,7 +1555,7 @@ class TestBuiltinToolInjection:
             }
         }
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
@@ -1545,7 +1577,7 @@ class TestBuiltinToolInjection:
             }
         }
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
@@ -1567,7 +1599,7 @@ class TestBuiltinToolInjection:
             }
         }
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
@@ -1589,7 +1621,7 @@ class TestBuiltinToolInjection:
             }
         }
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
@@ -1598,6 +1630,7 @@ class TestBuiltinToolInjection:
     def test_catalog_includes_configured_serpapi_tools(self, mock_event, mock_context):
         serpapi_tools = [
             _named_tool("web_search_serpapi"),
+            _named_tool("news_search_serpapi"),
             _named_tool("image_search_serpapi"),
             _named_tool("finance_search_serpapi"),
             _named_tool("scholar_search_serpapi"),
@@ -1613,7 +1646,7 @@ class TestBuiltinToolInjection:
             }
         }
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
@@ -1633,14 +1666,13 @@ class TestBuiltinToolInjection:
             }
         }
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
         assert req.func_tool.get_tool("web_search_serpapi") is None
 
     def test_apply_web_search_citation_prompt_for_webchat(self, mock_event):
-        module = ama
         req = ProviderRequest(system_prompt="base")
         search_tool = MagicMock(spec=FunctionTool)
         search_tool.name = "web_search"
@@ -1648,12 +1680,11 @@ class TestBuiltinToolInjection:
         req.func_tool.add_tool(search_tool)
         mock_event.get_platform_name.return_value = "webchat"
 
-        module._apply_web_search_citation_prompt(mock_event, req)
+        ma_web_search._apply_web_search_citation_prompt(mock_event, req)
 
-        assert module.WEB_SEARCH_CITATION_PROMPT in req.system_prompt
+        assert ma_web_search.WEB_SEARCH_CITATION_PROMPT in req.system_prompt
 
     def test_apply_web_search_citation_prompt_is_idempotent(self, mock_event):
-        module = ama
         req = ProviderRequest(system_prompt="")
         search_tool = MagicMock(spec=FunctionTool)
         search_tool.name = "web_search"
@@ -1661,13 +1692,12 @@ class TestBuiltinToolInjection:
         req.func_tool.add_tool(search_tool)
         mock_event.get_platform_name.return_value = "webchat"
 
-        module._apply_web_search_citation_prompt(mock_event, req)
-        module._apply_web_search_citation_prompt(mock_event, req)
+        ma_web_search._apply_web_search_citation_prompt(mock_event, req)
+        ma_web_search._apply_web_search_citation_prompt(mock_event, req)
 
-        assert req.system_prompt.count(module.WEB_SEARCH_CITATION_PROMPT) == 1
+        assert req.system_prompt.count(ma_web_search.WEB_SEARCH_CITATION_PROMPT) == 1
 
     def test_apply_web_search_citation_prompt_requires_webchat(self, mock_event):
-        module = ama
         req = ProviderRequest(system_prompt="")
         search_tool = MagicMock(spec=FunctionTool)
         search_tool.name = "web_search"
@@ -1675,9 +1705,9 @@ class TestBuiltinToolInjection:
         req.func_tool.add_tool(search_tool)
         mock_event.get_platform_name.return_value = "test_platform"
 
-        module._apply_web_search_citation_prompt(mock_event, req)
+        ma_web_search._apply_web_search_citation_prompt(mock_event, req)
 
-        assert module.WEB_SEARCH_CITATION_PROMPT not in req.system_prompt
+        assert ma_web_search.WEB_SEARCH_CITATION_PROMPT not in req.system_prompt
 
     def test_catalog_includes_cron_tool_when_enabled(self, mock_event, mock_context):
         future_task_tool = _named_tool("future_task")
@@ -1685,7 +1715,7 @@ class TestBuiltinToolInjection:
         tmgr.get_full_tool_set.return_value = ToolSet()
         tmgr.iter_builtin_tools.return_value = [future_task_tool]
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event,
             req,
             mock_context,
@@ -1699,7 +1729,6 @@ class TestEnsurePromptAndSkills:
     """Tests for _ensure_prompt_and_skills function."""
 
     def test_filter_plugin_skills_uses_current_config_plugin_set(self):
-        module = ama
         catalogs = RuntimeCatalogs()
         catalogs.plugins.publish(
             StarMetadata(
@@ -1737,7 +1766,7 @@ class TestEnsurePromptAndSkills:
             ),
         ]
 
-        filtered = module._filter_skills_for_current_config(
+        filtered = ma_plugins._filter_skills_for_current_config(
             skills,
             {"plugin_set": ["allowed_plugin"]},
             catalogs.plugins,
@@ -1748,7 +1777,6 @@ class TestEnsurePromptAndSkills:
     def test_filter_plugin_skills_skips_inactive_plugins_even_when_all_allowed(
         self,
     ):
-        module = ama
         catalogs = RuntimeCatalogs()
         catalogs.plugins.publish(
             StarMetadata(
@@ -1769,7 +1797,7 @@ class TestEnsurePromptAndSkills:
             )
         ]
 
-        filtered = module._filter_skills_for_current_config(
+        filtered = ma_plugins._filter_skills_for_current_config(
             skills,
             {"plugin_set": ["*"]},
             catalogs.plugins,
@@ -1780,7 +1808,6 @@ class TestEnsurePromptAndSkills:
     @pytest.mark.asyncio
     async def test_ensure_prompt_from_session(self, mock_event, mock_context):
         """Test applying prompt from session service config."""
-        module = ama
         prompt = {"name": "test-prompt", "prompt": "You are helpful."}
         mock_context.prompt_manager.runtime_prompts = [prompt]
         mock_context.prompt_manager.resolve_selected_prompt = AsyncMock(
@@ -1790,7 +1817,7 @@ class TestEnsurePromptAndSkills:
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id=None)
 
-        await module._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+        await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
 
         assert "You are helpful." in req.system_prompt
         mock_event.set_extra.assert_any_call("_trace_prompt_id", "test-prompt")
@@ -1802,7 +1829,6 @@ class TestEnsurePromptAndSkills:
     @pytest.mark.asyncio
     async def test_ensure_prompt_from_conversation(self, mock_event, mock_context):
         """Test applying prompt from conversation setting."""
-        module = ama
         prompt = {"name": "conv-prompt", "prompt": "Custom prompt."}
         mock_context.prompt_manager.runtime_prompts = [prompt]
         mock_context.prompt_manager.resolve_selected_prompt = AsyncMock(
@@ -1811,7 +1837,7 @@ class TestEnsurePromptAndSkills:
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id="conv-prompt")
 
-        await module._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+        await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
 
         assert "Custom prompt." in req.system_prompt
         mock_event.set_extra.assert_any_call("_trace_prompt_id", "conv-prompt")
@@ -1819,7 +1845,6 @@ class TestEnsurePromptAndSkills:
     @pytest.mark.asyncio
     async def test_ensure_prompt_none_explicit(self, mock_event, mock_context):
         """Test that [%None] prompt is explicitly set to no prompt."""
-        module = ama
         mock_context.prompt_manager.runtime_prompts = []
         mock_context.prompt_manager.resolve_selected_prompt = AsyncMock(
             return_value=("[%None]", None, None, False)
@@ -1827,7 +1852,7 @@ class TestEnsurePromptAndSkills:
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id="[%None]")
 
-        await module._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+        await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
 
         assert "Prompt Instructions" not in req.system_prompt
 
@@ -1836,23 +1861,21 @@ class TestEnsurePromptAndSkills:
         self, mock_event, mock_context
     ):
         """Test that ChatUI keeps its special default prompt when the flag is unset."""
-        module = ama
         mock_context.prompt_manager.resolve_selected_prompt = AsyncMock(
             return_value=("_chatui_default_", None, None, True)
         )
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id=None)
 
-        await module._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+        await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
 
-        assert module.CHATUI_SPECIAL_DEFAULT_PROMPT in req.system_prompt
+        assert ma_persona.CHATUI_SPECIAL_DEFAULT_PROMPT in req.system_prompt
 
     @pytest.mark.asyncio
     async def test_webchat_default_prompt_can_be_disabled(
         self, mock_event, mock_context
     ):
         """Test that a false enable_default_system_prompt skips the ChatUI prompt."""
-        module = ama
         mock_context.prompt_manager.resolve_selected_prompt = AsyncMock(
             return_value=("_chatui_default_", None, None, True)
         )
@@ -1860,9 +1883,9 @@ class TestEnsurePromptAndSkills:
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id=None)
 
-        await module._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+        await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
 
-        assert module.CHATUI_SPECIAL_DEFAULT_PROMPT not in req.system_prompt
+        assert ma_persona.CHATUI_SPECIAL_DEFAULT_PROMPT not in req.system_prompt
 
     @pytest.mark.asyncio
     async def test_ensure_skills_includes_workspace_skills(
@@ -1872,7 +1895,6 @@ class TestEnsurePromptAndSkills:
         mock_event,
         mock_context,
     ):
-        module = ama
         data_dir = tmp_path / "data"
         global_skills_dir = tmp_path / "global_skills"
         plugins_dir = tmp_path / "plugins"
@@ -1887,7 +1909,7 @@ class TestEnsurePromptAndSkills:
             encoding="utf-8",
         )
 
-        workspace_root = workspaces_dir / module.normalize_umo_for_workspace(
+        workspace_root = workspaces_dir / ma_workspace.normalize_umo_for_workspace(
             mock_event.unified_msg_origin
         )
         workspace_skill_dir = workspace_root / "skills" / "workspace-skill"
@@ -1898,7 +1920,7 @@ class TestEnsurePromptAndSkills:
         )
 
         monkeypatch.setattr(
-            module,
+            ma_workspace,
             "get_astrbot_workspaces_path",
             lambda: str(workspaces_dir),
         )
@@ -1919,7 +1941,7 @@ class TestEnsurePromptAndSkills:
         req.conversation = MagicMock(prompt_id=None)
         runtime_config = {"computer_use_runtime": "local"}
 
-        await module._ensure_prompt_and_skills(
+        await ma_persona._ensure_prompt_and_skills(
             req, runtime_config, mock_context, mock_event
         )
 
@@ -1937,7 +1959,6 @@ class TestEnsurePromptAndSkills:
         mock_event,
         mock_context,
     ):
-        module = ama
         data_dir = tmp_path / "data"
         global_skills_dir = tmp_path / "global_skills"
         plugins_dir = tmp_path / "plugins"
@@ -1945,7 +1966,7 @@ class TestEnsurePromptAndSkills:
         for path in (data_dir, global_skills_dir, plugins_dir):
             path.mkdir(parents=True, exist_ok=True)
 
-        workspace_root = workspaces_dir / module.normalize_umo_for_workspace(
+        workspace_root = workspaces_dir / ma_workspace.normalize_umo_for_workspace(
             mock_event.unified_msg_origin
         )
         workspace_skill_dir = workspace_root / "skills" / "workspace-skill"
@@ -1956,7 +1977,7 @@ class TestEnsurePromptAndSkills:
         )
 
         monkeypatch.setattr(
-            module,
+            ma_workspace,
             "get_astrbot_workspaces_path",
             lambda: str(workspaces_dir),
         )
@@ -1980,7 +2001,7 @@ class TestEnsurePromptAndSkills:
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id="no-skills")
 
-        await module._ensure_prompt_and_skills(
+        await ma_persona._ensure_prompt_and_skills(
             req, {"computer_use_runtime": "local"}, mock_context, mock_event
         )
 
@@ -2000,7 +2021,6 @@ class TestEnsurePromptAndSkills:
         mock_event,
         mock_context,
     ):
-        module = ama
         data_dir = tmp_path / "data"
         global_skills_dir = tmp_path / "global_skills"
         plugins_dir = tmp_path / "plugins"
@@ -2008,7 +2028,7 @@ class TestEnsurePromptAndSkills:
         for path in (data_dir, global_skills_dir, plugins_dir):
             path.mkdir(parents=True, exist_ok=True)
 
-        workspace_root = workspaces_dir / module.normalize_umo_for_workspace(
+        workspace_root = workspaces_dir / ma_workspace.normalize_umo_for_workspace(
             mock_event.unified_msg_origin
         )
         workspace_skill_dir = workspace_root / "skills" / "workspace-skill"
@@ -2019,7 +2039,7 @@ class TestEnsurePromptAndSkills:
         )
 
         monkeypatch.setattr(
-            module,
+            ma_workspace,
             "get_astrbot_workspaces_path",
             lambda: str(workspaces_dir),
         )
@@ -2039,7 +2059,7 @@ class TestEnsurePromptAndSkills:
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id=None)
 
-        await module._ensure_prompt_and_skills(
+        await ma_persona._ensure_prompt_and_skills(
             req,
             runtime_settings,
             mock_context,
@@ -2052,7 +2072,6 @@ class TestEnsurePromptAndSkills:
     @pytest.mark.asyncio
     async def test_ensure_tools_from_prompt(self, mock_event, mock_context):
         """Test applying tools from prompt."""
-        module = ama
         mock_tool = FunctionTool(
             name="test_tool",
             description="test",
@@ -2076,9 +2095,11 @@ class TestEnsurePromptAndSkills:
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id="prompt")
 
-        await module._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
-        config = module.MainAgentBuildConfig(tool_call_timeout=60)
-        module._assemble_request_tool_catalog(mock_event, req, mock_context, config)
+        await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+        config = ma_config.MainAgentBuildConfig(tool_call_timeout=60)
+        ma_web_search._assemble_request_tool_catalog(
+            mock_event, req, mock_context, config
+        )
 
         assert req.func_tool is not None
         assert "test_tool" in req.func_tool.names()
@@ -2087,7 +2108,6 @@ class TestEnsurePromptAndSkills:
     async def test_prompt_empty_tools_keeps_builtin_tools(
         self, mock_event, mock_context, mock_provider
     ):
-        module = ama
         prompt = {"name": "locked", "prompt": "No extension tools.", "tools": []}
         mock_context.prompt_manager.resolve_selected_prompt = AsyncMock(
             return_value=("locked", prompt, None, False)
@@ -2102,7 +2122,7 @@ class TestEnsurePromptAndSkills:
                 "websearch_route": ["baidu_ai_search"],
             }
         }
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             provider_settings={
                 "web_search": True,
@@ -2115,14 +2135,16 @@ class TestEnsurePromptAndSkills:
         req.conversation = MagicMock(prompt_id="locked", history="[]")
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
                 config=config,
@@ -2159,10 +2181,9 @@ class TestEnsurePromptAndSkills:
         isolation_status,
     ):
         monkeypatch.setattr(
-            "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+            "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
             lambda: {"status": isolation_status},
         )
-        module = ama
         prompt = {"name": "locked", "prompt": "No tools.", "tools": []}
         mock_context.prompt_manager.resolve_selected_prompt = AsyncMock(
             return_value=("locked", prompt, None, False)
@@ -2192,7 +2213,7 @@ class TestEnsurePromptAndSkills:
                 },
             }
         }
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             computer_use_runtime="local",
             add_cron_tools=False,
@@ -2201,9 +2222,11 @@ class TestEnsurePromptAndSkills:
         req.conversation = MagicMock(prompt_id="locked", history="[]")
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
             patch(
-                "astrbot.core.astr_main_agent.AstrAgentContext",
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch(
+                "astrbot.core.astr_agent_runtime.context.AstrAgentContext",
                 return_value=SimpleNamespace(context=mock_context, event=mock_event),
             ),
         ):
@@ -2211,7 +2234,7 @@ class TestEnsurePromptAndSkills:
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
                 config=config,
@@ -2238,9 +2261,8 @@ class TestEnsurePromptAndSkills:
     async def test_omitted_runtime_does_not_expose_local_computer_tools(
         self, mock_event, mock_context, mock_provider
     ):
-        module = ama
         mock_event.platform_meta.support_proactive_message = False
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             add_cron_tools=False,
         )
@@ -2248,14 +2270,16 @@ class TestEnsurePromptAndSkills:
         req.conversation = MagicMock(prompt_id=None, history="[]")
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
                 config=config,
@@ -2278,14 +2302,14 @@ class TestEnsurePromptAndSkills:
                 result.reset_coro.close()
 
     def test_local_agent_runtime_from_profile_defaults_missing_runtime_to_none(self):
-        config, _ = ama.local_agent_runtime_from_profile({})
+        config, _ = ma_builder.local_agent_runtime_from_profile({})
         assert config.computer_use_runtime == "none"
         assert config.llm_safety_mode is True
 
     def test_local_agent_runtime_from_profile_keeps_explicit_local_and_safety_mode(
         self,
     ):
-        config, _ = ama.local_agent_runtime_from_profile(
+        config, _ = ma_builder.local_agent_runtime_from_profile(
             {
                 "provider_settings": {"computer_use_runtime": "local"},
                 "agent_runner": {"config": {"safety_mode": False}},
@@ -2295,7 +2319,7 @@ class TestEnsurePromptAndSkills:
         assert config.llm_safety_mode is False
 
     def test_local_agent_runtime_from_profile_reads_grouped_kb_agentic_mode(self):
-        config, _ = ama.local_agent_runtime_from_profile(
+        config, _ = ma_builder.local_agent_runtime_from_profile(
             {"knowledge_base": {"agentic_mode": True}}
         )
         assert config.kb_agentic_mode is True
@@ -2305,7 +2329,6 @@ class TestEnsurePromptAndSkills:
         self, mock_event, mock_context
     ):
         """Test dedupe uses resolved default prompt tools in subagent mode."""
-        module = ama
         mock_context.prompt_manager.resolve_selected_prompt = AsyncMock(
             return_value=(None, None, None, False)
         )
@@ -2351,9 +2374,11 @@ class TestEnsurePromptAndSkills:
         req = ProviderRequest()
         req.conversation = MagicMock(prompt_id=None)
 
-        await module._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
-        config = module.MainAgentBuildConfig(tool_call_timeout=60)
-        module._assemble_request_tool_catalog(mock_event, req, mock_context, config)
+        await ma_persona._ensure_prompt_and_skills(req, {}, mock_context, mock_event)
+        config = ma_config.MainAgentBuildConfig(tool_call_timeout=60)
+        ma_web_search._assemble_request_tool_catalog(
+            mock_event, req, mock_context, config
+        )
 
         assert req.func_tool is not None
         assert "transfer_to_planner" in req.func_tool.names()
@@ -2369,10 +2394,11 @@ class TestDecorateLlmRequest:
         self, mock_event, mock_context, sample_config
     ):
         """Test basic LLM request decoration."""
-        module = ama
         req = ProviderRequest(prompt="Hello", system_prompt="System")
 
-        await module._decorate_llm_request(mock_event, req, mock_context, sample_config)
+        await ma_request._decorate_llm_request(
+            mock_event, req, mock_context, sample_config
+        )
 
         assert req.prompt == "Hello"
         assert req.system_prompt == "System"
@@ -2380,16 +2406,17 @@ class TestDecorateLlmRequest:
     @pytest.mark.asyncio
     async def test_decorate_llm_request_with_prefix(self, mock_event, mock_context):
         """Test LLM request decoration with prompt prefix."""
-        module = ama
         req = ProviderRequest(prompt="Hello")
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60, provider_settings={"prompt_prefix": "AI: "}
         )
 
         with patch.object(mock_context, "get_config") as mock_get_config:
             mock_get_config.return_value = {}
 
-            await module._decorate_llm_request(mock_event, req, mock_context, config)
+            await ma_request._decorate_llm_request(
+                mock_event, req, mock_context, config
+            )
 
         assert req.prompt == "AI: Hello"
 
@@ -2398,9 +2425,8 @@ class TestDecorateLlmRequest:
         self, mock_event, mock_context
     ):
         """Test prompt prefix with {{prompt}} placeholder."""
-        module = ama
         req = ProviderRequest(prompt="Hello")
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             provider_settings={"prompt_prefix": "AI {{prompt}} - Please respond:"},
         )
@@ -2408,7 +2434,9 @@ class TestDecorateLlmRequest:
         with patch.object(mock_context, "get_config") as mock_get_config:
             mock_get_config.return_value = {}
 
-            await module._decorate_llm_request(mock_event, req, mock_context, config)
+            await ma_request._decorate_llm_request(
+                mock_event, req, mock_context, config
+            )
 
         assert req.prompt == "AI Hello - Please respond:"
 
@@ -2416,9 +2444,8 @@ class TestDecorateLlmRequest:
     async def test_decorate_llm_request_prefix_keeps_unknown_placeholder(
         self, mock_event, mock_context
     ):
-        module = ama
         req = ProviderRequest(prompt="Hello")
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             provider_settings={"prompt_prefix": "{{prompt}} {{nope}}"},
         )
@@ -2426,7 +2453,9 @@ class TestDecorateLlmRequest:
         with patch.object(mock_context, "get_config") as mock_get_config:
             mock_get_config.return_value = {}
 
-            await module._decorate_llm_request(mock_event, req, mock_context, config)
+            await ma_request._decorate_llm_request(
+                mock_event, req, mock_context, config
+            )
 
         assert req.prompt == "Hello {{nope}}"
 
@@ -2434,9 +2463,8 @@ class TestDecorateLlmRequest:
     async def test_decorate_llm_request_prefix_none_prompt_becomes_empty(
         self, mock_event, mock_context
     ):
-        module = ama
         req = ProviderRequest(prompt=None)
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             provider_settings={"prompt_prefix": "AI {{prompt}}:"},
         )
@@ -2444,7 +2472,9 @@ class TestDecorateLlmRequest:
         with patch.object(mock_context, "get_config") as mock_get_config:
             mock_get_config.return_value = {}
 
-            await module._decorate_llm_request(mock_event, req, mock_context, config)
+            await ma_request._decorate_llm_request(
+                mock_event, req, mock_context, config
+            )
 
         assert req.prompt == "AI :"
 
@@ -2452,9 +2482,8 @@ class TestDecorateLlmRequest:
     async def test_decorate_llm_request_prefix_none_prompt_prepends_empty(
         self, mock_event, mock_context
     ):
-        module = ama
         req = ProviderRequest(prompt=None)
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             provider_settings={"prompt_prefix": "AI: "},
         )
@@ -2462,22 +2491,25 @@ class TestDecorateLlmRequest:
         with patch.object(mock_context, "get_config") as mock_get_config:
             mock_get_config.return_value = {}
 
-            await module._decorate_llm_request(mock_event, req, mock_context, config)
+            await ma_request._decorate_llm_request(
+                mock_event, req, mock_context, config
+            )
 
         assert req.prompt == "AI: "
 
     @pytest.mark.asyncio
     async def test_decorate_llm_request_no_conversation(self, mock_event, mock_context):
         """Test decoration when no conversation exists."""
-        module = ama
         req = ProviderRequest(prompt="Hello")
         req.conversation = None
-        config = module.MainAgentBuildConfig(tool_call_timeout=60)
+        config = ma_config.MainAgentBuildConfig(tool_call_timeout=60)
 
         with patch.object(mock_context, "get_config") as mock_get_config:
             mock_get_config.return_value = {}
 
-            await module._decorate_llm_request(mock_event, req, mock_context, config)
+            await ma_request._decorate_llm_request(
+                mock_event, req, mock_context, config
+            )
 
         assert req.prompt == "Hello"
 
@@ -2490,7 +2522,7 @@ class TestPluginToolFilter:
     ):
         mock_event.plugins_name = None
         req = ProviderRequest(func_tool=ToolSet())
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
@@ -2507,7 +2539,7 @@ class TestPluginToolFilter:
             StarMetadata(name="test_plugin", module_path="plugin.test_plugin")
         )
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
@@ -2522,7 +2554,7 @@ class TestPluginToolFilter:
         tmgr.iter_builtin_tools.return_value = []
         mock_event.plugins_name = ["other_plugin"]
         req = ProviderRequest()
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event, req, mock_context, _catalog_config()
         )
         assert req.func_tool is not None
@@ -2538,7 +2570,7 @@ class TestPluginToolFilter:
             metadata={},
         )
         req = ProviderRequest(func_tool=ToolSet([shell]))
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event,
             req,
             mock_context,
@@ -2559,7 +2591,7 @@ class TestPluginToolFilter:
         )
         mock_event.subject = SimpleNamespace(kind="dashboard-account")
         req = ProviderRequest(func_tool=ToolSet([shell, python]))
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event,
             req,
             mock_context,
@@ -2584,7 +2616,7 @@ class TestPluginToolFilter:
         )
         mock_event.subject = SimpleNamespace(kind="im")
         req = ProviderRequest(func_tool=ToolSet([shell]))
-        ama._assemble_request_tool_catalog(
+        ma_web_search._assemble_request_tool_catalog(
             mock_event,
             req,
             mock_context,
@@ -2605,10 +2637,10 @@ async def test_unavailable_voice_attachment_degrades_to_text(monkeypatch):
 
     monkeypatch.setattr(Record, "convert_to_file_path", unavailable)
 
-    await ama._append_direct_attachments(
+    await agent_media._append_direct_attachments(
         event,
         request,
-        ama.MainAgentBuildConfig(tool_call_timeout=60),
+        ma_config.MainAgentBuildConfig(tool_call_timeout=60),
     )
 
     assert request.audio_urls == []
@@ -2629,10 +2661,10 @@ async def test_voice_attachment_propagates_cancellation(monkeypatch):
     )
 
     with pytest.raises(asyncio.CancelledError):
-        await ama._append_direct_attachments(
+        await agent_media._append_direct_attachments(
             event,
             ProviderRequest(),
-            ama.MainAgentBuildConfig(tool_call_timeout=60),
+            ma_config.MainAgentBuildConfig(tool_call_timeout=60),
         )
 
 
@@ -2644,7 +2676,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Test basic main agent building."""
-        module = ama
         mock_context.get_provider_by_id.return_value = None
         mock_context.get_using_provider.return_value = mock_provider
         mock_context.get_config.return_value = {}
@@ -2653,27 +2684,28 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
-        assert isinstance(result, module.MainAgentBuildResult)
+        assert isinstance(result, ma_builder.MainAgentBuildResult)
 
     @pytest.mark.asyncio
     async def test_build_main_agent_passes_max_context_length_to_runner(
         self, mock_event, mock_context, mock_provider
     ):
-        module = ama
         mock_context.get_provider_by_id.return_value = None
         mock_context.get_using_provider.return_value = mock_provider
         mock_context.get_config.return_value = {}
@@ -2682,17 +2714,19 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     max_context_length=7,
                 ),
@@ -2707,7 +2741,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """An unloaded configured loop model still builds on the session model."""
-        module = ama
         mock_context.get_provider_by_id.return_value = None
         mock_context.get_using_provider.return_value = mock_provider
         mock_context.get_config.return_value = {}
@@ -2716,17 +2749,19 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     provider_id_override="sukaka/not-loaded",
                 ),
@@ -2734,19 +2769,18 @@ class TestBuildMainAgent:
 
         assert result is not None
         assert result.provider is mock_provider
-        assert mock_event.get_extra(module.LLM_ERROR_MESSAGE_EXTRA_KEY) is None
+        assert mock_event.get_extra(ma_config.LLM_ERROR_MESSAGE_EXTRA_KEY) is None
 
     @pytest.mark.asyncio
     async def test_build_main_agent_no_provider(self, mock_event, mock_context):
         """Test building main agent when no provider is available."""
-        module = ama
         mock_context.get_provider_by_id.return_value = None
         mock_context.get_using_provider.side_effect = ValueError("No provider")
 
-        result = await module.build_main_agent(
+        result = await ma_builder.build_main_agent(
             event=mock_event,
             plugin_context=mock_context,
-            config=module.MainAgentBuildConfig(tool_call_timeout=60),
+            config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
         )
 
         assert result is None
@@ -2756,7 +2790,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Building the main agent still succeeds for a command-prefixed message."""
-        module = ama
         mock_event.message_str = "/command"
         mock_context.get_provider_by_id.return_value = None
         mock_context.get_using_provider.return_value = mock_provider
@@ -2766,17 +2799,19 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
@@ -2786,7 +2821,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Routing owns LLM access; a missing extra prefix no longer blocks build."""
-        module = ama
         mock_event.message_str = "hello"
         mock_context.get_provider_by_id.return_value = None
         mock_context.get_using_provider.return_value = mock_provider
@@ -2795,16 +2829,18 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
@@ -2819,7 +2855,6 @@ class TestBuildMainAgent:
 
         from astrbot.core.utils import media_utils
 
-        module = ama
         monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(tmp_path))
         source_path = tmp_path / "image.jpg"
         PILImage.new("RGB", (8, 8), (255, 0, 0)).save(source_path)
@@ -2837,17 +2872,19 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     provider_settings={"image_compress_enabled": True},
                 ),
@@ -2872,7 +2909,6 @@ class TestBuildMainAgent:
 
         from astrbot.core.utils import media_utils
 
-        module = ama
         monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(tmp_path))
         source_path = tmp_path / "image.png"
         PILImage.new("RGB", (8, 8), (255, 0, 0)).save(source_path)
@@ -2885,16 +2921,18 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     provider_settings={"image_compress_enabled": True},
                 ),
@@ -2918,7 +2956,6 @@ class TestBuildMainAgent:
 
         import astrbot.core.utils.media_utils as media_utils
 
-        module = ama
         quoted_path = tmp_path / "quoted.jpg"
         PILImage.new("RGB", (8, 8), (20, 40, 60)).save(quoted_path)
         monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(tmp_path))
@@ -2939,8 +2976,10 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
             patch.object(
                 Image,
                 "convert_to_file_path",
@@ -2951,10 +2990,10 @@ class TestBuildMainAgent:
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     provider_settings={
                         "default_image_caption_provider_id": "caption-provider",
@@ -2984,7 +3023,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context
     ):
         """Quoted images should not be captioned again after request image captioning."""
-        module = ama
         text_provider = MagicMock(spec=Provider)
         text_provider.provider_config = {
             "id": "text-provider",
@@ -3013,15 +3051,17 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
             patch.object(
                 Image,
                 "convert_to_file_path",
                 AsyncMock(return_value="/tmp/quoted.jpg"),
             ),
             patch(
-                "astrbot.core.astr_main_agent._compress_image_for_provider",
+                "astrbot.core.agent_media._compress_image_for_provider",
                 AsyncMock(side_effect=lambda path, _settings: [path]),
             ),
         ):
@@ -3029,10 +3069,10 @@ class TestBuildMainAgent:
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     provider_settings={
                         "default_image_caption_provider_id": "caption-provider",
@@ -3055,7 +3095,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context
     ):
         """Quoted images already sent to image captioning should not be retried."""
-        module = ama
         text_provider = MagicMock(spec=Provider)
         text_provider.provider_config = {
             "id": "text-provider",
@@ -3084,15 +3123,17 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
             patch.object(
                 Image,
                 "convert_to_file_path",
                 AsyncMock(return_value="/tmp/quoted.jpg"),
             ),
             patch(
-                "astrbot.core.astr_main_agent._compress_image_for_provider",
+                "astrbot.core.agent_media._compress_image_for_provider",
                 AsyncMock(side_effect=lambda path, _settings: [path]),
             ),
         ):
@@ -3100,10 +3141,10 @@ class TestBuildMainAgent:
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     provider_settings={
                         "default_image_caption_provider_id": "caption-provider",
@@ -3126,7 +3167,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context
     ):
         """Test image requests use a fallback provider that supports images."""
-        module = ama
         text_provider = MagicMock(spec=Provider)
         text_provider.provider_config = {
             "id": "text-provider",
@@ -3154,17 +3194,19 @@ class TestBuildMainAgent:
         mock_context.get_config.return_value = {}
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     llm_safety_mode=False,
                     computer_use_runtime="none",
@@ -3193,7 +3235,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context
     ):
         """Test image requests fall back to existing sanitizing when no image provider exists."""
-        module = ama
         text_provider = MagicMock(spec=Provider)
         text_provider.provider_config = {
             "id": "text-provider",
@@ -3210,17 +3251,19 @@ class TestBuildMainAgent:
         mock_context.get_config.return_value = {}
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(
+                config=ma_config.MainAgentBuildConfig(
                     tool_call_timeout=60,
                     llm_safety_mode=False,
                     computer_use_runtime="none",
@@ -3247,7 +3290,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Test building main agent with video attachments."""
-        module = ama
         mock_video = Video(file="file:///path/to/video.mp4")
         mock_event.message_obj.message = [mock_video]
 
@@ -3259,17 +3301,19 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
@@ -3282,7 +3326,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Test building main agent with quoted video attachments."""
-        module = ama
         mock_video = Video(file="file:///path/to/quoted-video.mp4")
         mock_reply = Reply(
             id="reply-1",
@@ -3300,17 +3343,19 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
@@ -3324,7 +3369,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Test quoted video failures preserve the ref without error logging."""
-        module = ama
         mock_video = Video(file="file:///path/to/direct.mp4")
         mock_quoted_video = Video(file="file:///path/to/quoted.mp4")
         mock_reply = Reply(
@@ -3348,11 +3392,13 @@ class TestBuildMainAgent:
             raise RuntimeError("quoted")
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
-            patch("astrbot.core.astr_main_agent.logger") as mock_logger,
             patch(
-                "astrbot.core.astr_main_agent.retrieve_knowledge_base",
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
+            patch("astrbot.core.agent_media.logger") as mock_logger,
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.knowledge_base.retrieve_knowledge_base",
                 AsyncMock(return_value=None),
             ),
             patch.object(
@@ -3365,10 +3411,10 @@ class TestBuildMainAgent:
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
@@ -3395,7 +3441,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Test building main agent returns None when no prompt or images."""
-        module = ama
         mock_event.message_str = ""
         mock_event.message_obj.message = []
 
@@ -3406,10 +3451,10 @@ class TestBuildMainAgent:
         conv_mgr = mock_context.conversation_manager
         _setup_conversation_for_build(conv_mgr)
 
-        result = await module.build_main_agent(
+        result = await ma_builder.build_main_agent(
             event=mock_event,
             plugin_context=mock_context,
-            config=module.MainAgentBuildConfig(tool_call_timeout=60),
+            config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
         )
 
         assert result is None
@@ -3418,22 +3463,21 @@ class TestBuildMainAgent:
     async def test_prepare_request_for_agent_uses_json_card_summary(
         self, mock_event, mock_context, mock_provider
     ):
-        module = ama
         card_data = {"meta": {"news": {"title": "News"}}}
         mock_event.message_str = ""
         mock_event.message_obj.message = [Json(data=card_data)]
         req = ProviderRequest(prompt="")
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             llm_safety_mode=False,
             computer_use_runtime="none",
         )
 
         with (
-            patch.object(module, "_decorate_llm_request", AsyncMock()),
-            patch.object(module, "_apply_kb", AsyncMock()),
+            patch.object(ma_request, "_decorate_llm_request", AsyncMock()),
+            patch.object(ma_knowledge_base, "_apply_kb", AsyncMock()),
         ):
-            ok = await module._prepare_request_for_agent(
+            ok = await ma_request._prepare_request_for_agent(
                 mock_event,
                 req,
                 mock_context,
@@ -3449,13 +3493,12 @@ class TestBuildMainAgent:
     async def test_prepare_request_for_agent_skips_truly_empty_message(
         self, mock_event, mock_context, mock_provider
     ):
-        module = ama
         mock_event.message_str = ""
         mock_event.message_obj.message = []
         req = ProviderRequest(prompt="")
-        config = module.MainAgentBuildConfig(tool_call_timeout=60)
+        config = ma_config.MainAgentBuildConfig(tool_call_timeout=60)
 
-        ok = await module._prepare_request_for_agent(
+        ok = await ma_request._prepare_request_for_agent(
             mock_event,
             req,
             mock_context,
@@ -3470,7 +3513,6 @@ class TestBuildMainAgent:
     async def test_build_main_agent_json_card_prompt(
         self, mock_event, mock_context, mock_provider
     ):
-        module = ama
         mock_event.message_str = ""
         mock_event.message_obj.message = [
             Json(data={"meta": {"news": {"title": "News"}}})
@@ -3482,17 +3524,19 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
@@ -3504,7 +3548,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Test building main agent without applying reset."""
-        module = ama
         mock_context.get_provider_by_id.return_value = None
         mock_context.get_using_provider.return_value = mock_provider
         mock_context.get_config.return_value = {}
@@ -3513,17 +3556,19 @@ class TestBuildMainAgent:
         _setup_conversation_for_build(conv_mgr)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
                 apply_reset=False,
             )
 
@@ -3537,24 +3582,25 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Test building main agent with existing ProviderRequest."""
-        module = ama
         existing_req = ProviderRequest(prompt="Existing prompt")
         mock_event.get_extra.side_effect = lambda k: (
             existing_req if k == "provider_request" else None
         )
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
                 provider=mock_provider,
                 req=existing_req,
             )
@@ -3569,7 +3615,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """Queued handler requests reload current history before the LLM call."""
-        module = ama
         stale_conv = MagicMock(spec=Conversation)
         stale_conv.cid = "conv-id"
         stale_conv.prompt_id = None
@@ -3594,17 +3639,19 @@ class TestBuildMainAgent:
         conv_mgr.get_conversation = AsyncMock(return_value=refreshed_conv)
 
         with (
-            patch("astrbot.core.astr_main_agent.AgentRunner") as mock_runner_cls,
-            patch("astrbot.core.astr_main_agent.AstrAgentContext"),
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
         ):
             mock_runner = MagicMock()
             mock_runner.reset = AsyncMock()
             mock_runner_cls.return_value = mock_runner
 
-            result = await module.build_main_agent(
+            result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=module.MainAgentBuildConfig(tool_call_timeout=60),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
                 provider=mock_provider,
             )
 
@@ -3623,7 +3670,6 @@ class TestBuildMainAgent:
         self, mock_event, mock_context, mock_provider
     ):
         """A queued request for a deleted conversation fails with a user error."""
-        module = ama
         stale_conv = MagicMock(spec=Conversation)
         stale_conv.cid = "conv-id"
         stale_conv.prompt_id = None
@@ -3639,15 +3685,15 @@ class TestBuildMainAgent:
             return_value=None
         )
 
-        result = await module.build_main_agent(
+        result = await ma_builder.build_main_agent(
             event=mock_event,
             plugin_context=mock_context,
-            config=module.MainAgentBuildConfig(tool_call_timeout=60),
+            config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             provider=mock_provider,
         )
 
         assert result is None
-        assert mock_event.get_extra(ama.LLM_ERROR_MESSAGE_EXTRA_KEY)
+        assert mock_event.get_extra(ma_config.LLM_ERROR_MESSAGE_EXTRA_KEY)
 
 
 class TestHandleWebchat:
@@ -3656,7 +3702,6 @@ class TestHandleWebchat:
     @pytest.mark.asyncio
     async def test_handle_webchat_generates_title(self, mock_event):
         """Test generating title for webchat session without display name."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="What is machine learning?")
@@ -3672,7 +3717,7 @@ class TestHandleWebchat:
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
         mock_db.update_platform_session = AsyncMock()
 
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         mock_db.get_platform_session_by_id.assert_called_once_with(
             "webchat-session-123"
@@ -3685,7 +3730,6 @@ class TestHandleWebchat:
     @pytest.mark.asyncio
     async def test_handle_webchat_no_user_prompt(self, mock_event):
         """Test that title generation is skipped when no user prompt."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt=None)
@@ -3696,14 +3740,13 @@ class TestHandleWebchat:
 
         mock_db = MagicMock()
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         prov.text_chat.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_webchat_empty_user_prompt(self, mock_event):
         """Test that title generation is skipped when user prompt is empty."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="")
@@ -3714,14 +3757,13 @@ class TestHandleWebchat:
 
         mock_db = MagicMock()
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         prov.text_chat.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_webchat_session_already_has_display_name(self, mock_event):
         """Test that title generation is skipped when session already has display name."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="What is AI?")
@@ -3733,14 +3775,13 @@ class TestHandleWebchat:
         mock_db = MagicMock()
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
 
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         prov.text_chat.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_webchat_no_session_found(self, mock_event):
         """Test that title generation is skipped when session is not found."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="What is AI?")
@@ -3749,14 +3790,13 @@ class TestHandleWebchat:
         mock_db = MagicMock()
         mock_db.get_platform_session_by_id = AsyncMock(return_value=None)
 
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         prov.text_chat.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_webchat_llm_returns_none_title(self, mock_event):
         """Test that title is not updated when LLM returns <None>."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="hi")
@@ -3772,14 +3812,13 @@ class TestHandleWebchat:
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
         mock_db.update_platform_session = AsyncMock()
 
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         mock_db.update_platform_session.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_webchat_llm_returns_empty_title(self, mock_event):
         """Test that title is not updated when LLM returns empty string."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="hello")
@@ -3795,14 +3834,13 @@ class TestHandleWebchat:
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
         mock_db.update_platform_session = AsyncMock()
 
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         mock_db.update_platform_session.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_webchat_llm_returns_none_response(self, mock_event):
         """Test handling when LLM returns None response."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="test question")
@@ -3816,14 +3854,13 @@ class TestHandleWebchat:
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
         mock_db.update_platform_session = AsyncMock()
 
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         mock_db.update_platform_session.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_webchat_llm_returns_no_completion_text(self, mock_event):
         """Test handling when LLM response has no completion_text."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="test question")
@@ -3839,14 +3876,13 @@ class TestHandleWebchat:
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
         mock_db.update_platform_session = AsyncMock()
 
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         mock_db.update_platform_session.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_webchat_strips_title_whitespace(self, mock_event):
         """Test that generated title has whitespace stripped."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="What is Python?")
@@ -3862,7 +3898,7 @@ class TestHandleWebchat:
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
         mock_db.update_platform_session = AsyncMock()
 
-        await module._handle_webchat(mock_event, req, prov, mock_db)
+        await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         mock_db.update_platform_session.assert_called_once_with(
             session_id="webchat-session-123",
@@ -3872,7 +3908,6 @@ class TestHandleWebchat:
     @pytest.mark.asyncio
     async def test_handle_webchat_provider_exception_is_handled(self, mock_event):
         """Test that provider exception during title generation is handled."""
-        module = ama
         mock_event.session_id = "platform!webchat-session-123"
 
         req = ProviderRequest(prompt="What is Python?")
@@ -3885,8 +3920,10 @@ class TestHandleWebchat:
         mock_db = MagicMock()
         mock_db.get_platform_session_by_id = AsyncMock(return_value=mock_session)
         mock_db.update_platform_session = AsyncMock()
-        with patch("astrbot.core.astr_main_agent.logger") as mock_logger:
-            await module._handle_webchat(mock_event, req, prov, mock_db)
+        with patch(
+            "astrbot.core.astr_agent_runtime.main_agent.builder.logger"
+        ) as mock_logger:
+            await ma_builder._handle_webchat(mock_event, req, prov, mock_db)
 
         mock_logger.exception.assert_called_once()
         mock_db.update_platform_session.assert_not_called()
@@ -3897,57 +3934,55 @@ class TestApplyLlmSafetyMode:
 
     def test_apply_llm_safety_mode_system_prompt_strategy(self):
         """Test applying safety mode with system_prompt strategy."""
-        module = ama
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             llm_safety_mode=True,
             safety_mode_strategy="system_prompt",
         )
         req = ProviderRequest(prompt="Test", system_prompt="Original prompt")
 
-        module._apply_llm_safety_mode(config, req)
+        ma_persona._apply_llm_safety_mode(config, req)
 
         assert "You are running in Safe Mode" in req.system_prompt
         assert "Original prompt" in req.system_prompt
 
     def test_apply_llm_safety_mode_prepends_safety_prompt(self):
         """Test that safety prompt is prepended before original system prompt."""
-        module = ama
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             safety_mode_strategy="system_prompt",
         )
         req = ProviderRequest(prompt="Test", system_prompt="My custom prompt")
 
-        module._apply_llm_safety_mode(config, req)
+        ma_persona._apply_llm_safety_mode(config, req)
 
         assert req.system_prompt.startswith("You are running in Safe Mode")
         assert "My custom prompt" in req.system_prompt
 
     def test_apply_llm_safety_mode_with_none_system_prompt(self):
         """Test applying safety mode when original system_prompt is None."""
-        module = ama
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             safety_mode_strategy="system_prompt",
         )
         req = ProviderRequest(prompt="Test", system_prompt=None)
 
-        module._apply_llm_safety_mode(config, req)
+        ma_persona._apply_llm_safety_mode(config, req)
 
         assert "You are running in Safe Mode" in req.system_prompt
 
     def test_apply_llm_safety_mode_unsupported_strategy(self):
         """Test that unsupported strategy logs warning and does nothing."""
-        module = ama
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             safety_mode_strategy="unsupported_strategy",
         )
         req = ProviderRequest(prompt="Test", system_prompt="Original")
 
-        with patch("astrbot.core.astr_main_agent.logger") as mock_logger:
-            module._apply_llm_safety_mode(config, req)
+        with patch(
+            "astrbot.core.astr_agent_runtime.main_agent.persona.logger"
+        ) as mock_logger:
+            ma_persona._apply_llm_safety_mode(config, req)
 
         mock_logger.warning.assert_called_once()
         assert (
@@ -3958,13 +3993,12 @@ class TestApplyLlmSafetyMode:
 
     def test_apply_llm_safety_mode_empty_system_prompt(self):
         """Test applying safety mode when original system_prompt is empty."""
-        module = ama
-        config = module.MainAgentBuildConfig(
+        config = ma_config.MainAgentBuildConfig(
             tool_call_timeout=60,
             safety_mode_strategy="system_prompt",
         )
         req = ProviderRequest(prompt="Test", system_prompt="")
 
-        module._apply_llm_safety_mode(config, req)
+        ma_persona._apply_llm_safety_mode(config, req)
 
         assert "You are running in Safe Mode" in req.system_prompt

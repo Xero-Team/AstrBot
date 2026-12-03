@@ -33,13 +33,18 @@ from astrbot.core.assistant_history import (
     build_pending_assistant_history,
     make_projection,
 )
-from astrbot.core.astr_main_agent import (
-    LLM_ERROR_MESSAGE_EXTRA_KEY,
+from astrbot.core.astr_agent_runtime.main_agent.builder import (
     MainAgentBuildResult,
-    _set_llm_error_message,
     build_main_agent,
     local_agent_runtime_from_profile,
 )
+from astrbot.core.astr_agent_runtime.main_agent.config import (
+    LLM_ERROR_MESSAGE_EXTRA_KEY,
+)
+from astrbot.core.astr_agent_runtime.main_agent.providers import (
+    _set_llm_error_message,
+)
+from astrbot.core.astr_agent_runtime.runner import AgentRunner, run_agent
 from astrbot.core.conversation_mgr import load_sanitized_history
 from astrbot.core.group_sender_concurrency import (
     ConcurrentTurn,
@@ -71,7 +76,6 @@ from astrbot.core.star.star_handler import EventType
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.task_utils import create_tracked_task
 
-from .....astr_agent_run_util import AgentRunner, run_agent
 from ....context import PipelineContext, call_event_hook
 
 _FALLBACK_HISTORY_COMMITTER = AssistantHistoryCommitter()

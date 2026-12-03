@@ -28,15 +28,15 @@ from astrbot.core.agent.mcp_client import (
     MCPToolNameAllocator,
 )
 from astrbot.core.agent.tool import FunctionTool, ToolSet
-from astrbot.core.auth.service import AuthorizationService
-from astrbot.core.tool_catalog import PluginLookup
-from astrbot.core.tools.registry import (
+from astrbot.core.astr_agent_runtime.tools.registry import (
     BUILTIN_TOOL_DECLARATION_ATTR,
     BUILTIN_TOOL_MODULES,
     DEFAULT_BUILTIN_TOOL_CONFIG_RULES,
     BuiltinToolConfigRule,
     BuiltinToolDeclaration,
 )
+from astrbot.core.auth.service import AuthorizationService
+from astrbot.core.tool_catalog import PluginLookup
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.shared_preferences import SharedPreferences

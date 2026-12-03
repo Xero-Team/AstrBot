@@ -38,6 +38,16 @@ Provider data is stored in two profile arrays:
 
 Do not copy old `provider` objects by hand. The current WebUI coordinates model references when a source is renamed and handles dependent models when a source is removed.
 
+## Provider configuration in narrow windows
+
+The model configuration dialog on the welcome and chat pages, and the **Providers** page, adapt to the actual width of the configuration panel. When space is limited, the provider list collapses into a dropdown at the top; use it to switch providers. Search and action controls wrap, and narrow forms place inputs below their descriptions.
+
+The configuration area scrolls vertically and horizontally. Use its bottom horizontal scrollbar or swipe sideways on a trackpad to reach content that still exceeds the available width. **Advanced configuration** stays expandable and collapsible.
+
+The dialog header shows the selected provider's icon, name, and endpoint, with the save button on the right. On phone-sized panels the save button shows only a disk icon. The selected provider uses a highlighted border, and configured models appear in separate list cards so model actions stay distinct from provider settings.
+
+![Provider configuration in a narrow window (example data)](../use/images/provider-dialog-narrow-en.jpg)
+
 ## JEV System One classifier
 
 Under **Providers → Classifier → Add Provider**, choose **JEV System One**

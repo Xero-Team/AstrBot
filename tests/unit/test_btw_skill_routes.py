@@ -7,9 +7,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import astrbot.core.astr_main_agent as main_agent
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.astr_agent_runtime.main_agent import persona as ma_persona
+from astrbot.core.astr_agent_runtime.main_agent import workspace as ma_workspace
+from astrbot.core.astr_agent_runtime.tools.computer_tools import ExecuteShellTool
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.skills._skill_inventory import SkillInfo
 from astrbot.core.skills._skill_read import (
@@ -19,7 +21,6 @@ from astrbot.core.skills._skill_read import (
 )
 from astrbot.core.skills._skill_snapshot import SKILL_SNAPSHOT_EXTRA_KEY
 from astrbot.core.tool_catalog import ToolCatalogInputs, assemble_tool_catalog
-from astrbot.core.tools.computer_tools import ExecuteShellTool
 from astrbot.core.tools.skill_tools import ReadSkillTool
 
 
@@ -64,7 +65,7 @@ def skill_context(tmp_path, monkeypatch):
         set_extra=lambda key, value: extras.__setitem__(key, value),
     )
     monkeypatch.setattr(
-        main_agent, "get_astrbot_workspaces_path", lambda: str(tmp_path)
+        ma_workspace, "get_astrbot_workspaces_path", lambda: str(tmp_path)
     )
     return context, event, profile, extras
 
@@ -108,7 +109,7 @@ def test_skill_prompt_reader_and_tool_catalog_share_filtered_snapshot(
     profile["btw"] = {"enabled": enabled, "skill_routes": routes}
     extras["btw_loop"] = loop
     req = ProviderRequest(prompt="help")
-    snapshot = main_agent._append_skills_prompt(
+    snapshot = ma_persona._append_skills_prompt(
         req, {"computer_use_runtime": "none"}, None, event, context
     )
     assert snapshot is extras[SKILL_SNAPSHOT_EXTRA_KEY]
@@ -165,7 +166,7 @@ def test_workspace_skill_requires_local_work_and_respects_prompt(
     context, event, profile, extras = skill_context
     profile["btw"]["enabled"] = enabled
     extras["btw_loop"] = loop
-    snapshot = main_agent._append_skills_prompt(
+    snapshot = ma_persona._append_skills_prompt(
         ProviderRequest(prompt="help"),
         {"computer_use_runtime": runtime},
         prompt,

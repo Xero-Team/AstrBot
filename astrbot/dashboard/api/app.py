@@ -11,7 +11,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from astrbot import logger
 from astrbot.core.agent.mcp_client import validate_mcp_server_config
-from astrbot.core.computer.process_sandbox import detect_local_runtime_info
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    detect_local_runtime_info,
+)
 from astrbot.core.core_runtime import CoreControl, CoreRuntime
 from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.observability import Observability, configure_observability

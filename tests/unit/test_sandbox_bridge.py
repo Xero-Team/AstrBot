@@ -13,12 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.process_sandbox import bridge
-from astrbot.core.computer.process_sandbox.seccomp import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import bridge
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.seccomp import (
     build_socket_filter,
     current_audit_arch,
 )
-from astrbot.core.computer.process_sandbox.unix import _wait_for_bridge_ready
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.unix import (
+    _wait_for_bridge_ready,
+)
 
 
 def test_bridge_ports_and_argument_contract() -> None:

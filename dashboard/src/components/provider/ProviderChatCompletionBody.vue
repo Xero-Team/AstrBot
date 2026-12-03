@@ -1,9 +1,28 @@
 <template>
   <div v-if="selectedProviderSource" class="provider-config-shell">
     <div class="provider-config-header">
-      <div class="provider-config-headline">
-        <div class="provider-config-title">{{ title }}</div>
-        <div class="provider-config-subtitle">{{ subtitle || 'N/A' }}</div>
+      <div class="provider-config-identity">
+        <v-avatar size="42" rounded="md" class="provider-config-avatar">
+          <v-img
+            v-if="selectedProviderSource?.provider"
+            :src="resolveSourceIcon(selectedProviderSource)"
+            :class="{
+              'provider-icon--monochrome': isMonochromeSourceIcon(
+                selectedProviderSource,
+              ),
+            }"
+            alt=""
+            width="28"
+            height="28"
+          />
+          <v-icon v-else size="24">mdi-creation</v-icon>
+        </v-avatar>
+        <div class="provider-config-headline">
+          <div class="provider-config-title">{{ title }}</div>
+          <div class="provider-config-subtitle" :title="subtitle">
+            {{ subtitle || 'N/A' }}
+          </div>
+        </div>
       </div>
 
       <div class="provider-config-actions">
@@ -12,6 +31,8 @@
           prepend-icon="mdi-content-save-outline"
           :loading="savingSource"
           :disabled="!isSourceModified"
+          :aria-label="tm('providerSources.save')"
+          :title="tm('providerSources.save')"
           variant="tonal"
           rounded="md"
           @click="emit('save')"
@@ -229,6 +250,18 @@ const props = defineProps({
     >,
     required: true,
   },
+  resolveSourceIcon: {
+    type: Function as PropType<
+      (source: ProviderSourceItem | null | undefined) => string
+    >,
+    required: true,
+  },
+  isMonochromeSourceIcon: {
+    type: Function as PropType<
+      (source: ProviderSourceItem | null | undefined) => boolean
+    >,
+    required: true,
+  },
 });
 
 const emit = defineEmits([
@@ -251,8 +284,10 @@ const modelSearchProxy = computed({
 
 <style scoped>
 .provider-config-shell {
+  container: provider-config / inline-size;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -262,12 +297,28 @@ const modelSearchProxy = computed({
   background: rgb(var(--v-theme-surface));
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--astrbot-space-4);
   padding: var(--astrbot-space-4) var(--astrbot-space-6);
   position: relative;
   z-index: 1;
+}
+
+.provider-config-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--astrbot-space-3);
+  flex: 1;
+  min-width: 0;
+}
+
+.provider-config-avatar {
+  flex-shrink: 0;
+  padding: 9px;
+  background: rgba(var(--v-theme-on-surface), 0.05);
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.06);
 }
 
 .provider-config-shell > :deep(.v-divider) {
@@ -279,14 +330,14 @@ const modelSearchProxy = computed({
 }
 
 .provider-config-title {
-  font-size: 24px;
-  line-height: 32px;
+  font-size: 22px;
+  line-height: 1.25;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .provider-config-subtitle {
-  margin-top: var(--astrbot-space-2);
+  margin-top: var(--astrbot-space-1);
   color: rgb(var(--v-theme-on-surface-variant));
   font-size: 13px;
   line-height: 18px;
@@ -297,12 +348,19 @@ const modelSearchProxy = computed({
   flex-shrink: 0;
 }
 
+.provider-config-actions :deep(.v-btn--disabled) {
+  color: rgba(var(--v-theme-on-surface), 0.5) !important;
+  opacity: 1;
+}
+
 .provider-config-body {
   flex: 1;
   min-height: 0;
   overscroll-behavior: contain;
-  overflow-y: auto;
+  overflow: auto;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--v-theme-on-surface), 0.2) transparent;
 }
 
 .provider-section {
@@ -318,9 +376,31 @@ const modelSearchProxy = computed({
 }
 
 .provider-section-title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 24px;
+}
+
+.provider-section.config-form :deep(.config-row) {
+  padding: 14px 0;
+}
+
+.provider-section.config-form :deep(.property-name) {
+  font-weight: 600;
+}
+
+.provider-section.config-form :deep(.property-hint) {
+  color: rgba(var(--v-theme-on-surface), 0.55) !important;
+}
+
+.provider-section.config-form
+  :deep(.config-input > :not(.config-field--full-width)) {
+  max-width: 360px;
+}
+
+.provider-section.config-form :deep(.v-field) {
+  background: rgba(var(--v-theme-on-surface), 0.025);
+  --v-field-border-opacity: 0.2;
 }
 
 .provider-empty-state {
@@ -333,33 +413,76 @@ const modelSearchProxy = computed({
   color: rgb(var(--v-theme-on-surface-variant));
 }
 
-@media (max-width: 960px) {
+@container provider-config (max-width: 960px) {
   .provider-config-header {
-    flex-direction: column;
-    align-items: stretch;
+    gap: var(--astrbot-space-3);
+    padding: var(--astrbot-space-4) var(--astrbot-space-6);
+  }
+
+  .provider-section {
+    padding: var(--astrbot-space-4) var(--astrbot-space-6);
+  }
+}
+
+@container provider-config (max-width: 600px) {
+  .provider-config-header,
+  .provider-section {
     padding: var(--astrbot-space-4);
   }
 
-  .provider-config-actions :deep(.v-btn) {
-    width: 100%;
+  .provider-config-title {
+    font-size: 18px;
   }
 
+  .provider-config-identity {
+    gap: var(--astrbot-space-2);
+  }
+
+  .provider-config-subtitle {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .provider-section.config-form :deep(.config-row) {
+    padding: 10px 0;
+  }
+
+  .provider-section.config-form
+    :deep(.config-input > :not(.config-field--full-width)) {
+    max-width: none;
+  }
+
+  .provider-config-actions :deep(.v-btn) {
+    min-width: 40px;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+  }
+
+  .provider-config-actions :deep(.v-btn__prepend) {
+    margin: 0;
+  }
+
+  .provider-config-actions :deep(.v-btn__content) {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
   .provider-config-actions {
     align-items: stretch !important;
     flex-direction: column;
     width: 100%;
   }
 
-  .provider-section {
-    padding: var(--astrbot-space-4);
+  .provider-config-actions :deep(.v-btn) {
+    width: 100%;
   }
 }
 
-@media (max-width: 600px) {
-  .provider-config-title {
-    font-size: 18px;
-  }
-
+@container provider-workbench (max-width: 600px) {
   .provider-empty-state {
     min-height: 260px;
     padding: var(--astrbot-space-6);

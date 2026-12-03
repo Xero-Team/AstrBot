@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.local_policy import LocalFilesystemPolicy
-from astrbot.core.computer.process_sandbox.fs_policy import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import LocalFilesystemPolicy
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.fs_policy import (
     MAX_VISITED_DIRECTORIES,
     DenyPolicyError,
     DenyRuleSet,
@@ -65,7 +65,7 @@ def test_macos_deny_matching_folds_case_and_unicode(
     if sys.platform != "darwin":
         assert not rules.matches(case_variant, "read")
     monkeypatch.setattr(
-        "astrbot.core.computer.local_policy.sys.platform",
+        "astrbot.core.astr_agent_runtime.computer.local_policy.sys.platform",
         "darwin",
     )
     assert rules.matches(case_variant, "read")
@@ -140,7 +140,7 @@ def test_special_file_types_fail_instead_of_partial_masking(tmp_path: Path) -> N
 
 def test_glob_traversal_limit_fails_closed(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
-        "astrbot.core.computer.process_sandbox.fs_policy.MAX_VISITED_DIRECTORIES",
+        "astrbot.core.astr_agent_runtime.computer.process_sandbox.fs_policy.MAX_VISITED_DIRECTORIES",
         1,
     )
     nested = tmp_path / "a" / "b"

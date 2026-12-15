@@ -1150,7 +1150,7 @@ class TestSendStreaming:
                     MessageChain([Plain("tail")]),
                 ],
                 True,
-                re.compile(r"[^。]+。"),
+                re.compile(r"。+"),
                 3,
             ),
         ],
@@ -1176,7 +1176,7 @@ class TestSendStreaming:
             result = await astr_message_event.send_non_streaming_response(
                 generator(),
                 use_fallback=use_fallback,
-                sentence_pattern=pattern,
+                sentence_delimiter_pattern=pattern,
                 sleep=AsyncMock(),
             )
 
@@ -1187,6 +1187,63 @@ class TestSendStreaming:
         else:
             assert result is None
             record_send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_send_non_streaming_response_segments_chunks_incrementally(
+        self, astr_message_event
+    ):
+        """A delimiter completes the pending fragment even when it arrives later."""
+
+        async def generator():
+            yield MessageChain([Plain("！First")])
+            yield MessageChain([Plain("~Second")])
+            yield MessageChain([Plain(" last。tail")])
+
+        astr_message_event.send = AsyncMock()
+        with patch.object(
+            AstrMessageEvent,
+            "send_streaming",
+            AsyncMock(return_value="recorded"),
+        ):
+            await astr_message_event.send_non_streaming_response(
+                generator(),
+                use_fallback=True,
+                sentence_delimiter_pattern=re.compile(r"[。？！~…]+"),
+                sleep=AsyncMock(),
+            )
+
+        sent = [
+            call.args[0].chain[0].text
+            for call in astr_message_event.send.await_args_list
+        ]
+        assert sent == ["First~", "Second last。", "tail"]
+
+    @pytest.mark.asyncio
+    async def test_send_non_streaming_response_keeps_leading_punctuation_tail(
+        self, astr_message_event
+    ):
+        """Leading punctuation survives when no sentence ever completes."""
+
+        async def generator():
+            yield MessageChain([Plain("！unfinished")])
+
+        astr_message_event.send = AsyncMock()
+        with patch.object(
+            AstrMessageEvent,
+            "send_streaming",
+            AsyncMock(return_value="recorded"),
+        ):
+            await astr_message_event.send_non_streaming_response(
+                generator(),
+                use_fallback=True,
+                sentence_delimiter_pattern=re.compile(r"[。？！~…]+"),
+                sleep=AsyncMock(),
+            )
+
+        astr_message_event.send.assert_awaited_once()
+        assert astr_message_event.send.await_args.args[0].chain == [
+            Plain("！unfinished")
+        ]
 
 
 class TestSendTyping:

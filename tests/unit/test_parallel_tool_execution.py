@@ -9,7 +9,7 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.agent.tool import FunctionTool, ToolSet, get_tool_id
 from astrbot.core.agent.tool_image_cache import ToolImageCache
-from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
 from tests.fixtures.auth import attach_authorized_tool_context
 
 

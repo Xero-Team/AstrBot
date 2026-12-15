@@ -8,7 +8,7 @@ from pydantic.dataclasses import dataclass
 
 from astrbot.core.agent.loop_policy import work_loop_is_read_only
 from astrbot.core.agent.tool import FunctionTool
-from astrbot.core.astr_main_agent import (
+from astrbot.core.astr_agent_runtime.main_agent.computer_use import (
     WORK_LOOP_DELEGATION_PROMPT,
     WORK_LOOP_READ_ONLY_PROMPT,
     _apply_btw_work_loop_prompt,
@@ -173,6 +173,9 @@ def test_conversation_loop_does_not_delegate_or_run_work():
         ("unknown_tool", (), "work", True, True),
         ("unknown_tool", (), "work", False, False),
         ("mcp_write_tool", ("tool.mcp_write",), "conversation", True, False),
+        # future_task admits members through tool.schedule_read but create and
+        # edit still change AstrBot state, so a read-only work loop drops it.
+        ("future_task", ("tool.schedule_read",), "work", True, True),
     ],
 )
 def test_loop_policy_decides_each_tool(name, actions, loop_mode, read_only, blocked):

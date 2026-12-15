@@ -8,12 +8,15 @@ from types import SimpleNamespace
 import pytest
 
 from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.astr_agent_runtime.computer.booters import local as local_booter
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    SandboxRunResult,
+    SandboxSpec,
+)
+from astrbot.core.astr_agent_runtime.tools.computer_tools import fs as fs_tools
+from astrbot.core.astr_agent_runtime.tools.computer_tools import util as computer_util
 from astrbot.core.auth.models import Role
-from astrbot.core.computer.booters import local as local_booter
-from astrbot.core.computer.computer_client import ComputerRuntime
-from astrbot.core.computer.process_sandbox import SandboxRunResult, SandboxSpec
-from astrbot.core.tools.computer_tools import fs as fs_tools
-from astrbot.core.tools.computer_tools import util as computer_util
 from tests.fixtures.auth import attach_authorized_tool_context
 
 
@@ -42,7 +45,7 @@ def _context(
     monkeypatch.setattr(computer_util, "get_astrbot_temp_path", lambda: str(temp))
     monkeypatch.setattr(local_booter, "get_astrbot_system_tmp_path", lambda: str(temp))
     monkeypatch.setattr(
-        "astrbot.core.tools.computer_tools.util.get_process_sandbox_status",
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
         lambda: {"status": "detected", "backend": "bubblewrap"},
     )
     workspace = workspaces / computer_util.normalize_umo_for_workspace(umo)

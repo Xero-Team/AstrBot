@@ -7,9 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.local_policy import LocalFilesystemPolicy, LocalSandboxPolicy
-from astrbot.core.computer.process_sandbox import SandboxSpec
-from astrbot.core.computer.process_sandbox.seatbelt import SeatbeltProcessSandbox
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
+    LocalFilesystemPolicy,
+    LocalSandboxPolicy,
+)
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import SandboxSpec
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.seatbelt import (
+    SeatbeltProcessSandbox,
+)
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -19,7 +24,7 @@ pytestmark = pytest.mark.skipif(
 
 def _profile(monkeypatch, tmp_path: Path, policy: LocalSandboxPolicy) -> str:
     monkeypatch.setattr(
-        "astrbot.core.computer.process_sandbox.seatbelt.shutil.which",
+        "astrbot.core.astr_agent_runtime.computer.process_sandbox.seatbelt.shutil.which",
         lambda _name, **_kwargs: "/usr/bin/sandbox-exec",
     )
     command = SeatbeltProcessSandbox().build_command(

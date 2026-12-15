@@ -11,23 +11,28 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.booters import local as local_booter
-from astrbot.core.computer.booters.local import _attach_proxy_lease
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.booters import local as local_booter
+from astrbot.core.astr_agent_runtime.computer.booters.local import _attach_proxy_lease
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalFilesystemPolicy,
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.computer.process_sandbox import SandboxProxyEndpoint, SandboxSpec
-from astrbot.core.computer.process_sandbox.bridge import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    SandboxProxyEndpoint,
+    SandboxSpec,
+)
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.bridge import (
     BRIDGE_HTTP_PORT,
     BRIDGE_SOCKS_PORT,
 )
-from astrbot.core.computer.process_sandbox.bubblewrap import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.bubblewrap import (
     BubblewrapProcessSandbox,
 )
-from astrbot.core.computer.process_sandbox.proxy import LocalProxyServer
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.proxy import (
+    LocalProxyServer,
+)
 
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"),

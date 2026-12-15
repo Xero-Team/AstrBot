@@ -1,6 +1,6 @@
 import json
 
-from astrbot.core.tools.registry import _evaluate_send_message_tool
+from astrbot.core.astr_agent_runtime.tools.registry import _evaluate_send_message_tool
 
 
 def test_wecom_ai_bot_condition_does_not_echo_webhook_url():

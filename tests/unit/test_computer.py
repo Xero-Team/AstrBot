@@ -10,15 +10,15 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from astrbot.core.computer.booters.base import ComputerBooter
-from astrbot.core.computer.booters.local import (
+from astrbot.core.astr_agent_runtime.computer.booters.base import ComputerBooter
+from astrbot.core.astr_agent_runtime.computer.booters.local import (
     LocalBooter,
     LocalFileSystemComponent,
     LocalPythonComponent,
     LocalShellComponent,
     _is_safe_command,
 )
-from astrbot.core.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
 
 
 class TestLocalBooterInit:
@@ -167,7 +167,7 @@ class TestLocalShellComponent:
 
         with (
             patch(
-                "astrbot.core.computer.booters.local.get_astrbot_root",
+                "astrbot.core.astr_agent_runtime.computer.booters.local.get_astrbot_root",
                 return_value=str(tmp_path),
             ),
         ):
@@ -247,7 +247,7 @@ class TestLocalFileSystemComponent:
 
         with (
             patch(
-                "astrbot.core.computer.booters.local.get_astrbot_root",
+                "astrbot.core.astr_agent_runtime.computer.booters.local.get_astrbot_root",
                 return_value=str(tmp_path),
             ),
         ):
@@ -265,7 +265,7 @@ class TestLocalFileSystemComponent:
 
         with (
             patch(
-                "astrbot.core.computer.booters.local.get_astrbot_root",
+                "astrbot.core.astr_agent_runtime.computer.booters.local.get_astrbot_root",
                 return_value=str(tmp_path),
             ),
         ):
@@ -281,7 +281,7 @@ class TestLocalFileSystemComponent:
 
         with (
             patch(
-                "astrbot.core.computer.booters.local.get_astrbot_root",
+                "astrbot.core.astr_agent_runtime.computer.booters.local.get_astrbot_root",
                 return_value=str(tmp_path),
             ),
         ):
@@ -298,7 +298,7 @@ class TestLocalFileSystemComponent:
 
         with (
             patch(
-                "astrbot.core.computer.booters.local.get_astrbot_root",
+                "astrbot.core.astr_agent_runtime.computer.booters.local.get_astrbot_root",
                 return_value=str(tmp_path),
             ),
         ):
@@ -316,7 +316,7 @@ class TestLocalFileSystemComponent:
 
         with (
             patch(
-                "astrbot.core.computer.booters.local.get_astrbot_root",
+                "astrbot.core.astr_agent_runtime.computer.booters.local.get_astrbot_root",
                 return_value=str(tmp_path),
             ),
         ):
@@ -335,7 +335,7 @@ class TestLocalFileSystemComponent:
 
         with (
             patch(
-                "astrbot.core.computer.booters.local.get_astrbot_root",
+                "astrbot.core.astr_agent_runtime.computer.booters.local.get_astrbot_root",
                 return_value=str(tmp_path),
             ),
         ):
@@ -357,7 +357,7 @@ class TestLocalFileSystemComponent:
 
         with (
             patch(
-                "astrbot.core.computer.booters.local.get_astrbot_root",
+                "astrbot.core.astr_agent_runtime.computer.booters.local.get_astrbot_root",
                 return_value=str(tmp_path),
             ),
         ):

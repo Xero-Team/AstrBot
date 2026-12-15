@@ -52,7 +52,7 @@ class ProviderGeminiTTSAPI(TTSProvider):
         drop_sdk_user_agent(self.client)
         self.model: str = provider_config.get(
             "gemini_tts_model",
-            "gemini-2.5-flash-preview-tts",
+            "gemini-3.8-flash-tts",
         )
         self.set_model(self.model)
         self.prefix: str | None = provider_config.get(

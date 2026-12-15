@@ -254,6 +254,20 @@ context 包含 `protocol_version`、`extension_id`、`plugin_name`、`page_id`�
 `instance_id`、`plugin_generation`、`expires_at`、`locale`、`theme` 和
 `capabilities`。只能把 `capabilities.actions` 中列出的 Action 当作当前页面可用能力。
 
+`theme` 包含 `mode`（`light` 或 `dark`）、`is_dark`，以及当前生效的 `primary` 和
+`secondary` 颜色（CSS 颜色字符串）。主题切换、颜色修改和重置后，Host 会通过
+`onContext()` 重新推送 context。是否使用这两个颜色由页面自行决定：
+
+```js
+const bridge = window.AstrBotPluginPage;
+const off = bridge.onContext((context) => {
+  const primary = context.theme?.primary ?? '#3c96ca';
+  const secondary = context.theme?.secondary ?? '#2f86bd';
+  // 把颜色应用到页面。
+});
+// Page dispose 时调用 off()。
+```
+
 Page 最多同时保留 64 个 pending 请求；Bridge JSON 消息最大 256 KiB。Host 会处理超时、
 取消、generation 变化、logout、reload、disable、uninstall 和路由离开。Promise 拒绝值是
 `Error`，并带有 `code`、`retryable` 和可选 `request_id`。

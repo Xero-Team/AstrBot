@@ -11,9 +11,9 @@ from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunne
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.assistant_history import AssistantHistoryCommitter
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
 from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.auth.service import AuthorizationService
-from astrbot.core.computer.computer_client import ComputerRuntime
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.conversation_mgr import ConversationManager
 from astrbot.core.db.protocols import SessionBridgeStore
@@ -431,16 +431,18 @@ class CoreExecutionContext:
             image_compress_args_from_settings,
             prepare_provider_request,
         )
-        from astrbot.core.astr_agent_context import (
+        from astrbot.core.agent_media import (
+            prepare_event_attachments,
+        )
+        from astrbot.core.astr_agent_runtime.context import (
             AgentContextWrapper,
             AstrAgentContext,
         )
-        from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
-        from astrbot.core.astr_main_agent import (
+        from astrbot.core.astr_agent_runtime.main_agent.config import (
             MainAgentBuildConfig,
-            prepare_event_attachments,
         )
-        from astrbot.core.tools.computer_tools import (
+        from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+        from astrbot.core.astr_agent_runtime.tools.computer_tools import (
             get_local_permission_policy,
             is_local_runtime,
             resolve_local_permission_role,

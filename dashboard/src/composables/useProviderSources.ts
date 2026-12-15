@@ -295,11 +295,21 @@ export function useProviderSources(options: UseProviderSourcesOptions) {
       sourceProviders.value || []
     ).map((provider) => {
       const modelMetadataForProvider = getModelMetadata(provider.model) || null;
+      let displayMetadata =
+        modelMetadataForProvider || buildMetadataFromProvider(provider);
+      if ((provider.max_context_tokens ?? 0) > 0) {
+        displayMetadata = {
+          ...displayMetadata,
+          limit: {
+            ...displayMetadata?.limit,
+            context: provider.max_context_tokens ?? 0,
+          },
+        };
+      }
       return {
         type: 'configured',
         provider,
-        metadata:
-          modelMetadataForProvider || buildMetadataFromProvider(provider),
+        metadata: displayMetadata,
         hasModelMetadata: Boolean(modelMetadataForProvider),
       };
     });
@@ -525,7 +535,6 @@ export function useProviderSources(options: UseProviderSourcesOptions) {
       suppressSourceWatch = false;
     });
     availableModels.value = [];
-    modelMetadata.value = {};
     isSourceModified.value = false;
   }
 
@@ -777,7 +786,7 @@ export function useProviderSources(options: UseProviderSourcesOptions) {
           string,
           ProviderModelMetadata | null
         >;
-        modelMetadata.value = metadataMap;
+        modelMetadata.value = { ...modelMetadata.value, ...metadataMap };
         availableModels.value = (response.data.data.models || []).map(
           (model: string): AvailableModelItem => ({
             name: model,
@@ -791,7 +800,6 @@ export function useProviderSources(options: UseProviderSourcesOptions) {
         throw new Error(response.data.message || tm('models.fetchError'));
       }
     } catch (error: unknown) {
-      modelMetadata.value = {};
       showMessage(resolveErrorMessage(error, tm('models.fetchError')), 'error');
     } finally {
       loadingModels.value = false;

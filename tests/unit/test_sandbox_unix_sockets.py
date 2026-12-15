@@ -7,12 +7,15 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.computer.process_sandbox import SandboxSpec, create_process_sandbox
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    SandboxSpec,
+    create_process_sandbox,
+)
 
 pytestmark = pytest.mark.skipif(
     not (sys.platform.startswith("linux") or sys.platform == "darwin"),
@@ -104,8 +107,12 @@ async def test_bridge_keeps_working_after_workload_filter(tmp_path: Path) -> Non
     import socketserver
     import threading
 
-    from astrbot.core.computer.booters.local import LocalShellComponent
-    from astrbot.core.computer.process_sandbox.proxy import LocalProxyServer
+    from astrbot.core.astr_agent_runtime.computer.booters.local import (
+        LocalShellComponent,
+    )
+    from astrbot.core.astr_agent_runtime.computer.process_sandbox.proxy import (
+        LocalProxyServer,
+    )
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):

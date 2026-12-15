@@ -5,7 +5,8 @@ from typing import Any
 
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.tools.registry import builtin_tool
 from astrbot.core.skills._skill_read import (
     GENERIC_SKILL_READ_ERROR,
     TRUNCATION_NOTE,
@@ -22,7 +23,6 @@ from astrbot.core.skills._skill_snapshot import (
     SkillSnapshot,
 )
 from astrbot.core.tool_catalog import READ_SKILL_MODEL_NAME
-from astrbot.core.tools.registry import builtin_tool
 
 
 @builtin_tool(required_actions=("skill.read",))

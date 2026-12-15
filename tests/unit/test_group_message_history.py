@@ -2,6 +2,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from astrbot.core.astr_agent_runtime.tools.message_tools import (
+    GetGroupMessageHistoryTool,
+)
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.message.components import File, Image, Mention, MentionAll, Plain
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
@@ -9,7 +12,6 @@ from astrbot.core.pipeline.group_message_history.stage import GroupMessageHistor
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.send_result import DeliveryAttempt, DeliveryReceipt
 from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
-from astrbot.core.tools.message_tools import GetGroupMessageHistoryTool
 
 
 class _GroupHistoryEvent:

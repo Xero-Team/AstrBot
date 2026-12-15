@@ -194,7 +194,7 @@ Mixin 通过带类型的 `store_session(self)` 助手获取会话，不直接持
 
 空参数的 `/work` 与 `/work status` 通过 `astrbot.api.btw_work_latest_status` 查询最新任务。`ProcessStage` 完成初始化后按配置 ID 注册会话管理器，关闭时仅移除属于自身的注册。查询同时限定事件的配置和 UMO，不回退到其他配置，也不跨重载持久化。
 
-核心 Agent 运行时位于 `astrbot/core/agent/`，主 Agent 的请求组装位于 `astrbot/core/astr_main_agent.py`。Provider 抽象位于 `astrbot/core/provider/`；OpenAI、Anthropic、Gemini 等具体实现位于 `provider/sources/`，并通过 `provider_modules.py` 延迟注册。Dify、Coze、DashScope 和 DeerFlow 属于 `astrbot/core/agent/runners/` 下的外部 Agent Runner，不是普通模型 Provider。
+核心 Agent 运行时位于 `astrbot/core/agent/`，主 Agent 的组装位于 `astrbot/core/astr_agent_runtime/main_agent/` 包，共享媒体辅助函数位于 `astrbot/core/agent_media.py`。Provider 抽象位于 `astrbot/core/provider/`；OpenAI、Anthropic、Gemini 等具体实现位于 `provider/sources/`，并通过 `provider_modules.py` 延迟注册。Dify、Coze、DashScope 和 DeerFlow 属于 `astrbot/core/agent/runners/` 下的外部 Agent Runner，不是普通模型 Provider。
 
 工具来源包括内置工具、插件工具和 MCP 工具。MCP 仅支持 stdio 与 Streamable HTTP；远程 HTTP 默认拒绝 localhost、私网、链路本地和保留地址，只有在可信配置中显式设置 `allow_private_network` 才会放开。
 
@@ -221,7 +221,7 @@ Skills 可来自 `data/skills`、插件 `skills/` 和当前会话 workspace。�
 
 `read_skill` 使用请求创建时冻结的快照，不按名称重扫全局目录。宿主冻结单文件 64 KiB、目录合计 256 KiB / 32 个文件。路径相对 Skill 目录；拒绝 `..`、绝对路径、符号链接逃逸。Unix 使用 `O_NOFOLLOW`。前言只认 `tools:`，忽略 `allowed-tools`；声明是过滤不是授权。不要照搬 Claude Code 预批准、Codex `$mention` / `skill://`、或 OpenCode 全工具池目录。
 
-相关符号：`build_skills_prompt()`（`astrbot/core/skills/_skill_inventory.py`）、`parse_skill_frontmatter()`（`_skill_frontmatter.py`）、`_skill_snapshot.py`、`assemble_tool_catalog()`（`tool_catalog.py`）、`FunctionToolExecutor._authorize_execution()`（`astrbot/core/astr_agent_tool_exec.py`）。
+相关符号：`build_skills_prompt()`（`astrbot/core/skills/_skill_inventory.py`）、`parse_skill_frontmatter()`（`_skill_frontmatter.py`）、`_skill_snapshot.py`、`assemble_tool_catalog()`（`tool_catalog.py`）、`FunctionToolExecutor._authorize_execution()`（`astrbot/core/astr_agent_runtime/tool_executor.py`）。
 
 SubAgent 通过 `transfer_to_*` handoff 工具挂载到主 Agent。启用编排后，主 Agent 默认保留自身工具；只有启用“去重重复工具”时，才会移除与已启用 SubAgent 重叠的工具。
 
@@ -245,20 +245,20 @@ Tool Loop 每完成一次模型调用都会发出 `agent_stats`，包括工具�
 
 静态导入图（含 `TYPE_CHECKING` 边）必须保持无环。少量运行时环是有意保留的：每个环都由函数内惰性导入闭合，因此不会在模块初始化时执行。改动这些路径时，请保留导入处的说明注释。
 
-| 模块对                                                                                             | 惰性导入位置                                     | 为什么安全                                                                      |
-| -------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `astrbot.core.execution_context` ↔ `astr_agent_context`、`astr_agent_tool_exec`、`astr_main_agent` | `execution_context.py` 的 `tool_loop_agent` 设置 | Agent 模块在模块级导入 `CoreExecutionContext`；运行时只在构造完成后才加载它们。 |
-| `astrbot.core.astr_agent_tool_exec` ↔ `astr_main_agent`                                            | `FunctionToolExecutor` 的转交路径                | `astr_main_agent` 在模块级导入该执行器。                                        |
-| `astrbot.core.execution_context` ↔ `tools.computer_tools`（含 `fs`、`util`、`message_tools`）      | `execution_context.py` 的本地运行时设置          | 电脑工具导入 `astr_agent_context`，后者又导入执行上下文。                       |
-| `astrbot.core.command.catalog` ↔ `astrbot.core.command.occupancy`                                  | `build_command_catalog`                          | `occupancy` 在模块级导入目录模块。                                              |
-| `astrbot.core.command.occupancy` ↔ `astrbot.core.pipeline.turn_router`                             | 前缀校验                                         | 路由器导入命令包，命令包经目录到达 `occupancy`。                                |
-| `astrbot.core.star.star_handler` ↔ `astrbot.core.star.filter.command`                              | Handler 物化                                     | 命令过滤器在模块级导入 Handler 元数据。                                         |
-| `astrbot.core.subagent_orchestrator` ↔ `astrbot.core.astr_agent_context`                           | `reload_from_config`                             | Agent 上下文导入执行上下文，执行上下文的模块作用域到达该编排器。                |
-| `astrbot.core.platform.contracts.onebot` ↔ `astrbot.core.platform.contracts.telegram`              | `get_capability_descriptor`                      | Telegram 适配历史 OneBot 契约模块。                                             |
-| `astrbot.core.db.migrations.doc` ↔ `astrbot.core.db.vec_db.document_storage`                       | `_initial_schema`                                | 文档存储导入迁移序列模块。                                                      |
-| `astrbot.core.platform.sources.napcat.napcat_platform_adapter` ↔ `...napcat.message_event`         | `create_event`                                   | 事件模块仅为类型标注导入适配器；适配器按需构造事件。                            |
-| `astrbot.core.platform.sources.satori.satori_adapter` ↔ `...satori.satori_event`                   | `send_by_session` / `create_event`               | 事件模块仅为类型标注导入适配器；适配器按需构造事件。                            |
-| `astrbot.core.platform.sources.weixin_oc.weixin_oc_adapter` ↔ `...weixin_oc.weixin_oc_event`       | `create_event`                                   | 事件模块仅为类型标注导入适配器；适配器按需构造事件。                            |
+| 模块对                                                                                                                                                                      | 惰性导入位置                                     | 为什么安全                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `astrbot.core.execution_context` ↔ `astrbot.core.astr_agent_runtime.context`、`astrbot.core.astr_agent_runtime.tool_executor`、`astrbot.core.astr_agent_runtime.main_agent` | `execution_context.py` 的 `tool_loop_agent` 设置 | Agent 模块在模块级导入 `CoreExecutionContext`；运行时只在构造完成后才加载它们。 |
+| `astrbot.core.astr_agent_runtime.tool_executor` ↔ `astrbot.core.astr_agent_runtime.main_agent`                                                                              | `FunctionToolExecutor` 的转交路径                | `main_agent` 在模块级导入该执行器。                                             |
+| `astrbot.core.execution_context` ↔ `astrbot.core.astr_agent_runtime.tools.computer_tools`（含 `fs`、`util`、`message_tools`）                                               | `execution_context.py` 的本地运行时设置          | 电脑工具导入 `astr_agent_runtime.context`，后者又导入执行上下文。               |
+| `astrbot.core.command.catalog` ↔ `astrbot.core.command.occupancy`                                                                                                           | `build_command_catalog`                          | `occupancy` 在模块级导入目录模块。                                              |
+| `astrbot.core.command.occupancy` ↔ `astrbot.core.pipeline.turn_router`                                                                                                      | 前缀校验                                         | 路由器导入命令包，命令包经目录到达 `occupancy`。                                |
+| `astrbot.core.star.star_handler` ↔ `astrbot.core.star.filter.command`                                                                                                       | Handler 物化                                     | 命令过滤器在模块级导入 Handler 元数据。                                         |
+| `astrbot.core.subagent_orchestrator` ↔ `astrbot.core.astr_agent_runtime.context`                                                                                            | `reload_from_config`                             | Agent 上下文导入执行上下文，执行上下文的模块作用域到达该编排器。                |
+| `astrbot.core.platform.contracts.onebot` ↔ `astrbot.core.platform.contracts.telegram`                                                                                       | `get_capability_descriptor`                      | Telegram 适配历史 OneBot 契约模块。                                             |
+| `astrbot.core.db.migrations.doc` ↔ `astrbot.core.db.vec_db.document_storage`                                                                                                | `_initial_schema`                                | 文档存储导入迁移序列模块。                                                      |
+| `astrbot.core.platform.sources.napcat.napcat_platform_adapter` ↔ `...napcat.message_event`                                                                                  | `create_event`                                   | 事件模块仅为类型标注导入适配器；适配器按需构造事件。                            |
+| `astrbot.core.platform.sources.satori.satori_adapter` ↔ `...satori.satori_event`                                                                                            | `send_by_session` / `create_event`               | 事件模块仅为类型标注导入适配器；适配器按需构造事件。                            |
+| `astrbot.core.platform.sources.weixin_oc.weixin_oc_adapter` ↔ `...weixin_oc.weixin_oc_event`                                                                                | `create_event`                                   | 事件模块仅为类型标注导入适配器；适配器按需构造事件。                            |
 
 ## 统一授权系统
 

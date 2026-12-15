@@ -9,7 +9,7 @@ from typing import Any
 from starlette.datastructures import UploadFile
 
 from astrbot import logger
-from astrbot.core.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.skills.skill_manager import SkillManager
 from astrbot.core.star.star import PluginRegistry

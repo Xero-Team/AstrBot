@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from starlette.datastructures import UploadFile
 
 from astrbot import logger
-from astrbot.core.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
 from astrbot.core.file_token_service import FileTokenService
 from astrbot.core.skills.skill_manager import SkillManager
 from astrbot.core.star.filter.command import CommandFilter

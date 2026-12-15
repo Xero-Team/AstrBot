@@ -19,8 +19,8 @@ from astrbot import logger
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.run_state import stop_requested
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_context import AstrAgentContext
-from astrbot.core.tools.registry import builtin_tool
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.tools.registry import builtin_tool
 from astrbot.core.utils.error_redaction import safe_error
 
 if TYPE_CHECKING:

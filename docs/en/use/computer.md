@@ -52,7 +52,7 @@ The local Shell tool also runs with this workspace as its current working direct
 
 `local` mode mainly provides:
 
-- `Shell`: executes host shell commands. Windows follows `cmd.exe` semantics; Linux/macOS follow Unix-like shell semantics.
+- `Shell`: executes host shell commands. Windows uses PowerShell (`pwsh` when installed, otherwise Windows PowerShell 5.1); Linux/macOS follow Unix-like shell semantics.
 - `Python`: executes Python code in AstrBot's current Python environment.
 - `File read`: reads text, image, spreadsheet, and other supported files.
 - `File write`: writes UTF-8 text files; relative paths default to the current workspace.
@@ -68,6 +68,17 @@ The local Shell tool includes basic blocking for dangerous commands such as `rm 
 In the local permission table, open the **File access scope** menu to read each option's description. **Workspace** restricts access to the session workspace, temporary directories, and skill files. **Entire environment** (formerly **Host files**) allows access to files permitted by the account running AstrBot. In Docker, this means files inside the container and mounted files, not all files on the Docker host. **Disabled** prevents file access through local Computer Use tools. These descriptions now appear under the corresponding menu options instead of below the table. Hover over or tap the question mark after “All files in the environment where AstrBot runs.” for details about account permissions and Docker file access.
 
 New installations use the same nested defaults on Windows, Linux, and macOS. Members get workspace files without execution, network mode `off`, and Unix socket mode `deny`. Administrators get entire-environment execution, network mode `unrestricted`, both private-network and loopback flags enabled, no filesystem deny rules, and Unix socket mode `allow_all`. Existing saved permissions are preserved, including a member file access scope that was explicitly set to **Disabled**. The legacy Windows member default has the same saved value as a deliberate opt-out, so the fork does not rewrite it during upgrade; choose **Workspace** in the permission table when member file access is wanted.
+
+### Windows sandbox
+
+On Windows 10/11, including Home editions, AstrBot isolates restricted code execution with AppContainer:
+
+1. Open **Config → AI → Capabilities → Agent Computer Use** and set **Computer Use Runtime** to **Local machine**.
+2. Under **Local Permission Policies**, select **Workspace** for the role that needs computer access.
+3. Check **Allow code execution** and, if the code needs network access, **Allow execution network access**. Leave execution unchecked when only file access is needed.
+4. Save the configuration and restart AstrBot. If Windows asks for approval during startup, allow it to finish sandbox setup.
+
+Windows isolation supports workspace file access only. Selecting **Entire environment** keeps execution networking on and shows a locked networking badge; switch back to **Workspace** to control networking yourself. If execution is marked **Inactive** or a sandbox setup message appears, expand **View diagnostic details** for the cause. Approving a previously declined Windows prompt requires a restart.
 
 Native execution is exactly the administrator tuple `host` / `unrestricted` / both address flags enabled / no deny rules / socket `allow_all`. It runs directly under the AstrBot account without process isolation and provides none of the sandbox guarantees described below. Any deviation, including a workspace scope, a domain rule, a disabled address flag, a filesystem deny rule, or a socket deny mode, requires a real sandbox backend. If that backend is unavailable, code execution is disabled without widening file access or rewriting the saved policy. The permission matrix marks unavailable execution as **Inactive**; hover over or select the adjacent help icon to see the cause. Restoring isolation and restarting AstrBot makes the saved policy effective again.
 

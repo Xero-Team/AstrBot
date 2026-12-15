@@ -9,13 +9,16 @@ from pathlib import Path
 
 import pytest
 
-from astrbot.core.computer.local_policy import (
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
     LocalFilesystemPolicy,
     LocalNetworkPolicy,
     LocalSandboxPolicy,
     LocalUnixSocketPolicy,
 )
-from astrbot.core.computer.process_sandbox import SandboxSpec, create_process_sandbox
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    SandboxSpec,
+    create_process_sandbox,
+)
 
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"),

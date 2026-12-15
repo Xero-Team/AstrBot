@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 
-from astrbot.core.computer.process_sandbox.violations import (
+from astrbot.core.astr_agent_runtime.computer.process_sandbox.violations import (
     MAX_LEASE_VIOLATIONS,
     MAX_SNAPSHOT_VIOLATIONS,
     MAX_VIOLATION_TEXT,

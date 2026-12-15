@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from astrbot.core.agent.follow_up import FollowUpCoordinator
 from astrbot.core.agent.tool_image_cache import ToolImageCache
-from astrbot.core.computer.computer_client import ComputerRuntime
+from astrbot.core.astr_agent_runtime.computer.computer_client import ComputerRuntime
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.file_token_service import FileTokenService

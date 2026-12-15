@@ -54,7 +54,7 @@ export interface RuntimeInfo {
   os: string;
   arch: string;
   sandbox: {
-    backend: 'bubblewrap' | 'seatbelt' | null;
+    backend: 'bubblewrap' | 'seatbelt' | 'appcontainer' | null;
     status: 'detected' | 'missing' | 'unavailable' | 'unsupported';
     error?: string;
   };

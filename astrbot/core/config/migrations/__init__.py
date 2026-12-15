@@ -9,7 +9,7 @@ value survives the rename.
 
 from __future__ import annotations
 
-from astrbot.core.computer.local_policy import default_policy_dict
+from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
 CONFIG_SCHEMA_REVISION = 6
 

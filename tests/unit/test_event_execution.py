@@ -9,6 +9,8 @@ import pytest
 from opentelemetry.trace import format_trace_id, get_current_span
 
 from astrbot.core.agent.runners.base import AgentState
+from astrbot.core.astr_agent_runtime.main_agent import builder as ma_builder
+from astrbot.core.astr_agent_runtime.main_agent import request as ma_request
 from astrbot.core.cron.manager import CronJobManager
 from astrbot.core.log import _log_context, log_context
 from astrbot.core.pipeline import scheduler as scheduler_module
@@ -267,7 +269,6 @@ async def test_cron_uses_event_scope(frames, monkeypatch, failure_at):
         monkeypatch: Pytest patch manager.
         failure_at: Optional execution step that fails.
     """
-    from astrbot.core import astr_main_agent
     from astrbot.core.cron import manager as cron_module
 
     ctx = MagicMock()
@@ -322,8 +323,8 @@ async def test_cron_uses_event_scope(frames, monkeypatch, failure_at):
         if failure_at == "history":
             raise RuntimeError("history failed")
 
-    monkeypatch.setattr(astr_main_agent, "_get_session_conv", conversation)
-    monkeypatch.setattr(astr_main_agent, "build_main_agent", build)
+    monkeypatch.setattr(ma_request, "_get_session_conv", conversation)
+    monkeypatch.setattr(ma_builder, "build_main_agent", build)
     save = AsyncMock(side_effect=persist)
     monkeypatch.setattr(cron_module, "persist_agent_history", save)
     execution = manager._woke_main_agent(

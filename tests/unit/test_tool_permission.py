@@ -9,7 +9,7 @@ import pytest
 from astrbot.core.agent.mcp_client import MCPTool
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool
-from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
 from astrbot.core.auth.models import Role
 from astrbot.core.star.plugin_catalog import PluginCatalog
 from astrbot.core.star.plugin_context import AuthorizationCapability

@@ -21,14 +21,9 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from astrbot import logger
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_context import AstrAgentContext
-from astrbot.core.tools.registry import builtin_tool
-from astrbot.core.tools.web_search_route import (
-    fetch_available,
-    has_configured_keys,
-    normalize_route,
-)
-from astrbot.core.tools.web_search_tools import (
+from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.tools.registry import builtin_tool
+from astrbot.core.astr_agent_runtime.tools.web_search_tools import (
     _WEB_SEARCH_ENABLED_CONFIG,
     SearchResult,
     _anysearch_search,
@@ -47,6 +42,11 @@ from astrbot.core.tools.web_search_tools import (
     _serpapi_search,
     _tavily_extract,
     _tavily_search,
+)
+from astrbot.core.tools.web_search_route import (
+    fetch_available,
+    has_configured_keys,
+    normalize_route,
 )
 from astrbot.core.utils.error_redaction import safe_error
 

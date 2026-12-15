@@ -30,7 +30,7 @@ export type RuntimeInfo = {
    * Local process sandbox startup check, captured when AstrBot starts. It does not verify DNS resolution or every permitted operation.
    */
   sandbox: {
-    backend: 'bubblewrap' | 'seatbelt' | null;
+    backend: 'bubblewrap' | 'seatbelt' | 'appcontainer' | null;
     /**
      * detected means the executable was found and a minimal workspace sandbox launched successfully; missing means the corresponding executable was not found; unavailable means it was found but sandbox startup failed; unsupported means this platform has no Local process sandbox backend. These identifiers are independent of the UI language.
      */
@@ -1154,6 +1154,10 @@ export type PipInstallRequest = {
 
 export type GhproxyTestRequest = {
   proxy_url: string;
+};
+
+export type PypiIndexTestRequest = {
+  index_url: string;
 };
 
 export type StorageCleanupRequest = {
@@ -6840,6 +6844,40 @@ export type TestGhproxyConnectionResponses = {
 
 export type TestGhproxyConnectionResponse =
   TestGhproxyConnectionResponses[keyof TestGhproxyConnectionResponses];
+
+export type TestPypiIndexConnectionData = {
+  body: PypiIndexTestRequest;
+  path?: never;
+  query?: never;
+  url: '/api/v1/stats/pypi-index/test';
+};
+
+export type TestPypiIndexConnectionResponses = {
+  /**
+   * Standard AstrBot success response
+   */
+  200: SuccessEnvelope;
+};
+
+export type TestPypiIndexConnectionResponse =
+  TestPypiIndexConnectionResponses[keyof TestPypiIndexConnectionResponses];
+
+export type MeasurePypiIndexSpeedData = {
+  body: PypiIndexTestRequest;
+  path?: never;
+  query?: never;
+  url: '/api/v1/stats/pypi-index/speed';
+};
+
+export type MeasurePypiIndexSpeedResponses = {
+  /**
+   * Standard AstrBot success response
+   */
+  200: SuccessEnvelope;
+};
+
+export type MeasurePypiIndexSpeedResponse =
+  MeasurePypiIndexSpeedResponses[keyof MeasurePypiIndexSpeedResponses];
 
 export type ListChangelogVersionsData = {
   body?: never;

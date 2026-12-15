@@ -106,6 +106,8 @@
                 :format-context-limit="formatContextLimit"
                 :testing-providers="testingProviders"
                 :tm="tm"
+                :resolve-source-icon="resolveSourceIcon"
+                :is-monochrome-source-icon="isMonochromeSourceIcon"
                 @save="saveProviderSource"
                 @fetch-models="fetchAvailableModels"
                 @open-manual-model="openManualModelDialog"
@@ -739,6 +741,7 @@ async function testSingleProvider(provider: LegacyProvider) {
 }
 
 .provider-content {
+  container: provider-workbench / inline-size;
   display: flex;
   flex: 1;
   margin: 0 auto;
@@ -754,7 +757,7 @@ async function testSingleProvider(provider: LegacyProvider) {
   background: var(--provider-surface);
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(280px, 320px) 1px minmax(0, 1fr);
+  grid-template-columns: 264px 1px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
@@ -776,11 +779,12 @@ async function testSingleProvider(provider: LegacyProvider) {
   display: flex;
   flex-direction: column;
   height: 100%;
+  overflow: auto;
 }
 
-@media (max-width: 960px) {
+@container provider-workbench (max-width: 960px) {
   .provider-workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1px minmax(0, 1fr);
   }
 

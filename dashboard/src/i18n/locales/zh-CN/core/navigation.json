@@ -23,6 +23,7 @@
   },
   "config": "配置文件",
   "chat": "聊天",
+  "backToNavigation": "返回导航",
   "cron": "未来任务",
   "sessionManagement": "自定义规则",
   "dataFiles": "数据文件",

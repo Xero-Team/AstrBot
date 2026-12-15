@@ -403,6 +403,7 @@ const changeLanguage = async (langCode: string) => {
 
     <!-- Bot/Chat 模式切换按钮 - 手机端隐藏，移入 ... 菜单 -->
     <v-btn-toggle
+      v-if="!customizer.chatNavigationInSidebar"
       v-model="currentMode"
       mandatory
       variant="outlined"
@@ -437,7 +438,7 @@ const changeLanguage = async (langCode: string) => {
       </template>
 
       <!-- Bot/Chat 模式切换 - 仅在手机端显示 -->
-      <template v-if="xs">
+      <template v-if="xs && !customizer.chatNavigationInSidebar">
         <div class="mobile-mode-toggle-wrapper">
           <v-btn-toggle
             v-model="currentMode"

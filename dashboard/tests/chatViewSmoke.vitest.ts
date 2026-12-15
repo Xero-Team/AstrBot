@@ -15,6 +15,7 @@ const testState = vi.hoisted(() => ({
   customizer: {
     uiTheme: 'AstrBotLight',
     chatSidebarOpen: true,
+    chatNavigationInSidebar: false,
     SET_CHAT_SIDEBAR(value: boolean) {
       testState.customizer.chatSidebarOpen = value;
     },
@@ -308,11 +309,13 @@ describe('Chat view smoke', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     localStorage.setItem('user', 'alice');
     testState.route.path = '/chat';
     testState.route.params = {};
     testState.customizer.uiTheme = 'AstrBotLight';
     testState.customizer.chatSidebarOpen = true;
+    testState.customizer.chatNavigationInSidebar = false;
     testState.sessions = [];
     testState.projects = [];
     testState.selectedProjectId = null;
@@ -345,6 +348,34 @@ describe('Chat view smoke', () => {
 
     expect(wrapper.find('.welcome-title').text()).toBe('How can AstrBot help?');
     expect(wrapper.find('.chat-input-stub').exists()).toBe(true);
+  });
+
+  it('returns to the last bot route from the sidebar chat navigation', async () => {
+    testState.customizer.chatNavigationInSidebar = true;
+    sessionStorage.setItem('astrbot:last_bot_route', '/platforms');
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    const backButton = wrapper.get('.sidebar-back-btn');
+    expect(backButton.text()).toContain('core.navigation.backToNavigation');
+    await backButton.trigger('click');
+    await flushPromises();
+
+    expect(testState.routerPushMock).toHaveBeenCalledWith('/platforms');
+  });
+
+  it('falls back to the dashboard root for a stale chat route', async () => {
+    testState.customizer.chatNavigationInSidebar = true;
+    sessionStorage.setItem('astrbot:last_bot_route', '/chat/session-old');
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    await wrapper.get('.sidebar-back-btn').trigger('click');
+    await flushPromises();
+
+    expect(testState.routerPushMock).toHaveBeenCalledWith('/');
   });
 
   it('mounts when browser storage is unavailable', async () => {

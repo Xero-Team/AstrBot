@@ -8,6 +8,7 @@
       v-model:collapsed="sidebarCollapsed"
       v-model:transport-mode="transportMode"
       :is-sidebar-collapsed="isSidebarCollapsed"
+      :show-back-to-navigation="sidebarNavigation"
       :projects="projects"
       :selected-project-id="selectedProjectId"
       :sessions="sidebarSessions"
@@ -35,6 +36,7 @@
       @toggle-theme="toggleTheme"
       @load-sessions="handleLoadSessions"
       @search-sessions="handleSessionSearch"
+      @back-to-navigation="backToNavigation"
     />
 
     <main
@@ -433,6 +435,9 @@ const {
 } = useRecording();
 const isSidebarCollapsed = computed(() =>
   lgAndUp.value ? sidebarCollapsed.value : !customizer.chatSidebarOpen,
+);
+const sidebarNavigation = computed(
+  () => customizer.chatNavigationInSidebar && !props.chatboxMode,
 );
 const isProviderWorkspace = computed(
   () => activeWorkspace.value === 'providers',
@@ -882,6 +887,12 @@ function closeMobileSidebar() {
   if (!lgAndUp.value) {
     customizer.SET_CHAT_SIDEBAR(false);
   }
+}
+
+async function backToNavigation() {
+  const previousRoute = sessionStorage.getItem('astrbot:last_bot_route') || '/';
+  await router.push(previousRoute.startsWith('/chat') ? '/' : previousRoute);
+  closeMobileSidebar();
 }
 
 function closeSecondaryPanels() {

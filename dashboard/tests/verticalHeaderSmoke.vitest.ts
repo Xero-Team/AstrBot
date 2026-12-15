@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
-import { defineComponent, ref } from 'vue';
+import { defineComponent, nextTick, ref } from 'vue';
 import VerticalHeader from '@/layouts/full/vertical-header/VerticalHeader.vue';
+import { useCustomizerStore } from '@/stores/customizer';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const testState = vi.hoisted(() => ({
@@ -197,5 +198,20 @@ describe('VerticalHeader smoke', () => {
     expect(wrapper.text()).toContain('Modify Account');
     expect(hasCriticalWarning(warnSpy.mock.calls)).toBe(false);
     expect(hasCriticalWarning(errorSpy.mock.calls)).toBe(false);
+  });
+
+  it('hides the Bot/Chat mode switch when chat navigation moves to the sidebar', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const wrapper = mountWithVuetify(VerticalHeaderHost);
+    await flushPromises();
+
+    expect(wrapper.find('.v-btn-toggle').exists()).toBe(true);
+
+    const customizer = useCustomizerStore();
+    customizer.SET_CHAT_NAVIGATION_IN_SIDEBAR(true);
+    await nextTick();
+
+    expect(wrapper.find('.v-btn-toggle').exists()).toBe(false);
+    wrapper.unmount();
   });
 });

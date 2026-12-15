@@ -2,7 +2,10 @@
   <v-navigation-drawer
     v-model="chatSidebarDrawer"
     class="chat-sidebar"
-    :class="{ collapsed: isSidebarCollapsed }"
+    :class="{
+      collapsed: isSidebarCollapsed,
+      'sidebar-page-navigation': showBackToNavigation,
+    }"
     :permanent="lgAndUp"
     :temporary="!lgAndUp"
     :rail="lgAndUp && collapsed"
@@ -29,6 +32,33 @@
           </v-icon>
         </v-btn>
       </div>
+
+      <v-btn
+        v-if="showBackToNavigation"
+        class="new-chat-btn sidebar-back-btn"
+        :class="{ 'icon-only': isSidebarCollapsed }"
+        variant="text"
+        :icon="isSidebarCollapsed"
+        :aria-label="t('core.navigation.backToNavigation')"
+        @click="emit('back-to-navigation')"
+      >
+        <v-icon
+          size="20"
+          class="sidebar-action-icon"
+          :class="{ 'mr-2': !isSidebarCollapsed }"
+          >mdi-arrow-left</v-icon
+        >
+        <span v-if="!isSidebarCollapsed">{{
+          t('core.navigation.backToNavigation')
+        }}</span>
+        <v-tooltip
+          v-if="isSidebarCollapsed"
+          activator="parent"
+          location="right"
+          :text="t('core.navigation.backToNavigation')"
+          :open-delay="0"
+        />
+      </v-btn>
 
       <v-btn
         class="new-chat-btn sidebar-provider-btn"
@@ -352,6 +382,7 @@ interface SidebarPagination {
 interface Props {
   collapsed: boolean;
   isSidebarCollapsed: boolean;
+  showBackToNavigation?: boolean;
   projects: Project[];
   selectedProjectId: string | null;
   sessions: Session[];
@@ -385,6 +416,7 @@ const emit = defineEmits<{
   'switch-language': [locale: Locale];
   'toggle-theme': [];
   'update:collapsed': [collapsed: boolean];
+  'back-to-navigation': [];
   'load-sessions': [append: boolean];
   'search-sessions': [value: string];
 }>();
@@ -531,6 +563,33 @@ function sessionTitle(session: Session) {
 
 .sidebar-provider-btn {
   margin-bottom: 8px;
+}
+
+.sidebar-back-btn {
+  margin-bottom: 8px;
+}
+
+.sidebar-page-navigation .sidebar-top > :not(.brand-row),
+.sidebar-page-navigation .session-list {
+  animation: sidebar-page-forward 180ms ease-out;
+}
+
+@keyframes sidebar-page-forward {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-page-navigation .sidebar-top > :not(.brand-row),
+  .sidebar-page-navigation .session-list {
+    animation: none;
+  }
 }
 
 .new-chat-btn:not(.icon-only),

@@ -2,6 +2,10 @@
   "page": {
     "title": "设置"
   },
+  "chatNavigation": {
+    "title": "在侧边栏显示 Chat 入口",
+    "subtitle": "在侧边栏顶部显示 Chat 入口，点击后打开聊天会话。仅保存在当前浏览器。"
+  },
   "sections": {
     "general": {
       "title": "常规"

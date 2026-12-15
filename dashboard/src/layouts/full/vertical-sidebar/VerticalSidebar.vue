@@ -9,6 +9,7 @@ import {
   defineAsyncComponent,
 } from 'vue';
 import { useDisplay } from 'vuetify';
+import { useRoute, useRouter } from 'vue-router';
 import { useCustomizerStore } from '../../../stores/customizer';
 import { useI18n } from '@/i18n/composables';
 import sidebarItems from './sidebarItem';
@@ -26,6 +27,8 @@ const ChangelogDialog = defineAsyncComponent(
 );
 
 const customizer = useCustomizerStore();
+const route = useRoute();
+const router = useRouter();
 const { mobile } = useDisplay();
 
 function buildSidebarMenu(): SidebarItem[] {
@@ -138,6 +141,15 @@ const isMobile = mobile;
 const isRailSidebar = computed(
   () => !isMobile.value && customizer.mini_sidebar,
 );
+
+async function openChat() {
+  sessionStorage.setItem('astrbot:last_bot_route', route.fullPath);
+  const sessionId = sessionStorage.getItem('astrbot:last_chat_route');
+  await router.push(sessionId ? `/chat/${sessionId}` : '/chat');
+  if (isMobile.value) {
+    customizer.Sidebar_drawer = false;
+  }
+}
 
 watch(
   isMobile,
@@ -293,6 +305,7 @@ function openChangelogDialog() {
     rail-width="80"
     app
     class="leftSidebar"
+    :class="{ 'sidebar-page-navigation': customizer.chatNavigationInSidebar }"
     :width="sidebarWidth"
     :rail="isRailSidebar"
     :scrim="isMobile"
@@ -309,6 +322,34 @@ function openChangelogDialog() {
         ]"
         :open-strategy="'multiple'"
       >
+        <v-tooltip
+          v-if="customizer.chatNavigationInSidebar"
+          location="right"
+          :text="t('core.navigation.chat')"
+          :disabled="!isRailSidebar"
+          open-delay="180"
+        >
+          <template #activator="{ props: tooltipProps }">
+            <v-list-item
+              v-bind="tooltipProps"
+              class="nav-item sidebar-chat-entry mb-1"
+              rounded="sm"
+              color="secondary"
+              :aria-label="t('core.navigation.chat')"
+              @click="openChat"
+            >
+              <template #prepend>
+                <v-icon icon="mdi-chat" size="20" class="hide-menu" />
+              </template>
+              <v-list-item-title class="nav-item-title">{{
+                t('core.navigation.chat')
+              }}</v-list-item-title>
+              <template #append>
+                <v-icon icon="mdi-chevron-right" size="16" />
+              </template>
+            </v-list-item>
+          </template>
+        </v-tooltip>
         <template
           v-for="(item, i) in sidebarMenu"
           :key="getSidebarItemKey(item, i)"
@@ -429,6 +470,27 @@ function openChangelogDialog() {
   flex: 1 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.sidebar-page-navigation .sidebar-navigation {
+  animation: sidebar-page-back 180ms ease-out;
+}
+
+@keyframes sidebar-page-back {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-page-navigation .sidebar-navigation {
+    animation: none;
+  }
 }
 
 .sidebar-footer {

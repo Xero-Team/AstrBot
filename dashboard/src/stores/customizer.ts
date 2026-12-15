@@ -16,6 +16,8 @@ export const useCustomizerStore = defineStore('customizer', {
     themeMode: config.themeMode,
     systemPrefersDark: getInitialSystemPrefersDark(),
     inputBg: config.inputBg,
+    chatNavigationInSidebar:
+      localStorage.getItem('chatNavigationInSidebar') === 'true',
     chatSidebarOpen: false, // chat mode mobile sidebar state
   }),
 
@@ -45,6 +47,11 @@ export const useCustomizerStore = defineStore('customizer', {
 
     SET_SYSTEM_PREFERS_DARK(prefersDark: boolean) {
       this.systemPrefersDark = prefersDark;
+    },
+
+    SET_CHAT_NAVIGATION_IN_SIDEBAR(payload: boolean) {
+      this.chatNavigationInSidebar = payload;
+      localStorage.setItem('chatNavigationInSidebar', String(payload));
     },
 
     TOGGLE_CHAT_SIDEBAR() {

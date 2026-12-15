@@ -15,6 +15,7 @@
   "toolUse": "MCP Tools",
   "config": "Config",
   "chat": "Chat",
+  "backToNavigation": "Back to navigation",
   "cron": "Future Tasks",
   "extension": "Extensions",
   "extensionTabs": {

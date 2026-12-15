@@ -356,11 +356,12 @@ checksum fails startup.
   (`context/`), MCP (`mcp_client.py`), and handoffs (`handoff.py`) live here as
   well.
 - `astrbot/core/astr_agent_runtime/` owns the built-in agent: `context.py`
-  (`AstrAgentContext`), `hooks.py`, `main_agent.py` (assembly, with prompts in
+  (`AstrAgentContext`), `hooks.py`, `main_agent/` (assembly, with prompts in
   `astrbot/core/astr_main_agent_resources.py`), `runner.py`, `tool_executor.py`,
   `computer/` (booters, `process_sandbox/`, olayer) and `tools/` (built-in
-  tools, `registry.py`). `astrbot/core/tools/` keeps the non-agent tool helpers
-  (`function_tool_manager.py`, `skill_tools.py`, `coding_tools.py`,
+  tools, `registry.py`). Shared media and quoted-message helpers live in
+  `astrbot/core/agent_media.py`. `astrbot/core/tools/` keeps the non-agent tool
+  helpers (`function_tool_manager.py`, `skill_tools.py`, `coding_tools.py`,
   `work_tools.py`, the web-search router).
 - `astrbot/core/agent/btw/` is a second, opt-in agent runtime for `/work`:
   classifier routing, `work_loop.py`, coding agents/runners, and work sessions.

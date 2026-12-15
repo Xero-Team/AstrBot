@@ -102,6 +102,7 @@ ACTION_ROLE_GRANTS: dict[str, frozenset[Role]] = {
     "extension.plugin_install": _INSTANCE_AND_ABOVE,
     "data.manage": _SESSION_AND_ABOVE,
     "data.export_all": _INSTANCE_AND_ABOVE,
+    "stats.read": frozenset({Role.OPERATOR, Role.ROOT}),
     "system.manage": _ROOT_ONLY,
     "system.restart": _ROOT_ONLY,
     "system.pip_install": _ROOT_ONLY,
@@ -246,7 +247,7 @@ def _resource_types_for(action: str) -> frozenset[str]:
                 "dashboard-api",
             }
         )
-    if action.startswith("system."):
+    if action.startswith(("system.", "stats.")):
         return frozenset({"system", "dashboard-api"})
     if action.startswith("filesystem."):
         return frozenset({"filesystem", "dashboard-api"})

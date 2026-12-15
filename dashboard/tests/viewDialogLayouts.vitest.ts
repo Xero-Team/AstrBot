@@ -16,6 +16,8 @@ const testState = vi.hoisted(() => ({
   systemConfigRuntimeMock: vi.fn(),
   updatesInstallPipMock: vi.fn(),
   conversationListMock: vi.fn(),
+  statsGetMock: vi.fn(),
+  botStatsMock: vi.fn(),
   axiosGetMock: vi.fn(),
   toastSuccessMock: vi.fn(),
   toastErrorMock: vi.fn(),
@@ -62,6 +64,12 @@ vi.mock('@/api/v1', () => ({
   },
   systemConfigApi: {
     runtime: testState.systemConfigRuntimeMock,
+  },
+  statsApi: {
+    get: testState.statsGetMock,
+  },
+  botApi: {
+    stats: testState.botStatsMock,
   },
   updatesApi: {
     installPip: testState.updatesInstallPipMock,
@@ -297,6 +305,29 @@ describe('view dialog layouts', () => {
             total_pages: 1,
           },
         },
+      },
+    });
+    testState.statsGetMock.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: {
+          daily_usage: {
+            today: { tokens: 10, messages: 2, active_sessions: 1 },
+            yesterday: { tokens: 5, messages: 1, active_sessions: 1 },
+          },
+          system: {
+            uptime_seconds: 3660,
+            cpu_percent: 12.5,
+            memory: { used: 1024, total: 2048, percent: 50 },
+            disk: { used: 2048, total: 4096, percent: 50 },
+          },
+        },
+      },
+    });
+    testState.botStatsMock.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: { platforms: [] },
       },
     });
     testState.axiosGetMock.mockResolvedValue({

@@ -7,6 +7,30 @@ from astrbot.core.db.po import PlatformStat, ProviderStat
 from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
 
 
+def utc_local_hour_bucket(timestamp: datetime | None = None) -> datetime:
+    """Return a naive UTC timestamp aligned to the local hour boundary.
+
+    Platform counters are stored in UTC, but daily usage follows the server's
+    local calendar date. Truncating in UTC can move a post-midnight event into
+    the previous UTC hour bucket in fractional-hour timezones, so the bucket
+    boundary is chosen on the local clock before converting to UTC.
+
+    Args:
+        timestamp: Event time. Naive values are treated as UTC; None uses now.
+
+    Returns:
+        Naive UTC timestamp at the start of the corresponding local hour.
+    """
+    if timestamp is None:
+        local_time = datetime.now().astimezone()
+    elif timestamp.tzinfo is None:
+        local_time = timestamp.replace(tzinfo=UTC).astimezone()
+    else:
+        local_time = timestamp.astimezone()
+    local_hour = local_time.replace(minute=0, second=0, microsecond=0)
+    return local_hour.astimezone(UTC).replace(tzinfo=None)
+
+
 class StatisticsStoreMixin(DatabaseStoreMixin):
     async def insert_platform_stats(
         self,
@@ -19,13 +43,7 @@ class StatisticsStoreMixin(DatabaseStoreMixin):
         async with store_session(self) as session:
             session: AsyncSession
             async with session.begin():
-                if timestamp is None:
-                    timestamp = datetime.now(UTC).replace(tzinfo=None)
-                current_hour = timestamp.replace(
-                    minute=0,
-                    second=0,
-                    microsecond=0,
-                )
+                current_hour = utc_local_hour_bucket(timestamp)
                 await session.execute(
                     text("""
                     INSERT INTO platform_stats (timestamp, platform_id, platform_type, count)

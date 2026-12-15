@@ -4,6 +4,34 @@ export type ClientOptions = {
   baseURL: 'http://localhost:6185' | (string & {});
 };
 
+export type StatsSystemResources = {
+  uptime_seconds: number;
+  cpu_percent: number;
+  memory: StatsResourceUsage;
+  /**
+   * Usage of the filesystem containing the AstrBot data directory, or null if unavailable.
+   */
+  disk: StatsResourceUsage | null;
+};
+
+export type StatsResourceUsage = {
+  /**
+   * Used bytes.
+   */
+  used: number;
+  /**
+   * Total bytes.
+   */
+  total: number;
+  percent: number;
+};
+
+export type StatsDailyUsage = {
+  tokens: number;
+  messages: number;
+  active_sessions: number;
+};
+
 export type BotCleanupTarget =
   | 'custom_rules'
   | 'preferences'
@@ -6740,15 +6768,35 @@ export type GetStatsData = {
   path?: never;
   query?: {
     offset_sec?: number;
+    /**
+     * Comma-separated categories. messages returns message_count, message_time_series and platform; daily_usage returns daily_usage; process returns cpu_percent, memory, running, start_time and thread_count; system returns system; instances returns platform_count, plugin_count and plugins. Whitespace and duplicate categories are accepted. Omit for all categories. Empty or unknown categories return HTTP 400.
+     */
+    sections?: string;
   };
   url: '/api/v1/stats';
 };
 
+export type GetStatsErrors = {
+  /**
+   * Invalid sections parameter.
+   */
+  400: unknown;
+};
+
 export type GetStatsResponses = {
   /**
-   * Standard AstrBot success response
+   * Usage and runtime statistics
    */
-  200: SuccessEnvelope;
+  200: SuccessEnvelope & {
+    data?: {
+      daily_usage?: {
+        today: StatsDailyUsage;
+        yesterday: StatsDailyUsage;
+      };
+      system?: StatsSystemResources;
+      [key: string]: unknown;
+    };
+  };
 };
 
 export type GetStatsResponse = GetStatsResponses[keyof GetStatsResponses];

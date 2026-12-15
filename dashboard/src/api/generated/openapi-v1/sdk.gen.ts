@@ -269,6 +269,7 @@ import type {
   GetStartTimeData,
   GetStartTimeResponses,
   GetStatsData,
+  GetStatsErrors,
   GetStatsResponses,
   GetStorageStatusData,
   GetStorageStatusResponses,
@@ -5908,12 +5909,18 @@ export const exportConversations = <ThrowOnError extends boolean = false>(
   });
 
 /**
- * Get runtime statistics
+ * Get usage and runtime statistics
+ *
+ * Returns message totals, trends and platform rankings, existing process statistics, daily_usage, and host-level system resources. offset_sec only controls the rolling message window. daily_usage uses server-local calendar days; tokens and distinct active sessions come from internal model calls, and messages come from platform counters. Top-level cpu_percent is process CPU normalized by CPU count, and memory values are in MiB. system reports host CPU and memory, data-filesystem disk usage in bytes, and process uptime. Only requested sections are computed and returned; omitting sections returns all fields.
  */
 export const getStats = <ThrowOnError extends boolean = false>(
   options?: Options<GetStatsData, ThrowOnError>,
-): RequestResult<GetStatsResponses, unknown, ThrowOnError> =>
-  (options?.client ?? client).get<GetStatsResponses, unknown, ThrowOnError>({
+): RequestResult<GetStatsResponses, GetStatsErrors, ThrowOnError> =>
+  (options?.client ?? client).get<
+    GetStatsResponses,
+    GetStatsErrors,
+    ThrowOnError
+  >({
     responseType: 'json',
     security: [{ name: 'X-API-Key', type: 'apiKey' }],
     url: '/api/v1/stats',

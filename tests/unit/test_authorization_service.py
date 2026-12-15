@@ -482,6 +482,43 @@ async def test_disabling_dashboard_account_revokes_its_authority(authorization):
 
 
 @pytest.mark.asyncio
+async def test_operator_dashboard_account_can_read_stats_but_not_manage_system(
+    authorization,
+):
+    config = {"dashboard": {"jwt_secret": "test-secret"}}
+    auth_service = AuthService(
+        authorization._db,
+        config,
+        demo_mode=False,
+        totp_runtime_state=TotpRuntimeState(),
+    )
+    account = await auth_service.create_dashboard_account(
+        username="operator-account",
+        password="AstrbotSecure123!",
+        created_by="test",
+    )
+    subject = Subject.dashboard_account(account.account_id)
+    await authorization.grant_binding(
+        actor=Subject.system("test"),
+        subject_id=subject.id,
+        role=Role.OPERATOR,
+        scope_type="global",
+        scope_id="global",
+        config_id=None,
+        enforce_actor=False,
+    )
+    context = AuthContext(subject=subject, source="dashboard", authenticated=True)
+    resource = Resource.named("system", "stats")
+
+    assert (
+        await authorization.authorize(subject, "stats.read", resource, context)
+    ).allowed
+    assert not (
+        await authorization.authorize(subject, "system.manage", resource, context)
+    ).allowed
+
+
+@pytest.mark.asyncio
 async def test_dashboard_account_mutation_can_commit_business_audit(authorization):
     config = {"dashboard": {"jwt_secret": "test-secret"}}
     auth_service = AuthService(
@@ -2125,6 +2162,20 @@ def test_mcp_dashboard_collection_routes_are_valid_resources():
         policy = policy_for(action)
         assert policy is not None
         assert "dashboard-api" in policy.resource_types
+
+
+def test_stats_read_grants_operator_without_system_manage():
+    from astrbot.core.auth.models import HIGH_RISK_ACTIONS
+    from astrbot.core.auth.registry import ACTION_ROLE_GRANTS, policy_for
+
+    assert ACTION_ROLE_GRANTS["stats.read"] == frozenset({Role.OPERATOR, Role.ROOT})
+    assert ACTION_ROLE_GRANTS["system.manage"] == frozenset({Role.ROOT})
+    assert "stats.read" not in HIGH_RISK_ACTIONS
+    policy = policy_for("stats.read")
+    assert policy is not None
+    assert "system" in policy.resource_types
+    assert "dashboard-api" in policy.resource_types
+    assert not policy.requires_step_up
 
 
 def test_filesystem_actions_have_expected_roles_and_risk():

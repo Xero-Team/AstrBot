@@ -23,7 +23,7 @@ export const MORE_GROUP_KEY = 'core.navigation.groups.more';
 const sidebarItem: Menu[] = [
   {
     title: 'core.navigation.welcome',
-    icon: 'mdi-hand-wave-outline',
+    icon: 'mdi-home',
     to: '/welcome',
   },
   {

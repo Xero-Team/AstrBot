@@ -32,7 +32,11 @@ from astrbot.core.desktop_runtime import (
 from astrbot.core.platform.manager import PlatformManager
 from astrbot.core.star.star import PluginRegistry
 from astrbot.core.umo_alias import build_umo_alias_map, serialize_umo_alias
-from astrbot.core.utils.astrbot_path import get_astrbot_path, get_astrbot_temp_path
+from astrbot.core.utils.astrbot_path import (
+    get_astrbot_data_path,
+    get_astrbot_path,
+    get_astrbot_temp_path,
+)
 from astrbot.core.utils.auth_password import is_default_dashboard_password
 from astrbot.core.utils.io import get_dashboard_dist_version, get_dashboard_version
 from astrbot.core.utils.outbound_http import (
@@ -301,103 +305,234 @@ class StatService:
             logger.error("清理存储失败", exc_info=True)
             raise StatServiceError("清理存储失败，请查看后端日志了解详情。") from exc
 
-    async def get_stat(self, offset_sec: int) -> dict:
-        try:
-            stat = await self.db_helper.get_platform_stats(offset_sec)
-            async with self.db_helper.get_db() as session:
-                total_messages = (
+    async def _get_daily_usage(self) -> dict:
+        """Aggregate today's usage and the previous calendar day's usage.
+
+        Returns:
+            Daily token and platform message totals, plus distinct sessions with
+            internal model activity, using the server's local calendar dates.
+        """
+        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        result = {}
+        async with self.db_helper.get_db() as session:
+            for label, start in (
+                ("today", today),
+                ("yesterday", today - timedelta(days=1)),
+            ):
+                end = start + timedelta(days=1)
+                # Platform counters are naive UTC but bucketed on local hour
+                # boundaries, so local-day bounds separate them cleanly. Provider
+                # records are plain naive UTC timestamps.
+                start_utc = start.astimezone(UTC).replace(tzinfo=None)
+                end_utc = end.astimezone(UTC).replace(tzinfo=None)
+                messages = (
                     await session.execute(
-                        select(func.coalesce(func.sum(PlatformStat.count), 0)),
+                        select(func.coalesce(func.sum(PlatformStat.count), 0)).where(
+                            # Legacy counter rows omit fractional seconds.
+                            PlatformStat.timestamp
+                            >= start_utc - timedelta(microseconds=1),
+                            PlatformStat.timestamp
+                            <= end_utc - timedelta(microseconds=1),
+                        )
                     )
                 ).scalar_one()
-            now = int(time.time())
-            start_time = now - offset_sec
-            message_time_based_stats = []
-            platform_stats: list[tuple[Any, int]] = []
-            for item in stat:
-                if not hasattr(item, "platform_id") or not hasattr(item, "count"):
-                    logger.warning("Skipping invalid platform stat row: %r", item)
-                    continue
-                try:
-                    timestamp = int(
-                        self._coerce_platform_stat_timestamp(
-                            getattr(item, "timestamp", None)
-                        ).timestamp()
+                tokens, active_sessions = (
+                    await session.execute(
+                        select(
+                            func.coalesce(
+                                func.sum(
+                                    ProviderStat.token_input_other
+                                    + ProviderStat.token_input_cached
+                                    + ProviderStat.token_output
+                                ),
+                                0,
+                            ),
+                            func.count(
+                                func.distinct(func.nullif(ProviderStat.umo, ""))
+                            ),
+                        ).where(
+                            ProviderStat.agent_type == "internal",
+                            ProviderStat.created_at >= start_utc,
+                            ProviderStat.created_at < end_utc,
+                        )
                     )
-                except (TypeError, ValueError) as exc:
-                    logger.warning(
-                        "Skipping platform stat row with invalid timestamp %r: %s",
-                        getattr(item, "timestamp", None),
-                        exc,
+                ).one()
+                result[label] = {
+                    "tokens": tokens,
+                    "messages": messages,
+                    "active_sessions": active_sessions,
+                }
+        return result
+
+    async def get_stat(self, offset_sec: int, sections: str | None = None) -> dict:
+        """Return only the requested categories of usage and runtime statistics.
+
+        Args:
+            offset_sec: Rolling window in seconds for message trends and rankings.
+                Daily usage always follows server-local calendar dates.
+            sections: Comma-separated messages, daily_usage, process, system, or
+                instances. Omit to collect all categories.
+
+        Returns:
+            Statistics in the existing response shape, omitting unrequested fields.
+
+        Raises:
+            StatServiceError: If sections are invalid or statistics cannot be collected.
+        """
+        available_sections = {
+            "messages",
+            "daily_usage",
+            "process",
+            "system",
+            "instances",
+        }
+        requested = (
+            available_sections
+            if sections is None
+            else {section.strip() for section in sections.split(",")}
+        )
+        if not requested <= available_sections:
+            raise StatServiceError(
+                "sections must be a comma-separated list of: "
+                "messages, daily_usage, process, system, instances"
+            )
+
+        try:
+            stat_dict: dict[str, Any] = {}
+            if "messages" in requested:
+                stat = await self.db_helper.get_platform_stats(offset_sec)
+                async with self.db_helper.get_db() as session:
+                    total_messages = (
+                        await session.execute(
+                            select(func.coalesce(func.sum(PlatformStat.count), 0)),
+                        )
+                    ).scalar_one()
+                now = int(time.time())
+                start_time = now - offset_sec
+                message_time_based_stats = []
+                platform_stats: list[tuple[Any, int]] = []
+                for item in stat:
+                    if not hasattr(item, "platform_id") or not hasattr(item, "count"):
+                        logger.warning("Skipping invalid platform stat row: %r", item)
+                        continue
+                    try:
+                        timestamp = int(
+                            self._coerce_platform_stat_timestamp(
+                                getattr(item, "timestamp", None)
+                            ).timestamp()
+                        )
+                    except (TypeError, ValueError) as exc:
+                        logger.warning(
+                            "Skipping platform stat row with invalid timestamp %r: %s",
+                            getattr(item, "timestamp", None),
+                            exc,
+                        )
+                        continue
+                    platform_stats.append((item, timestamp))
+
+                platform_stats.sort(key=lambda entry: entry[1])
+
+                idx = 0
+                for bucket_end in range(start_time, now, 3600):
+                    cnt = 0
+                    while (
+                        idx < len(platform_stats)
+                        and platform_stats[idx][1] < bucket_end
+                    ):
+                        cnt += platform_stats[idx][0].count
+                        idx += 1
+                    message_time_based_stats.append([bucket_end, cnt])
+
+                grouped_platform = []
+                grouped_counts: dict[str, int] = defaultdict(int)
+                grouped_timestamps: dict[str, int] = {}
+                for item, timestamp in platform_stats:
+                    grouped_counts[item.platform_id] += item.count
+                    grouped_timestamps[item.platform_id] = max(
+                        grouped_timestamps.get(item.platform_id, 0),
+                        timestamp,
                     )
-                    continue
-                platform_stats.append((item, timestamp))
-
-            platform_stats.sort(key=lambda entry: entry[1])
-
-            idx = 0
-            for bucket_end in range(start_time, now, 3600):
-                cnt = 0
-                while idx < len(platform_stats) and platform_stats[idx][1] < bucket_end:
-                    cnt += platform_stats[idx][0].count
-                    idx += 1
-                message_time_based_stats.append([bucket_end, cnt])
-
-            grouped_platform = []
-            grouped_counts: dict[str, int] = defaultdict(int)
-            grouped_timestamps: dict[str, int] = {}
-            for item, timestamp in platform_stats:
-                grouped_counts[item.platform_id] += item.count
-                grouped_timestamps[item.platform_id] = max(
-                    grouped_timestamps.get(item.platform_id, 0),
-                    timestamp,
-                )
-            for platform_id, count in grouped_counts.items():
-                grouped_platform.append(
+                for platform_id, count in grouped_counts.items():
+                    grouped_platform.append(
+                        {
+                            "name": platform_id,
+                            "count": count,
+                            "timestamp": grouped_timestamps[platform_id],
+                        }
+                    )
+                stat_dict.update(
                     {
-                        "name": platform_id,
-                        "count": count,
-                        "timestamp": grouped_timestamps[platform_id],
+                        "platform": grouped_platform,
+                        "message_count": total_messages,
+                        "message_time_series": message_time_based_stats,
                     }
                 )
 
-            stat_dict: dict[str, Any] = {"platform": grouped_platform}
+            if "daily_usage" in requested:
+                stat_dict["daily_usage"] = await self._get_daily_usage()
 
-            process = psutil.Process()
-            process_cpu = await asyncio.to_thread(process.cpu_percent, 0.5)
-            cpu_percent = process_cpu / (psutil.cpu_count() or 1)
-            thread_count = threading.active_count()
+            if requested & {"process", "system"}:
+                memory = psutil.virtual_memory()
+                uptime_seconds = max(0, int(time.time()) - self.start_time)
 
-            plugins = self.plugin_catalog.all()
-            plugin_info = []
-            for plugin in plugins:
-                info = {
-                    "name": getattr(plugin, "name", plugin.__class__.__name__),
-                    "version": getattr(plugin, "version", "1.0.0"),
-                    "is_enabled": True,
-                }
-                plugin_info.append(info)
+                if "process" in requested:
+                    process = psutil.Process()
+                    process_cpu = await asyncio.to_thread(process.cpu_percent, 0.5)
+                    cpu_percent = process_cpu / (psutil.cpu_count() or 1)
+                    stat_dict.update(
+                        {
+                            "running": self.get_running_time_components(uptime_seconds),
+                            "start_time": self.start_time,
+                            "cpu_percent": round(cpu_percent, 1),
+                            "memory": {
+                                "process": process.memory_info().rss >> 20,
+                                "system": memory.total >> 20,
+                            },
+                            "thread_count": threading.active_count(),
+                        }
+                    )
 
-            running_time = self.get_running_time_components(
-                int(time.time()) - self.start_time,
-            )
-            stat_dict.update(
-                {
-                    "message_count": total_messages,
-                    "platform_count": self.platform_manager.get_platform_count(),
-                    "plugin_count": len(plugins),
-                    "plugins": plugin_info,
-                    "message_time_series": message_time_based_stats,
-                    "running": running_time,
-                    "memory": {
-                        "process": process.memory_info().rss >> 20,
-                        "system": psutil.virtual_memory().total >> 20,
-                    },
-                    "cpu_percent": round(cpu_percent, 1),
-                    "thread_count": thread_count,
-                    "start_time": self.start_time,
-                },
-            )
+                if "system" in requested:
+                    try:
+                        # psutil's Windows extension requires a string rather than a Path.
+                        disk = await asyncio.to_thread(
+                            psutil.disk_usage, str(Path(get_astrbot_data_path()))
+                        )
+                        disk_usage = {
+                            "used": disk.used,
+                            "total": disk.total,
+                            "percent": disk.percent,
+                        }
+                    except OSError:
+                        disk_usage = None
+                    stat_dict["system"] = {
+                        "uptime_seconds": uptime_seconds,
+                        "cpu_percent": await asyncio.to_thread(psutil.cpu_percent, 0.1),
+                        "memory": {
+                            "used": memory.total - memory.available,
+                            "total": memory.total,
+                            "percent": memory.percent,
+                        },
+                        "disk": disk_usage,
+                    }
+
+            if "instances" in requested:
+                plugins = self.plugin_catalog.all()
+                plugin_info = []
+                for plugin in plugins:
+                    info = {
+                        "name": getattr(plugin, "name", plugin.__class__.__name__),
+                        "version": getattr(plugin, "version", "1.0.0"),
+                        "is_enabled": True,
+                    }
+                    plugin_info.append(info)
+                stat_dict.update(
+                    {
+                        "platform_count": self.platform_manager.get_platform_count(),
+                        "plugin_count": len(plugins),
+                        "plugins": plugin_info,
+                    }
+                )
             return stat_dict
         except Exception as exc:
             logger.exception("Failed to collect runtime stats")

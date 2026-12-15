@@ -585,6 +585,25 @@ export interface ChatThreadDetailData extends ChatThreadData {
   history?: HistoryRecordData[];
 }
 
+export interface StatsDailyUsage {
+  tokens: number;
+  messages: number;
+  active_sessions: number;
+}
+
+export interface StatsResourceUsage {
+  used: number;
+  total: number;
+  percent: number;
+}
+
+export interface StatsSystemResources {
+  uptime_seconds: number;
+  cpu_percent: number;
+  memory: StatsResourceUsage;
+  disk: StatsResourceUsage | null;
+}
+
 export interface BaseStatsData {
   message_count: number;
   platform_count: number;
@@ -606,6 +625,11 @@ export interface BaseStatsData {
   };
   thread_count: number;
   start_time: number;
+  daily_usage?: {
+    today: StatsDailyUsage;
+    yesterday: StatsDailyUsage;
+  };
+  system?: StatsSystemResources;
 }
 
 export interface ProviderTrendItemData {

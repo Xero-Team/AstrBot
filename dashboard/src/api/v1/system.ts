@@ -142,10 +142,10 @@ export const backupApi = {
 };
 
 export const statsApi = {
-  get(offsetSec?: number) {
+  get(offsetSec?: number, sections?: string) {
     return typed<BaseStatsData>(
       openApiV1.getStats({
-        query: offsetSec === undefined ? undefined : { offset_sec: offsetSec },
+        query: { offset_sec: offsetSec, sections },
       }),
     );
   },

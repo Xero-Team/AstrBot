@@ -227,7 +227,7 @@ class PreProcessStage(Stage):
                 result = await stt_provider.get_text(audio_url=path)
                 if result:
                     suffix = "(引用消息)" if is_reply else ""
-                    logger.info("语音转文本%s结果: %s", suffix, result)
+                    logger.info("语音转文本%s成功", suffix)
                     return Plain(result)
                 return None
             except FileNotFoundError:

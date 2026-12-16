@@ -6,6 +6,8 @@ import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const testState = vi.hoisted(() => ({
   pushMock: vi.fn(),
+  routeQuery: {} as Record<string, string>,
+  providerSourcesOptions: null as { defaultTab?: string } | null,
   providerSourcesState: null as unknown,
   dialogState: null as unknown,
   astrBotConfigStub: {
@@ -26,6 +28,9 @@ const testState = vi.hoisted(() => ({
 }));
 
 vi.mock('vue-router', () => ({
+  useRoute: () => ({
+    query: testState.routeQuery,
+  }),
   useRouter: () => ({
     push: testState.pushMock,
   }),
@@ -41,7 +46,10 @@ vi.mock('@/api/v1', () => ({
 }));
 
 vi.mock('@/composables/useProviderSources', () => ({
-  useProviderSources: () => testState.providerSourcesState,
+  useProviderSources: (options: { defaultTab?: string }) => {
+    testState.providerSourcesOptions = options;
+    return testState.providerSourcesState;
+  },
 }));
 
 vi.mock('@/composables/useProviderModelConfigDialog', () => ({
@@ -156,6 +164,8 @@ function createDialogState() {
 describe('ProviderPage', () => {
   beforeEach(() => {
     testState.pushMock.mockReset();
+    testState.routeQuery = {};
+    testState.providerSourcesOptions = null;
     testState.providerSourcesState = createProviderSourcesState();
     testState.dialogState = createDialogState();
   });
@@ -209,6 +219,23 @@ describe('ProviderPage', () => {
     expect(wrapper.find('.item-card-stub').exists()).toBe(false);
     expect(wrapper.find('.provider-empty-state').exists()).toBe(true);
     expect(wrapper.find('.provider-tabs').exists()).toBe(true);
+  });
+
+  it('uses the query provider type and hides tabs when embedded', async () => {
+    testState.routeQuery = { type: 'speech_to_text' };
+    testState.providerSourcesState = createProviderSourcesState({
+      selectedProviderType: ref('speech_to_text'),
+    });
+
+    const wrapper = mountWithVuetify(ProviderPage, {
+      props: { embedded: true },
+    });
+
+    await flushPromises();
+
+    expect(testState.providerSourcesOptions?.defaultTab).toBe('speech_to_text');
+    expect(wrapper.find('.provider-tabs').exists()).toBe(false);
+    expect(wrapper.classes()).toContain('provider-page--embedded');
   });
 
   it('keeps the configured-model edit dialog in a scrollable card layout', async () => {

@@ -177,9 +177,7 @@ describe('error-path coverage', () => {
     });
     const recording = useRecording();
     await recording.startRecording();
-    await expect(recording.stopRecording((label) => label)).rejects.toThrow(
-      /empty/,
-    );
+    await expect(recording.stopRecording()).rejects.toThrow(/empty/);
     vi.unstubAllGlobals();
   });
 

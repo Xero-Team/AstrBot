@@ -281,7 +281,9 @@ describe('final coverage push', () => {
     });
     const recording = useRecording();
     await recording.startRecording();
-    await expect(recording.stopRecording()).rejects.toThrow(/MediaRecorder/);
+    await expect(recording.stopRecording()).rejects.toThrow(
+      /Audio recording failed/,
+    );
     vi.unstubAllGlobals();
   });
 

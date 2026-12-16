@@ -40,7 +40,12 @@
         :disabled="sending || initializing"
         :enable-streaming="enableStreaming"
         :enable-reasoning="enableReasoning"
-        :is-recording="false"
+        :is-recording="isRecording"
+        :recording-mode="recordingMode"
+        :voice-busy="voiceBusy"
+        :audio-levels="audioLevels"
+        :stt-providers="sttProviders"
+        :stt-provider="selectedSttProvider"
         :is-running="Boolean(currSessionId && isSessionRunning(currSessionId))"
         :session-id="currSessionId || null"
         :current-session="currentSession"
@@ -57,9 +62,14 @@
         @retry-failed-upload="retryFailedUpload"
         @discard-failed-upload="discardFailedUpload"
         @cancel-active-upload="cancelActiveUpload"
+        @start-recording="startRecording"
+        @stop-recording="stopRecording"
+        @cancel-recording="cancelRecording"
+        @update:stt-provider="selectSttProvider"
         @paste-image="handlePaste"
         @file-select="handleFilesSelected"
         @config-changed="handleChatConfigChange"
+        @configure-stt="openSttConfiguration"
         @toggle-web-chat-tools="toggleWebChatTools"
       />
     </section>
@@ -88,9 +98,11 @@ import { chatApi, configRouteApi } from '@/api/v1';
 import ChatInput from '@/components/chat/ChatInput.vue';
 import ChatMessageList from '@/components/chat/ChatMessageList.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
+import { useChatVoice } from '@/composables/useChatVoice';
 import { useDragUpload } from '@/composables/useDragUpload';
 import { useMediaHandling } from '@/composables/useMediaHandling';
 import { useMessages, type TransportMode } from '@/composables/useMessages';
+import { useRouter } from 'vue-router';
 import type { MessagePart } from '@/domain/chat';
 import type { Session } from '@/composables/useSessions';
 import { useModuleI18n } from '@/i18n/composables';
@@ -102,6 +114,7 @@ const props = withDefaults(defineProps<{ configId?: string | null }>(), {
   configId: 'default',
 });
 
+const router = useRouter();
 const { tm } = useModuleI18n('features/chat');
 const customizer = useCustomizerStore();
 const currSessionId = ref('');
@@ -137,6 +150,32 @@ const {
   clearStaged,
   cleanupMediaCache,
 } = useMediaHandling();
+
+const {
+  mode: recordingMode,
+  busy: voiceBusy,
+  levels: audioLevels,
+  isRecording,
+  sttProviders,
+  selectedSttProvider,
+  start: startRecording,
+  finish: stopRecording,
+  cancel: cancelRecording,
+} = useChatVoice({
+  draft,
+  stagedFiles,
+  contextKey: () => currSessionId.value,
+  send: sendCurrentMessage,
+  configureStt: openSttConfiguration,
+});
+
+function openSttConfiguration() {
+  void router.push('/providers?type=speech_to_text');
+}
+
+function selectSttProvider(value: string) {
+  selectedSttProvider.value = value;
+}
 
 const { isDragging, dragEvents } = useDragUpload((files) => {
   void handleFilesSelected(files);

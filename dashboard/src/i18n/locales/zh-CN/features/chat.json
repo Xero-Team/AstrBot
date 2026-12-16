@@ -1,6 +1,12 @@
 {
   "title": "聊天吧!",
   "subtitle": "与AI助手进行对话",
+  "providerWorkspace": {
+    "selectType": "选择提供商类型",
+    "chatCompletion": "对话",
+    "speechToText": "语音转文字",
+    "textToSpeech": "文字转语音"
+  },
   "input": {
     "placeholder": "开始输入...",
     "projectPlaceholder": "接下来做点什么？",
@@ -29,6 +35,15 @@
     "loading": "思考中..."
   },
   "voice": {
+    "transcribing": "语音转述中",
+    "transcribe": "语音转述",
+    "sendAudio": "录制并发送语音",
+    "cancel": "取消录音",
+    "finishTranscription": "结束并转写",
+    "sttModel": "语音转述模型",
+    "configure": "去配置",
+    "noSttProvider": "请先配置可用的语音转文字模型",
+    "transcriptionFailed": "语音转写失败，请重试",
     "start": "开始录音",
     "stop": "停止录音",
     "recording": "新录音",

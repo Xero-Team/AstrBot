@@ -62,10 +62,48 @@
         </div>
       </transition>
       <section v-if="isProviderWorkspace" class="provider-workspace-shell">
-        <ProviderChatCompletionPanel
-          class="provider-workspace-page"
-          :show-border="false"
-        />
+        <div class="provider-workspace-toolbar">
+          <StyledMenu location="bottom start" :offset="8">
+            <template #activator="{ props: activatorProps }">
+              <button
+                v-bind="activatorProps"
+                type="button"
+                class="provider-type-trigger"
+                :aria-label="tm('providerWorkspace.selectType')"
+              >
+                <v-icon :icon="selectedProviderWorkspaceType.icon" size="16" />
+                <span>{{ selectedProviderWorkspaceType.label }}</span>
+                <v-icon icon="mdi-chevron-down" size="16" />
+              </button>
+            </template>
+            <v-list-item
+              v-for="type in providerWorkspaceTypes"
+              :key="type.value"
+              class="styled-menu-item"
+              rounded="md"
+              :active="selectedProviderWorkspaceType.value === type.value"
+              @click="openProviderWorkspace(type.value)"
+            >
+              <template #prepend>
+                <v-icon :icon="type.icon" size="small" />
+              </template>
+              <v-list-item-title>{{ type.label }}</v-list-item-title>
+            </v-list-item>
+          </StyledMenu>
+        </div>
+        <div class="provider-workspace-body">
+          <ProviderChatCompletionPanel
+            v-if="providerWorkspaceType === 'chat_completion'"
+            class="provider-workspace-page"
+            :show-border="false"
+          />
+          <ProviderPage
+            v-else
+            class="provider-workspace-page"
+            :default-tab="providerWorkspaceType"
+            embedded
+          />
+        </div>
       </section>
 
       <ProjectView
@@ -276,6 +314,7 @@ import {
   writeStoredValue,
 } from '@/components/chat/chatHelpers';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
+import StyledMenu from '@/components/shared/StyledMenu.vue';
 import ChatMessageList from '@/components/chat/ChatMessageList.vue';
 import ChatLoadError from '@/components/chat/ChatLoadError.vue';
 import ShareSessionDialog from '@/components/chat/ShareSessionDialog.vue';
@@ -292,13 +331,14 @@ import {
 } from '@/composables/useMessages';
 import type { ChatRecord, ChatThread, MessagePart } from '@/domain/chat';
 import { useMediaHandling } from '@/composables/useMediaHandling';
-import { useRecording } from '@/composables/useRecording';
+import { useChatVoice } from '@/composables/useChatVoice';
 import { useProjects } from '@/composables/useProjects';
 import { useDragUpload } from '@/composables/useDragUpload';
 import { useProviderModelSelection } from '@/composables/useProviderModelSelection';
 import { useTokenUsage } from '@/components/chat/useTokenUsage';
 import { useCustomizerStore } from '@/stores/customizer';
 import ProviderChatCompletionPanel from '@/components/provider/ProviderChatCompletionPanel.vue';
+import ProviderPage from '@/views/ProviderPage.vue';
 import { useLanguageSwitcher, useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
 import { useToast } from '@/utils/toast';
@@ -429,10 +469,26 @@ const DRAFT_SAVE_DELAY_MS = 300;
 let activeDraftSessionId = currSessionId.value;
 let draftSaveTimer: number | null = null;
 const {
+  mode: recordingMode,
+  busy: voiceBusy,
+  levels: audioLevels,
   isRecording,
-  startRecording: startRecorder,
-  stopRecording: stopRecorder,
-} = useRecording();
+  sttProviders,
+  selectedSttProvider,
+  loadProviders: loadSttProviders,
+  start: startRecording,
+  finish: stopRecording,
+  cancel: cancelRecording,
+} = useChatVoice({
+  draft,
+  stagedFiles,
+  contextKey: () =>
+    `${currSessionId.value}:${selectedProjectId.value}:${activeWorkspace.value}:${props.active}`,
+  send: sendCurrentMessage,
+  configureStt: () => {
+    void openProviderWorkspace('speech_to_text');
+  },
+});
 const isSidebarCollapsed = computed(() =>
   lgAndUp.value ? sidebarCollapsed.value : !customizer.chatSidebarOpen,
 );
@@ -442,6 +498,38 @@ const sidebarNavigation = computed(
 const isProviderWorkspace = computed(
   () => activeWorkspace.value === 'providers',
 );
+const providerWorkspaceType = computed(() =>
+  route.query?.type === 'speech_to_text' ||
+  route.query?.type === 'text_to_speech'
+    ? route.query.type
+    : 'chat_completion',
+);
+const providerWorkspaceTypes = computed(() => [
+  {
+    value: 'chat_completion',
+    label: tm('providerWorkspace.chatCompletion'),
+    icon: 'mdi-message-text',
+  },
+  {
+    value: 'speech_to_text',
+    label: tm('providerWorkspace.speechToText'),
+    icon: 'mdi-microphone-message',
+  },
+  {
+    value: 'text_to_speech',
+    label: tm('providerWorkspace.textToSpeech'),
+    icon: 'mdi-volume-high',
+  },
+]);
+const selectedProviderWorkspaceType = computed(
+  () =>
+    providerWorkspaceTypes.value.find(
+      (type) => type.value === providerWorkspaceType.value,
+    ) ?? providerWorkspaceTypes.value[0],
+);
+watch(isProviderWorkspace, (open) => {
+  if (!open) void loadSttProviders();
+});
 const { isDragging, dragEvents } = useDragUpload((files) => {
   if (isProviderWorkspace.value) return;
   void handleFilesSelected(files);
@@ -702,6 +790,11 @@ const chatInputProps = computed(() => ({
   enableStreaming: enableStreaming.value,
   enableReasoning: enableReasoning.value,
   isRecording: isRecording.value,
+  recordingMode: recordingMode.value,
+  voiceBusy: voiceBusy.value,
+  audioLevels: audioLevels.value,
+  sttProviders: sttProviders.value,
+  sttProvider: selectedSttProvider.value,
   isRunning: Boolean(
     currSessionId.value && isSessionRunning(currSessionId.value),
   ),
@@ -731,13 +824,20 @@ const chatInputListeners = {
   cancelActiveUpload,
   startRecording,
   stopRecording,
+  cancelRecording,
   pasteImage: handlePaste,
   fileSelect: handleFilesSelected,
   clearReply: () => {
     replyTarget.value = null;
   },
   configChanged: handleChatConfigChange,
+  configureStt: () => {
+    void openProviderWorkspace('speech_to_text');
+  },
   toggleWebChatTools,
+  'update:sttProvider': (value: string) => {
+    selectedSttProvider.value = value;
+  },
   'update:prompt': (value: string) => {
     draft.value = value;
   },
@@ -909,13 +1009,11 @@ function showChatWorkspace() {
   activeWorkspace.value = 'chat';
 }
 
-async function openProviderWorkspace() {
+async function openProviderWorkspace(type = 'chat_completion') {
   closeSecondaryPanels();
   activeWorkspace.value = 'providers';
   const targetPath = `${basePath()}/models`;
-  if (route.path !== targetPath) {
-    await router.push(targetPath);
-  }
+  await router.push({ path: targetPath, query: { type } });
   closeMobileSidebar();
 }
 
@@ -1563,28 +1661,6 @@ function toggleStreaming() {
   enableStreaming.value = !enableStreaming.value;
 }
 
-async function startRecording() {
-  try {
-    await startRecorder();
-  } catch (error) {
-    console.error('Failed to start recording:', error);
-    toast.error(tm('voice.error'));
-  }
-}
-
-async function stopRecording() {
-  try {
-    const audioFile = await stopRecorder();
-    const uploaded = await processAndUploadFile(audioFile);
-    if (!uploaded) {
-      toast.error(tm('voice.error'));
-    }
-  } catch (error) {
-    console.error('Failed to stop recording:', error);
-    toast.error(tm('voice.error'));
-  }
-}
-
 const showScrollToBottom = computed(
   () =>
     !shouldStickToBottom.value &&
@@ -1775,14 +1851,53 @@ function toggleTheme() {
 }
 
 .provider-workspace-shell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.provider-workspace-toolbar {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  padding: 10px 16px 6px;
+}
+
+.provider-type-trigger {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: rgb(var(--v-theme-on-surface));
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  gap: 8px;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.provider-type-trigger:hover,
+.provider-type-trigger:focus-visible {
+  background: rgba(var(--v-theme-on-surface), 0.08);
+}
+
+.provider-workspace-body {
+  display: flex;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
 .provider-workspace-page {
+  flex: 1;
   height: 100%;
   min-height: 0;
+  width: 100%;
 }
 
 .messages-panel {

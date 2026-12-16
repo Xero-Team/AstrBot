@@ -11,6 +11,7 @@ const testState = vi.hoisted(() => ({
   route: {
     path: '/chat',
     params: {} as Record<string, unknown>,
+    query: {} as Record<string, unknown>,
   },
   customizer: {
     uiTheme: 'AstrBotLight',
@@ -142,10 +143,15 @@ vi.mock('@/composables/useMediaHandling', () => ({
 }));
 
 vi.mock('@/composables/useRecording', () => ({
+  RECORDING_SAMPLE_INTERVAL_MS: 150,
   useRecording: () => ({
     isRecording: ref(false),
+    isStarting: ref(false),
+    levels: ref([]),
+    error: ref(null),
     startRecording: vi.fn(),
     stopRecording: vi.fn(),
+    cancelRecording: vi.fn(),
   }),
 }));
 
@@ -295,6 +301,14 @@ vi.mock('@/components/provider/ProviderChatCompletionPanel.vue', () => ({
   },
 }));
 
+vi.mock('@/views/ProviderPage.vue', () => ({
+  default: {
+    props: { defaultTab: String, embedded: Boolean },
+    template:
+      '<div class="provider-page-stub" :data-default-tab="defaultTab" :data-embedded="embedded ? \'true\' : \'false\'"></div>',
+  },
+}));
+
 function mountChat() {
   const Host = defineComponent({
     components: { Chat },
@@ -313,6 +327,7 @@ describe('Chat view smoke', () => {
     localStorage.setItem('user', 'alice');
     testState.route.path = '/chat';
     testState.route.params = {};
+    testState.route.query = {};
     testState.customizer.uiTheme = 'AstrBotLight';
     testState.customizer.chatSidebarOpen = true;
     testState.customizer.chatNavigationInSidebar = false;
@@ -479,6 +494,60 @@ describe('Chat view smoke', () => {
 
     expect(wrapper.find('.provider-workspace-stub').exists()).toBe(true);
     expect(wrapper.find('.welcome-title').exists()).toBe(false);
+  });
+
+  it('switches provider workspace types from the embedded selector', async () => {
+    testState.route.path = '/chat/models';
+    testState.route.params = { conversationId: 'models' };
+    testState.route.query = {};
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    const trigger = wrapper.get('.provider-type-trigger');
+    expect(trigger.attributes('aria-label')).toBe(
+      'providerWorkspace.selectType',
+    );
+    expect(trigger.text()).toContain('providerWorkspace.chatCompletion');
+
+    const speechItem = wrapper
+      .findAll('.provider-workspace-toolbar .v-list-item')
+      .find((item) => item.text().includes('providerWorkspace.speechToText'));
+    expect(speechItem).toBeDefined();
+    await speechItem!.trigger('click');
+    await flushPromises();
+    expect(testState.routerPushMock).toHaveBeenCalledWith({
+      path: '/chat/models',
+      query: { type: 'speech_to_text' },
+    });
+
+    const ttsItem = wrapper
+      .findAll('.provider-workspace-toolbar .v-list-item')
+      .find((item) => item.text().includes('providerWorkspace.textToSpeech'));
+    expect(ttsItem).toBeDefined();
+    await ttsItem!.trigger('click');
+    await flushPromises();
+    expect(testState.routerPushMock).toHaveBeenCalledWith({
+      path: '/chat/models',
+      query: { type: 'text_to_speech' },
+    });
+  });
+
+  it('renders the embedded provider page for the selected workspace type', async () => {
+    testState.route.path = '/chat/models';
+    testState.route.params = { conversationId: 'models' };
+    testState.route.query = { type: 'speech_to_text' };
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    const page = wrapper.get('.provider-page-stub');
+    expect(page.attributes('data-default-tab')).toBe('speech_to_text');
+    expect(page.attributes('data-embedded')).toBe('true');
+    expect(wrapper.find('.provider-workspace-stub').exists()).toBe(false);
+    expect(wrapper.get('.provider-type-trigger').text()).toContain(
+      'providerWorkspace.speechToText',
+    );
   });
 
   it('passes the project placeholder only to the project composer', async () => {

@@ -212,15 +212,14 @@ describe('frontend utility extras', () => {
       },
     });
     const recording = useRecording();
-    await recording.startRecording((label) => {
-      expect(label).toContain('录音');
-    });
+    expect(await recording.startRecording()).toBe(true);
+    expect(recording.isRecording.value).toBe(true);
     const file = await recording.stopRecording();
     expect(file.size).toBeGreaterThan(0);
     vi.unstubAllGlobals();
   });
 
-  it('stops a previous recorder and accepts missing isTypeSupported', async () => {
+  it('ignores repeated starts and accepts missing isTypeSupported', async () => {
     const stop = vi.fn();
     class Rec {
       stream = { getTracks: () => [{ stop }] };
@@ -246,9 +245,9 @@ describe('frontend utility extras', () => {
       },
     });
     const recording = useRecording();
-    await recording.startRecording();
-    await recording.startRecording();
-    expect(stop).toHaveBeenCalled();
+    expect(await recording.startRecording()).toBe(true);
+    expect(await recording.startRecording()).toBe(false);
+    expect(stop).not.toHaveBeenCalled();
     const file = await recording.stopRecording();
     expect(file.name).toMatch(/webm$/);
     vi.unstubAllGlobals();

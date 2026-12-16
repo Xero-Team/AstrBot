@@ -2934,6 +2934,36 @@ export type SendChatMessageResponses = {
 export type SendChatMessageResponse =
   SendChatMessageResponses[keyof SendChatMessageResponses];
 
+export type TranscribeChatAudioData = {
+  body: {
+    file: Blob | File;
+    /**
+     * STT provider ID; defaults to the first available provider.
+     */
+    provider_id?: string;
+  };
+  path?: never;
+  query?: never;
+  url: '/api/v1/chat/transcriptions';
+};
+
+export type TranscribeChatAudioResponses = {
+  /**
+   * Transcription result
+   */
+  200: {
+    status: 'ok' | 'error';
+    message?: string;
+    data?: {
+      text: string;
+      provider_id: string;
+    };
+  };
+};
+
+export type TranscribeChatAudioResponse =
+  TranscribeChatAudioResponses[keyof TranscribeChatAudioResponses];
+
 export type OpenChatWebSocketData = {
   body?: never;
   path?: never;

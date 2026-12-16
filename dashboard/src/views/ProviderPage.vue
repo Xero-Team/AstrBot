@@ -1,7 +1,7 @@
 <template>
-  <div class="provider-page">
+  <div class="provider-page" :class="{ 'provider-page--embedded': embedded }">
     <v-container fluid class="pa-0">
-      <div class="provider-tabs-scroll">
+      <div v-if="!embedded" class="provider-tabs-scroll">
         <div
           class="provider-tabs"
           role="tablist"
@@ -239,6 +239,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, unref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { providerApi } from '@/api/v1';
 import { useModuleI18n } from '@/i18n/composables';
 import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
@@ -257,11 +258,19 @@ import { resolveErrorMessage } from '@/utils/errorUtils';
 import { validateJevClassifierConfig } from '@/utils/jevClassifierConfig';
 
 const props = defineProps({
+  embedded: {
+    type: Boolean,
+    default: false,
+  },
   defaultTab: {
     type: String,
     default: 'chat_completion',
   },
 });
+
+const route = useRoute();
+const routeTab = route?.query?.type;
+const initialTab = typeof routeTab === 'string' ? routeTab : props.defaultTab;
 
 type ConfigRecord = Record<string, unknown>;
 
@@ -352,7 +361,7 @@ const {
   toggleProviderEnable,
   loadConfig,
 } = useProviderSources({
-  defaultTab: props.defaultTab,
+  defaultTab: initialTab,
   tm: providerTm,
   showMessage,
   requestStepUp,
@@ -688,6 +697,16 @@ async function testSingleProvider(provider: LegacyProvider) {
   flex: 1;
   flex-direction: column;
   min-height: 0;
+}
+
+.provider-page--embedded .provider-content {
+  max-width: none;
+  padding: 0;
+}
+
+.provider-page--embedded .provider-workbench {
+  border: 0;
+  border-radius: 0;
 }
 
 .provider-tabs-scroll {

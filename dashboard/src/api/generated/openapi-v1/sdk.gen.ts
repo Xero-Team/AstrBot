@@ -579,6 +579,8 @@ import type {
   TestProviderResponses,
   TestPypiIndexConnectionData,
   TestPypiIndexConnectionResponses,
+  TranscribeChatAudioData,
+  TranscribeChatAudioResponses,
   UninstallFailedPluginData,
   UninstallFailedPluginResponses,
   UninstallPluginData,
@@ -2363,6 +2365,28 @@ export const sendChatMessage = <ThrowOnError extends boolean = false>(
     ...options,
     headers: {
       'Content-Type': 'application/json',
+      ...options.headers,
+    },
+  });
+
+/**
+ * Transcribe an audio recording without sending a chat message
+ */
+export const transcribeChatAudio = <ThrowOnError extends boolean = false>(
+  options: Options<TranscribeChatAudioData, ThrowOnError>,
+): RequestResult<TranscribeChatAudioResponses, unknown, ThrowOnError> =>
+  (options.client ?? client).post<
+    TranscribeChatAudioResponses,
+    unknown,
+    ThrowOnError
+  >({
+    ...formDataBodySerializer,
+    responseType: 'json',
+    security: [{ name: 'X-API-Key', type: 'apiKey' }],
+    url: '/api/v1/chat/transcriptions',
+    ...options,
+    headers: {
+      'Content-Type': null,
       ...options.headers,
     },
   });

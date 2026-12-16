@@ -1064,10 +1064,6 @@
   content: "\F04DB";
 }
 
-.mdi-stop-circle::before {
-  content: "\F0666";
-}
-
 .mdi-store::before {
   content: "\F04DC";
 }
@@ -1162,6 +1158,10 @@
 
 .mdi-volume-high::before {
   content: "\F057E";
+}
+
+.mdi-waveform::before {
+  content: "\F147D";
 }
 
 .mdi-weather-night::before {

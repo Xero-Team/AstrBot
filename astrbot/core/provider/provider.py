@@ -112,7 +112,13 @@ class ClassifierProvider(AbstractProvider):
 
     async def test(self) -> None:
         await self.evaluate(
-            "Connection test", {"test": NoulQuestion(instructions="Is this text?")}
+            "Connection test",
+            {
+                "test": NoulQuestion(
+                    instructions="Is this text?",
+                    criteria={"true": "", "false": ""},
+                )
+            },
         )
 
 

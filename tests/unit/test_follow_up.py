@@ -83,7 +83,41 @@ async def test_try_capture_follow_up_uses_outline_when_message_text_is_blank(
 
     assert capture is not None
     assert capture.order_seq == 0
-    assert captured_texts == ["fallback outline"]
+    assert captured_texts == ["  fallback outline  "]
+    capture.ticket.resolved.set()
+    await coordinator.finalize_capture(
+        capture,
+        activated=False,
+        consumed_marked=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_try_capture_preserves_whitespace_padded_message_text(
+    coordinator: FollowUpCoordinator,
+):
+    captured_texts: list[str] = []
+    runner_event = FakeEvent(sender_id="owner")
+
+    def _follow_up(*, message_text: str):
+        captured_texts.append(message_text)
+        return FollowUpTicket(seq=8, text=message_text)
+
+    runner = SimpleNamespace(
+        run_context=SimpleNamespace(context=SimpleNamespace(event=runner_event)),
+        follow_up=_follow_up,
+    )
+    coordinator.register_active_runner("umo-1", runner)
+    event = FakeEvent(
+        sender_id="owner",
+        message_str="  indented line\n  second line  ",
+        outline="unused outline",
+    )
+
+    capture = coordinator.try_capture(event)
+
+    assert capture is not None
+    assert captured_texts == ["  indented line\n  second line  "]
     capture.ticket.resolved.set()
     await coordinator.finalize_capture(
         capture,

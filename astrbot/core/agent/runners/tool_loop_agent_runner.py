@@ -127,13 +127,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     STOP_HISTORY_USER_TEXT = "Stop output."
     STOP_HISTORY_ASSISTANT_TEXT = "Output stopped."
     STOP_CLEANUP_GRACE_SECONDS = 0.25
-    FOLLOW_UP_NOTICE_TEMPLATE = (
-        "\n\n[SYSTEM NOTICE] User sent follow-up messages while tool execution "
-        "was in progress. Prioritize these follow-up instructions in your next "
-        "actions. In your very next action, briefly acknowledge to the user "
-        "that their follow-up message(s) were received before continuing.\n"
-        "{{follow_up_lines}}"
-    )
     MAX_STEPS_REACHED_PROMPT = (
         "[SYSTEM NOTICE: Agent step budget exhausted] "
         "Remaining steps: 0. Stop using tools; summarize results and unfinished work. "
@@ -201,9 +194,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         return extract_prompt_custom_error_message_from_event(event)
 
     async def _complete_with_assistant_response(self, llm_resp: LLMResponse) -> None:
-        """Finalize the current step as a plain assistant response with no tool calls."""
+        """Record a plain reply and continue if accepted steering is still pending.
+
+        Args:
+            llm_resp: Assistant response without tool calls.
+        """
         self.final_llm_resp = llm_resp
-        self._transition_state(AgentState.DONE)
         self.stats.end_time = time.time()
 
         parts = []
@@ -226,6 +222,32 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             )
         )
 
+        # step() counts before each request, and the forced final request runs
+        # one step past the regular budget.
+        step_budget_exhausted = (
+            self._step_budget_max is not None
+            and self._step_budget_used > self._step_budget_max
+        )
+        if self._pending_follow_ups and not step_budget_exhausted:
+            # A plain reply is also a safe boundary for accepted user input.
+            follow_ups = list(self._pending_follow_ups)
+            self.run_context.messages.append(
+                Message(
+                    role="user",
+                    content=[
+                        TextPart(text=("\n" if index else "") + ticket.text)
+                        for index, ticket in enumerate(follow_ups)
+                    ],
+                )
+            )
+            del self._pending_follow_ups[: len(follow_ups)]
+            for ticket in follow_ups:
+                ticket.consumed = True
+                ticket.resolved.set()
+            self.final_llm_resp = None
+            return
+
+        self._transition_state(AgentState.DONE)
         await self._notify_agent_done(llm_resp)
         self._resolve_unconsumed_follow_ups()
 
@@ -850,11 +872,18 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         *,
         message_text: str,
     ) -> FollowUpTicket | None:
-        """Queue a follow-up message for the next tool result."""
+        """Queue user input after the next tool batch or plain assistant reply.
+
+        Args:
+            message_text: Additional user input to append without modification.
+
+        Returns:
+            A consumption ticket, or None if the input cannot be accepted.
+        """
         if self.done() or self._is_stop_requested():
             return None
-        text = (message_text or "").strip()
-        if not text:
+        text = message_text or ""
+        if not text.strip():
             return None
         ticket = FollowUpTicket(seq=self._follow_up_seq, text=text)
         self._follow_up_seq += 1
@@ -868,28 +897,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._pending_follow_ups = []
         for ticket in follow_ups:
             ticket.resolved.set()
-
-    def _consume_follow_up_notice(self) -> str:
-        if not self._pending_follow_ups:
-            return ""
-        follow_ups = self._pending_follow_ups
-        self._pending_follow_ups = []
-        for ticket in follow_ups:
-            ticket.consumed = True
-            ticket.resolved.set()
-        follow_up_lines = "\n".join(
-            f"{idx}. {ticket.text}" for idx, ticket in enumerate(follow_ups, start=1)
-        )
-        return interpolate_placeholders(
-            self.FOLLOW_UP_NOTICE_TEMPLATE,
-            {"follow_up_lines": follow_up_lines},
-        )
-
-    def _merge_follow_up_notice(self, content: str) -> str:
-        notice = self._consume_follow_up_notice()
-        if not notice:
-            return content
-        return f"{content}{notice}"
 
     def _track_tool_call_streak(
         self,
@@ -1138,6 +1145,24 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.run_context.messages.extend(tool_calls_result.to_message_models())
         self._append_cached_tool_images(cached_images)
         self.req.append_tool_calls_result(tool_calls_result)
+
+        if result_blocks and self._pending_follow_ups:
+            # Keep all tool replies together before adding new user input.
+            follow_ups = list(self._pending_follow_ups)
+            self.run_context.messages.append(
+                Message(
+                    role="user",
+                    content=[
+                        TextPart(text=("\n" if index else "") + ticket.text)
+                        for index, ticket in enumerate(follow_ups)
+                    ],
+                )
+            )
+            # Preserve inputs arriving while the context was being updated.
+            del self._pending_follow_ups[: len(follow_ups)]
+            for ticket in follow_ups:
+                ticket.consumed = True
+                ticket.resolved.set()
 
     def _append_cached_tool_images(self, cached_images: list[T.Any]) -> None:
         if not cached_images:
@@ -1837,7 +1862,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             block = ToolCallMessageSegment(
                 role="tool",
                 tool_call_id=outcome.tool_call_id,
-                content=self._merge_follow_up_notice(outcome.content),
+                content=outcome.content,
             )
             result_blocks.append(block)
             yield _HandleFunctionToolsResult.from_message_chain(
@@ -1880,7 +1905,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 ToolCallMessageSegment(
                     role="tool",
                     tool_call_id=tool_call_id,
-                    content=self._merge_follow_up_notice(content),
+                    content=content,
                 ),
             )
 

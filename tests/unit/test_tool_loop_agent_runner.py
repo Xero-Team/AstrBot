@@ -1637,8 +1637,9 @@ async def test_reset_skills_like_without_tools_still_initializes_runner(
 
 
 @pytest.mark.asyncio
-async def test_tool_result_injects_follow_up_notice(
-    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
+@pytest.mark.parametrize("tool_count", [1, 2])
+async def test_steering_appends_user_messages_after_all_tool_results(
+    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks, tool_count
 ):
     mock_event = MockEvent("test:FriendMessage:follow_up", "u1")
     run_context = ContextWrapper(context=MockAgentContext(mock_event))
@@ -1652,6 +1653,14 @@ async def test_tool_result_injects_follow_up_notice(
         streaming=False,
     )
 
+    mock_provider.text_chat = AsyncMock(
+        return_value=LLMResponse(
+            role="assistant",
+            tools_call_name=["test_tool"] * tool_count,
+            tools_call_args=[{"query": "test"}] * tool_count,
+            tools_call_ids=[f"call_{index}" for index in range(tool_count)],
+        )
+    )
     ticket1 = runner.follow_up(
         message_text="follow up 1",
     )
@@ -1667,12 +1676,18 @@ async def test_tool_result_injects_follow_up_notice(
     assert provider_request.tool_calls_result is not None
     assert isinstance(provider_request.tool_calls_result, list)
     assert provider_request.tool_calls_result
-    tool_result = str(
-        provider_request.tool_calls_result[0].tool_calls_result[0].content
-    )
-    assert "SYSTEM NOTICE" in tool_result
-    assert "1. follow up 1" in tool_result
-    assert "2. follow up 2" in tool_result
+    results = provider_request.tool_calls_result[0].tool_calls_result
+    assert [result.content for result in results] == ["工具执行结果"] * tool_count
+    tail = runner.run_context.messages[-(tool_count + 2) :]
+    assert [message.role for message in tail] == [
+        "assistant",
+        *(["tool"] * tool_count),
+        "user",
+    ]
+    assert tail[-1].content == [
+        TextPart(text="follow up 1"),
+        TextPart(text="\nfollow up 2"),
+    ]
     assert ticket1.resolved.is_set() is True
     assert ticket2.resolved.is_set() is True
     assert ticket1.consumed is True
@@ -1680,7 +1695,7 @@ async def test_tool_result_injects_follow_up_notice(
 
 
 @pytest.mark.asyncio
-async def test_follow_up_ticket_not_consumed_when_no_next_tool_call(
+async def test_follow_up_consumed_after_plain_reply(
     runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
 ):
     mock_provider.should_call_tools = False
@@ -1703,7 +1718,160 @@ async def test_follow_up_ticket_not_consumed_when_no_next_tool_call(
         pass
 
     assert ticket.resolved.is_set() is True
-    assert ticket.consumed is False
+    assert ticket.consumed is True
+    assert runner.run_context.messages[-2].role == "assistant"
+    assert runner.run_context.messages[-1].content == [
+        TextPart(text="follow up without tool")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_follow_up_preserves_whitespace_and_rejects_blank(
+    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
+):
+    await runner.reset(
+        provider=mock_provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    assert runner.follow_up(message_text="   ") is None
+    assert runner.follow_up(message_text="\n\t") is None
+    ticket = runner.follow_up(message_text="  keep leading and trailing  ")
+    assert ticket is not None
+    assert ticket.text == "  keep leading and trailing  "
+
+
+@pytest.mark.asyncio
+async def test_follow_up_after_plain_reply_continues_agent(
+    runner, mock_tool_executor, mock_hooks, provider_request
+):
+    provider = CapturingProvider(modalities=[])
+    mock_event = MockEvent("test:FriendMessage:follow_up_resume", "u1")
+    run_context = ContextWrapper(context=MockAgentContext(mock_event))
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=run_context,
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    ticket = runner.follow_up(message_text="steer after reply")
+    assert ticket is not None
+
+    async for _ in runner.step_until_done(3):
+        pass
+
+    assert provider.call_count == 2
+    assert ticket.consumed is True
+    assert ticket.resolved.is_set() is True
+    assert runner.done() is True
+    assert [message.role for message in runner.run_context.messages[-3:]] == [
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert any(
+        message.role == "user"
+        and message.content == [TextPart(text="steer after reply")]
+        for message in provider.received_contexts[1]
+    )
+
+
+@pytest.mark.asyncio
+async def test_follow_up_on_last_regular_step_continues_to_forced_final(
+    runner, mock_tool_executor, mock_hooks, provider_request
+):
+    provider = CapturingProvider(modalities=[])
+    mock_event = MockEvent("test:FriendMessage:follow_up_budget", "u1")
+    run_context = ContextWrapper(context=MockAgentContext(mock_event))
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=run_context,
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    ticket = runner.follow_up(message_text="steer before forced final")
+    assert ticket is not None
+
+    async for _ in runner.step_until_done(1):
+        pass
+
+    assert provider.call_count == 2
+    assert ticket.resolved.is_set() is True
+    assert ticket.consumed is True
+    assert runner.done() is True
+    final_context = provider.received_contexts[1]
+    assert any(
+        message.role == "user"
+        and message.content == [TextPart(text="steer before forced final")]
+        for message in final_context
+    )
+    assert any(
+        message.role == "user" and message.content == runner.MAX_STEPS_REACHED_PROMPT
+        for message in final_context
+    )
+
+
+@pytest.mark.asyncio
+async def test_follow_up_during_forced_final_step_left_unconsumed(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    class ForcedFinalSteeringProvider(MockProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ticket = None
+
+        async def text_chat(self, **kwargs) -> LLMResponse:
+            self.call_count += 1
+            if self.call_count == 1:
+                return LLMResponse(
+                    role="assistant",
+                    completion_text="",
+                    tools_call_name=["test_tool"],
+                    tools_call_args=[{"query": "test"}],
+                    tools_call_ids=["call_1"],
+                    usage=TokenUsage(input_other=10, output=5),
+                )
+            self.ticket = runner.follow_up(message_text="arrived during forced final")
+            return LLMResponse(
+                role="assistant",
+                completion_text="forced final",
+                usage=TokenUsage(input_other=10, output=5),
+            )
+
+    provider = ForcedFinalSteeringProvider()
+    mock_event = MockEvent("test:FriendMessage:follow_up_forced_final", "u1")
+    run_context = ContextWrapper(context=MockAgentContext(mock_event))
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=run_context,
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    async for _ in runner.step_until_done(1):
+        pass
+
+    assert provider.call_count == 2
+    assert provider.ticket is not None
+    assert provider.ticket.resolved.is_set() is True
+    assert provider.ticket.consumed is False
+    assert runner.done() is True
+    assert all(
+        message.content != [TextPart(text="arrived during forced final")]
+        for message in runner.run_context.messages
+    )
 
 
 @pytest.mark.asyncio
@@ -2020,52 +2188,6 @@ async def test_follow_up_rejected_after_stop_before_tool_call(
 
 
 @pytest.mark.asyncio
-async def test_follow_up_merged_into_tool_result_before_stop(
-    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
-):
-    """Test that follow-ups queued before stop are merged into tool results."""
-
-    mock_event = MockEvent("test:FriendMessage:merge_before_stop", "u1")
-    run_context = ContextWrapper(context=MockAgentContext(mock_event))
-
-    await runner.reset(
-        provider=mock_provider,
-        request=provider_request,
-        run_context=run_context,
-        tool_executor=mock_tool_executor,
-        agent_hooks=mock_hooks,
-        streaming=False,
-    )
-
-    # Queue follow-ups before stop
-    ticket1 = runner.follow_up(message_text="follow up 1 before stop")
-    ticket2 = runner.follow_up(message_text="follow up 2 before stop")
-    assert ticket1 is not None
-    assert ticket2 is not None
-
-    # Run the agent step (should execute tool and merge follow-ups)
-    async for _ in runner.step():
-        pass
-
-    # Verify follow-ups were merged into tool result
-    assert provider_request.tool_calls_result is not None
-    assert isinstance(provider_request.tool_calls_result, list)
-    assert provider_request.tool_calls_result
-    tool_result = str(
-        provider_request.tool_calls_result[0].tool_calls_result[0].content
-    )
-
-    # Should contain the follow-up notice
-    assert "SYSTEM NOTICE" in tool_result
-    assert "follow up 1 before stop" in tool_result
-    assert "follow up 2 before stop" in tool_result
-
-    # Tickets should be marked as consumed
-    assert ticket1.consumed is True
-    assert ticket2.consumed is True
-
-
-@pytest.mark.asyncio
 async def test_follow_up_rejected_and_runner_stops_without_execution(
     runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
 ):
@@ -2109,20 +2231,10 @@ async def test_follow_up_rejected_and_runner_stops_without_execution(
 
 
 @pytest.mark.asyncio
-async def test_follow_up_after_stop_not_merged_into_tool_result(
+async def test_follow_up_after_stop_not_added_to_context(
     runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
 ):
-    """Regression test for issue #6626: verify post-stop follow-ups are not injected into tool results.
-
-    This test simulates the race condition where:
-    1. Runner is active and executing tools
-    2. A follow-up is queued (should be included in tool result)
-    3. Stop is requested
-    4. Another follow-up is attempted (should be rejected)
-    5. Tool execution completes and merges follow-ups into result
-
-    The key assertion is that only pre-stop follow-ups are merged into the tool result.
-    """
+    """Reject new steering after stop without losing unresolved input tickets."""
 
     mock_event = MockEvent("test:FriendMessage:regression_6626", "u1")
     run_context = ContextWrapper(context=MockAgentContext(mock_event))
@@ -2136,7 +2248,7 @@ async def test_follow_up_after_stop_not_merged_into_tool_result(
         streaming=False,
     )
 
-    # Add a follow-up before stop (should be included in tool result)
+    # Queue input before requesting stop.
     ticket_before = runner.follow_up(message_text="valid before stop")
     assert ticket_before is not None
     assert ticket_before in runner._pending_follow_ups
@@ -2153,34 +2265,21 @@ async def test_follow_up_after_stop_not_merged_into_tool_result(
     assert len(runner._pending_follow_ups) == 1
     assert runner._pending_follow_ups[0].text == "valid before stop"
 
-    # Run the agent step - this will execute tool and merge follow-ups into result
+    # Let the step settle pending input after stop.
     async for response in runner.step():
         # The runner should execute tools and then stop
         pass
 
-    # Verify tool result was created with follow-up merged
-    # Note: When stop is requested, the tool may or may not execute depending on timing.
-    # The key assertion is that IF tool_calls_result exists, it only contains pre-stop follow-ups.
-    if provider_request.tool_calls_result is not None:
-        assert isinstance(provider_request.tool_calls_result, list)
-        assert provider_request.tool_calls_result
-        tool_result = str(
-            provider_request.tool_calls_result[0].tool_calls_result[0].content
-        )
-
-        # Should contain the pre-stop follow-up
-        assert "valid before stop" in tool_result
-
-        # Should NOT contain the post-stop follow-up
-        assert "invalid after stop" not in tool_result
-        assert "after stop" not in tool_result or "after stop" in "valid before stop"
-
-        # Ticket should be marked as consumed (merged into tool result)
-        assert ticket_before.consumed is True
-    else:
-        # If tool execution was aborted by stop, the ticket should still be resolved
-        # but not consumed (since there was no tool call to merge into)
-        assert ticket_before.resolved.is_set()
+    assert all(
+        message.content != [TextPart(text="invalid after stop")]
+        for message in runner.run_context.messages
+    )
+    assert ticket_before.resolved.is_set()
+    assert ticket_before.consumed == any(
+        message.role == "user"
+        and message.content == [TextPart(text="valid before stop")]
+        for message in runner.run_context.messages
+    )
 
 
 if __name__ == "__main__":

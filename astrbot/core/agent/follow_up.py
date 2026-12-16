@@ -200,8 +200,10 @@ class FollowUpCoordinator:
 
     @staticmethod
     def _event_follow_up_text(event: FollowUpEvent) -> str:
-        text = (event.get_message_str() or "").strip()
-        return text or event.get_message_outline().strip()
+        message_str = event.get_message_str() or ""
+        if message_str.strip():
+            return message_str
+        return event.get_message_outline() or ""
 
     def _get_order_state(self, key: str | tuple[str, str]) -> dict[str, object]:
         state = self._order_states.get(key)

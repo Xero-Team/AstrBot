@@ -11,6 +11,7 @@ import sys
 import threading
 from asyncio import Queue
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -32,6 +33,11 @@ pytest_plugins = [
 os.environ.setdefault("TESTING", "true")
 os.environ.setdefault("ASTRBOT_TEST_MODE", "true")
 os.environ.setdefault("PTB_TIMEDELTA", "1")
+
+# 测试模块导入 astrbot.core 时可能读取并写入默认数据目录，先隔离到临时根目录。
+_test_root = TemporaryDirectory(prefix="astrbot-pytest-")
+_test_env = pytest.MonkeyPatch()
+_test_env.setenv("ASTRBOT_ROOT", _test_root.name)
 
 
 @pytest.fixture(autouse=True)
@@ -141,6 +147,9 @@ def pytest_addoption(parser):
 
 def pytest_configure(config):
     """Register repository test markers."""
+    config.add_cleanup(_test_root.cleanup)
+    config.add_cleanup(_test_env.undo)
+
     config.addinivalue_line("markers", "unit: isolated unit or component test")
     config.addinivalue_line("markers", "blocking: deterministic blocking-gate test")
     config.addinivalue_line("markers", "integration: integration or end-to-end test")
@@ -416,9 +425,7 @@ def astrbot_config(temp_config_file: Path):
     """创建 AstrBotConfig 实例。"""
     from astrbot.core.config.astrbot_config import AstrBotConfig
 
-    config = AstrBotConfig()
-    config._config_path = str(temp_config_file)  # noqa: SLF001
-    return config
+    return AstrBotConfig(str(temp_config_file))
 
 
 @pytest.fixture

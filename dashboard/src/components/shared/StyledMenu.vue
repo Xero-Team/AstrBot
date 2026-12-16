@@ -36,44 +36,68 @@ withDefaults(
 
 <style>
 .styled-menu-card {
+  --astrbot-menu-shadow: 0 3px 10px rgba(0, 0, 0, 0.06);
   min-width: 100px;
   width: fit-content;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.09);
-  background: rgb(var(--v-theme-surface));
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.07);
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.09) !important;
+  background: rgba(var(--v-theme-surface), 0.98) !important;
+  backdrop-filter: blur(10px);
+  box-shadow: var(--astrbot-menu-shadow) !important;
 }
 
 .v-overlay.v-menu
   .v-overlay__content
   > .styled-menu-card:not(.styled-menu-card-borderless) {
   border: 1px solid rgba(var(--v-theme-on-surface), 0.09) !important;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.07) !important;
+  box-shadow: var(--astrbot-menu-shadow) !important;
 }
 
 .styled-menu-card-borderless {
-  border: 0;
+  border: 0 !important;
 }
 
 .styled-menu-list {
   background: transparent;
 }
 
-.styled-menu-item {
-  margin: 4px 0;
+.styled-menu-list .styled-menu-item {
+  /* Avoid stacking Vuetify state overlays on the explicit backgrounds. */
+  --v-hover-opacity: 0;
+  --v-activated-opacity: 0;
+  margin: 2px 0;
+  transition: all 0.2s ease;
   border-radius: 6px;
-  transition: background-color 0.2s ease;
 }
 
-.styled-menu-item:hover {
-  background: rgb(var(--v-theme-surface-variant));
+.styled-menu-item .v-list-item-title {
+  font-size: 14px;
+  line-height: 20px;
 }
 
-.styled-menu-item-active {
-  background: rgb(var(--v-theme-surface-variant));
+.styled-menu-item .v-list-item__prepend > .v-icon {
+  font-size: 18px;
+  width: 18px;
+  height: 18px;
+  opacity: 1;
+}
+
+.styled-menu-item .v-list-item__prepend > .v-icon ~ .v-list-item__spacer {
+  width: 14px;
+}
+
+.styled-menu-item:hover,
+.styled-menu-item[aria-haspopup='menu'][aria-expanded='true'] {
+  background: rgba(var(--v-theme-on-surface), 0.05) !important;
+}
+
+.styled-menu-item-active,
+.styled-menu-item.v-list-item--active {
+  background: rgba(var(--v-theme-on-surface), 0.06) !important;
   font-weight: 500;
 }
 
-.styled-menu-item-active:hover {
-  background: rgb(var(--v-theme-surface-variant));
+.styled-menu-item-active:hover,
+.styled-menu-item.v-list-item--active:hover {
+  background: rgba(var(--v-theme-on-surface), 0.09) !important;
 }
 </style>

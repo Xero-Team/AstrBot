@@ -299,6 +299,8 @@ The developer model is in [Architecture](/en/dev/architecture#unified-authorizat
 
 In the admin panel, you can configure AstrBot's plugins through visual configuration. Click `Config` in the left sidebar to enter the configuration page. Profiles, session binding, and priority versus custom rules are in [Configuration profiles](./config-profiles).
 
+In `AI → Capabilities`, settings appear in this order: Web Search, Agent Computer Use, Knowledge Base, and Proactive Agent.
+
 ![image](https://files.astrbot.app/docs/source/images/webui/image-3.png)
 
 After modifying the configuration, you need to click the `Save` button in the bottom right corner to successfully save the configuration.

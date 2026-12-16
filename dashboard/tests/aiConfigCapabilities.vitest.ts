@@ -69,9 +69,9 @@ describe('AI capabilities panel', () => {
     await capabilitiesTab?.trigger('click');
 
     expect(wrapper.findAll('.v4-group').map((group) => group.text())).toEqual([
-      'knowledgebase',
       'websearch',
       'agent_computer_use',
+      'knowledgebase',
       'proactive_capability',
     ]);
   });

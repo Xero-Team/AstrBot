@@ -289,6 +289,8 @@ WebUI 支持多个 Dashboard 账户。首次启动会创建 bootstrap `root` 账
 
 在管理面板中，你可以通过可视化配置来配置 AstrBot 的插件。点击左栏 `配置文件` 即可进入配置页面。配置文件、会话绑定以及和自定义规则的优先级见 [配置文件](./config-profiles)。
 
+`AI → 能力` 中的设置依次为 `网页搜索`、`使用电脑能力`、`知识库`、`主动型能力`。
+
 ![image](https://files.astrbot.app/docs/source/images/webui/image-3.png)
 
 当修改完配置后，你需要点击右下角 `保存` 按钮才能成功保存配置。

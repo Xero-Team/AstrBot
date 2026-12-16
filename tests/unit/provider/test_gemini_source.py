@@ -1372,6 +1372,22 @@ async def test_gemini_omits_unset_or_unsupported_thinking_config(
 
 
 @pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore:XHIGH is not a valid ThinkingLevel:UserWarning")
+async def test_gemini_4_neon_accepts_xhigh_reasoning_effort():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {"custom_extra_body": {"reasoning_effort": "xhigh"}}
+    provider.provider_settings = {}
+    provider.model_name = "gemini-4-neon"
+    provider.safety_settings = []
+
+    config = await provider._prepare_query_config({})
+
+    assert config.model_dump(exclude_none=True)["thinking_config"] == {
+        "thinking_level": google_types.ThinkingLevel("XHIGH"),
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model",
     [
@@ -1379,6 +1395,7 @@ async def test_gemini_omits_unset_or_unsupported_thinking_config(
         "models/gemini-4-carbon",
         "publishers/google/models/gemini-4-carbon",
         "projects/example/locations/global/publishers/google/models/Gemini-4-Carbon",
+        "gemini-4-neon",
     ],
 )
 async def test_gemini_4_serializes_explicit_reasoning_effort(model):

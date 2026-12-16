@@ -53,6 +53,14 @@ describe('Gemini 4 reasoning configuration', () => {
     });
   });
 
+  it('offers xhigh reasoning effort for Gemini 4 Neon', () => {
+    const dialog = createDialog('google/gemini-4-neon');
+
+    expect(customExtraBodyTemplate(dialog).reasoning_effort).toMatchObject({
+      options: ['auto', 'low', 'medium', 'high', 'xhigh'],
+    });
+  });
+
   it('falls back to the full reasoning effort list for unlisted Gemini 4 models', () => {
     const dialog = createDialog('gemini-4-unknown');
 

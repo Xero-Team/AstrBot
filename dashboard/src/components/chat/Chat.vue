@@ -1181,14 +1181,16 @@ async function selectSession(sessionId: string, pushRoute = true) {
     storedSelection?.providerId || '',
     storedSelection?.modelName || '',
   );
+  // Enter the loading state before route navigation can render an empty chat.
+  const messagesReady = loadedSessions.get(sessionId)
+    ? Promise.resolve()
+    : loadSessionMessages(sessionId);
   if (pushRoute && route.path !== `${basePath()}/${sessionId}`) {
     await router.push(`${basePath()}/${sessionId}`);
     if (currSessionId.value !== sessionId) return;
   }
-  if (!loadedSessions.get(sessionId)) {
-    await loadSessionMessages(sessionId);
-    if (currSessionId.value !== sessionId) return;
-  }
+  await messagesReady;
+  if (currSessionId.value !== sessionId) return;
   scrollToBottom();
   closeMobileSidebar();
   await focusChatInput();

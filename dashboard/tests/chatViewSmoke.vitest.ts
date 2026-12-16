@@ -452,6 +452,34 @@ describe('Chat view smoke', () => {
     await flushPromises();
   });
 
+  it('starts loading the selected session before route navigation completes', async () => {
+    let resolvePush!: () => void;
+    testState.sessions = [
+      {
+        session_id: 'session-1',
+        display_name: 'Session 1',
+      },
+    ];
+    testState.routerPushMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePush = resolve;
+        }),
+    );
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    await wrapper.get('.session-item').trigger('click');
+    await nextTick();
+
+    expect(testState.routerPushMock).toHaveBeenCalledWith('/chat/session-1');
+    expect(testState.loadSessionMessagesMock).toHaveBeenCalledWith('session-1');
+
+    resolvePush();
+    await flushPromises();
+  });
+
   it('does not navigate away after another session wins a deletion race', async () => {
     let resolveDelete!: (deleted: boolean) => void;
     testState.currSessionId = 'session-a';

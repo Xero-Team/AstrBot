@@ -796,10 +796,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         req.prompt = (
             "Proceed according to your system instructions. "
             "Output using same language as previous conversation. "
-            "If you need to deliver the result to the user immediately, "
-            "you MUST use `send_message_to_user` tool to send the message directly to the user, "
-            "otherwise the user will not see the result. "
-            "After completing your task, summarize and output your actions and results. "
+            "You can use `send_message_to_user` to send images, files, and other generated artifacts. "
+            "Only messages sent through `send_message_to_user` are delivered to the user. "
+            "Use it for all user-facing messages, including any necessary summary. "
+            'When finished, respond only with "Task complete".'
         )
         if not req.func_tool:
             req.func_tool = ToolSet()

@@ -913,6 +913,15 @@ class TestRunActiveAgentJob:
             assert "see {{prompt}} {keep}" in request.prompt
             context, instruction = request.prompt.split("\n\n", 1)
             assert context.startswith("# CRON JOB CONTEXT\n")
+            assert (
+                "Only messages sent through `send_message_to_user` are delivered "
+                "to the user."
+            ) in instruction
+            assert 'When finished, respond only with "Task complete".' in instruction
+            assert (
+                "After completing your task, summarize and output your actions "
+                "and results."
+            ) not in instruction
             job = json.loads(context.split("\n", 2)[2])
             assert job == {
                 "id": "job-1",

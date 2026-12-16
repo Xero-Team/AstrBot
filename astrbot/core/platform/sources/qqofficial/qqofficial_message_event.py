@@ -4,6 +4,7 @@ import copy
 import logging
 import os
 import random
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -38,7 +39,7 @@ from astrbot.core.message.components import (
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import AstrBotMessage, Group, PlatformMetadata
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
-from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
 from astrbot.core.platform.sources.qqofficial.qqofficial_chunked_upload import (
     QQOFFICIAL_CHUNKED_UPLOAD_THRESHOLD,
     QQOfficialChunkedUploader,
@@ -143,6 +144,11 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         session_id: str,
         bot: Client,
     ) -> None:
+        # Streaming support depends on the message source, not just the adapter.
+        platform_meta = copy.copy(platform_meta)
+        platform_meta.support_streaming_message = isinstance(
+            message_obj.raw_message, botpy.message.C2CMessage
+        )
         super().__init__(message_str, message_obj, platform_meta, session_id)
         self._bot = bot
         self.send_buffer = None
@@ -262,7 +268,12 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         return ""
 
     async def send_streaming(self, generator, use_fallback: bool = False):
-        """流式输出仅支持消息列表私聊（C2C），其他消息源退化为普通发送"""
+        """Stream C2C replies or deliver ordinary messages for other sources.
+
+        Args:
+            generator: Message chains produced by the running agent.
+            use_fallback: Whether non-C2C replies are sent at sentence boundaries.
+        """
         # 先标记事件层“已执行发送操作”，避免异常路径遗漏
         await super().send_streaming(generator, use_fallback)
         # QQ C2C 流式协议：开始/中间分片使用 state=1，结束分片使用 state=10
@@ -274,6 +285,64 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             self.message_obj.raw_message
         )  # 提前获取，避免 generator 为空时 NameError
         try:
+            if use_fallback and not isinstance(source, botpy.message.C2CMessage):
+                attempts: list[DeliveryAttempt] = []
+                buffer = ""
+                pattern = re.compile(r"[^。？！~…]+[。？！~…]+")
+
+                async def flush_text() -> None:
+                    nonlocal buffer
+                    text = buffer
+                    buffer = ""
+                    if text.strip():
+                        attempts.append(
+                            await self._send_streaming_fragment(
+                                MessageChain([Plain(text)])
+                            )
+                        )
+
+                async for chain in generator:
+                    if chain.type == "break":
+                        await flush_text()
+                        continue
+                    for comp in chain.chain:
+                        if isinstance(comp, Plain):
+                            buffer += comp.text
+                            if any(mark in comp.text for mark in "。？！~…"):
+                                while (match := pattern.search(buffer)) is not None:
+                                    matched_text = match.group().strip()
+                                    buffer = buffer[match.end() :]
+                                    if matched_text:
+                                        attempts.append(
+                                            await self._send_streaming_fragment(
+                                                MessageChain([Plain(matched_text)])
+                                            )
+                                        )
+                                        await asyncio.sleep(1.5)
+                        else:
+                            # Flush preceding text before media to preserve output order.
+                            await flush_text()
+                            attempts.append(
+                                await self._send_streaming_fragment(
+                                    chain.derive([comp])
+                                )
+                            )
+                            await asyncio.sleep(1.5)
+                await flush_text()
+                return PlatformSendResult.from_delivery_attempts(
+                    attempts,
+                    platform_id=getattr(
+                        getattr(self, "platform_meta", None),
+                        "id",
+                        "",
+                    ),
+                    target=getattr(
+                        getattr(self, "route_identity", None),
+                        "target_id",
+                        "",
+                    ),
+                )
+
             async for chain in generator:
                 source = self.message_obj.raw_message
 

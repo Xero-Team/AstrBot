@@ -23,7 +23,8 @@ venv/
 # IDEs and editors
 .vscode/
 .idea/
-.zed/
+.zed
+.local
 
 # Operating system files
 .DS_Store

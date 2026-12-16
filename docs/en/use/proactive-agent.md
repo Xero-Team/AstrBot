@@ -35,7 +35,7 @@ You can view and manage all future tasks by clicking **Future Tasks** in the lef
 
 ### Group task visibility
 
-All members of a group conversation can list every task created in that group, and the list shows each task's creator. Regular members can still edit and delete only the tasks they created there. AstrBot administrators can also delete other members' tasks in the current group, while editing stays limited to the creator. Tasks created in the WebUI without a recorded chat creator also appear in that group's list and can be deleted by administrators. These permissions never cross conversations; in private chats, listing, editing, and deletion remain limited to the current sender.
+All members of a group conversation can list every task created in that group, and the list shows each task's creator. Regular members can still edit and delete only the tasks they created there. AstrBot administrators can edit or delete any task in the current group, including WebUI or legacy tasks without a recorded creator. Editing preserves the task's original creator, including when no creator was recorded. These permissions never cross conversations; in private chats, listing, editing, and deletion remain limited to the current sender.
 
 ### Time zones
 

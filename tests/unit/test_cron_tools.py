@@ -282,8 +282,44 @@ async def test_future_task_edit_rejects_same_umo_different_sender():
         note="attacker note",
     )
 
-    assert "created by another member of this group chat" in result
+    assert result == (
+        "error: cron job job-1 was created by another member of this group chat, "
+        "so you cannot edit it. Only the member who created it or an AstrBot "
+        "admin can edit it; tell the user to ask that member."
+    )
     cron_mgr.update_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("creator", [{"sender_id": "user-2"}, {}])
+async def test_future_task_edit_allows_admin_and_preserves_creator(creator):
+    """A group administrator may edit another member's task without changing its creator."""
+    tool = FutureTaskTool()
+    existing_job = _job("job-1")
+    existing_job.payload = {"session": "test:group:shared", **creator}
+    cron_mgr = SimpleNamespace(
+        db=SimpleNamespace(get_cron_job=AsyncMock(return_value=existing_job)),
+        update_job=AsyncMock(return_value=existing_job),
+    )
+    authorization = _allowing_authorization()
+
+    result = await tool.call(
+        _context(cron_mgr, sender_id="admin-user-2", authorization=authorization),
+        action="edit",
+        job_id="job-1",
+        note="admin note",
+    )
+
+    assert result == "Updated future task job-1 (name-job-1)."
+    authorization.authorize.assert_awaited_once()
+    assert authorization.authorize.await_args.args[1] == "session.manage"
+    cron_mgr.update_job.assert_awaited_once_with(
+        "job-1",
+        description="admin note",
+        run_once=False,
+        cron_expression="0 8 * * *",
+        payload={"session": "test:group:shared", **creator, "note": "admin note"},
+    )
 
 
 @pytest.mark.asyncio

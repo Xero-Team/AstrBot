@@ -161,8 +161,8 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         "Use action='list' to inspect existing tasks. "
         "Use action='delete' to remove a task by job_id. "
         "Group members can list all tasks in the current group, including their creators. "
-        "Only task creators can edit tasks. Group members can delete only their own tasks, "
-        "while AstrBot admins can also delete other members' tasks in the current group."
+        "Regular members can edit or delete their own tasks. "
+        "AstrBot admins can edit or delete any task in the current group."
     )
     parameters: dict = Field(
         default_factory=lambda: {
@@ -373,8 +373,15 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         job = await cron_mgr.db.get_cron_job(str(job_id))
         if not job:
             return f"error: cron job {job_id} not found."
-        if not _job_belongs_to_current_sender(job, current_umo, current_sender_id):
-            same_session = _extract_job_session(job) == current_umo
+        same_session = _extract_job_session(job) == current_umo
+        can_manage = _job_belongs_to_current_sender(
+            job, current_umo, current_sender_id
+        ) or (
+            same_session
+            and context.context.event.get_message_type() == MessageType.GROUP_MESSAGE
+            and await _manages_current_session(context)
+        )
+        if not can_manage:
             if same_session and not _extract_job_sender(job):
                 return (
                     f"error: cron job {job_id} has no chat member as its creator "
@@ -389,7 +396,8 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 return (
                     f"error: cron job {job_id} was created by another member of "
                     "this group chat, so you cannot edit it. Only the member who "
-                    "created it can edit it; tell the user to ask that member."
+                    "created it or an AstrBot admin can edit it; tell the user "
+                    "to ask that member."
                 )
             return (
                 f"error: cron job {job_id} was not created by you, so you cannot "
@@ -469,10 +477,10 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         current_umo = context.context.event.unified_msg_origin
         current_sender_id = str(context.context.event.get_sender_id())
         if action == "edit":
-            # Editing is gated per task, not by tool-level permission: only the
-            # task's creator may change it, which ``_edit_future_task`` enforces
-            # before any update. That matches the documented rule that regular
-            # members can still edit the tasks they created.
+            # Editing is gated per task, not by tool-level permission: the task's
+            # creator or a same-session group administrator may change it, which
+            # ``_edit_future_task`` enforces via ``session.manage`` before any
+            # update. Regular members can still edit the tasks they created.
             return await self._edit_future_task(
                 context, cron_mgr, kwargs, current_umo, current_sender_id
             )

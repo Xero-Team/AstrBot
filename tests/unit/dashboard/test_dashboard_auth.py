@@ -1,10 +1,29 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
+
 import pytest
 
+from astrbot.dashboard.services import auth_service
 from astrbot.dashboard.services.config_service import REDACTED_SECRET_PLACEHOLDER
 from astrbot.dashboard.static_encoding import MAX_GZIP_BYTES
 from tests.unit.dashboard.dashboard_lifecycle_support import *  # noqa: F403
+
+
+@pytest.fixture
+def failed_login_sleep(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Record failed login delays inside the auth service.
+
+    Args:
+        monkeypatch: Restores the auth module's asyncio binding after the test.
+
+    Returns:
+        The mock awaited by the failed login branch.
+    """
+    sleep = AsyncMock(return_value=None)
+    monkeypatch.setattr(auth_service, "asyncio", SimpleNamespace(sleep=sleep))
+    return sleep
 
 
 @pytest.mark.asyncio
@@ -12,6 +31,7 @@ async def test_auth_login(
     app: FastAPI,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch: pytest.MonkeyPatch,
+    failed_login_sleep: AsyncMock,
 ):
     """Tests the login functionality with both wrong and correct credentials."""
     monkeypatch.setitem(
@@ -27,6 +47,8 @@ async def test_auth_login(
     )
     data = await response.get_json()
     assert data["status"] == "error"
+    failed_login_sleep.assert_awaited_once_with(3)
+    failed_login_sleep.reset_mock()
 
     response = await test_client.post(
         "/api/v1/auth/login",
@@ -37,6 +59,7 @@ async def test_auth_login(
     )
     data = await response.get_json()
     assert data["status"] == "ok" and "token" in data["data"]
+    failed_login_sleep.assert_not_awaited()
     set_cookie_headers = response.headers.getlist("Set-Cookie")
     jwt_cookie_header = next(
         (value for value in set_cookie_headers if DASHBOARD_JWT_COOKIE_NAME in value),
@@ -141,6 +164,7 @@ async def test_auth_rate_limit_uses_same_bucket_across_paths(
     app: FastAPI,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch: pytest.MonkeyPatch,
+    failed_login_sleep: AsyncMock,
 ):
     """Same client IP shares a rate-limit bucket across different auth endpoints."""
     monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
@@ -167,6 +191,7 @@ async def test_auth_rate_limit_uses_same_bucket_across_paths(
         assert r2.status_code == 429, (
             "second request from same IP should be rate limited"
         )
+        failed_login_sleep.assert_awaited_once_with(3)
     finally:
         cfg["auth_rate_limit"] = rl_original
         cfg["trust_proxy_headers"] = tp_original
@@ -177,6 +202,7 @@ async def test_auth_rate_limit_separates_different_client_ips(
     app: FastAPI,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch: pytest.MonkeyPatch,
+    failed_login_sleep: AsyncMock,
 ):
     """Different client IPs have independent rate-limit buckets."""
     monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
@@ -215,6 +241,7 @@ async def test_auth_rate_limit_separates_different_client_ips(
             headers={"X-Forwarded-For": "198.51.100.11"},
         )
         assert r_c.status_code != 429, "different IP has its own bucket"
+        assert failed_login_sleep.await_args_list == [call(3), call(3)]
     finally:
         cfg["auth_rate_limit"] = rl_original
         cfg["trust_proxy_headers"] = tp_original
@@ -225,6 +252,7 @@ async def test_auth_rate_limit_applies_to_v1_login(
     app: FastAPI,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch: pytest.MonkeyPatch,
+    failed_login_sleep: AsyncMock,
 ):
     """The v1 login endpoint uses the dashboard token-bucket limiter."""
     monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
@@ -255,6 +283,7 @@ async def test_auth_rate_limit_applies_to_v1_login(
             headers=headers,
         )
         assert second.status_code == 429, "v1 login should be rate limited"
+        failed_login_sleep.assert_awaited_once_with(3)
     finally:
         cfg["auth_rate_limit"] = rl_original
         cfg["trust_proxy_headers"] = tp_original
@@ -265,6 +294,7 @@ async def test_auth_rate_limit_ignores_proxy_headers_by_default(
     app: FastAPI,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch: pytest.MonkeyPatch,
+    failed_login_sleep: AsyncMock,
 ):
     """When trust_proxy_headers is False, all proxy-spoofed IPs fall back to the connection IP."""
     monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
@@ -296,6 +326,7 @@ async def test_auth_rate_limit_ignores_proxy_headers_by_default(
         assert r2.status_code == 429, (
             "same connection IP, same bucket despite proxy headers"
         )
+        failed_login_sleep.assert_awaited_once_with(3)
     finally:
         cfg["auth_rate_limit"] = rl_original
         cfg["trust_proxy_headers"] = tp_original
@@ -981,6 +1012,7 @@ async def test_legacy_md5_account_keeps_hash_when_totp_fails(
 async def test_legacy_md5_account_rejects_wrong_password(
     app: FastAPI,
     core_lifecycle_td: AstrBotCoreLifecycle,
+    failed_login_sleep: AsyncMock,
 ):
     original_dashboard_config = copy.deepcopy(
         core_lifecycle_td.astrbot_config["dashboard"]
@@ -1013,6 +1045,7 @@ async def test_legacy_md5_account_rejects_wrong_password(
 
         assert data["status"] == "error"
         assert data["message"] == "用户名或密码错误"
+        failed_login_sleep.assert_awaited_once_with(3)
     finally:
         await _restore_dashboard_password_state(
             core_lifecycle_td,
@@ -1024,6 +1057,7 @@ async def test_legacy_md5_account_rejects_wrong_password(
 async def test_non_bootstrap_legacy_account_cannot_recover(
     app: FastAPI,
     core_lifecycle_td: AstrBotCoreLifecycle,
+    failed_login_sleep: AsyncMock,
 ):
     """A non-bootstrap legacy account must not accept the configured credential."""
     original_dashboard_config = copy.deepcopy(
@@ -1061,6 +1095,7 @@ async def test_non_bootstrap_legacy_account_cannot_recover(
 
         assert data["status"] == "error"
         assert data["message"] == "用户名或密码错误"
+        failed_login_sleep.assert_awaited_once_with(3)
     finally:
         async with core_lifecycle_td.db.get_db() as session:
             async with session.begin():

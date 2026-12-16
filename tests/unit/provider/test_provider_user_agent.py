@@ -64,18 +64,23 @@ def test_provider_headers_preserve_custom_values_without_mutation(name):
     assert custom == original
 
 
-def test_drop_sdk_user_agent_ignores_incomplete_clients_and_pops_lowercase_header():
-    drop_sdk_user_agent(object())
+def test_drop_sdk_user_agent_ignores_incomplete_clients_and_normalizes_header():
+    drop_sdk_user_agent(object(), DEFAULT_USER_AGENT)
     drop_sdk_user_agent(
-        SimpleNamespace(_api_client=SimpleNamespace(_http_options=SimpleNamespace()))
+        SimpleNamespace(_api_client=SimpleNamespace(_http_options=SimpleNamespace())),
+        DEFAULT_USER_AGENT,
     )
 
-    headers = {"user-agent": "sdk/1.0", "User-Agent": DEFAULT_USER_AGENT}
+    headers = {
+        "user-agent": "sdk/1.0",
+        "User-Agent": "custom/1.0",
+        "X-Trace-Id": "123",
+    }
     client = SimpleNamespace(
         _api_client=SimpleNamespace(_http_options=SimpleNamespace(headers=headers))
     )
-    drop_sdk_user_agent(client)
-    assert headers == {"User-Agent": DEFAULT_USER_AGENT}
+    drop_sdk_user_agent(client, "custom/1.0")
+    assert headers == {"user-agent": "custom/1.0", "X-Trace-Id": "123"}
 
 
 def test_build_conversation_headers_only_when_id_present():

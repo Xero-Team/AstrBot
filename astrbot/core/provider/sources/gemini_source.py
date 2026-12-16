@@ -124,7 +124,10 @@ class ProviderGoogleGenAI(Provider):
             api_key=self.chosen_api_key,
             http_options=http_options,
         ).aio
-        drop_sdk_user_agent(self.client)
+        drop_sdk_user_agent(
+            self.client,
+            self.request_headers.get("User-Agent", DEFAULT_USER_AGENT),
+        )
 
     async def _enforce_astrbot_user_agent(self, request: httpx.Request) -> None:
         """Restore the AstrBot user agent after the SDK patches request options.

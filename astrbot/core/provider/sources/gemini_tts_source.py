@@ -11,7 +11,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.error_redaction import safe_error
 
 from ..entities import ProviderType
-from ..headers import drop_sdk_user_agent
+from ..headers import DEFAULT_USER_AGENT, drop_sdk_user_agent
 from ..provider import TTSProvider
 from ..register import register_provider_adapter
 
@@ -49,7 +49,10 @@ class ProviderGeminiTTSAPI(TTSProvider):
         http_options.async_client_args = httpx_client_kwargs(route)
 
         self.client = genai.Client(api_key=api_key, http_options=http_options).aio
-        drop_sdk_user_agent(self.client)
+        drop_sdk_user_agent(
+            self.client,
+            self.request_headers.get("User-Agent", DEFAULT_USER_AGENT),
+        )
         self.model: str = provider_config.get(
             "gemini_tts_model",
             "gemini-3.8-flash-tts",

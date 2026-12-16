@@ -28,7 +28,6 @@ from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
 from astrbot.core.astr_agent_runtime.runner import AgentRunner
 from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
 from astrbot.core.astr_main_agent_resources import (
-    TOOL_CALL_PROMPT,
     TOOL_CALL_PROMPT_SKILLS_LIKE_MODE,
 )
 from astrbot.core.config.agent_runner import coerce_provider_ids
@@ -398,9 +397,9 @@ async def build_main_agent(
 
     if req.func_tool and req.func_tool.tools:
         tool_prompt = (
-            TOOL_CALL_PROMPT
-            if config.tool_schema_mode == "full"
-            else TOOL_CALL_PROMPT_SKILLS_LIKE_MODE
+            TOOL_CALL_PROMPT_SKILLS_LIKE_MODE
+            if config.tool_schema_mode == "skills_like"
+            else ""
         )
 
         if config.computer_use_runtime == "local":
@@ -411,7 +410,8 @@ async def build_main_agent(
                 "perform all file-related operations in this workspace.\n"
             )
 
-        req.system_prompt += f"\n{tool_prompt}\n"
+        if tool_prompt:
+            req.system_prompt += f"\n{tool_prompt}\n"
 
     web_search._apply_web_search_citation_prompt(event, req)
 

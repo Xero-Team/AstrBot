@@ -32,6 +32,9 @@ from astrbot.core.astr_agent_runtime.main_agent import workspace as ma_workspace
 from astrbot.core.astr_agent_runtime.tools.computer_tools import (
     LOCAL_NETWORK_POLICY_NOTICE,
 )
+from astrbot.core.astr_main_agent_resources import (
+    TOOL_CALL_PROMPT_SKILLS_LIKE_MODE,
+)
 from astrbot.core.auth.models import WEBCHAT_INSTANCE_TOOL_ACTIONS
 from astrbot.core.conversation_mgr import DIALOGUE_LOOP_SCOPE, WORK_LOOP_SCOPE
 from astrbot.core.conversation_models import Conversation
@@ -2701,6 +2704,64 @@ class TestBuildMainAgent:
 
         assert result is not None
         assert isinstance(result, ma_builder.MainAgentBuildResult)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool_schema_mode", "expect_tool_prompt"),
+        [("full", False), ("skills_like", True)],
+    )
+    async def test_build_main_agent_only_injects_tool_prompt_for_skills_like(
+        self,
+        mock_event,
+        mock_context,
+        mock_provider,
+        tool_schema_mode,
+        expect_tool_prompt,
+    ):
+        mock_context.get_provider_by_id.return_value = None
+        mock_context.get_using_provider.return_value = mock_provider
+        mock_context.get_config.return_value = {}
+        tmgr = mock_context.get_llm_tool_manager.return_value
+        tmgr.get_full_tool_set.return_value = ToolSet([_named_tool("weather")])
+        _setup_conversation_for_build(mock_context.conversation_manager)
+        req = ProviderRequest(prompt="Hello")
+        req.conversation = _new_mock_conversation()
+
+        with (
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
+        ):
+            mock_runner = MagicMock()
+            mock_runner.reset = AsyncMock()
+            mock_runner_cls.return_value = mock_runner
+
+            result = await ma_builder.build_main_agent(
+                event=mock_event,
+                plugin_context=mock_context,
+                config=ma_config.MainAgentBuildConfig(
+                    tool_call_timeout=60,
+                    tool_schema_mode=tool_schema_mode,
+                    add_cron_tools=False,
+                ),
+                provider=mock_provider,
+                req=req,
+                apply_reset=False,
+            )
+
+        assert result is not None
+        try:
+            assert result.provider_request.func_tool is not None
+            assert "weather" in result.provider_request.func_tool.names()
+            system_prompt = result.provider_request.system_prompt or ""
+            assert (
+                TOOL_CALL_PROMPT_SKILLS_LIKE_MODE in system_prompt
+            ) is expect_tool_prompt
+            assert "When using tools:" not in system_prompt
+        finally:
+            if result.reset_coro:
+                result.reset_coro.close()
 
     @pytest.mark.asyncio
     async def test_build_main_agent_passes_max_context_length_to_runner(

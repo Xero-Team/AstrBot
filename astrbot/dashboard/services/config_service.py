@@ -545,6 +545,8 @@ def validate_config(
                 logger.debug(f"配置项 {path}{key} 没有类型定义, 跳过校验")
                 continue
             if value is None:
+                if meta.get("nullable"):
+                    continue
                 data[key] = copy.deepcopy(DEFAULT_VALUE_MAP[meta["type"]])
                 continue
 

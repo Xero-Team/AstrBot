@@ -14,6 +14,7 @@ from ..entities import ProviderType
 from ..headers import DEFAULT_USER_AGENT, drop_sdk_user_agent
 from ..provider import TTSProvider
 from ..register import register_provider_adapter
+from .gemini_api_common import gemini_api_version
 
 _REQUEST_ERROR = "Gemini TTS audio generation failed"
 
@@ -34,7 +35,9 @@ class ProviderGeminiTTSAPI(TTSProvider):
         api_base: str | None = provider_config.get("gemini_tts_api_base")
         timeout: int = int(provider_config.get("gemini_tts_timeout", 20))
         http_options = types.HttpOptions(
-            timeout=timeout * 1000, headers=self.request_headers
+            api_version=gemini_api_version(),
+            timeout=timeout * 1000,
+            headers=self.request_headers,
         )
 
         if api_base:

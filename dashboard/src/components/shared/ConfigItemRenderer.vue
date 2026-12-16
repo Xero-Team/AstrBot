@@ -290,7 +290,11 @@
         @blur="
           () => {
             if (numericTemp != null) {
-              emitUpdate(toNumber(numericTemp));
+              emitUpdate(
+                itemMeta?.nullable && numericTemp === ''
+                  ? null
+                  : toNumber(numericTemp),
+              );
             }
             numericTemp = null;
           }
@@ -416,6 +420,7 @@ interface ConfigItemMeta {
   editor_theme?: string;
   editor_language?: string;
   secret?: boolean;
+  nullable?: boolean;
   slider?: SliderMeta;
   template_schema?: Record<string, TemplateSchemaEntry>;
   runner_defaults?: Record<string, unknown>;

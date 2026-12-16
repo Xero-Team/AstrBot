@@ -12,6 +12,7 @@ from ..entities import ProviderType
 from ..headers import DEFAULT_USER_AGENT, drop_sdk_user_agent
 from ..provider import EmbeddingProvider
 from ..register import register_provider_adapter
+from .gemini_api_common import gemini_api_version
 
 _REQUEST_ERROR = "Gemini embedding request failed"
 
@@ -32,7 +33,9 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         timeout: int = int(provider_config.get("timeout", 20))
 
         http_options = types.HttpOptions(
-            timeout=timeout * 1000, headers=self.request_headers
+            api_version=gemini_api_version(),
+            timeout=timeout * 1000,
+            headers=self.request_headers,
         )
         if api_base:
             api_base = api_base.removesuffix("/")

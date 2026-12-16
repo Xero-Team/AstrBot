@@ -1341,23 +1341,105 @@ async def test_gemini_thinking_level_is_serialized_on_every_request():
 
 
 @pytest.mark.asyncio
-async def test_gemini_37_minimal_thinking_level_falls_back_to_medium():
+@pytest.mark.parametrize(
+    ("model", "provider_config"),
+    [
+        ("gemini-4-argon", {}),
+        ("gemini-4-argon", {"gm_thinking_config": {"level": "HIGH"}}),
+        (
+            "gemini-4-argon",
+            {
+                "gm_thinking_config": {"level": "HIGH"},
+                "custom_extra_body": {"reasoning_effort": "auto"},
+            },
+        ),
+        ("gemini-4-argon", {"custom_extra_body": {"reasoning_effort": "xhigh"}}),
+        ("gemini-3.8-flash", {"gm_thinking_config": {"level": "MINIMAL"}}),
+    ],
+)
+async def test_gemini_omits_unset_or_unsupported_thinking_config(
+    model, provider_config
+):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
-    provider.provider_config = {"gm_thinking_config": {"level": "MINIMAL"}}
-    provider.provider_settings = {"streaming_response": False}
+    provider.provider_config = provider_config
+    provider.provider_settings = {}
+    provider.model_name = "gemini-2.5-flash"
     provider.safety_settings = []
-    provider.get_model = lambda: "gemini-3.7-flash"
 
-    config = await provider._prepare_query_config({"model": "gemini-3.7-flash"})
+    config = await provider._prepare_query_config({"model": model})
 
-    assert config.thinking_config is not None
-    assert config.thinking_config.model_dump(exclude_none=True) == {
-        "thinking_level": google_types.ThinkingLevel.MEDIUM,
+    assert "thinking_config" not in config.model_dump(exclude_none=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-4-carbon",
+        "models/gemini-4-carbon",
+        "publishers/google/models/gemini-4-carbon",
+        "projects/example/locations/global/publishers/google/models/Gemini-4-Carbon",
+    ],
+)
+async def test_gemini_4_serializes_explicit_reasoning_effort(model):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {
+        "gm_thinking_config": {"level": "HIGH"},
+        "custom_extra_body": {"reasoning_effort": "low"},
+    }
+    provider.provider_settings = {}
+    provider.model_name = model
+    provider.safety_settings = []
+
+    config = await provider._prepare_query_config({})
+
+    assert config.model_dump(exclude_none=True)["thinking_config"] == {
+        "thinking_level": google_types.ThinkingLevel.LOW,
     }
 
 
 @pytest.mark.asyncio
-async def test_gemini_prepare_query_config_normalizes_invalid_thinking_level(caplog):
+async def test_gemini_4_forces_text_modality_and_ignores_sampling_controls():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {
+        "custom_extra_body": {
+            "reasoning_effort": "low",
+            "temperature": 0.5,
+        }
+    }
+    provider.provider_settings = {"streaming_response": False}
+    provider.safety_settings = []
+    provider.get_model = lambda: "gemini-4-hydrogen"
+
+    config = await provider._prepare_query_config(
+        {"model": "gemini-4-hydrogen", "temperature": 1.2, "topP": 0.8},
+        modalities=["TEXT", "IMAGE"],
+    )
+
+    assert config.response_modalities == ["TEXT"]
+    assert config.temperature is None
+    assert config.top_p is None
+    assert config.thinking_config is not None
+    assert config.thinking_config.model_dump(exclude_none=True) == {
+        "thinking_level": google_types.ThinkingLevel.LOW,
+    }
+
+
+@pytest.mark.asyncio
+async def test_gemini_prepare_query_config_omits_null_thinking_budget():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {"gm_thinking_config": {"budget": None}}
+    provider.provider_settings = {}
+    provider.model_name = "gemini-2.5-flash"
+    provider.safety_settings = []
+
+    config = await provider._prepare_query_config({"model": "gemini-2.5-flash"})
+
+    assert "thinking_config" not in config.model_dump(exclude_none=True)
+
+
+@pytest.mark.asyncio
+async def test_gemini_prepare_query_config_ignores_invalid_thinking_level(caplog):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.provider_config = {
         "gm_thinking_config": {"level": "invalid"},
@@ -1368,13 +1450,72 @@ async def test_gemini_prepare_query_config_normalizes_invalid_thinking_level(cap
 
     config = await provider._prepare_query_config({"model": "gemini-3.1-pro"})
 
-    assert config.thinking_config is not None
-    assert config.thinking_config.model_dump(exclude_none=True) == {
-        "thinking_level": google_types.ThinkingLevel.HIGH,
-    }
+    assert config.thinking_config is None
     assert (
-        "Invalid thinking level INVALID for gemini-3.1-pro, using HIGH" in caplog.text
+        "Invalid thinking level INVALID for gemini-3.1-pro, using model default"
+        in caplog.text
     )
+
+
+@pytest.mark.parametrize(
+    ("env_name", "env_value", "expected"),
+    [
+        (None, None, "v1beta"),
+        ("GOOGLE_GENAI_API_VERSION", "v1", "v1"),
+        ("GOOGLE_GENAI_USE_VERTEXAI", "true", None),
+        ("GOOGLE_GENAI_USE_ENTERPRISE", "1", None),
+    ],
+)
+def test_gemini_api_version(monkeypatch, env_name, env_value, expected):
+    for name in (
+        "GOOGLE_GENAI_API_VERSION",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_GENAI_USE_ENTERPRISE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    if env_name is not None:
+        monkeypatch.setenv(env_name, env_value)
+
+    assert gemini_source_module.gemini_api_version() == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("env_name", "env_value", "expected"),
+    [
+        (None, None, "v1beta"),
+        ("GOOGLE_GENAI_API_VERSION", "v1", "v1"),
+    ],
+)
+async def test_gemini_client_uses_effective_api_version(
+    monkeypatch, env_name, env_value, expected
+):
+    for name in (
+        "GOOGLE_GENAI_API_VERSION",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_GENAI_USE_ENTERPRISE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    if env_name is not None:
+        monkeypatch.setenv(env_name, env_value)
+
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {}
+    provider.request_headers = {}
+    provider.timeout = 30
+    provider.api_base = "https://gemini.example"
+    provider.chosen_api_key = "key-a"
+    provider._http_client = None
+    provider._stale_http_clients = []
+    provider._close_tasks = set()
+
+    provider._init_client()
+    try:
+        assert provider.client._api_client._http_options.api_version == expected
+    finally:
+        if provider._http_client is not None:
+            await provider._http_client.aclose()
+        await provider.client.aclose()
 
 
 @pytest.mark.asyncio

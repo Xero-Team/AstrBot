@@ -40,6 +40,7 @@ const shouldMountChat = ref(isCurrentChatRoute.value);
 
 const showSidebar = computed(() => !isCurrentChatRoute.value);
 
+const hasFirstNotice = ref(false);
 const showFirstNoticeDialog = ref(false);
 
 watch(isCurrentChatRoute, (isChatRoute) => {
@@ -61,6 +62,7 @@ const maybeShowFirstNotice = async () => {
 
     const content = response.data?.data?.content;
     if (typeof content === 'string' && content.trim().length > 0) {
+      hasFirstNotice.value = true;
       showFirstNoticeDialog.value = true;
       return;
     }
@@ -148,6 +150,7 @@ onMounted(() => {
       </v-main>
 
       <ReadmeDialog
+        v-if="hasFirstNotice"
         :show="showFirstNoticeDialog"
         mode="first-notice"
         @update:show="onFirstNoticeDialogUpdate"

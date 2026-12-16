@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
 import ProjectView from '@/components/chat/ProjectView.vue';
+import { chatApi } from '@/api/v1/chat';
 import { initI18n } from '@/i18n/composables';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
@@ -58,5 +59,52 @@ describe('ProjectView layout', () => {
     expect(wrapper.find('.workspace-title').text()).toBe('工作区');
     expect(wrapper.text()).toContain('工作区暂无文件');
     expect(wrapper.text()).not.toContain('No workspace files');
+  });
+
+  it('highlights workspace file previews with the requested language', async () => {
+    vi.mocked(chatApi.listProjectWorkspaceFiles).mockResolvedValueOnce({
+      data: {
+        status: 'ok',
+        data: {
+          entries: [
+            {
+              name: 'script.js',
+              path: 'script.js',
+              type: 'file',
+              size: 19,
+              readable: true,
+            },
+          ],
+        },
+      },
+    } as never);
+    vi.mocked(chatApi.previewProjectWorkspaceFile).mockResolvedValueOnce({
+      data: {
+        status: 'ok',
+        data: {
+          path: 'script.js',
+          content: 'const value = 1;\n',
+          size: 17,
+          binary: false,
+        },
+      },
+    } as never);
+    const wrapper = mountWithVuetify(ProjectView, {
+      props: {
+        project: { project_id: 'project-1', title: 'Planning', emoji: 'P' },
+        sessions: [],
+      },
+    });
+
+    await flushPromises();
+    await wrapper.get('.workspace-list .v-list-item').trigger('click');
+    await vi.waitFor(
+      () => {
+        const preview = wrapper.get('div.workspace-preview');
+        expect(preview.html()).toContain('shiki');
+        expect(preview.html()).toMatch(/<span[^>]+>const<\/span>/);
+      },
+      { timeout: 10_000 },
+    );
   });
 });

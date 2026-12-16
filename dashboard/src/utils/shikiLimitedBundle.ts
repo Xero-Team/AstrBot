@@ -39,11 +39,14 @@ const LIMITED_SHIKI_LANGUAGE_LOADERS = {
   dotenv: () => import('shiki/langs/dotenv.mjs'),
   'fortran-fixed-form': () => import('shiki/langs/fortran-fixed-form.mjs'),
   'fortran-free-form': () => import('shiki/langs/fortran-free-form.mjs'),
+  glsl: () => import('shiki/langs/glsl.mjs'),
   go: () => import('shiki/langs/go.mjs'),
   graphql: () => import('shiki/langs/graphql.mjs'),
+  haml: () => import('shiki/langs/haml.mjs'),
   haskell: () => import('shiki/langs/haskell.mjs'),
   hcl: () => import('shiki/langs/hcl.mjs'),
   html: () => import('shiki/langs/html.mjs'),
+  'html-derivative': () => import('shiki/langs/html-derivative.mjs'),
   http: () => import('shiki/langs/http.mjs'),
   ini: () => import('shiki/langs/ini.mjs'),
   java: () => import('shiki/langs/java.mjs'),
@@ -73,6 +76,7 @@ const LIMITED_SHIKI_LANGUAGE_LOADERS = {
   proto: () => import('shiki/langs/proto.mjs'),
   python: () => import('shiki/langs/python.mjs'),
   r: () => import('shiki/langs/r.mjs'),
+  regexp: () => import('shiki/langs/regexp.mjs'),
   ruby: () => import('shiki/langs/ruby.mjs'),
   rust: () => import('shiki/langs/rust.mjs'),
   sas: () => import('shiki/langs/sas.mjs'),
@@ -155,6 +159,7 @@ export const LIMITED_SHIKI_LANGUAGE_ALIASES: Record<string, string> = {
   pwsh: 'powershell',
   py: 'python',
   rb: 'ruby',
+  regex: 'regexp',
   rs: 'rust',
   sh: 'bash',
   shell: 'bash',
@@ -304,13 +309,52 @@ async function loadLangIntoHighlighter(
   highlighter: Highlighter,
   language: unknown,
 ) {
-  const normalized = normalizeLimitedShikiLanguage(language);
-  if (isBuiltInLanguage(normalized)) return;
-  if (highlighter.getLoadedLanguages().includes(normalized)) return;
-  const loader = bundledLanguages[normalized];
-  if (!loader) return;
-  const loaded = await loader();
-  highlighter.loadLanguageSync(loaded.default as never);
+  const loaded = new Set(highlighter.getLoadedLanguages());
+  const pending = new Set<string>([normalizeLimitedShikiLanguage(language)]);
+  const grammars: unknown[] = [];
+
+  while (pending.size) {
+    const batch = [...pending].filter(
+      (item) => !isBuiltInLanguage(item) && !loaded.has(item),
+    );
+    pending.clear();
+    if (!batch.length) break;
+
+    const modules = await Promise.all(
+      batch.map(async (item) => {
+        loaded.add(item);
+        const loader = bundledLanguages[item];
+        return loader ? loader() : null;
+      }),
+    );
+
+    for (const module of modules) {
+      if (!module) continue;
+      const registrations = Array.isArray(module.default)
+        ? module.default
+        : [module.default];
+      for (const registration of registrations) {
+        const grammar = registration as {
+          name?: string;
+          aliases?: string[];
+          embeddedLangsLazy?: string[];
+        };
+        if (grammar.name) loaded.add(grammar.name);
+        for (const alias of grammar.aliases ?? []) loaded.add(alias);
+        for (const embedded of grammar.embeddedLangsLazy ?? []) {
+          const normalized = normalizeLimitedShikiLanguage(embedded);
+          if (!isBuiltInLanguage(normalized) && !loaded.has(normalized)) {
+            pending.add(normalized);
+          }
+        }
+        grammars.push(registration);
+      }
+    }
+  }
+
+  if (grammars.length) {
+    highlighter.loadLanguageSync(grammars as never);
+  }
 }
 
 function wrapLimitedHighlighter(highlighter: Highlighter) {

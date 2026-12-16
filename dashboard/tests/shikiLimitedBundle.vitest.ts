@@ -67,6 +67,50 @@ describe('limited shiki bundle', () => {
     expect(html).toMatch(/style="color:#[0-9A-Fa-f]+"/);
   });
 
+  it('loads embedded grammars for Markdown previews in both themes', async () => {
+    const highlighter = await createHighlighter({
+      themes: ['github-light', 'github-dark'],
+    });
+    await highlighter.ensureLanguage('md');
+    const code = '```js\nconst value = "hello";\n```';
+
+    for (const theme of ['github-light', 'github-dark']) {
+      const html = highlighter.codeToHtml(code, { lang: 'markdown', theme });
+      expect(html).toMatch(/<span[^>]+>const<\/span>/);
+      expect(html).toMatch(/<span[^>]+> "hello"<\/span>/);
+    }
+    expect(highlighter.getLoadedLanguages()).toContain('html-derivative');
+    expect(highlighter.getLoadedLanguages()).toContain('regexp');
+  });
+
+  it('normalizes and highlights glsl, haml, html-derivative, and regexp', async () => {
+    expect(normalizeLimitedShikiLanguage('glsl')).toBe('glsl');
+    expect(normalizeLimitedShikiLanguage('haml')).toBe('haml');
+    expect(normalizeLimitedShikiLanguage('html-derivative')).toBe(
+      'html-derivative',
+    );
+    expect(normalizeLimitedShikiLanguage('regexp')).toBe('regexp');
+    expect(normalizeLimitedShikiLanguage('regex')).toBe('regexp');
+    for (const language of ['glsl', 'haml', 'html-derivative', 'regexp']) {
+      expect(bundledLanguages[language]).toEqual(expect.any(Function));
+    }
+
+    const samples: Record<string, string> = {
+      glsl: 'void main() { gl_FragColor = vec4(1.0); }\n',
+      haml: '%p Hello\n',
+      'html-derivative': '<div class="hero">Hello</div>\n',
+      regexp: '^[a-z]+$',
+    };
+    for (const [language, code] of Object.entries(samples)) {
+      const html = await codeToHtml(code, {
+        lang: language,
+        theme: 'github-light',
+      });
+      expect(html).toContain('class="shiki github-light"');
+      expect(html).toMatch(/<span style="color:#[0-9A-Fa-f]+">/);
+    }
+  });
+
   it('does not treat a streaming prefix as a settled fence language', () => {
     expect(
       isFenceLanguageSettled({ language: 'c', code: '', loading: true }),

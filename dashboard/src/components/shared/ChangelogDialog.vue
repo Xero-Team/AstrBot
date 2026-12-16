@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue';
-import { useDisplay } from 'vuetify';
+import { useDisplay, useTheme } from 'vuetify';
 import { changelogApi, statsApi } from '@/api/v1';
 import { useI18n } from '@/i18n/composables';
 import { scrollToAnchorWithin } from '@/utils/anchorScroll';
@@ -13,6 +13,7 @@ enableMermaid();
 
 const { t } = useI18n();
 const { smAndDown, xs } = useDisplay();
+const theme = useTheme();
 
 const props = defineProps({
   modelValue: {
@@ -234,6 +235,7 @@ void getCurrentVersion();
           <div v-else-if="changelogContent" class="changelog-content">
             <MarkdownRender
               :content="changelogContent"
+              :is-dark="theme.global.current.value.dark"
               :typewriter="false"
               class="markdown-content"
             />

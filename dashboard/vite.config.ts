@@ -123,12 +123,6 @@ export default defineConfig(({ command }) => ({
         ),
       },
       {
-        find: /^stream-monaco$/,
-        replacement: fileURLToPath(
-          new URL('./src/utils/streamMonacoDisabled.ts', import.meta.url),
-        ),
-      },
-      {
         find: '@',
         replacement: fileURLToPath(new URL('./src', import.meta.url)),
       },

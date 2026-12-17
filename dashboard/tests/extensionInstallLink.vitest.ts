@@ -1,6 +1,8 @@
-import { flushPromises } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia } from 'pinia';
 import { defineComponent } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import vuetify from '@/plugins/vuetify';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const api = vi.hoisted(() => ({
@@ -65,6 +67,28 @@ const marketPayload = {
   },
 };
 
+const customMarketPayload = {
+  $meta: { schema_version: 1 },
+  'market/astrbot_plugin_custom': {
+    name: 'astrbot_plugin_custom',
+    author: 'market',
+    desc: 'Custom plugin',
+    repo: 'https://github.com/market/astrbot_plugin_custom',
+    version: '1.0.0',
+  },
+};
+
+const defaultMarketPayload = {
+  $meta: { schema_version: 1 },
+  'default/astrbot_plugin_default': {
+    name: 'astrbot_plugin_default',
+    author: 'default',
+    desc: 'Default plugin',
+    repo: 'https://github.com/default/astrbot_plugin_default',
+    version: '1.0.0',
+  },
+};
+
 function setInstallLinkRoute(query: Record<string, unknown>, fullPath: string) {
   routeState.route = {
     path: '/extension',
@@ -76,14 +100,15 @@ function setInstallLinkRoute(query: Record<string, unknown>, fullPath: string) {
   };
 }
 
+const PageHarness = defineComponent({
+  setup() {
+    return { page: useExtensionPage() };
+  },
+  template: '<div />',
+});
+
 function mountPage() {
-  const Harness = defineComponent({
-    setup() {
-      return { page: useExtensionPage() };
-    },
-    template: '<div />',
-  });
-  return mountWithVuetify(Harness);
+  return mountWithVuetify(PageHarness);
 }
 
 describe('extension install links', () => {
@@ -195,6 +220,71 @@ describe('extension install links', () => {
       'astrbot_plugin_weather',
     );
     wrapper.unmount();
+  });
+
+  it('does not let a custom-registry link replace the default market cache', async () => {
+    localStorage.setItem('selectedPluginSource', CUSTOM_REGISTRY);
+    api.pluginApi.sources.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: {
+          sources: [{ name: 'market.example', url: CUSTOM_REGISTRY }],
+          default_registry_url: CLOUD_REGISTRY,
+        },
+      },
+    });
+    api.pluginApi.market.mockImplementation(
+      (params: { custom_registry?: string } | undefined) =>
+        Promise.resolve({
+          data: {
+            status: 'ok',
+            data: params?.custom_registry
+              ? customMarketPayload
+              : defaultMarketPayload,
+          },
+        }),
+    );
+    setInstallLinkRoute(
+      {
+        market_plugin_id: 'market/astrbot_plugin_custom',
+        registry_url: CUSTOM_REGISTRY,
+      },
+      '/extension?market_plugin_id=market%2Fastrbot_plugin_custom&registry_url=https%3A%2F%2Fmarket.example%2Fplugins.json',
+    );
+
+    const pinia = createPinia();
+    const first = mount(PageHarness, {
+      global: { plugins: [pinia, vuetify] },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    const firstPage = (
+      first.vm as unknown as { page: ReturnType<typeof useExtensionPage> }
+    ).page;
+    expect(firstPage.selectedMarketInstallPlugin.value?.name).toBe(
+      'astrbot_plugin_custom',
+    );
+    first.unmount();
+
+    localStorage.removeItem('selectedPluginSource');
+    setInstallLinkRoute({}, '/extension');
+    api.pluginApi.market.mockClear();
+    const second = mount(PageHarness, {
+      global: { plugins: [pinia, vuetify] },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    const secondPage = (
+      second.vm as unknown as { page: ReturnType<typeof useExtensionPage> }
+    ).page;
+    expect(api.pluginApi.market).toHaveBeenCalledWith({
+      force_refresh: undefined,
+      custom_registry: undefined,
+    });
+    expect(secondPage.pluginMarketData.value.map((item) => item.name)).toEqual([
+      'astrbot_plugin_default',
+    ]);
+    second.unmount();
   });
 
   it('prefills the URL installer for repository install links', async () => {

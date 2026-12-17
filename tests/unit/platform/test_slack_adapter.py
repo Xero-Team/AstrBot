@@ -491,8 +491,32 @@ async def test_slack_convert_message_parses_mentions_and_mention_lookup_failures
     assert result.message[0].target == "U2"
     assert result.message[0].name == ""
     assert isinstance(result.message[1], Comp.Plain)
-    assert result.message[1].text == "hi there"
+    assert result.message[1].text == " hi there"
     adapter.web_client.users_info.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_slack_convert_message_preserves_mention_order_in_text():
+    adapter = _build_adapter()
+    adapter.bot_self_id = "B1"
+
+    result = await adapter.convert_message(
+        {
+            "user": "U1",
+            "channel": "C2",
+            "text": "hello <@U2> there",
+            "client_msg_id": "msg-3",
+        }
+    )
+
+    assert [type(component) for component in result.message] == [
+        Comp.Plain,
+        Comp.Mention,
+        Comp.Plain,
+    ]
+    assert result.message[0].text == "hello "
+    assert result.message[1].target == "U2"
+    assert result.message[2].text == " there"
 
 
 def test_slack_parse_blocks_handles_rich_text_lists_and_markdown_sections():

@@ -280,23 +280,30 @@ class ProviderGoogleGenAI(Provider):
                 mode = types.FunctionCallingConfigMode.VALIDATED
             else:
                 mode = types.FunctionCallingConfigMode.AUTO
-            tool_config_kwargs = {
-                "function_calling_config": types.FunctionCallingConfig(mode=mode),
-            }
+            function_calling_config = types.FunctionCallingConfig(mode=mode)
+            include_server_side_tool_invocations = False
             if combines_tools:
                 # google-genai<1.68.0 lacks this field and rejects unknown kwargs.
                 if (
                     "include_server_side_tool_invocations"
                     in types.ToolConfig.model_fields
                 ):
-                    tool_config_kwargs["include_server_side_tool_invocations"] = True
+                    include_server_side_tool_invocations = True
                 else:
                     logger.warning(
                         "Gemini built-in tool combination with function calling "
                         "requires google-genai>=1.68.0; the installed SDK does not "
                         "support it."
                     )
-            tool_config = types.ToolConfig(**tool_config_kwargs)
+            if include_server_side_tool_invocations:
+                tool_config = types.ToolConfig(
+                    function_calling_config=function_calling_config,
+                    include_server_side_tool_invocations=True,
+                )
+            else:
+                tool_config = types.ToolConfig(
+                    function_calling_config=function_calling_config,
+                )
 
         extra_body = self.provider_config.get("custom_extra_body")
         if extra_body is None:
@@ -580,8 +587,10 @@ class ProviderGoogleGenAI(Provider):
             elif role == "tool":
                 tool_call_id = message["tool_call_id"]
                 # Resolve function name from preceding assistant tool calls via call ID.
-                func_name = message.get("name") or tool_id_to_name.get(
-                    tool_call_id, tool_call_id
+                func_name = str(
+                    message.get("name")
+                    or tool_id_to_name.get(tool_call_id)
+                    or tool_call_id
                 )
                 part = types.Part.from_function_response(
                     name=func_name,

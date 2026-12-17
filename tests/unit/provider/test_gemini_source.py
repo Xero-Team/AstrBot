@@ -1337,6 +1337,63 @@ async def test_gemini_prepare_query_config_downgrades_stream_image_and_sets_tool
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "tool_choice", "expected_mode", "expected_flag"),
+    [
+        (
+            "gemini-3.7-flash",
+            "auto",
+            google_types.FunctionCallingConfigMode.VALIDATED,
+            True,
+        ),
+        (
+            "gemini-3.7-flash",
+            "required",
+            google_types.FunctionCallingConfigMode.ANY,
+            True,
+        ),
+        (
+            "gemini-4-pro",
+            "auto",
+            google_types.FunctionCallingConfigMode.VALIDATED,
+            True,
+        ),
+        (
+            "gemini-2.5-flash",
+            "auto",
+            google_types.FunctionCallingConfigMode.AUTO,
+            False,
+        ),
+    ],
+)
+async def test_gemini_prepare_query_config_combines_builtin_and_function_tools(
+    model,
+    tool_choice,
+    expected_mode,
+    expected_flag,
+):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {"gm_native_search": True}
+    provider.provider_settings = {}
+    provider.safety_settings = []
+    provider.get_model = lambda: model
+
+    config = await provider._prepare_query_config(
+        {"model": model},
+        tools=FakeToolSet(),
+        tool_choice=tool_choice,
+    )
+
+    assert config.tools is not None
+    assert len(config.tools) == 2
+    assert config.tool_config.function_calling_config.mode is expected_mode
+    assert (
+        bool(getattr(config.tool_config, "include_server_side_tool_invocations", False))
+        is expected_flag
+    )
+
+
+@pytest.mark.asyncio
 async def test_gemini_prepare_query_config_reads_custom_extra_body_aliases():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.provider_config = {
@@ -2358,8 +2415,9 @@ def _gemini_stream_chunk(
     function_call=None,
     finish_reason=None,
     response_id="resp-1",
+    parts=None,
 ):
-    parts = []
+    parts = list(parts) if parts is not None else []
     if text is not None:
         parts.append(_gemini_part(text=text))
     if thought is not None:
@@ -2450,6 +2508,40 @@ async def test_gemini_stream_keeps_narration_emitted_before_tool_call(monkeypatc
         if isinstance(part, Comp.Plain)
     )
     assert "Sure, let me check that for you." in plain_text
+
+
+@pytest.mark.asyncio
+async def test_gemini_stream_attaches_pending_server_side_parts_to_tool_call(
+    monkeypatch,
+):
+    provider = _gemini_stream_provider()
+    code_part = google_types.Part(
+        executable_code=google_types.ExecutableCode(
+            code="print(1)",
+            language=google_types.Language.PYTHON,
+        )
+    )
+    tool_call = SimpleNamespace(
+        name="get_weather",
+        args={"city": "Shenyang"},
+        id="call-1",
+        thought_signature=None,
+    )
+
+    responses = await _drain_gemini_stream(
+        provider,
+        monkeypatch,
+        [
+            _gemini_stream_chunk(parts=[code_part]),
+            _gemini_stream_chunk(function_call=tool_call),
+        ],
+    )
+
+    final = responses[-1]
+    assert final.tools_call_ids == ["call-1"]
+    assert final.tools_call_extra_content["call-1"]["google"]["server_parts"] == [
+        code_part.model_dump(exclude_none=True, mode="json")
+    ]
 
 
 @pytest.mark.asyncio

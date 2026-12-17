@@ -1170,6 +1170,25 @@ class TestContextManager:
         rounds = split_into_rounds([])
         assert len(rounds) == 0
 
+    @pytest.mark.parametrize("as_models", [False, True])
+    def test_split_rounds_keeps_internal_user_messages_in_current_round(
+        self, as_models
+    ):
+        """Internal notices must not split a user's request from its result."""
+        from astrbot.core.agent.context.round_utils import split_into_rounds
+        from astrbot.core.agent.message import bind_checkpoint_messages
+
+        history = [
+            {"role": "user", "content": "Request"},
+            {"role": "assistant", "content": "Working"},
+            {"role": "user", "content": "Internal notice", "_turn_continuation": True},
+            {"role": "assistant", "content": "Done"},
+            {"role": "user", "content": "Follow-up"},
+        ]
+        messages = bind_checkpoint_messages(history) if as_models else history
+
+        assert split_into_rounds(messages) == [messages[:4], messages[4:]]
+
     def test_split_rounds_accepts_message_objects(self):
         """Message objects can be split without converting them to dictionaries."""
         from astrbot.core.agent.context.round_utils import split_into_rounds

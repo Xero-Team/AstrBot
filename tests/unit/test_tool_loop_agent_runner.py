@@ -621,6 +621,7 @@ async def test_max_step_final_request_includes_limit_prompt(
     final_contexts = provider.received_contexts[-1]
     assert final_contexts[-1].role == "user"
     assert final_contexts[-1].content == runner.MAX_STEPS_REACHED_PROMPT
+    assert final_contexts[-1]._turn_continuation is True
 
 
 @pytest.mark.asyncio

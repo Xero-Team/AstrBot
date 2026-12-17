@@ -1228,7 +1228,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 )
             )
         if image_parts:
-            self.run_context.messages.append(Message(role="user", content=image_parts))
+            image_message = Message(role="user", content=image_parts)
+            image_message._turn_continuation = True
+            self.run_context.messages.append(image_message)
             logger.debug(
                 "Appended %d cached image(s) to context for LLM review",
                 len(cached_images),
@@ -1443,13 +1445,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             if self.req:
                 self.req.func_tool = None
                 self.run_context.tools = None
-            # 注入提示词
-            self.run_context.messages.append(
-                Message(
-                    role="user",
-                    content=self.MAX_STEPS_REACHED_PROMPT,
-                )
-            )
+            # Keep the generated instruction in the active user turn.
+            limit_message = Message(role="user", content=self.MAX_STEPS_REACHED_PROMPT)
+            limit_message._turn_continuation = True
+            self.run_context.messages.append(limit_message)
             # 再执行最后一步
             async for resp in self.step():
                 yield resp

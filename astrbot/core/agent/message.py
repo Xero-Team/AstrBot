@@ -224,6 +224,8 @@ class Message(BaseModel):
     """Provider state used only by the matching provider implementation."""
 
     _no_save: bool = PrivateAttr(default=False)
+    _turn_continuation: bool = PrivateAttr(default=False)
+    """Whether a generated user-role message continues the current user turn."""
     _checkpoint_after: CheckpointData | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
@@ -350,6 +352,8 @@ def bind_checkpoint_messages(history: list[dict]) -> list[Message]:
         message = Message.model_validate(item)
         if item.get("_no_save"):
             message._no_save = True
+        if item.get("_turn_continuation"):
+            message._turn_continuation = True
         messages.append(message)
 
     return messages
@@ -360,6 +364,8 @@ def dump_messages_with_checkpoints(messages: list[Message]) -> list[dict]:
     dumped: list[dict] = []
     for message in messages:
         message_data = message.model_dump()
+        if message._turn_continuation:
+            message_data["_turn_continuation"] = True
         if isinstance(message.content, list):
             message_data["content"] = [
                 part.model_dump()

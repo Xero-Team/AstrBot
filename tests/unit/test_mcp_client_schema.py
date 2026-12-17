@@ -1,4 +1,3 @@
-import importlib.metadata
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -393,15 +392,32 @@ async def test_catalog_subscription_limit_does_not_reconnect_healthy_client():
 
 
 @pytest.mark.parametrize("version", ["3.0.0", "1.9.0"])
+def test_mcp_dependency_error_rejects_unsupported_major(version):
+    message = mcp_client_module._mcp_dependency_error(version)
+
+    assert message is not None
+    assert f"mcp {version}" in message
+    assert "mcp>=2.2.0,<3" in message
+
+
+def test_mcp_dependency_error_accepts_supported_major():
+    assert mcp_client_module._mcp_dependency_error("2.3.0") is None
+
+
+def test_mcp_dependency_error_reports_missing_distribution():
+    message = mcp_client_module._mcp_dependency_error(None)
+
+    assert message is not None
+    assert "not installed" in message
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "1.9.0"])
 @pytest.mark.asyncio
 async def test_connect_to_server_rejects_unsupported_mcp_major(monkeypatch, version):
     monkeypatch.setattr(
         mcp_client_module,
-        "importlib_metadata",
-        SimpleNamespace(
-            version=lambda _name: version,
-            PackageNotFoundError=importlib.metadata.PackageNotFoundError,
-        ),
+        "_MCP_DEPENDENCY_ERROR",
+        mcp_client_module._mcp_dependency_error(version),
     )
     client = mcp_client_module.MCPClient()
 

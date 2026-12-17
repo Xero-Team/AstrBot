@@ -22,24 +22,6 @@ from typing import Any, Literal, TextIO, cast
 from urllib.parse import parse_qs, urlparse
 
 import httpx2
-from mcp import Client
-from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
-from mcp.client.session import ClientRequestContext
-from mcp.client.stdio import StdioServerParameters, stdio_client
-from mcp.client.streamable_http import streamable_http_client
-from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
-from mcp.shared.exceptions import MCPError
-from mcp.types import (
-    ElicitRequest,
-    ElicitRequestFormParams,
-    ElicitRequestParams,
-    ElicitRequestURLParams,
-    ElicitResult,
-    ErrorData,
-    InputRequiredResult,
-    LoggingMessageNotificationParams,
-)
-from mcp.types.version import LATEST_PROTOCOL_VERSION
 from packaging.version import Version
 from pydantic import AnyUrl
 
@@ -50,6 +32,98 @@ from astrbot.core.utils.log_pipe import LogPipe
 
 from .tool import FunctionTool
 
+_MCP_INSTALL_HINT = 'pip install "mcp>=2.2.0,<3"'
+
+
+def _mcp_dependency_error(version: str | None) -> str | None:
+    """Return the unsupported-dependency diagnostic for an installed mcp version.
+
+    Args:
+        version: Installed ``mcp`` distribution version, or None when missing.
+
+    Returns:
+        An actionable message when the distribution cannot drive this client, or
+        None when the installed distribution is a supported 2.x release.
+    """
+    if version is None:
+        return (
+            "MCP Python SDK is not installed; this client requires the mcp 2.x "
+            f"line ({_MCP_INSTALL_HINT})."
+        )
+    if Version(version).major != 2:
+        return (
+            f"Unsupported MCP SDK version: mcp {version} is installed; this client "
+            "drives the mcp 2.x API and cannot use another major line. MCP servers "
+            "stay unavailable until a supported release is installed "
+            f"({_MCP_INSTALL_HINT})."
+        )
+    return None
+
+
+try:
+    _INSTALLED_MCP_VERSION: str | None = importlib_metadata.version("mcp")
+except importlib_metadata.PackageNotFoundError:
+    _INSTALLED_MCP_VERSION = None
+# Plugin dependencies share this environment and can replace the core pin, so
+# check the distribution before importing its 2.x-only symbols. A wrong major
+# keeps AstrBot importable and surfaces this message when a server connects.
+_MCP_DEPENDENCY_ERROR = _mcp_dependency_error(_INSTALLED_MCP_VERSION)
+
+if _MCP_DEPENDENCY_ERROR is None:
+    from mcp import Client
+    from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
+    from mcp.client.session import ClientRequestContext
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared.auth import (
+        OAuthClientInformationFull,
+        OAuthClientMetadata,
+        OAuthToken,
+    )
+    from mcp.shared.exceptions import MCPError
+    from mcp.types import (
+        ElicitRequest,
+        ElicitRequestFormParams,
+        ElicitRequestParams,
+        ElicitRequestURLParams,
+        ElicitResult,
+        ErrorData,
+        InputRequiredResult,
+        LoggingMessageNotificationParams,
+    )
+    from mcp.types.version import LATEST_PROTOCOL_VERSION
+else:  # pragma: no cover - dependency gate
+
+    class _UnavailableMCPDependency(Exception):
+        """Placeholder for mcp symbols when the 2.x SDK is unavailable."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError(_MCP_DEPENDENCY_ERROR or "MCP SDK 2.x is unavailable")
+
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError(_MCP_DEPENDENCY_ERROR or "MCP SDK 2.x is unavailable")
+
+    Client = _UnavailableMCPDependency
+    AuthorizationCodeResult = _UnavailableMCPDependency
+    OAuthClientProvider = _UnavailableMCPDependency
+    ClientRequestContext = _UnavailableMCPDependency
+    StdioServerParameters = _UnavailableMCPDependency
+    stdio_client = _UnavailableMCPDependency
+    streamable_http_client = _UnavailableMCPDependency
+    OAuthClientInformationFull = _UnavailableMCPDependency
+    OAuthClientMetadata = _UnavailableMCPDependency
+    OAuthToken = _UnavailableMCPDependency
+    MCPError = _UnavailableMCPDependency
+    ElicitRequest = _UnavailableMCPDependency
+    ElicitRequestFormParams = _UnavailableMCPDependency
+    ElicitRequestParams = _UnavailableMCPDependency
+    ElicitRequestURLParams = _UnavailableMCPDependency
+    ElicitResult = _UnavailableMCPDependency
+    ErrorData = _UnavailableMCPDependency
+    InputRequiredResult = _UnavailableMCPDependency
+    LoggingMessageNotificationParams = _UnavailableMCPDependency
+    LATEST_PROTOCOL_VERSION: str = ""
+
 MCP_PROTOCOL_VERSION = "2026-07-28"
 MAX_MCP_LIST_PAGES = 100
 MAX_MCP_RESOURCE_TEXT_BYTES = 1_000_000
@@ -58,7 +132,7 @@ MAX_MCP_INTERACTION_SECONDS = 300
 MAX_MCP_INTERACTION_ROUNDS = 10
 MAX_PENDING_OAUTH_STATES = 64
 
-if (
+if _MCP_DEPENDENCY_ERROR is None and (
     LATEST_PROTOCOL_VERSION != MCP_PROTOCOL_VERSION
 ):  # pragma: no cover - dependency gate
     raise RuntimeError("AstrBot requires MCP Python SDK 2.x with protocol 2026-07-28.")
@@ -1174,24 +1248,11 @@ class MCPClient:
             RuntimeError: If the installed mcp SDK is outside the supported 2.x
                 line, which this client drives.
         """
-        # This client drives the mcp 2.x API (and pins mcp>=2.2.0,<3). Plugin
-        # dependencies share this environment and can upgrade mcp past the core
-        # pin, so name the version here instead of surfacing a confusing
-        # per-server initialization failure for a cause the log never explains.
-        try:
-            installed_mcp_version = importlib_metadata.version("mcp")
-        except importlib_metadata.PackageNotFoundError:
-            installed_mcp_version = None
-        if (
-            installed_mcp_version is not None
-            and Version(installed_mcp_version).major != 2
-        ):
-            raise RuntimeError(
-                f"Unsupported MCP SDK version: mcp {installed_mcp_version} is "
-                "installed; this client drives the mcp 2.x API and cannot use "
-                "another major line. MCP servers stay unavailable until a "
-                'supported release is installed (pip install "mcp>=2.2.0,<3").'
-            )
+        # The module-level guard names an unsupported installation instead of
+        # surfacing a confusing per-server initialization failure for a cause the
+        # log never explains.
+        if _MCP_DEPENDENCY_ERROR is not None:
+            raise RuntimeError(_MCP_DEPENDENCY_ERROR)
 
         validate_mcp_server_config(mcp_server_config)
         await self.cleanup()

@@ -78,10 +78,11 @@ export const resolveErrorMessage = (
   fallbackMessage = '',
 ): string => {
   if (typeof err === 'string') {
-    return err.trim() || fallbackMessage;
+    const value = err.trim();
+    return INVALID_ERROR_STRINGS.has(value) ? fallbackMessage : value;
   }
   if (typeof err === 'number' || typeof err === 'boolean') {
-    return String(err);
+    return fallbackMessage;
   }
 
   const error = err as ErrorLike | null | undefined;
@@ -95,8 +96,13 @@ export const resolveErrorMessage = (
 
   let fromString = '';
   if (typeof error?.toString === 'function') {
-    const value = error.toString().trim();
-    fromString = INVALID_ERROR_STRINGS.has(value) ? '' : value;
+    try {
+      const raw = error.toString();
+      const value = typeof raw === 'string' ? raw.trim() : '';
+      fromString = INVALID_ERROR_STRINGS.has(value) ? '' : value;
+    } catch {
+      fromString = '';
+    }
   }
 
   return fromResponse || fromError || fromString || fallbackMessage;

@@ -36,6 +36,29 @@ describe('resolveErrorMessage', () => {
     ).toBe('only-message; query');
   });
 
+  it('falls back for unusable string, primitive, and throwing values', () => {
+    expect(resolveErrorMessage('   ', 'fallback')).toBe('fallback');
+    expect(resolveErrorMessage('[object Object]', 'fallback')).toBe('fallback');
+    expect(resolveErrorMessage(3, 'fallback')).toBe('fallback');
+    expect(resolveErrorMessage(false, 'fallback')).toBe('fallback');
+    expect(
+      resolveErrorMessage(
+        {
+          toString() {
+            throw new Error('nope');
+          },
+        },
+        'fallback',
+      ),
+    ).toBe('fallback');
+    expect(
+      resolveErrorMessage(
+        { toString: () => 42 as unknown as string },
+        'fallback',
+      ),
+    ).toBe('fallback');
+  });
+
   it('prefers string error fields and falls back when no message keys exist', () => {
     expect(
       resolveErrorMessage({

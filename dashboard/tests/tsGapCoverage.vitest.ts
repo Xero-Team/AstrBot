@@ -196,7 +196,7 @@ describe('ts gap coverage', () => {
     expect(getPlatformColor('nope')).toBe('grey');
 
     expect(resolveErrorMessage(' boom ')).toBe('boom');
-    expect(resolveErrorMessage(3)).toBe('3');
+    expect(resolveErrorMessage(3)).toBe('');
     expect(resolveErrorMessage({ response: { data: 'plain' } })).toBe('plain');
     expect(
       resolveErrorMessage({

@@ -140,3 +140,31 @@ async def test_work_loop_scope_keeps_a_separate_conversation_per_session(
         assert await manager.get_curr_conversation_id(umo) is None
     finally:
         await preferences.terminate()
+
+
+@pytest.mark.asyncio
+async def test_switch_conversation_rejects_unowned_or_missing_conversations(
+    temp_db, tmp_path
+):
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db, tmp_path / "preferences.json")
+    await preferences.initialize()
+    manager = ConversationManager(temp_db, preferences)
+    try:
+        owner = "webchat:FriendMessage:alice"
+        intruder = "webchat:FriendMessage:bob"
+        cid = await manager.new_conversation(owner, title="Alice chat")
+
+        with pytest.raises(ValueError, match="Conversation not found or inaccessible"):
+            await manager.switch_conversation(intruder, cid)
+        assert await manager.get_curr_conversation_id(intruder) is None
+        assert await preferences.session_get(intruder, "sel_conv_id", None) is None
+
+        with pytest.raises(ValueError, match="Conversation not found or inaccessible"):
+            await manager.switch_conversation(owner, "missing-conversation")
+        assert await manager.get_curr_conversation_id(owner) == cid
+
+        await manager.switch_conversation(owner, cid)
+        assert await manager.get_curr_conversation_id(owner) == cid
+    finally:
+        await preferences.terminate()

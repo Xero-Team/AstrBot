@@ -73,7 +73,7 @@ describe('extension plugin source mount', () => {
     api.pluginApi.sources.mockResolvedValue({
       data: {
         status: 'ok',
-        data: [{ name: 'Custom', url: CUSTOM_SOURCE_URL }],
+        data: { sources: [{ name: 'Custom', url: CUSTOM_SOURCE_URL }] },
       },
     });
     api.statsApi.version.mockResolvedValue({
@@ -112,7 +112,7 @@ describe('extension plugin source mount', () => {
     resolveSources({
       data: {
         status: 'ok',
-        data: [{ name: 'Custom', url: CUSTOM_SOURCE_URL }],
+        data: { sources: [{ name: 'Custom', url: CUSTOM_SOURCE_URL }] },
       },
     });
     await flushPromises();

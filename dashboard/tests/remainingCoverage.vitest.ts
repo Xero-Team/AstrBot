@@ -9,6 +9,8 @@ vi.mock('@/router', () => ({
     push: vi.fn(),
     replace: vi.fn(),
     beforeEach: vi.fn(),
+    currentRoute: { value: { query: {} } },
+    resolve: (to: string) => ({ path: String(to).split('?')[0], query: {} }),
   },
 }));
 vi.mock('@guolao/vue-monaco-editor', () => ({

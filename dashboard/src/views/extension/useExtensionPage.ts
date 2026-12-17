@@ -13,11 +13,15 @@ import { getValidHashTab, replaceTabRoute } from '@/utils/hashRouteTabs';
 import { getPlatformDisplayName } from '@/utils/platformUtils';
 import { usePluginI18n } from '@/utils/pluginI18n';
 import { checkAstrBotVersionSupport } from '@/utils/pluginVersion';
+import {
+  hasPluginInstallLink,
+  parsePluginInstallLink,
+  PLUGIN_INSTALL_QUERY_KEYS,
+} from '@/utils/pluginInstallLink';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import {
   getMarketPluginId,
   indexMarketPluginsById,
-  marketPluginIdFields,
   toRoutePluginIdParam,
 } from '@/utils/marketPluginKey';
 import {
@@ -78,6 +82,15 @@ interface InstallSupportState {
   checked: boolean;
   supported: boolean;
   message: string;
+}
+
+interface MarketInstallLinkState {
+  pluginId: string;
+  registryUrl: string | null;
+  needsSource: boolean;
+  loading: boolean;
+  saving: boolean;
+  error: string;
 }
 
 interface PluginRouteInfo {
@@ -258,6 +271,8 @@ export const useExtensionPage = () => {
   const dangerConfirmDialog = ref(false);
   const selectedDangerPlugin = ref<PluginMarketItem | null>(null);
   const selectedMarketInstallPlugin = ref<PluginMarketItem | null>(null);
+  const marketInstallLink = ref<MarketInstallLinkState | null>(null);
+  const installSubmitting = ref(false);
   const installSupport = reactive<InstallSupportState>({
     checked: false,
     supported: true,
@@ -1124,6 +1139,7 @@ export const useExtensionPage = () => {
   };
 
   const resetInstallDialogState = () => {
+    marketInstallLink.value = null;
     selectedMarketInstallPlugin.value = null;
     extension_url.value = '';
     upload_file.value = null;
@@ -1170,6 +1186,7 @@ export const useExtensionPage = () => {
   // 为表格视图创建一个处理安装插件的函数
   const handleInstallPlugin = async (plugin: PluginMarketItem) => {
     if (plugin.tags?.includes('danger')) {
+      dialog.value = false;
       selectedDangerPlugin.value = plugin;
       dangerConfirmDialog.value = true;
     } else {
@@ -1198,6 +1215,7 @@ export const useExtensionPage = () => {
   const cancelDangerInstall = () => {
     dangerConfirmDialog.value = false;
     selectedDangerPlugin.value = null;
+    if (marketInstallLink.value) closeInstallDialog();
   };
 
   // 插件市场显示完整插件名称
@@ -1333,6 +1351,19 @@ export const useExtensionPage = () => {
     return true;
   };
 
+  const getMarketInstallSourceFields = () => {
+    const marketPluginId = getMarketPluginId(selectedMarketInstallPlugin.value);
+    if (!marketPluginId) return {};
+    const registryUrl = marketInstallLink.value
+      ? marketInstallLink.value.registryUrl
+      : selectedSource.value;
+    return {
+      install_method: 'market',
+      ...(registryUrl ? { registry_url: registryUrl } : {}),
+      market_plugin_id: marketPluginId,
+    };
+  };
+
   const performInstallRequest = async ({
     source,
     ignoreVersionCheck,
@@ -1353,20 +1384,18 @@ export const useExtensionPage = () => {
       return pluginApi.installUpload(formData, stepUp);
     }
 
-    const marketIdFields = marketPluginIdFields(
-      selectedMarketInstallPlugin.value,
-    );
+    const marketFields = getMarketInstallSourceFields();
     const urlPayload: Parameters<typeof pluginApi.installUrl>[0] = {
       url: extension_url.value,
       download_url: selectedInstallDownloadUrl.value,
       ignore_version_check: shouldIgnoreVersionCheck,
-      ...marketIdFields,
+      ...marketFields,
     };
     const githubPayload: Parameters<typeof pluginApi.installGithub>[0] = {
       repository: extension_url.value,
       download_url: selectedInstallDownloadUrl.value,
       ignore_version_check: shouldIgnoreVersionCheck,
-      ...marketIdFields,
+      ...marketFields,
     };
 
     return installUsesGithubSource.value
@@ -1374,19 +1403,9 @@ export const useExtensionPage = () => {
       : pluginApi.installUrl(urlPayload, stepUp);
   };
 
-  const finalizeSuccessfulInstall = async (
-    resData: InstallResponseData,
-    source: UploadTab,
-  ) => {
-    if (source === 'file') {
-      upload_file.value = null;
-    } else {
-      extension_url.value = '';
-    }
-
+  const finalizeSuccessfulInstall = async (resData: InstallResponseData) => {
     toast(resData.message, 'success');
-    dialog.value = false;
-    selectedMarketInstallPlugin.value = null;
+    closeInstallDialog();
     await getExtensions();
     checkAlreadyInstalled();
     checkUpdate();
@@ -1400,6 +1419,12 @@ export const useExtensionPage = () => {
   };
 
   const newExtension = async (ignoreVersionCheck = false) => {
+    if (
+      installSubmitting.value ||
+      (marketInstallLink.value && !selectedMarketInstallPlugin.value)
+    ) {
+      return;
+    }
     const shouldIgnoreVersionCheck = ignoreVersionCheck === true;
     if (extension_url.value === '' && upload_file.value === null) {
       toast(tm('messages.fillUrlOrFile'), 'error');
@@ -1411,7 +1436,7 @@ export const useExtensionPage = () => {
       return;
     }
     const source = upload_file.value !== null ? 'file' : 'url';
-    loading_.value = true;
+    installSubmitting.value = true;
 
     try {
       const stepUp = await requestPluginInstallStepUp();
@@ -1420,17 +1445,17 @@ export const useExtensionPage = () => {
         ignoreVersionCheck: shouldIgnoreVersionCheck,
         stepUp,
       });
-      loading_.value = false;
 
       const canContinue = await handleInstallResponse(res.data);
       if (!canContinue) return;
 
-      await finalizeSuccessfulInstall(res.data, source);
+      await finalizeSuccessfulInstall(res.data);
     } catch (err) {
-      loading_.value = false;
       const message = resolveErrorMessage(err, tm('messages.installFailed'));
       toast(message, 'error');
       await refreshExtensionsAfterInstallFailure();
+    } finally {
+      installSubmitting.value = false;
     }
   };
 
@@ -1561,9 +1586,122 @@ export const useExtensionPage = () => {
     saveCustomSource,
   } = usePluginSources({ tm, toast, refreshPluginMarket });
 
+  const normalizeRegistryUrl = (value: unknown): string =>
+    normalizeInstallUrl(value);
+
+  const resolveMarketInstallLink = async (addSource = false) => {
+    const request = marketInstallLink.value;
+    if (!request || request.loading) return;
+
+    const { pluginId } = request;
+    let registryUrl = request.registryUrl;
+    const fallback = tm('messages.sourceResolveFailed');
+    request.loading = true;
+    request.error = '';
+
+    try {
+      if (registryUrl) {
+        const { data } = await pluginApi.sources();
+        if (data.status !== 'ok') throw new Error(data.message || fallback);
+        if (marketInstallLink.value !== request) return;
+        customSources.value = data.data?.sources || [];
+        if (
+          normalizeRegistryUrl(data.data?.default_registry_url) === registryUrl
+        ) {
+          registryUrl = null;
+          request.registryUrl = null;
+          request.needsSource = false;
+        } else {
+          request.needsSource = !customSources.value.some(
+            (source) => normalizeInstallUrl(source?.url) === registryUrl,
+          );
+          if (request.needsSource && !addSource) return;
+        }
+      }
+
+      const plugins = await commonStore.getPluginCollections(true, registryUrl);
+      if (marketInstallLink.value !== request) return;
+      const plugin = plugins.find(
+        (item) => getMarketPluginId(item) === pluginId,
+      );
+      if (!plugin?.repo) {
+        throw new Error(tm('dialogs.install.marketPluginNotFound'));
+      }
+
+      let logo = plugin.logo;
+      if (registryUrl && logo) {
+        try {
+          const logoUrl = new URL(logo, registryUrl);
+          logo = logoUrl.protocol === 'https:' ? logoUrl.href : '';
+        } catch {
+          logo = '';
+        }
+      }
+
+      if (request.needsSource) {
+        if (!registryUrl) throw new Error(fallback);
+        request.saving = true;
+        const { data } = await pluginApi.createSource({
+          name: new URL(registryUrl).hostname,
+          url: registryUrl,
+        });
+        if (data.status !== 'ok') throw new Error(data.message || fallback);
+        if (marketInstallLink.value !== request) return;
+        customSources.value = data.data?.sources || [];
+        request.needsSource = false;
+        toast(tm('market.sourceAdded'), 'success');
+      }
+
+      await handleInstallPlugin({ ...plugin, logo });
+    } catch (error) {
+      request.error = resolveErrorMessage(error, fallback);
+    } finally {
+      request.loading = false;
+      request.saving = false;
+    }
+  };
+
+  watch(
+    [() => route.fullPath, installSubmitting],
+    async () => {
+      if (installSubmitting.value || !hasPluginInstallLink(route)) return;
+      const { path, hash } = route;
+      const link = parsePluginInstallLink(route.query);
+      const query = { ...route.query };
+      for (const key of PLUGIN_INSTALL_QUERY_KEYS) delete query[key];
+      if (await router.replace({ path, query, hash })) return;
+      if (route.path !== path) return;
+      if (link.error) {
+        closeInstallDialog();
+        toast(tm(link.error), 'error');
+        return;
+      }
+
+      resetInstallDialogState();
+      cancelDangerInstall();
+      versionSupportDialog.show = false;
+      if (link.repository) {
+        extension_url.value = link.repository;
+        uploadTab.value = 'url';
+      } else {
+        marketInstallLink.value = {
+          pluginId: link.pluginId || '',
+          registryUrl: link.registryUrl ?? null,
+          needsSource: false,
+          loading: false,
+          saving: false,
+          error: '',
+        };
+      }
+      dialog.value = true;
+      if (marketInstallLink.value) await resolveMarketInstallLink();
+    },
+    { immediate: true },
+  );
+
   // 生命周期
   onMounted(async () => {
-    if (!syncTabFromHash(getLocationHash())) {
+    if (!syncTabFromHash(getLocationHash()) && !hasPluginInstallLink(route)) {
       await replaceTabRoute(router, route, activeTab.value);
     }
     loading_.value = true;
@@ -1604,6 +1742,7 @@ export const useExtensionPage = () => {
   // 清理事件监听器
   onUnmounted(() => {
     window.removeEventListener('astrbot-locale-changed', handleLocaleChange);
+    marketInstallLink.value = null;
   });
 
   // 搜索防抖处理
@@ -1709,6 +1848,9 @@ export const useExtensionPage = () => {
     dangerConfirmDialog,
     selectedDangerPlugin,
     selectedMarketInstallPlugin,
+    marketInstallLink,
+    installSubmitting,
+    resolveMarketInstallLink,
     installSupport,
     versionSupportDialog,
     showUninstallDialog,

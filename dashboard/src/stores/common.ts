@@ -365,6 +365,9 @@ export const useCommonStore = defineStore('common', {
         force_refresh: force || undefined,
         custom_registry: customSource || undefined,
       });
+      if (res.data.status === 'error') {
+        throw new Error(res.data.message || '');
+      }
       const data = normalizePluginMarketData(res.data.data);
       this.pluginMarketData = data;
       return data;

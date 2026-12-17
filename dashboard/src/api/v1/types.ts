@@ -1,4 +1,7 @@
-import type { DynamicConfig } from '../generated/openapi-v1';
+import type {
+  DynamicConfig,
+  PluginSourceRequest,
+} from '../generated/openapi-v1';
 import type { AgentStats, ChatContent } from '@/domain/chat';
 import type { CommandItem } from '@/domain/commands';
 
@@ -9,6 +12,11 @@ export interface ApiEnvelope<T> {
 }
 
 export type OpenConfig = DynamicConfig;
+
+export interface PluginSourcesData {
+  sources?: PluginSourceRequest[];
+  default_registry_url?: string | null;
+}
 
 export interface ProviderSchemaData {
   config_schema?: OpenConfig;

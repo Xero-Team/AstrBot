@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -897,6 +898,56 @@ async def test_v1_plugins_reject_legacy_plugin_id_query(
     )
 
     assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_v1_plugin_source_add_is_idempotent_for_concurrent_requests(
+    asgi_client: httpx.AsyncClient,
+    asgi_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    sources = [{"name": "existing", "url": "https://market.example/other.json"}]
+    writes = []
+
+    async def fake_global_get(_key, _default=None):
+        return list(sources)
+
+    async def fake_global_put(_key, value):
+        await asyncio.sleep(0)
+        sources[:] = value
+        writes.append(value)
+
+    preferences = asgi_app.state.services.plugins.preferences
+    monkeypatch.setattr(preferences, "global_get", fake_global_get)
+    monkeypatch.setattr(preferences, "global_put", fake_global_put)
+    new_source = {"name": "Cloud", "url": "https://market.example/plugins.json"}
+    responses = await asyncio.gather(
+        *(
+            asgi_client.post(
+                "/api/v1/plugin-sources", json=new_source, headers=_jwt_headers()
+            )
+            for _ in range(2)
+        )
+    )
+
+    assert all(response.status_code == 200 for response in responses)
+    assert all(response.json()["data"]["sources"] == sources for response in responses)
+    assert sources[1:] == [new_source]
+    assert len(writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_v1_plugin_sources_expose_default_registry_url(
+    asgi_client: httpx.AsyncClient,
+):
+    response = await asgi_client.get("/api/v1/plugin-sources", headers=_jwt_headers())
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["sources"] == []
+    assert data["default_registry_url"] == (
+        "https://cloud.astrbot.app/api/v1/market/plugins.json"
+    )
 
 
 @pytest.mark.asyncio

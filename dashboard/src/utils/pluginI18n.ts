@@ -61,11 +61,20 @@ export function usePluginI18n() {
     return resolvePluginI18n(i18n, locale.value, key, fallback);
   };
 
+  const resolveMetadata = (
+    plugin: PluginLike,
+    key: string,
+    fallback = '',
+  ): string => {
+    const i18n = plugin?.i18n;
+    return resolve(i18n, `metadata.${key}`, resolve(i18n, key, fallback));
+  };
+
   const pluginName = (plugin: PluginLike): string => {
     const fallback = plugin?.display_name?.length
       ? plugin.display_name
       : plugin?.name;
-    return resolve(plugin?.i18n, 'metadata.display_name', fallback || '');
+    return resolveMetadata(plugin, 'display_name', fallback || '');
   };
 
   const categoryName = (category?: PluginMarketCategory | null): string => {
@@ -89,17 +98,17 @@ export function usePluginI18n() {
   };
 
   const pluginDesc = (plugin: PluginLike, fallback = ''): string => {
-    return resolve(
-      plugin?.i18n,
-      'metadata.desc',
+    return resolveMetadata(
+      plugin,
+      'desc',
       fallback || plugin?.desc || plugin?.description || '',
     );
   };
 
   const pluginShortDesc = (plugin: PluginLike, fallback = ''): string => {
-    return resolve(
-      plugin?.i18n,
-      'metadata.short_desc',
+    return resolveMetadata(
+      plugin,
+      'short_desc',
       fallback ||
         plugin?.short_desc ||
         plugin?.desc ||

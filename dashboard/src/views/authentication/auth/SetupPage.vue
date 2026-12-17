@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth';
 import { useRouter } from 'vue-router';
 import { useModuleI18n } from '@/i18n/composables';
 import { authApi } from '@/api/v1';
+import { getPluginInstallReturnUrl } from '@/utils/pluginInstallLink';
 
 const router = useRouter();
 const authStore = useAuthStore();
@@ -13,6 +14,10 @@ const { tm: t } = useModuleI18n('features/auth');
 
 onMounted(async () => {
   const hasToken = authStore.has_token();
+  const redirect = getPluginInstallReturnUrl(
+    router,
+    router.currentRoute.value.query.redirect,
+  );
 
   try {
     const setupStatus = await authApi.setupStatus();
@@ -21,10 +26,10 @@ onMounted(async () => {
       setupStatus.data?.data?.skip_default_password_auth,
     );
     if (!setupRequired || (!hasToken && !canSkipDefaultPassword)) {
-      void router.push('/auth/login');
+      void router.replace({ path: '/auth/login', query: { redirect } });
     }
   } catch {
-    void router.push('/auth/login');
+    void router.replace({ path: '/auth/login', query: { redirect } });
   }
 });
 </script>

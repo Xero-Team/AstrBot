@@ -123,7 +123,7 @@ describe('extension market category chips', () => {
       },
     });
     api.pluginApi.sources.mockResolvedValue({
-      data: { status: 'ok', data: [] },
+      data: { status: 'ok', data: { sources: [] } },
     });
     api.statsApi.version.mockResolvedValue({
       data: {

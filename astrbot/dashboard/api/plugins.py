@@ -5,6 +5,7 @@ from starlette.formparsers import MultiPartException
 
 from astrbot import logger
 from astrbot.core.star.plugin_catalog import PluginCatalog
+from astrbot.core.utils.outbound_http import DEFAULT_PLUGIN_REGISTRY_URL
 from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import ApiError, ok
 from astrbot.dashboard.schemas import (
@@ -272,7 +273,12 @@ async def list_plugin_sources(
     _auth: AuthContext = Depends(require_plugin_scope),
     service: PluginService = Depends(get_service),
 ):
-    return ok({"sources": await service.get_custom_sources()})
+    return ok(
+        {
+            "sources": await service.get_custom_sources(),
+            "default_registry_url": DEFAULT_PLUGIN_REGISTRY_URL,
+        }
+    )
 
 
 @router.post("/plugin-sources")

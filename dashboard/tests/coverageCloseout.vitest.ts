@@ -5,7 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 vi.mock('@/router', () => ({
-  router: { push: vi.fn(), replace: vi.fn(), beforeEach: vi.fn() },
+  router: {
+    push: vi.fn(),
+    replace: vi.fn(),
+    beforeEach: vi.fn(),
+    currentRoute: { value: { query: {} } },
+    resolve: (to: string) => ({ path: String(to).split('?')[0], query: {} }),
+  },
 }));
 vi.mock('vue-router', async () => {
   const actual =

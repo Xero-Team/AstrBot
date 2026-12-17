@@ -1,3 +1,4 @@
+import importlib.metadata
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -389,3 +390,22 @@ async def test_catalog_subscription_limit_does_not_reconnect_healthy_client():
     await client._watch_catalog(RejectingClient())  # type: ignore[arg-type]
 
     assert not client._reconnect_event.is_set()
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "1.9.0"])
+@pytest.mark.asyncio
+async def test_connect_to_server_rejects_unsupported_mcp_major(monkeypatch, version):
+    monkeypatch.setattr(
+        mcp_client_module,
+        "importlib_metadata",
+        SimpleNamespace(
+            version=lambda _name: version,
+            PackageNotFoundError=importlib.metadata.PackageNotFoundError,
+        ),
+    )
+    client = mcp_client_module.MCPClient()
+
+    with pytest.raises(RuntimeError, match=rf"mcp {version}"):
+        await client.connect_to_server({"command": "bash"}, "demo_server")
+
+    assert client._connection_task is None

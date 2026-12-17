@@ -231,6 +231,63 @@ async def test_mcp_shutdown_propagates_cancellation(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_mcp_registration_error_surfaces_instead_of_timeout(monkeypatch):
+    """A tool that cannot be registered must fail fast with the real error.
+
+    Registration happens after the handshake succeeded, so an exception raised
+    there used to kill the lifecycle task silently and resurface as an
+    initialization timeout long after the connection was actually usable.
+    """
+
+    def mcp_tool(name: str):
+        return SimpleNamespace(
+            name=name,
+            description="",
+            input_schema={},
+            title=None,
+            output_schema=None,
+            annotations=None,
+            icons=None,
+            meta=None,
+        )
+
+    manager = FunctionToolManager()
+    cleanup_calls = []
+    previous_tool = ftm.MCPTool(
+        mcp_tool=mcp_tool("previous_tool"),
+        mcp_client=SimpleNamespace(),
+        mcp_server_name="dummy",
+    )
+    manager.func_list.append(previous_tool)
+
+    async def fake_connect(self, config, name):
+        # A tool without an input_schema cannot be wrapped as an MCPTool.
+        self.tools = [SimpleNamespace(name="new_tool", description="")]
+
+    async def fake_list_tools(self):
+        self.tools = []
+
+    async def fake_cleanup(self):
+        cleanup_calls.append(self)
+
+    monkeypatch.setattr(ftm.MCPClient, "connect_to_server", fake_connect)
+    monkeypatch.setattr(ftm.MCPClient, "list_tools_and_save", fake_list_tools)
+    monkeypatch.setattr(ftm.MCPClient, "cleanup", fake_cleanup)
+
+    start = asyncio.get_running_loop().time()
+    with pytest.raises(AttributeError, match="input_schema"):
+        await manager.enable_mcp_server("dummy", {"command": "python"}, timeout=5)
+    elapsed = asyncio.get_running_loop().time() - start
+
+    assert elapsed < 2, "registration errors must not wait for the timeout"
+    assert len(cleanup_calls) == 1
+    assert "dummy" not in manager.mcp_server_runtime_view
+    assert manager.func_list == [previous_tool], (
+        "failed registration must not touch func_list"
+    )
+
+
+@pytest.mark.asyncio
 async def test_modelscope_sync_enables_only_synced_servers(monkeypatch):
     class FakeResponse:
         status = 200

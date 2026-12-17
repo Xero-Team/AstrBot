@@ -8,6 +8,7 @@ import asyncio
 import contextvars
 import copy
 import hashlib
+import importlib.metadata as importlib_metadata
 import json
 import logging
 import os
@@ -39,6 +40,7 @@ from mcp.types import (
     LoggingMessageNotificationParams,
 )
 from mcp.types.version import LATEST_PROTOCOL_VERSION
+from packaging.version import Version
 from pydantic import AnyUrl
 
 from astrbot import logger
@@ -1166,6 +1168,31 @@ class MCPClient:
         *,
         watch_catalog: bool = True,
     ) -> None:
+        """Connect to one configured MCP server.
+
+        Raises:
+            RuntimeError: If the installed mcp SDK is outside the supported 2.x
+                line, which this client drives.
+        """
+        # This client drives the mcp 2.x API (and pins mcp>=2.2.0,<3). Plugin
+        # dependencies share this environment and can upgrade mcp past the core
+        # pin, so name the version here instead of surfacing a confusing
+        # per-server initialization failure for a cause the log never explains.
+        try:
+            installed_mcp_version = importlib_metadata.version("mcp")
+        except importlib_metadata.PackageNotFoundError:
+            installed_mcp_version = None
+        if (
+            installed_mcp_version is not None
+            and Version(installed_mcp_version).major != 2
+        ):
+            raise RuntimeError(
+                f"Unsupported MCP SDK version: mcp {installed_mcp_version} is "
+                "installed; this client drives the mcp 2.x API and cannot use "
+                "another major line. MCP servers stay unavailable until a "
+                'supported release is installed (pip install "mcp>=2.2.0,<3").'
+            )
+
         validate_mcp_server_config(mcp_server_config)
         await self.cleanup()
         self._mcp_server_config = _prepare_config(mcp_server_config)

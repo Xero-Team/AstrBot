@@ -210,11 +210,6 @@ class FunctionToolManager:
             for tool in self.func_list
             if isinstance(tool, MCPTool) and tool.mcp_server_name == name
         }
-        self.func_list = [
-            tool
-            for tool in self.func_list
-            if not (isinstance(tool, MCPTool) and tool.mcp_server_name == name)
-        ]
         registered: list[MCPTool] = []
         raw_names: set[str] = set()
         for mcp_tool in mcp_client.tools:
@@ -252,7 +247,13 @@ class FunctionToolManager:
                 continue
             registered.append(function_tool)
 
-        self.func_list.extend(registered)
+        # Build every tool before touching func_list so a rejected tool schema
+        # leaves the previous registration intact.
+        self.func_list = [
+            tool
+            for tool in self.func_list
+            if not (isinstance(tool, MCPTool) and tool.mcp_server_name == name)
+        ] + registered
         return registered
 
     async def _on_mcp_catalog_changed(self, name: str, catalog: str) -> None:

@@ -14,6 +14,7 @@ from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.utils.session_waiter import (
+    SessionController,
     SessionWaiterRegistry,
 )
 
@@ -30,6 +31,44 @@ def _event(text: str = "next", *, private: bool = True) -> AstrMessageEvent:
         PlatformMetadata(id="test", name="test", description="Test"),
         "session",
     )
+
+
+@pytest.mark.asyncio
+async def test_stopping_session_waiter_wakes_timeout_task():
+    tasks: set[asyncio.Task] = set()
+    controller = SessionController(tasks)
+    holding_started = asyncio.Event()
+    holding_finished = asyncio.Event()
+    original_holding = controller._holding
+
+    async def track_holding(event, timeout_seconds):
+        holding_started.set()
+        try:
+            await original_holding(event, timeout_seconds)
+        finally:
+            holding_finished.set()
+
+    controller._holding = track_holding
+    controller.keep(timeout=60, reset_timeout=True)
+    await holding_started.wait()
+    controller.stop()
+
+    await asyncio.wait_for(holding_finished.wait(), timeout=1)
+    assert controller.future.done()
+
+
+@pytest.mark.asyncio
+async def test_keep_after_stop_does_not_start_timeout_task():
+    tasks: set[asyncio.Task] = set()
+    controller = SessionController(tasks)
+    controller.stop()
+
+    try:
+        controller.keep(timeout=60, reset_timeout=True)
+        assert controller.current_event is None
+        assert tasks == set()
+    finally:
+        controller.stop()
 
 
 async def _register_waiter(registry: SessionWaiterRegistry, event):

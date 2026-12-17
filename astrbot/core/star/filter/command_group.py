@@ -1,4 +1,5 @@
 from astrbot.core.config import AstrBotConfig
+from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
 from . import HandlerFilter
@@ -87,7 +88,13 @@ class CommandGroupFilter(HandlerFilter):
                 if custom_filter_pass:
                     line = f"{prefix}├── {sub_filter.format_invocation(include_aliases=True)}"
                     if not sub_filter.print_types():
-                        line += " (无参数指令)"
+                        line += (
+                            " ("
+                            + translate(
+                                "command_no_params", get_config_locale(cfg or {})
+                            )
+                            + ")"
+                        )
 
                     if sub_filter.handler_md and sub_filter.handler_md.desc:
                         line += f": {sub_filter.handler_md.desc}"

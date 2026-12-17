@@ -311,6 +311,14 @@ After editing, first click `Apply This Configuration`, which will apply the conf
 
 ![alt text](https://files.astrbot.app/docs/source/images/webui/image-5.png)
 
+### System Language
+
+In a configuration profile, open **Platform → General → System language**, select **🇨🇳 简体中文** or **🇺🇸 English**, and save. The configuration key is `platform_settings.locale`: `zh-CN` by default, or `en-US` for English.
+
+This controls Core tool activity messages, tool result labels, model response errors, reasoning prefixes, permission notices, command diagnostics, and plugin handler error messages. Built-in plugin replies and command descriptions in `/help` also use this language. Third-party plugin error details, command descriptions, and reply bodies keep their original text unless the plugin adopts the system language. Model-generated content and the WebUI display language are unaffected.
+
+Use existing profile routing to select different languages for different sessions. Missing or unsupported values fall back to Simplified Chinese.
+
 ## Extensions (plugins)
 
 In the admin panel, you can view installed plugins and install new plugins through the `Extensions` section in the left sidebar. Marketplace source, `astrbot_version`, and Dashboard extensions are in [Plugins](./plugin).

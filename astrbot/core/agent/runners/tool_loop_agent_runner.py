@@ -35,6 +35,7 @@ from astrbot.core.agent.tool import (
 )
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.exceptions import EmptyModelOutputError, ProviderResponseError
+from astrbot.core.i18n import translate
 from astrbot.core.message.components import Json
 from astrbot.core.message.message_event_result import (
     MessageChain,
@@ -192,6 +193,20 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         """Read prompt-level custom error message from event extras when available."""
         event = getattr(self.run_context.context, "event", None)
         return extract_prompt_custom_error_message_from_event(event)
+
+    def _run_locale(self) -> str:
+        """Return the effective reply language for the active run context."""
+        run_context = getattr(self, "run_context", None)
+        context = getattr(run_context, "context", None)
+        execution = getattr(context, "context", None)
+        get_locale = getattr(execution, "locale", None)
+        if callable(get_locale):
+            event = getattr(context, "event", None)
+            try:
+                return str(get_locale(getattr(event, "unified_msg_origin", None)))
+            except Exception:  # noqa: BLE001
+                return "zh-CN"
+        return "zh-CN"
 
     async def _complete_with_assistant_response(self, llm_resp: LLMResponse) -> None:
         """Record a plain reply and continue if accepted steering is still pending.
@@ -1293,8 +1308,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self._transition_state(AgentState.ERROR)
             self._resolve_unconsumed_follow_ups()
             custom_error_message = self._get_prompt_custom_error_message()
-            error_text = custom_error_message or (
-                f"LLM 响应错误: {llm_resp.completion_text or '未知错误'}"
+            locale = self._run_locale()
+            error_text = custom_error_message or translate(
+                "llm_response_error",
+                locale,
+                detail=llm_resp.completion_text or translate("unknown_error", locale),
             )
             yield AgentResponse(
                 type="err",

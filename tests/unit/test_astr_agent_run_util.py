@@ -1083,3 +1083,27 @@ async def test_buffered_llm_output_is_flushed_when_the_step_limit_ends_the_run()
     ]
 
     assert [chain.get_plain_text() for chain in outputs] == ["intermediate"]
+
+
+def test_tool_status_messages_and_locale_resolution_localize_to_english():
+    chain = MessageChain(chain=[Json(data={"id": "call-1", "result": "ok"})])
+
+    assert (
+        util._build_tool_call_status_message({"name": "search"}, "en-US")
+        == "🔨 Calling tool: search"
+    )
+    assert util._build_tool_call_status_message(None, "en-US") == "🔨 Calling tool..."
+    assert util._build_tool_result_status_message(
+        chain, {"call-1": "search"}, "en-US"
+    ) == ("🔨 Calling tool: search\n📎 Result: ok")
+
+    runner = SimpleNamespace(
+        run_context=SimpleNamespace(
+            context=SimpleNamespace(context=SimpleNamespace(locale=lambda umo: "en-US"))
+        )
+    )
+    event = SimpleNamespace(unified_msg_origin="napcat:FriendMessage:1")
+    assert util._resolve_agent_locale(runner, event) == "en-US"
+    assert util._resolve_agent_locale(SimpleNamespace(run_context=None), event) == (
+        "zh-CN"
+    )

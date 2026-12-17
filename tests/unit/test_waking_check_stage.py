@@ -1217,3 +1217,79 @@ def test_dingtalk_unique_session_includes_group_id():
     assert build_unique_session_id(first) == "user-1_group-a"
     assert build_unique_session_id(second) == "user-1_group-b"
     assert build_unique_session_id(first) != build_unique_session_id(second)
+
+
+@pytest.mark.asyncio
+async def test_command_permission_denial_localizes_to_english(monkeypatch):
+    stage = await make_stage(locale="en-US")
+
+    async def admin_only(self, event) -> None: ...
+
+    handler, _ = make_command_handler(
+        "admin", admin_only, ActionPermissionFilter("session.manage")
+    )
+    install_handlers(stage, monkeypatch, [handler])
+    event = FakeEvent([Plain("/admin")], message_text="/admin")
+
+    await stage.process(event)
+
+    assert event.stopped is True
+    assert event.sent[0].get_plain_text() == (
+        "You (ID: user) do not have permission to use this command. "
+        "Use /session info to get your ID and ask an administrator to grant access."
+    )
+
+
+@pytest.mark.asyncio
+async def test_command_filter_error_localizes_to_english(monkeypatch):
+    stage = await make_stage(locale="en-US")
+
+    class ExplodingFilter:
+        def filter(self, event, cfg):
+            raise RuntimeError("boom")
+
+    async def demo(self, event) -> None: ...
+
+    handler, _ = make_command_handler("demo", demo, ExplodingFilter())
+    install_handlers(stage, monkeypatch, [handler])
+    event = FakeEvent([Plain("/demo")], message_text="/demo")
+
+    await stage.process(event)
+
+    assert event.stopped is True
+    assert event.sent[0].get_plain_text() == (
+        "Command processing failed. Please try again later."
+    )
+    assert event.sent[0].use_markdown_ is False
+
+
+@pytest.mark.asyncio
+async def test_command_diagnostic_localizes_to_english(monkeypatch):
+    stage = await make_stage(locale="en-US")
+
+    async def name(self, event, value: str) -> None: ...
+
+    handler, _ = make_command_handler("name", name)
+    install_handlers(stage, monkeypatch, [handler])
+    event = FakeEvent([Plain("/name $HOME")], message_text="/name $HOME")
+
+    await stage.process(event)
+
+    text = event.sent[0].get_plain_text()
+    assert event.stopped is True
+    assert "Parameter expansion is not supported." in text
+    assert "插件" not in text
+
+
+@pytest.mark.asyncio
+async def test_send_permission_denied_localizes_to_english():
+    stage = await make_stage(locale="en-US")
+    event = FakeEvent([Plain("hello")])
+
+    await stage._send_permission_denied(event, None)
+
+    assert event.stopped is True
+    assert event.sent[0].get_plain_text() == (
+        "You (ID: user) do not have permission to use this command. "
+        "Use /session info to get your ID and ask an administrator to grant access."
+    )

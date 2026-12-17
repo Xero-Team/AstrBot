@@ -4,6 +4,8 @@ AstrBot commands are registered through the plugin system. Built-in commands now
 
 Use `/help` to show enabled root commands and their first-level subcommands. Use `/help --image` or `/help -i` for image-formatted help. If the wake prefix changes, replace `/` in every example with the configured prefix.
 
+Built-in command replies and command descriptions in `/help` use the session's system language. Select **🇨🇳 简体中文** or **🇺🇸 English** under **Platform → General → System language**. Profile routing can select a different language per session. Command names stay unchanged, and help continues to reflect renamed or disabled commands.
+
 ## Orbit Command Argument Syntax
 
 AstrBot uses **Orbit Command Syntax** for arguments of registered commands. Orbit is not a shell and never executes a shell. Strict argument parsing starts only after a complete command, command group, or alias matches; a completely unknown root command can still reach ordinary plugin filters or the LLM.

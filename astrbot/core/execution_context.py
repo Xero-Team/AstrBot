@@ -20,6 +20,7 @@ from astrbot.core.db.protocols import SessionBridgeStore
 from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.exceptions import ProviderNotFoundError
 from astrbot.core.group_sender_concurrency import GroupOutboundGate
+from astrbot.core.i18n import get_config_locale
 from astrbot.core.knowledge_base.kb_mgr import KnowledgeBaseManager
 from astrbot.core.llm_error_messages import LLM_ERROR_MESSAGES
 from astrbot.core.message.components import Plain
@@ -744,6 +745,19 @@ class CoreExecutionContext:
             return self._config
         return self.astrbot_config_mgr.get_conf(umo)
 
+    def locale(self, umo: str | None = None) -> str:
+        """Resolve the bot reply language for a session.
+
+        Args:
+            umo: Unified message origin. Omit to use the default profile.
+
+        Returns:
+            ``zh-CN`` or ``en-US`` from the effective configuration, falling
+            back to ``zh-CN`` when missing or unsupported. This is independent
+            of the WebUI display language.
+        """
+        return get_config_locale(self.get_config(umo))
+
     def _message_delivery_capabilities(self, umo: str) -> MessageDeliveryCapabilities:
         session = MessageSession.from_str(umo)
         return self._platform_manager.get_message_delivery_capabilities(
@@ -759,7 +773,7 @@ class CoreExecutionContext:
         stored = await self.preferences.session_get(umo, "locale", None)
         if stored:
             return str(stored)
-        return "zh-CN"
+        return self.locale(umo)
 
     async def send_message(
         self,

@@ -301,6 +301,14 @@ WebUI 支持多个 Dashboard 账户。首次启动会创建 bootstrap `root` 账
 
 ![alt text](https://files.astrbot.app/docs/source/images/webui/image-5.png)
 
+### 系统语言
+
+在配置文件的 **平台配置 → 基本 → 系统语言** 中选择 **🇨🇳 简体中文** 或 **🇺🇸 English**，保存后生效。对应配置项为 `platform_settings.locale`，默认值为 `zh-CN`，英文为 `en-US`。
+
+此项控制核心的工具调用状态、工具结果标签、模型响应错误、思考前缀、权限提示、指令诊断，以及插件处理函数异常提示。内置插件的指令回复和 `/help` 指令说明也使用此语言。第三方插件提供的异常详情、指令描述和回复正文保留原文，除非插件自行接入系统语言；模型生成内容和 WebUI 界面语言不受影响。
+
+不同会话可通过已有的配置文件路由使用不同语言。未设置或语言值不受支持时使用简体中文。
+
 ## 插件
 
 在管理面板中，你可以通过左栏的 `插件` 来查看已安装的插件，以及安装新插件。市场源、`astrbot_version` 和 Dashboard Extension 见 [插件](./plugin)。

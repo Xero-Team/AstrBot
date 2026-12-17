@@ -2328,3 +2328,30 @@ async def test_tool_failure_result_is_redacted(
     assert "internal.example.test" not in content
     assert "user:pass" not in content
     assert "token=secret" not in content
+
+
+@pytest.mark.asyncio
+async def test_llm_response_error_localizes_to_english(
+    runner, mock_provider, provider_request, mock_tool_executor
+):
+    hooks = ClearingAgentBeginHooks()
+    event = MockEvent("napcat:FriendMessage:1", "user-1")
+    agent_context = MockAgentContext(event)
+    agent_context.context = SimpleNamespace(locale=lambda umo: "en-US")
+
+    await runner.reset(
+        provider=mock_provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=agent_context),
+        tool_executor=mock_tool_executor,
+        agent_hooks=hooks,
+        streaming=False,
+    )
+
+    responses = [response async for response in runner.step_until_done(2)]
+
+    assert responses[-1].type == "err"
+    assert (
+        responses[-1].data["chain"].get_plain_text()
+        == "LLM response error: No messages remain for the LLM request."
+    )

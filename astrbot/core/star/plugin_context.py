@@ -20,6 +20,7 @@ from astrbot.core.agent.message import Message
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.auth.models import Decision, Resource, Role, Subject
 from astrbot.core.config.astrbot_config import AstrBotConfig
+from astrbot.core.i18n import get_config_locale
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import AstrMessageEvent, MessageSession
 from astrbot.core.platform.onebot_capability import OneBotCapability
@@ -1441,21 +1442,29 @@ class RuntimeInfoCapability:
 class I18nCapability:
     """Translate plugin-owned strings from StarMetadata.i18n catalogs."""
 
-    __slots__ = ("_catalogs", "_plugin_id", "_preferences")
+    __slots__ = ("_catalogs", "_config", "_plugin_id", "_preferences")
 
     def __init__(
         self,
         catalogs: RuntimeCatalogs,
         preferences: SharedPreferences,
         plugin_id: str | None = None,
+        *,
+        config: ConfigurationCapability | None = None,
     ) -> None:
         self._catalogs = catalogs
         self._preferences = preferences
         self._plugin_id = plugin_id
+        self._config = config
 
     def for_plugin(self, plugin_id: str) -> I18nCapability:
         """Return a view bound to one plugin's i18n catalog."""
-        return I18nCapability(self._catalogs, self._preferences, plugin_id)
+        return I18nCapability(
+            self._catalogs,
+            self._preferences,
+            plugin_id,
+            config=self._config,
+        )
 
     async def t(
         self,
@@ -1465,8 +1474,9 @@ class I18nCapability:
     ) -> str:
         """Translate one key for the resolved locale.
 
-        Locale order: event extra `locale`, session preference `locale`, then
-        `zh-CN`. Missing keys fall back to `en-US`, then the key itself.
+        Locale order: event extra `locale`, session preference `locale`, the
+        effective configuration profile language, then `zh-CN`. Missing keys
+        fall back to `en-US`, then the key itself.
         """
         locale = await self._locale(event)
         text = self._lookup(locale, message_key)
@@ -1482,6 +1492,7 @@ class I18nCapability:
             return text
 
     async def _locale(self, event: AstrMessageEvent | None) -> str:
+        umo: str | None = None
         if event is not None:
             extra = event.get_extra("locale")
             if extra:
@@ -1491,6 +1502,8 @@ class I18nCapability:
                 stored = await self._preferences.session_get(umo, "locale", None)
                 if stored:
                     return str(stored)
+        if self._config is not None:
+            return get_config_locale(self._config.get(umo))
         return "zh-CN"
 
     def _lookup(self, locale: str, key: str) -> str | None:
@@ -1608,6 +1621,19 @@ class PluginContext:
         self.authz = authz
         self.i18n = i18n
 
+    def locale(self, umo: str | None = None) -> str:
+        """Resolve the bot reply language for a session.
+
+        Args:
+            umo: Unified message origin. Omit to use the default profile.
+
+        Returns:
+            ``zh-CN`` or ``en-US`` from the effective configuration, falling
+            back to ``zh-CN`` when missing or unsupported. This is independent
+            of the WebUI display language.
+        """
+        return get_config_locale(self.config.get(umo))
+
     @classmethod
     def from_execution_context(cls, execution: CoreExecutionContext) -> PluginContext:
         """Build the public SDK façade from the internal execution context.
@@ -1617,16 +1643,17 @@ class PluginContext:
         context itself.
         """
         catalogs = execution.catalogs
+        config = ConfigurationCapability(
+            execution._config,
+            execution.astrbot_config_mgr,
+        )
         return cls(
             messages=MessageCapability(execution),
             models=ModelCapability(execution, execution.provider_manager),
             tools=ToolCapability(execution),
             storage=PluginStorageCapability(execution.preferences, catalogs),
             preferences=PreferenceCapability(execution.preferences),
-            config=ConfigurationCapability(
-                execution._config,
-                execution.astrbot_config_mgr,
-            ),
+            config=config,
             conversations=ConversationCapability(
                 execution,
                 execution.conversation_manager,
@@ -1649,7 +1676,11 @@ class PluginContext:
             sessions=SessionCapability(execution.database),
             bridges=SessionBridgeCapability(execution.session_bridge_manager),
             authz=AuthorizationCapability(getattr(execution, "authorization", None)),
-            i18n=I18nCapability(catalogs, execution.preferences),
+            i18n=I18nCapability(
+                catalogs,
+                execution.preferences,
+                config=config,
+            ),
         )
 
     def _bind_plugin_lifecycle_control(self, control: PluginLifecycleControl) -> None:

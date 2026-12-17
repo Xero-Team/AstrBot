@@ -397,3 +397,40 @@ async def test_command_prefix_only_still_waits_without_synthesizing_mention():
     main.context.messages.submit.assert_called_once()
     follow_up.stop_event.assert_called_once()
     controller.stop.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_empty_mention_replies_localize_to_english():
+    main = _make_empty_mention_main()
+    main.context.locale.return_value = "en-US"
+    main.context.messages.wait_for = AsyncMock(side_effect=RuntimeError("boom"))
+    event = MagicMock()
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
+    event.get_messages.return_value = [Plain("/")]
+    event.is_private_chat.return_value = False
+    event.get_self_id.return_value = "bot"
+    event.get_platform_id.return_value = "aiocqhttp"
+    event.request_llm = MagicMock(return_value="llm")
+    event.plain_result = lambda text: ("plain", text)
+
+    results = [item async for item in main.handle_empty_mention(event)]
+
+    assert results == [
+        "llm",
+        ("plain", "An error occurred. Please contact an administrator: boom"),
+    ]
+
+    main = _make_empty_mention_main()
+    main.context.locale.return_value = "en-US"
+    main.context.conversations.current_id = AsyncMock(side_effect=RuntimeError("boom"))
+    main.context.messages.wait_for = AsyncMock()
+    event = MagicMock()
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
+    event.get_messages.return_value = [Plain("/")]
+    event.is_private_chat.return_value = False
+    event.request_llm = MagicMock()
+    event.plain_result = lambda text: ("plain", text)
+
+    results = [item async for item in main.handle_empty_mention(event)]
+
+    assert results == [("plain", "What would you like to ask? 😄")]

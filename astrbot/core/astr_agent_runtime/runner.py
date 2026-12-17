@@ -7,6 +7,7 @@ from astrbot.core.agent.message import Message
 from astrbot.core.agent.run_state import mark_work_run_failed
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.i18n import translate
 from astrbot.core.message.components import Json
 from astrbot.core.message.message_event_result import (
     MessageChain,
@@ -68,14 +69,30 @@ def _record_tool_call_name(
     tool_name_by_call_id[str(tool_call_id)] = str(tool_name)
 
 
-def _build_tool_call_status_message(tool_info: dict | None) -> str:
+def _resolve_agent_locale(agent_runner, astr_event) -> str:
+    context = getattr(getattr(agent_runner, "run_context", None), "context", None)
+    execution = getattr(context, "context", None)
+    get_locale = getattr(execution, "locale", None)
+    if callable(get_locale):
+        try:
+            return str(get_locale(getattr(astr_event, "unified_msg_origin", None)))
+        except Exception:
+            return "zh-CN"
+    return "zh-CN"
+
+
+def _build_tool_call_status_message(
+    tool_info: dict | None, locale: str = "zh-CN"
+) -> str:
     if tool_info:
-        return f"🔨 调用工具: {tool_info.get('name', 'unknown')}"
-    return "🔨 调用工具..."
+        return translate("tool_call", locale, name=tool_info.get("name", "unknown"))
+    return translate("tool_call_pending", locale)
 
 
 def _build_tool_result_status_message(
-    msg_chain: MessageChain, tool_name_by_call_id: dict[str, str]
+    msg_chain: MessageChain,
+    tool_name_by_call_id: dict[str, str],
+    locale: str = "zh-CN",
 ) -> str:
     tool_name = "unknown"
     tool_result = ""
@@ -91,9 +108,9 @@ def _build_tool_result_status_message(
         tool_result = msg_chain.get_plain_text(with_other_comps_mark=True)
     tool_result = _truncate_tool_result(tool_result, 70)
 
-    status_msg = f"🔨 调用工具: {tool_name}"
+    status_msg = translate("tool_call", locale, name=tool_name)
     if tool_result:
-        status_msg = f"{status_msg}\n📎 返回结果: {tool_result}"
+        status_msg += "\n" + translate("tool_result", locale, result=tool_result)
     return status_msg
 
 
@@ -128,6 +145,7 @@ async def _handle_tool_event(
     tool_name_by_call_id: dict[str, str],
     show_tool_use: bool,
     show_tool_call_result: bool,
+    locale: str = "zh-CN",
 ) -> bool:
     """Handle a tool event and report whether it was consumed."""
     if resp.type == "tool_call_result":
@@ -142,7 +160,7 @@ async def _handle_tool_event(
             await astr_event.send(msg_chain)
         elif show_tool_use and show_tool_call_result:
             status_msg = _build_tool_result_status_message(
-                msg_chain, tool_name_by_call_id
+                msg_chain, tool_name_by_call_id, locale
             )
             await astr_event.send(MessageChain(type="tool_call").message(status_msg))
         return True
@@ -160,7 +178,7 @@ async def _handle_tool_event(
         await astr_event.send(resp.data["chain"])
     elif show_tool_use and not (show_tool_call_result and isinstance(tool_info, dict)):
         chain = MessageChain(type="tool_call").message(
-            _build_tool_call_status_message(tool_info)
+            _build_tool_call_status_message(tool_info, locale)
         )
         await astr_event.send(chain)
 
@@ -212,6 +230,7 @@ async def _emit_agent_response(
         tool_name_by_call_id,
         show_tool_use,
         show_tool_call_result,
+        _resolve_agent_locale(agent_runner, astr_event),
     ):
         return
 

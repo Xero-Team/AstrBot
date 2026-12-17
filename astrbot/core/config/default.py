@@ -134,6 +134,7 @@ _LOCAL_ROLE_METADATA = {
 DEFAULT_CONFIG = {
     "schema_revision": CONFIG_SCHEMA_REVISION,
     "platform_settings": {
+        "locale": "zh-CN",
         "unique_session": False,
         "group_sender_concurrency": False,
         "rate_limit": {
@@ -1267,6 +1268,10 @@ CONFIG_METADATA_2 = {
             "platform_settings": {
                 "type": "object",
                 "items": {
+                    "locale": {
+                        "type": "string",
+                        "options": ["zh-CN", "en-US"],
+                    },
                     "unique_session": {
                         "type": "bool",
                     },
@@ -4523,6 +4528,13 @@ CONFIG_METADATA_3 = {
                 "docs": "use/group-wake.html",
                 "type": "object",
                 "items": {
+                    "platform_settings.locale": {
+                        "description": "系统语言",
+                        "type": "string",
+                        "options": ["zh-CN", "en-US"],
+                        "labels": ["🇨🇳 简体中文", "🇺🇸 English"],
+                        "hint": "设置系统的语言，用于插件、错误信息回复等地方。不会改变模型回答或 WebUI 的语言。",
+                    },
                     "platform_settings.unique_session": {
                         "description": "隔离会话",
                         "type": "bool",

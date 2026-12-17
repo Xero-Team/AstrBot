@@ -26,6 +26,10 @@ from astrbot.core.utils.error_redaction import redact_sensitive_text
 
 from .platform import AstrMessageEvent
 
+_MISSING_SCHEDULER_TRACE_ERROR = (
+    "Message discarded: no pipeline scheduler for the selected profile."
+)
+
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _IDENTITY_LOG_LIMIT = 64
 
@@ -96,6 +100,11 @@ class EventBus:
                 if not scheduler:
                     logger.error(
                         f"PipelineScheduler not found for id: {conf_id}, event ignored."
+                    )
+                    event.trace.record(
+                        "pipeline_end",
+                        status="error",
+                        error=_MISSING_SCHEDULER_TRACE_ERROR,
                     )
                     continue
                 self._apply_session_isolation(event, scheduler.ctx.astrbot_config)

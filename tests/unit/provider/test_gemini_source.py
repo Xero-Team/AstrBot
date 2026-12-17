@@ -360,6 +360,97 @@ async def test_gemini_prepare_conversation_handles_tool_calls_and_multimodal_con
 
 
 @pytest.mark.asyncio
+async def test_gemini_prepare_conversation_resolves_tool_name_from_call_id():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+
+    conversation = await provider._prepare_conversation(
+        {
+            "messages": [
+                {"role": "user", "content": "check"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "function": {"name": "lookup", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call-1", "content": "done"},
+            ]
+        }
+    )
+
+    assert conversation[2].parts[0].function_response.name == "lookup"
+
+
+@pytest.mark.asyncio
+async def test_gemini_prepare_conversation_replays_server_side_parts():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    code_part = google_types.Part(
+        executable_code=google_types.ExecutableCode(
+            code="print(1)",
+            language=google_types.Language.PYTHON,
+        )
+    )
+    code_payload = code_part.model_dump(exclude_none=True, mode="json")
+
+    conversation = await provider._prepare_conversation(
+        {
+            "messages": [
+                {"role": "user", "content": "run"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "function": {"name": "lookup", "arguments": "{}"},
+                            "extra_content": {
+                                "google": {"server_parts": [code_payload]}
+                            },
+                        }
+                    ],
+                },
+            ]
+        }
+    )
+
+    parts = conversation[1].parts
+    assert [part.executable_code.code for part in parts if part.executable_code] == [
+        "print(1)"
+    ]
+    assert parts[-1].function_call.name == "lookup"
+
+
+def test_gemini_process_content_parts_stores_server_side_parts_for_replay():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    llm_response = LLMResponse(role="assistant")
+    code_part = google_types.Part(
+        executable_code=google_types.ExecutableCode(
+            code="print(1)",
+            language=google_types.Language.PYTHON,
+        )
+    )
+    code_part.thought_signature = b"code-signature"
+    function_part = google_types.Part.from_function_call(name="lookup", args={})
+    function_part.thought_signature = b"tool-signature"
+    candidate = SimpleNamespace(
+        content=SimpleNamespace(parts=[code_part, function_part]),
+        finish_reason=google_types.FinishReason.STOP,
+    )
+
+    provider._process_content_parts(candidate, llm_response)
+
+    google_extra = llm_response.tools_call_extra_content["lookup"]["google"]
+    assert google_extra["server_parts"][0]["executable_code"]["code"] == "print(1)"
+    assert llm_response.reasoning_signature == base64.b64encode(
+        b"tool-signature"
+    ).decode("utf-8")
+
+
+@pytest.mark.asyncio
 async def test_gemini_prepare_conversation_drops_leading_assistant_and_uses_placeholders(
     monkeypatch,
 ):

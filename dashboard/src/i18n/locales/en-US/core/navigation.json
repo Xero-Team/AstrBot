@@ -38,6 +38,8 @@
   "faq": "FAQ",
   "github": "GitHub",
   "toggleSidebar": "Toggle navigation",
+  "expandSidebar": "Expand sidebar",
+  "collapseSidebar": "Collapse sidebar",
   "drag": "Drag",
   "groups": {
     "more": "More Features"

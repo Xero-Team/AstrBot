@@ -104,6 +104,7 @@
   "conversation": {
     "loading": "Loading conversations",
     "loadFailed": "Could not load conversations",
+    "title": "Conversations",
     "searchPlaceholder": "Search conversations",
     "newConversation": "New Conversation",
     "noHistory": "No conversation history",
@@ -176,6 +177,7 @@
     "emoji": "Icon (Emoji)",
     "description": "Description (Optional)",
     "noSessions": "No conversations in this project",
+    "noProjects": "No projects",
     "confirmDelete": "Are you sure you want to delete project \"{title}\"? Conversations in this project will not be deleted.",
     "createFailed": "Failed to create project",
     "updateFailed": "Failed to update project",

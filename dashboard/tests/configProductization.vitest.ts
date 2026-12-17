@@ -97,9 +97,12 @@ describe('configuration productization controls', () => {
       },
     });
 
+    expect(wrapper.find('.provider-trigger-meta').exists()).toBe(false);
+
     await wrapper.find('.provider-trigger').trigger('click');
     await flushPromises();
 
+    expect(document.body.querySelector('.provider-trigger-meta')).toBeNull();
     expect(
       document.body.querySelector('.provider-source-trigger'),
     ).not.toBeNull();

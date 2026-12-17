@@ -1,8 +1,22 @@
 import { defineComponent, nextTick, reactive, ref } from 'vue';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import Chat from '@/components/chat/Chat.vue';
+import vuetify from '@/plugins/vuetify';
 import { mountWithVuetify } from './utils/mountWithVuetify';
+
+const defaultViewportWidth = window.innerWidth;
+
+function setViewportWidth(width: number) {
+  Object.defineProperty(window, 'innerWidth', {
+    configurable: true,
+    writable: true,
+    value: width,
+  });
+  vuetify.display.update();
+}
 
 const nextAnimationFrame = () =>
   new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
@@ -324,6 +338,7 @@ describe('Chat view smoke', () => {
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
+    setViewportWidth(defaultViewportWidth);
     localStorage.setItem('user', 'alice');
     testState.route.path = '/chat';
     testState.route.params = {};
@@ -355,6 +370,10 @@ describe('Chat view smoke', () => {
       providerId: 'current-provider',
       modelName: 'current-model',
     };
+  });
+
+  afterEach(() => {
+    setViewportWidth(defaultViewportWidth);
   });
 
   it('renders the welcome chat state without crashing', async () => {
@@ -391,6 +410,59 @@ describe('Chat view smoke', () => {
     await flushPromises();
 
     expect(testState.routerPushMock).toHaveBeenCalledWith('/');
+  });
+
+  it('pairs the chat sidebar beside the navigation rail on desktop', async () => {
+    setViewportWidth(1440);
+    testState.customizer.chatNavigationInSidebar = true;
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    const sidebar = wrapper.get('.chat-sidebar');
+    expect(sidebar.classes()).toContain('chat-sidebar--paired');
+    expect(sidebar.classes()).toContain('sidebar-page-navigation');
+    expect(wrapper.find('.sidebar-back-btn').exists()).toBe(false);
+    expect(
+      wrapper.findComponent({ name: 'VNavigationDrawer' }).props('order'),
+    ).toBe(1);
+
+    const toggle = wrapper.get('.session-section-toggle');
+    expect(toggle.attributes('aria-expanded')).toBe('true');
+    expect(wrapper.get('.session-list').isVisible()).toBe(true);
+
+    await toggle.trigger('click');
+    await flushPromises();
+
+    expect(
+      wrapper.get('.session-section-toggle').attributes('aria-expanded'),
+    ).toBe('false');
+    expect(wrapper.get('.session-list').isVisible()).toBe(false);
+    expect(localStorage.getItem('chatSessionsExpanded')).toBe('false');
+
+    const sidebarSource = readFileSync(
+      resolve(process.cwd(), 'src/components/chat/ChatSidebar.vue'),
+      'utf8',
+    );
+    const headerRule = sidebarSource.slice(
+      sidebarSource.indexOf('.session-section-header {'),
+      sidebarSource.indexOf(
+        '}',
+        sidebarSource.indexOf('.session-section-header {'),
+      ),
+    );
+    expect(headerRule).toContain('color: var(--chat-muted);');
+    expect(headerRule).not.toContain('--chat-section-label');
+
+    wrapper.unmount();
+
+    const remounted = mountChat();
+    await flushPromises();
+    expect(
+      remounted.get('.session-section-toggle').attributes('aria-expanded'),
+    ).toBe('false');
+    expect(remounted.get('.session-list').isVisible()).toBe(false);
+    remounted.unmount();
   });
 
   it('mounts when browser storage is unavailable', async () => {

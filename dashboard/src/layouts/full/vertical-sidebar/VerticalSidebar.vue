@@ -138,13 +138,28 @@ const maxSidebarWidth = 300;
 const isResizing = ref(false);
 
 const isMobile = mobile;
+const isChatNavigation = computed(
+  () =>
+    customizer.chatNavigationInSidebar &&
+    (route.path === '/chat' || route.path.startsWith('/chat/')),
+);
 const isRailSidebar = computed(
-  () => !isMobile.value && customizer.mini_sidebar,
+  () => !isMobile.value && (isChatNavigation.value || customizer.mini_sidebar),
 );
 
 async function openChat() {
+  if (isChatNavigation.value) {
+    const previousRoute =
+      sessionStorage.getItem('astrbot:last_bot_route') || '/';
+    await router.push(previousRoute.startsWith('/chat') ? '/' : previousRoute);
+    if (isMobile.value) {
+      customizer.Sidebar_drawer = false;
+    }
+    return;
+  }
   sessionStorage.setItem('astrbot:last_bot_route', route.fullPath);
   const sessionId = sessionStorage.getItem('astrbot:last_chat_route');
+  await import('@/components/chat/Chat.vue');
   await router.push(sessionId ? `/chat/${sessionId}` : '/chat');
   if (isMobile.value) {
     customizer.Sidebar_drawer = false;
@@ -181,6 +196,7 @@ function openExternalLink(url: string) {
 
 function startSidebarResize(event: MouseEvent) {
   isResizing.value = true;
+  customizer.SET_SIDEBAR_RESIZING(true);
   document.body.style.userSelect = 'none';
   document.body.style.cursor = 'ew-resize';
 
@@ -206,6 +222,7 @@ function startSidebarResize(event: MouseEvent) {
 
   function onMouseUpResize() {
     isResizing.value = false;
+    customizer.SET_SIDEBAR_RESIZING(false);
     document.body.style.userSelect = '';
     document.body.style.cursor = '';
     iframes.forEach((el) => {
@@ -302,11 +319,16 @@ function openChangelogDialog() {
     v-model="customizer.Sidebar_drawer"
     left
     elevation="0"
-    rail-width="80"
+    rail-width="56"
     app
     class="leftSidebar"
-    :class="{ 'sidebar-page-navigation': customizer.chatNavigationInSidebar }"
-    :width="sidebarWidth"
+    :class="{
+      'sidebar-page-navigation': customizer.chatNavigationInSidebar,
+      'navigation-rail': isRailSidebar,
+      'chat-navigation-rail': isChatNavigation,
+      'sidebar-resizing': isResizing,
+    }"
+    :width="isRailSidebar ? 56 : sidebarWidth"
     :rail="isRailSidebar"
     :scrim="isMobile"
     :permanent="!isMobile"
@@ -325,7 +347,13 @@ function openChangelogDialog() {
         <v-tooltip
           v-if="customizer.chatNavigationInSidebar"
           location="right"
-          :text="t('core.navigation.chat')"
+          :text="
+            t(
+              isChatNavigation
+                ? 'core.navigation.backToNavigation'
+                : 'core.navigation.chat',
+            )
+          "
           :disabled="!isRailSidebar"
           open-delay="180"
         >
@@ -335,14 +363,28 @@ function openChangelogDialog() {
               class="nav-item sidebar-chat-entry mb-1"
               rounded="sm"
               color="secondary"
-              :aria-label="t('core.navigation.chat')"
+              :aria-label="
+                t(
+                  isChatNavigation
+                    ? 'core.navigation.backToNavigation'
+                    : 'core.navigation.chat',
+                )
+              "
               @click="openChat"
             >
               <template #prepend>
-                <v-icon icon="mdi-chat" size="20" class="hide-menu" />
+                <v-icon
+                  :icon="isChatNavigation ? 'mdi-arrow-left' : 'mdi-chat'"
+                  size="20"
+                  class="hide-menu"
+                />
               </template>
               <v-list-item-title class="nav-item-title">{{
-                t('core.navigation.chat')
+                t(
+                  isChatNavigation
+                    ? 'core.navigation.backToNavigation'
+                    : 'core.navigation.chat',
+                )
               }}</v-list-item-title>
               <template #append>
                 <v-icon icon="mdi-chevron-right" size="16" />
@@ -394,7 +436,10 @@ function openChangelogDialog() {
           >
         </v-btn>
       </div>
-      <div v-else class="sidebar-footer sidebar-footer-rail">
+      <div
+        v-else-if="!isChatNavigation"
+        class="sidebar-footer sidebar-footer-rail"
+      >
         <v-tooltip
           location="right"
           :text="t('core.navigation.settings')"
@@ -472,24 +517,90 @@ function openChangelogDialog() {
   overscroll-behavior: contain;
 }
 
-.sidebar-page-navigation .sidebar-navigation {
-  animation: sidebar-page-back 180ms ease-out;
+.leftSidebar {
+  --navigation-motion: 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+  transition:
+    width var(--navigation-motion),
+    transform var(--navigation-motion);
 }
 
-@keyframes sidebar-page-back {
-  from {
-    opacity: 0;
-    transform: translateX(-16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
+.leftSidebar.sidebar-resizing {
+  transition: none;
+}
+
+.sidebar-navigation,
+.sidebar-footer {
+  transition:
+    padding var(--navigation-motion),
+    opacity 140ms ease,
+    visibility 140ms;
+}
+
+.navigation-rail .sidebar-navigation {
+  padding: 2px 8px 12px !important;
+}
+
+.navigation-rail :deep(.nav-item),
+.navigation-rail .sidebar-chat-entry {
+  width: 40px !important;
+  min-width: 40px !important;
+  max-width: 40px !important;
+  margin-inline: auto;
+  padding-inline: 8px !important;
+  grid-template-columns: 24px 0 0;
+  justify-content: start;
+  overflow: hidden;
+}
+
+.navigation-rail :deep(.nav-item .v-list-item__prepend),
+.navigation-rail :deep(.sidebar-chat-entry .v-list-item__prepend) {
+  width: 24px;
+  min-width: 0;
+  margin-inline-end: 0;
+  justify-content: center;
+}
+
+.navigation-rail :deep(.nav-item .v-list-item__prepend > .v-list-item__spacer),
+.navigation-rail
+  :deep(.sidebar-chat-entry .v-list-item__prepend > .v-list-item__spacer) {
+  width: 0 !important;
+  min-width: 0 !important;
+}
+
+.sidebar-navigation :deep(.nav-item .v-list-item__content),
+.sidebar-navigation :deep(.nav-item .v-list-item__append),
+.sidebar-navigation :deep(.sidebar-chat-entry .v-list-item__content),
+.sidebar-navigation :deep(.sidebar-chat-entry .v-list-item__append) {
+  min-width: 0;
+  white-space: nowrap;
+  transition:
+    opacity 140ms ease 120ms,
+    transform var(--navigation-motion),
+    visibility 0s;
+}
+
+.navigation-rail :deep(.nav-item .v-list-item__content),
+.navigation-rail :deep(.nav-item .v-list-item__append),
+.navigation-rail :deep(.sidebar-chat-entry .v-list-item__content),
+.navigation-rail :deep(.sidebar-chat-entry .v-list-item__append) {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(-8px);
+  transition-delay: 0s, 0s, 140ms;
+  pointer-events: none;
+}
+
+.chat-navigation-rail {
+  border-right: 1px solid rgba(var(--v-theme-on-surface), 0.08) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-page-navigation .sidebar-navigation {
-    animation: none;
+  .leftSidebar,
+  .leftSidebar :deep(*),
+  .sidebar-navigation,
+  .sidebar-footer {
+    transition: none !important;
   }
 }
 

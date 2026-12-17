@@ -362,7 +362,7 @@ const changeLanguage = async (langCode: string) => {
 
     <v-btn
       v-if="isChatPath"
-      class="hidden-lg-and-up ms-1"
+      class="top-header__chat-menu-button hidden-lg-and-up"
       icon
       rounded="sm"
       variant="flat"
@@ -768,6 +768,11 @@ const changeLanguage = async (langCode: string) => {
 <style>
 .top-header__menu-button {
   margin-left: var(--astrbot-space-4);
+}
+
+.top-header .v-toolbar__content > .top-header__chat-menu-button:first-child {
+  margin-inline-start: -12px;
+  margin-inline-end: 12px;
 }
 
 .top-header__chat-label {

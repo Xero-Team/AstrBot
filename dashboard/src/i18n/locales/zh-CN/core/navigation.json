@@ -38,6 +38,8 @@
   "faq": "FAQ",
   "github": "GitHub",
   "toggleSidebar": "切换导航栏",
+  "expandSidebar": "展开侧边栏",
+  "collapseSidebar": "收起侧边栏",
   "drag": "拖拽",
   "groups": {
     "more": "更多功能"

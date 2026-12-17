@@ -8,7 +8,8 @@
       v-model:collapsed="sidebarCollapsed"
       v-model:transport-mode="transportMode"
       :is-sidebar-collapsed="isSidebarCollapsed"
-      :show-back-to-navigation="sidebarNavigation"
+      :show-back-to-navigation="sidebarNavigation && !pairedNavigation"
+      :paired-navigation="pairedNavigation"
       :projects="projects"
       :selected-project-id="selectedProjectId"
       :sessions="sidebarSessions"
@@ -496,6 +497,9 @@ const isSidebarCollapsed = computed(() =>
 );
 const sidebarNavigation = computed(
   () => customizer.chatNavigationInSidebar && !props.chatboxMode,
+);
+const pairedNavigation = computed(
+  () => sidebarNavigation.value && lgAndUp.value,
 );
 const isProviderWorkspace = computed(
   () => activeWorkspace.value === 'providers',

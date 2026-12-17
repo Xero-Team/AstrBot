@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RouterView, useRoute } from 'vue-router';
 import { ref, onMounted, computed, watch, defineAsyncComponent } from 'vue';
+import { useDisplay } from 'vuetify';
 import VerticalSidebarVue from './vertical-sidebar/VerticalSidebar.vue';
 import VerticalHeaderVue from './vertical-header/VerticalHeader.vue';
 import { useCustomizerStore } from '@/stores/customizer';
@@ -37,8 +38,13 @@ const isViewportLockedRoute = computed(
     isPromptPageRoute.value,
 );
 const shouldMountChat = ref(isCurrentChatRoute.value);
+const { mobile } = useDisplay();
 
-const showSidebar = computed(() => !isCurrentChatRoute.value);
+const showSidebar = computed(
+  () =>
+    !isCurrentChatRoute.value ||
+    (customizer.chatNavigationInSidebar && !mobile.value),
+);
 
 const hasFirstNotice = ref(false);
 const showFirstNoticeDialog = ref(false);
@@ -104,6 +110,10 @@ onMounted(() => {
     <v-app
       class="dashboard-app"
       :class="[
+        {
+          'sidebar-navigation-shell': customizer.chatNavigationInSidebar,
+          'sidebar-resizing': customizer.sidebarResizing,
+        },
         customizer.mini_sidebar ? 'mini-sidebar' : '',
         customizer.inputBg ? 'inputWithbg' : '',
         appearance.active ? 'dashboard-appearance-active' : '',
@@ -158,3 +168,31 @@ onMounted(() => {
     </v-app>
   </v-locale-provider>
 </template>
+
+<style scoped>
+/* Keep the content offset and both drawers on the same motion curve. */
+:global(.sidebar-navigation-shell .v-main),
+:global(.sidebar-navigation-shell .v-navigation-drawer),
+:global(.sidebar-navigation-shell .top-header) {
+  transition:
+    width 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    left 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-left 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:global(.sidebar-navigation-shell.sidebar-resizing .v-main),
+:global(.sidebar-navigation-shell.sidebar-resizing .v-navigation-drawer),
+:global(.sidebar-navigation-shell.sidebar-resizing .top-header) {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :global(.sidebar-navigation-shell .v-main),
+  :global(.sidebar-navigation-shell .v-navigation-drawer),
+  :global(.sidebar-navigation-shell .top-header) {
+    transition: none;
+  }
+}
+</style>

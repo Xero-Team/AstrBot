@@ -28,6 +28,10 @@
           <span class="project-title">{{ tm('project.create') }}</span>
         </button>
 
+        <div v-if="!projects.length" class="project-list-empty">
+          {{ tm('project.noProjects') }}
+        </div>
+
         <div
           v-for="project in projects"
           :key="project.project_id"
@@ -104,17 +108,25 @@ const { tm } = useModuleI18n('features/chat');
 
 const confirmDialog = useConfirmDialog();
 
-const expanded = ref(props.initialExpanded);
-
-// 从 localStorage 读取项目展开状态
-const savedProjectsExpandedState = localStorage.getItem('projectsExpanded');
-if (savedProjectsExpandedState !== null) {
-  expanded.value = JSON.parse(savedProjectsExpandedState);
+function readInitialExpanded(): boolean {
+  try {
+    const stored = localStorage.getItem('projectsExpanded');
+    if (stored === null) return props.initialExpanded;
+    return JSON.parse(stored) === true;
+  } catch {
+    return props.initialExpanded;
+  }
 }
+
+const expanded = ref(readInitialExpanded());
 
 function toggleExpanded() {
   expanded.value = !expanded.value;
-  localStorage.setItem('projectsExpanded', JSON.stringify(expanded.value));
+  try {
+    localStorage.setItem('projectsExpanded', JSON.stringify(expanded.value));
+  } catch {
+    // Browser persistence must not block project interactions.
+  }
 }
 
 async function handleDeleteProject(project: Project) {
@@ -204,6 +216,12 @@ async function handleDeleteProject(project: Project) {
   white-space: nowrap;
   font-size: 14px;
   font-weight: 500;
+}
+
+.project-list-empty {
+  padding: 5px 10px;
+  color: var(--chat-muted);
+  font-size: 13px;
 }
 
 .project-actions {

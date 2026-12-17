@@ -19,6 +19,7 @@ export const useCustomizerStore = defineStore('customizer', {
     chatNavigationInSidebar:
       localStorage.getItem('chatNavigationInSidebar') === 'true',
     chatSidebarOpen: false, // chat mode mobile sidebar state
+    sidebarResizing: false,
   }),
 
   getters: {
@@ -59,6 +60,9 @@ export const useCustomizerStore = defineStore('customizer', {
     },
     SET_CHAT_SIDEBAR(payload: boolean) {
       this.chatSidebarOpen = payload;
+    },
+    SET_SIDEBAR_RESIZING(payload: boolean) {
+      this.sidebarResizing = payload;
     },
   },
 });

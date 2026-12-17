@@ -104,6 +104,7 @@
   "conversation": {
     "loading": "正在加载会话",
     "loadFailed": "会话列表加载失败",
+    "title": "对话",
     "searchPlaceholder": "搜索会话",
     "newConversation": "新的聊天",
     "noHistory": "暂无对话历史",
@@ -176,6 +177,7 @@
     "emoji": "图标 (Emoji)",
     "description": "项目描述（可选）",
     "noSessions": "该项目暂无对话",
+    "noProjects": "暂无项目",
     "confirmDelete": "确定要删除项目 \"{title}\" 吗？项目中的对话不会被删除。",
     "createFailed": "创建项目失败",
     "updateFailed": "更新项目失败",

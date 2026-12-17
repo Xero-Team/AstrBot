@@ -1270,7 +1270,8 @@ async def test_buffered_llm_output_is_flushed_when_the_step_limit_ends_the_run()
     assert [chain.get_plain_text() for chain in outputs] == ["intermediate"]
 
 
-def test_tool_status_messages_and_locale_resolution_localize_to_english():
+@pytest.mark.asyncio
+async def test_tool_status_messages_and_locale_resolution_localize_to_english():
     chain = MessageChain(chain=[Json(data={"id": "call-1", "result": "ok"})])
 
     assert (
@@ -1284,11 +1285,13 @@ def test_tool_status_messages_and_locale_resolution_localize_to_english():
 
     runner = SimpleNamespace(
         run_context=SimpleNamespace(
-            context=SimpleNamespace(context=SimpleNamespace(locale=lambda umo: "en-US"))
+            context=SimpleNamespace(
+                context=SimpleNamespace(get_locale=AsyncMock(return_value="en-US"))
+            )
         )
     )
     event = SimpleNamespace(unified_msg_origin="napcat:FriendMessage:1")
-    assert util._resolve_agent_locale(runner, event) == "en-US"
-    assert util._resolve_agent_locale(SimpleNamespace(run_context=None), event) == (
-        "zh-CN"
-    )
+    assert await util._resolve_agent_locale(runner, event) == "en-US"
+    assert await util._resolve_agent_locale(
+        SimpleNamespace(run_context=None), event
+    ) == ("zh-CN")

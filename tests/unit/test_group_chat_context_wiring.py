@@ -261,6 +261,7 @@ def _make_empty_mention_main():
         },
         "command_prefixes": ["/"],
     }
+    main.context.get_locale = AsyncMock(return_value="zh-CN")
     main.context.conversations.current_id = AsyncMock(return_value="cid-1")
     main.context.conversations.get = AsyncMock(return_value=None)
     main.context.messages.wait_for = AsyncMock()
@@ -402,7 +403,7 @@ async def test_command_prefix_only_still_waits_without_synthesizing_mention():
 @pytest.mark.asyncio
 async def test_empty_mention_replies_localize_to_english():
     main = _make_empty_mention_main()
-    main.context.locale.return_value = "en-US"
+    main.context.get_locale = AsyncMock(return_value="en-US")
     main.context.messages.wait_for = AsyncMock(side_effect=RuntimeError("boom"))
     event = MagicMock()
     event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
@@ -421,7 +422,7 @@ async def test_empty_mention_replies_localize_to_english():
     ]
 
     main = _make_empty_mention_main()
-    main.context.locale.return_value = "en-US"
+    main.context.get_locale = AsyncMock(return_value="en-US")
     main.context.conversations.current_id = AsyncMock(side_effect=RuntimeError("boom"))
     main.context.messages.wait_for = AsyncMock()
     event = MagicMock()

@@ -197,16 +197,16 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         event = getattr(self.run_context.context, "event", None)
         return extract_prompt_custom_error_message_from_event(event)
 
-    def _run_locale(self) -> str:
+    async def _run_locale(self) -> str:
         """Return the effective reply language for the active run context."""
         run_context = getattr(self, "run_context", None)
         context = getattr(run_context, "context", None)
         execution = getattr(context, "context", None)
-        get_locale = getattr(execution, "locale", None)
+        get_locale = getattr(execution, "get_locale", None)
         if callable(get_locale):
             event = getattr(context, "event", None)
             try:
-                return str(get_locale(getattr(event, "unified_msg_origin", None)))
+                return str(await get_locale(getattr(event, "unified_msg_origin", None)))
             except Exception:  # noqa: BLE001
                 return "zh-CN"
         return "zh-CN"
@@ -1327,7 +1327,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self._transition_state(AgentState.ERROR)
             self._resolve_unconsumed_follow_ups()
             custom_error_message = self._get_prompt_custom_error_message()
-            locale = self._run_locale()
+            locale = await self._run_locale()
             error_text = custom_error_message or translate(
                 "llm_response_error",
                 locale,

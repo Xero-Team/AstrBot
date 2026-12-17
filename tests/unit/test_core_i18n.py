@@ -7,6 +7,7 @@ from astrbot.builtin_stars.astrbot.i18n import MESSAGES as ASTRBOT_MESSAGES
 from astrbot.builtin_stars.builtin_commands.commands.help import HelpCommand
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.i18n import CORE_MESSAGES, get_config_locale, translate
+from astrbot.core.platform.astr_message_event import current_message_event
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
@@ -52,15 +53,34 @@ def test_translate_formats_localized_core_messages():
     assert set(CORE_MESSAGES["en-US"]) == set(CORE_MESSAGES["zh-CN"])
 
 
-def test_execution_context_locale_uses_default_and_profile():
+@pytest.mark.asyncio
+async def test_execution_context_locale_uses_default_and_profile():
     context = CoreExecutionContext.__new__(CoreExecutionContext)
     context._config = {"platform_settings": {"locale": "en-US"}}
     context.astrbot_config_mgr = SimpleNamespace(
         get_conf=lambda umo: {"platform_settings": {"locale": "zh-CN"}}
     )
 
-    assert context.locale() == "en-US"
-    assert context.locale("napcat:FriendMessage:1") == "zh-CN"
+    assert await context.get_locale() == "en-US"
+    assert await context.get_locale("napcat:FriendMessage:1") == "zh-CN"
+
+
+@pytest.mark.asyncio
+async def test_execution_context_locale_uses_active_message_session():
+    context = CoreExecutionContext.__new__(CoreExecutionContext)
+    context._config = {"platform_settings": {"locale": "en-US"}}
+    context.astrbot_config_mgr = SimpleNamespace(
+        get_conf=lambda umo: {"platform_settings": {"locale": "zh-CN"}}
+    )
+    event = SimpleNamespace(
+        _execution_active=True,
+        unified_msg_origin="napcat:FriendMessage:1",
+    )
+    token = current_message_event.set(event)
+    try:
+        assert await context.get_locale() == "zh-CN"
+    finally:
+        current_message_event.reset(token)
 
 
 @pytest.mark.asyncio
@@ -78,7 +98,8 @@ async def test_execution_session_locale_uses_preference_then_config():
     assert await context._session_locale("umo") == "en-US"
 
 
-def test_plugin_context_locale_uses_default_and_profile():
+@pytest.mark.asyncio
+async def test_plugin_context_locale_uses_default_and_profile():
     context = PluginContext.__new__(PluginContext)
     context.config = ConfigurationCapability(
         {"platform_settings": {"locale": "en-US"}},
@@ -87,8 +108,28 @@ def test_plugin_context_locale_uses_default_and_profile():
         ),
     )
 
-    assert context.locale() == "en-US"
-    assert context.locale("napcat:FriendMessage:1") == "zh-CN"
+    assert await context.get_locale() == "en-US"
+    assert await context.get_locale("napcat:FriendMessage:1") == "zh-CN"
+
+
+@pytest.mark.asyncio
+async def test_plugin_context_locale_uses_active_message_session():
+    context = PluginContext.__new__(PluginContext)
+    context.config = ConfigurationCapability(
+        {"platform_settings": {"locale": "en-US"}},
+        SimpleNamespace(
+            get_conf=lambda umo: {"platform_settings": {"locale": "zh-CN"}}
+        ),
+    )
+    event = SimpleNamespace(
+        _execution_active=True,
+        unified_msg_origin="napcat:FriendMessage:1",
+    )
+    token = current_message_event.set(event)
+    try:
+        assert await context.get_locale() == "zh-CN"
+    finally:
+        current_message_event.reset(token)
 
 
 @pytest.mark.asyncio

@@ -22,7 +22,11 @@ from astrbot.core.auth.models import Decision, Resource, Role, Subject
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.i18n import get_config_locale
 from astrbot.core.message.message_event_result import MessageChain
-from astrbot.core.platform.astr_message_event import AstrMessageEvent, MessageSession
+from astrbot.core.platform.astr_message_event import (
+    AstrMessageEvent,
+    MessageSession,
+    current_message_event,
+)
 from astrbot.core.platform.onebot_capability import OneBotCapability
 from astrbot.core.platform.send_result import DeliveryReceipt, PlatformSendResult
 from astrbot.core.platform.session_bridge import (
@@ -1621,17 +1625,22 @@ class PluginContext:
         self.authz = authz
         self.i18n = i18n
 
-    def locale(self, umo: str | None = None) -> str:
+    async def get_locale(self, umo: str | None = None) -> str:
         """Resolve the bot reply language for a session.
 
         Args:
-            umo: Unified message origin. Omit to use the default profile.
+            umo: Unified message origin. Omit to use the active message's
+                session, or the default profile if there is no active message.
 
         Returns:
             ``zh-CN`` or ``en-US`` from the effective configuration, falling
             back to ``zh-CN`` when missing or unsupported. This is independent
             of the WebUI display language.
         """
+        if umo is None:
+            event = current_message_event.get()
+            if event is not None and event._execution_active:
+                umo = event.unified_msg_origin
         return get_config_locale(self.config.get(umo))
 
     @classmethod

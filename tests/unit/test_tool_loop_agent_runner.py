@@ -2394,7 +2394,7 @@ async def test_llm_response_error_localizes_to_english(
     hooks = ClearingAgentBeginHooks()
     event = MockEvent("napcat:FriendMessage:1", "user-1")
     agent_context = MockAgentContext(event)
-    agent_context.context = SimpleNamespace(locale=lambda umo: "en-US")
+    agent_context.context = SimpleNamespace(get_locale=AsyncMock(return_value="en-US"))
 
     await runner.reset(
         provider=mock_provider,

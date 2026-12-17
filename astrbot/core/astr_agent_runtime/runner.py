@@ -104,13 +104,15 @@ def _record_tool_call_name(
     tool_name_by_call_id[str(tool_call_id)] = str(tool_name)
 
 
-def _resolve_agent_locale(agent_runner, astr_event) -> str:
+async def _resolve_agent_locale(agent_runner, astr_event) -> str:
     context = getattr(getattr(agent_runner, "run_context", None), "context", None)
     execution = getattr(context, "context", None)
-    get_locale = getattr(execution, "locale", None)
+    get_locale = getattr(execution, "get_locale", None)
     if callable(get_locale):
         try:
-            return str(get_locale(getattr(astr_event, "unified_msg_origin", None)))
+            return str(
+                await get_locale(getattr(astr_event, "unified_msg_origin", None))
+            )
         except Exception:
             return "zh-CN"
     return "zh-CN"
@@ -265,7 +267,7 @@ async def _emit_agent_response(
         tool_name_by_call_id,
         show_tool_use,
         show_tool_call_result,
-        _resolve_agent_locale(agent_runner, astr_event),
+        await _resolve_agent_locale(agent_runner, astr_event),
     ):
         return
 

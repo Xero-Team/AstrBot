@@ -121,6 +121,7 @@ def _history_merge_fields(
             index
             for index in range(len(message_to_save) - 1, -1, -1)
             if message_to_save[index].get("role") == "user"
+            and not message_to_save[index].get("_turn_continuation")
         ),
         None,
     )
@@ -739,7 +740,7 @@ class InternalAgentSubStage:
                 (
                     index
                     for index, message in enumerate(messages_to_save)
-                    if message.role == "user"
+                    if message.role == "user" and not message._turn_continuation
                 ),
                 default=0,
             )

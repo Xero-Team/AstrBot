@@ -137,11 +137,20 @@ async def _prepare_loop_contexts(
 
 def _provider_only_turns(history: list[dict]) -> list[dict]:
     """Return the trailing complete turns of ``history``, marked provider-only."""
-    turns = [
-        {"role": message["role"], "content": message["content"], "_no_save": True}
-        for message in history
-        if message.get("role") in {"user", "assistant"} and message.get("content")
-    ]
+    turns: list[dict] = []
+    for message in history:
+        if message.get("role") not in {"user", "assistant"}:
+            continue
+        if not message.get("content"):
+            continue
+        turn = {
+            "role": message["role"],
+            "content": message["content"],
+            "_no_save": True,
+        }
+        if message.get("_turn_continuation"):
+            turn["_turn_continuation"] = True
+        turns.append(turn)
     if turns and turns[-1]["role"] == "user":
         # Hand over whole turns so the block never ends on an unanswered request.
         turns.pop()

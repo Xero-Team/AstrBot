@@ -243,6 +243,25 @@ describe('ts gap coverage', () => {
     ]);
     expect(pluginI18n.configValue(plugin.i18n, 'a', 'missing')).toBeUndefined();
     expect(
+      pluginI18n.categoryName({
+        id: 'utility',
+        display_name: 'Utilities',
+        i18n: {
+          [pluginI18n.locale.value]: { display_name: '实用工具' },
+        },
+        order: 0,
+      }),
+    ).toBe('实用工具');
+    expect(
+      pluginI18n.categoryName({
+        id: 'utility',
+        display_name: 'Utilities',
+        order: 0,
+      }),
+    ).toBe('Utilities');
+    expect(pluginI18n.categoryName({ id: 'utility', order: 0 })).toBe('');
+    expect(pluginI18n.categoryName(null)).toBe('');
+    expect(
       resolvePluginI18nValue(
         plugin.i18n,
         pluginI18n.locale.value,

@@ -11,6 +11,7 @@ import { usePluginSources } from './usePluginSources';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import { getValidHashTab, replaceTabRoute } from '@/utils/hashRouteTabs';
 import { getPlatformDisplayName } from '@/utils/platformUtils';
+import { usePluginI18n } from '@/utils/pluginI18n';
 import { checkAstrBotVersionSupport } from '@/utils/pluginVersion';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import {
@@ -58,33 +59,6 @@ interface UninstallOptions {
   deleteData?: boolean;
   skipConfirm?: boolean;
 }
-
-interface CategoryMeta {
-  count: number;
-  rawLabel: string;
-}
-
-const MARKET_CATEGORY_ALIASES: Record<string, string> = {
-  ai_增强: 'ai_tools',
-  ai_tools: 'ai_tools',
-  entertainment: 'entertainment',
-  integrations: 'integrations',
-  knowledge_base: 'knowledge_base',
-  long_term_memory: 'long_term_memory',
-  productivity: 'productivity',
-  tools: 'tools',
-  utilities: 'utilities',
-  三方集成: 'integrations',
-  娱乐: 'entertainment',
-  工具: 'tools',
-  生活: 'utilities',
-  生活实用: 'utilities',
-  知识库: 'knowledge_base',
-  长期记忆: 'long_term_memory',
-  外部集成: 'integrations',
-  其他: 'other',
-  other: 'other',
-};
 
 interface LoadingDialogState {
   show: boolean;
@@ -145,6 +119,7 @@ export const useExtensionPage = () => {
   const commonStore = useCommonStore();
   const { t } = useI18n();
   const { tm, getRaw } = useModuleI18n('features/extension');
+  const { categoryName } = usePluginI18n();
   const router = useRouter();
   const route = useRoute();
   const {
@@ -311,107 +286,41 @@ export const useExtensionPage = () => {
   const sortBy = ref<SortBy>('default'); // default, stars, downloads, author, updated
   const sortOrder = ref<SortOrder>('desc'); // desc (降序) or asc (升序)
   const randomPluginNames = ref<string[]>([]);
-  const marketCategoryFilter = ref('all');
-
-  // 插件市场拼音搜索
-
-  const normalizeMarketCategory = (rawCategory: unknown): string => {
-    const normalized = String(rawCategory || '')
-      .trim()
-      .toLowerCase();
-    if (!normalized) {
-      return 'other';
-    }
-    const normalizedKey = normalized.replace(/[\s-]+/g, '_');
-    return MARKET_CATEGORY_ALIASES[normalizedKey] || normalizedKey;
-  };
-
-  const getMarketCategoryLabel = (key: string, rawCategory = '') => {
-    const fallbackMap: Record<string, string> = {
-      all: 'All',
-      ai_tools: 'AI Tools',
-      entertainment: 'Entertainment',
-      productivity: 'Productivity',
-      integrations: 'Integrations',
-      utilities: 'Utilities',
-      tools: 'Tools',
-      knowledge_base: 'Knowledge Base',
-      long_term_memory: 'Long-term Memory',
-      other: 'Other',
-    };
-    const categoryKey = normalizeMarketCategory(key);
-    const i18nKey = `market.categories.${categoryKey}`;
-    const translated = getRaw(i18nKey);
-    if (typeof translated === 'string') {
-      return translated;
-    }
-    if (fallbackMap[categoryKey]) {
-      return fallbackMap[categoryKey];
-    }
-    const normalizedRaw = String(rawCategory || '').trim();
-    if (normalizedRaw) {
-      return normalizedRaw;
-    }
-    return categoryKey
-      .split(/[_-]+/)
-      .filter(Boolean)
-      .map((part: string) => part[0].toUpperCase() + part.slice(1))
-      .join(' ');
-  };
-
-  const marketCategoryMeta = computed(() => {
-    const categories = new Map<string, CategoryMeta>();
-
-    for (const plugin of pluginMarketData.value) {
-      const categoryKey = normalizeMarketCategory(plugin?.category);
-      const categoryData = categories.get(categoryKey);
-      if (categoryData) {
-        categoryData.count += 1;
-        continue;
-      }
-      categories.set(categoryKey, {
-        count: 1,
-        rawLabel: String(plugin?.category || '').trim(),
-      });
-    }
-
-    return categories;
-  });
-
-  const marketCategoryCounts = computed<Record<string, number>>(() => {
-    const counts: Record<string, number> = {
-      all: pluginMarketData.value.length,
-    };
-    for (const [
-      categoryKey,
-      categoryData,
-    ] of marketCategoryMeta.value.entries()) {
-      counts[categoryKey] = categoryData.count;
-    }
-    return counts;
-  });
+  const marketCategoryFilter = ref('');
 
   const marketCategoryItems = computed(() => {
-    const items = [
-      {
-        value: 'all',
-        label: getMarketCategoryLabel('all'),
-        count: marketCategoryCounts.value.all || 0,
-      },
-    ];
+    const categories = new Map<
+      string,
+      { value: string; label: string; order: number; count: number }
+    >();
 
-    for (const [
-      categoryKey,
-      categoryData,
-    ] of marketCategoryMeta.value.entries()) {
-      items.push({
-        value: categoryKey,
-        label: getMarketCategoryLabel(categoryKey, categoryData.rawLabel),
-        count: categoryData.count,
-      });
+    for (const plugin of pluginMarketData.value) {
+      const category = plugin.market_category;
+      if (!category) continue;
+      const item = categories.get(category.id);
+      if (item) {
+        item.count += 1;
+      } else {
+        categories.set(category.id, {
+          value: category.id,
+          label: categoryName(category),
+          order: category.order,
+          count: 1,
+        });
+      }
     }
 
-    return items;
+    if (categories.size === 0) return [];
+    return [
+      {
+        value: '',
+        label: tm('market.categories.all'),
+        count: pluginMarketData.value.length,
+      },
+      ...[...categories.values()].sort(
+        (left, right) => left.order - right.order,
+      ),
+    ];
   });
 
   // 过滤要显示的插件
@@ -472,25 +381,14 @@ export const useExtensionPage = () => {
   // 过滤后的插件市场数据（带搜索）
   const filteredMarketPlugins = computed(() => {
     const query = buildSearchQuery(debouncedMarketSearch.value);
-    const targetCategory = normalizeMarketCategory(marketCategoryFilter.value);
-    const shouldFilterByCategory = marketCategoryFilter.value !== 'all';
-    if (!query) {
-      if (!shouldFilterByCategory) {
-        return pluginMarketData.value;
-      }
-      return pluginMarketData.value.filter(
-        (plugin) =>
-          normalizeMarketCategory(plugin?.category) === targetCategory,
-      );
-    }
+    const targetCategory = marketCategoryFilter.value;
+    if (!query && !targetCategory) return pluginMarketData.value;
 
-    return pluginMarketData.value.filter((plugin) => {
-      const matchesSearch = matchesPluginSearch(plugin, query);
-      const matchesCategory = shouldFilterByCategory
-        ? normalizeMarketCategory(plugin?.category) === targetCategory
-        : true;
-      return matchesSearch && matchesCategory;
-    });
+    return pluginMarketData.value.filter(
+      (plugin) =>
+        (!targetCategory || plugin.market_category?.id === targetCategory) &&
+        (!query || matchesPluginSearch(plugin, query)),
+    );
   });
 
   // 所有插件列表，推荐插件排在前面
@@ -1608,22 +1506,27 @@ export const useExtensionPage = () => {
     installSupport.message = result.message;
   };
 
+  const loadMarketPlugins = async (forceRefresh = false) => {
+    const source = selectedSource.value;
+    const data = await commonStore.getPluginCollections(forceRefresh, source);
+    if (source !== selectedSource.value) return false;
+
+    pluginMarketData.value = data;
+    trimExtensionName();
+    checkAlreadyInstalled();
+    await annotateMarketVersionSupport();
+    checkUpdate();
+    refreshRandomPlugins();
+    return source === selectedSource.value;
+  };
+
   // 刷新插件市场数据
   const refreshPluginMarket = async () => {
     refreshingMarket.value = true;
     loading_.value = true;
     try {
       // 强制刷新插件市场数据
-      const data = await commonStore.getPluginCollections(
-        true,
-        selectedSource.value,
-      );
-      pluginMarketData.value = data;
-      trimExtensionName();
-      checkAlreadyInstalled();
-      await annotateMarketVersionSupport();
-      checkUpdate();
-      refreshRandomPlugins();
+      if (!(await loadMarketPlugins(true))) return;
       currentPage.value = 1; // 重置到第一页
 
       toast(tm('messages.refreshSuccess'), 'success');
@@ -1680,16 +1583,7 @@ export const useExtensionPage = () => {
         void openExtensionConfig(plugin_name);
       }
 
-      const data = await commonStore.getPluginCollections(
-        false,
-        selectedSource.value,
-      );
-      pluginMarketData.value = data;
-      trimExtensionName();
-      checkAlreadyInstalled();
-      await annotateMarketVersionSupport();
-      checkUpdate();
-      refreshRandomPlugins();
+      await loadMarketPlugins();
     } catch (err) {
       toast(`${tm('messages.getMarketDataFailed')} ${err}`, 'error');
     } finally {
@@ -1759,22 +1653,22 @@ export const useExtensionPage = () => {
     void replaceTabRoute(router, route, newTab);
   });
 
+  watch(selectedSource, () => {
+    marketCategoryFilter.value = '';
+    pluginMarketData.value = [];
+  });
+
   watch(marketCategoryFilter, () => {
     if (activeTab.value === 'market') {
       currentPage.value = 1;
     }
   });
 
-  watch(
-    marketCategoryItems,
-    (newItems) => {
-      const validValues = new Set(newItems.map((item) => item.value));
-      if (!validValues.has(marketCategoryFilter.value)) {
-        marketCategoryFilter.value = 'all';
-      }
-    },
-    { immediate: true },
-  );
+  watch(marketCategoryItems, (newItems) => {
+    if (!newItems.some((item) => item.value === marketCategoryFilter.value)) {
+      marketCategoryFilter.value = '';
+    }
+  });
 
   return {
     commonStore,
@@ -1813,8 +1707,6 @@ export const useExtensionPage = () => {
     currentPage,
     marketCategoryFilter,
     marketCategoryItems,
-    marketCategoryCounts,
-    getMarketCategoryLabel,
     dangerConfirmDialog,
     selectedDangerPlugin,
     selectedMarketInstallPlugin,

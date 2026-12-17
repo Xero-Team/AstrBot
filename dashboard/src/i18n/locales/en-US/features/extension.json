@@ -146,20 +146,12 @@
   },
   "market": {
     "recommended": "🥳 Recommended",
-    "allPlugins": "📦 All Extensions",
     "category": "Category",
+    "expandCategories": "Show all categories",
+    "collapseCategories": "Collapse categories",
+    "refresh": "Refresh",
     "categories": {
-      "all": "All",
-      "ai_tools": "AI Tools",
-      "entertainment": "Entertainment",
-      "productivity": "Productivity",
-      "integrations": "Integrations",
-      "utilities": "Utilities",
-      "tools": "Tools",
-      "knowledge_base": "Knowledge Base",
-      "long_term_memory": "Long-term Memory",
-      "other": "Other",
-      "其他": "Other"
+      "all": "All"
     },
     "showFullName": "Full Name",
     "devDocs": "Extension Development Docs",

@@ -1,4 +1,5 @@
 import { useI18n } from '@/i18n/composables';
+import type { PluginMarketCategory } from '@/types/extensions';
 
 type I18nMap = Record<string, unknown>;
 
@@ -67,6 +68,26 @@ export function usePluginI18n() {
     return resolve(plugin?.i18n, 'metadata.display_name', fallback || '');
   };
 
+  const categoryName = (category?: PluginMarketCategory | null): string => {
+    const languageTag = String(locale.value || '').toLowerCase();
+    const translations = Object.entries(category?.i18n || {});
+    for (const candidate of [languageTag, languageTag.split('-')[0]]) {
+      const translation = translations.find(
+        ([tag]) => tag.toLowerCase() === candidate,
+      )?.[1];
+      const label =
+        translation && typeof translation === 'object'
+          ? (translation as I18nMap).display_name
+          : undefined;
+      if (typeof label === 'string' && label.trim()) {
+        return label.trim();
+      }
+    }
+    return typeof category?.display_name === 'string'
+      ? category.display_name.trim()
+      : '';
+  };
+
   const pluginDesc = (plugin: PluginLike, fallback = ''): string => {
     return resolve(
       plugin?.i18n,
@@ -106,6 +127,7 @@ export function usePluginI18n() {
     locale,
     resolve,
     pluginName,
+    categoryName,
     pluginDesc,
     pluginShortDesc,
     configValue,

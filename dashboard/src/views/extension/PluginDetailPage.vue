@@ -14,6 +14,7 @@ import defaultPluginIcon from '/favicon.svg';
 import { pluginApi } from '@/api/v1';
 import { useI18n } from '@/i18n/composables';
 import { safeHttpUrl } from '@/utils/safeUrl';
+import type { PluginMarketCategory } from '@/types/extensions';
 import { usePluginI18n } from '@/utils/pluginI18n';
 import PluginPlatformChip from '@/components/shared/PluginPlatformChip.vue';
 
@@ -80,9 +81,13 @@ const props = defineProps({
   },
 });
 
-const { tm, router, getMarketCategoryLabel, getRaw } = props.state;
+const { tm, router } = props.state;
 const { locale } = useI18n();
-const { pluginName, pluginDesc: resolvePluginDesc } = usePluginI18n();
+const {
+  categoryName,
+  pluginName,
+  pluginDesc: resolvePluginDesc,
+} = usePluginI18n();
 
 const markdown = new MarkdownIt({
   html: true,
@@ -196,21 +201,14 @@ const authorDisplay = computed(() => {
 });
 
 const categoryDisplay = computed(() => {
-  const rawCategory =
-    pluginData.value?.category || props.marketPlugin?.category || '';
-  const category = String(rawCategory || '').trim();
-  if (!category) return '';
-
-  if (typeof getMarketCategoryLabel === 'function') {
-    return getMarketCategoryLabel(category, category);
-  }
-
-  const normalized = category.toLowerCase().replace(/\s+/g, '_');
-  const translated =
-    typeof getRaw === 'function'
-      ? getRaw(`market.categories.${normalized}`)
-      : null;
-  return typeof translated === 'string' ? translated : category;
+  const category = isMarketDetail.value
+    ? (props.marketPlugin as { market_category?: PluginMarketCategory } | null)
+        ?.market_category
+    : (
+        pluginData.value?.install_source as
+          { category?: PluginMarketCategory } | undefined
+      )?.category;
+  return categoryName(category);
 });
 
 const authorWebsite = computed(() => {

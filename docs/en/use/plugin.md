@@ -25,6 +25,8 @@ The **AstrBot Plugin Market** tab uses an upstream compatibility source, not an 
 
 Appearing in that list does not mean the plugin runs on this branch. This fork requires Python 3.15+ and does not support the old plugin API.
 
+Category filters come from the selected market source. When it defines categories, select a chip above the plugin list to filter; each chip shows its plugin count, and an overflowing row scrolls horizontally or expands with the arrow.
+
 Check `astrbot_version` in the plugin metadata before installing. Plugins that need a Dashboard page must declare both:
 
 - `requires.dashboard_extension: 1`

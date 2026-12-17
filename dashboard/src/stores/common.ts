@@ -2,7 +2,10 @@ import { defineStore } from 'pinia';
 
 import { logApi, pluginApi, statsApi } from '@/api/v1';
 import { fetchWithAuth } from '@/api/http';
-import type { PluginMarketItem } from '@/types/extensions';
+import type {
+  PluginMarketCategory,
+  PluginMarketItem,
+} from '@/types/extensions';
 import { getMarketPluginId, isMarketMetaKey } from '@/utils/marketPluginKey';
 
 interface LogEntry {
@@ -38,9 +41,54 @@ const firstStringArray = (...candidates: unknown[]): string[] => {
   return [];
 };
 
+const normalizeMarketCategories = (
+  marketData: unknown,
+): Map<string, PluginMarketCategory> => {
+  const categories = new Map<string, PluginMarketCategory>();
+  if (!marketData || typeof marketData !== 'object') {
+    return categories;
+  }
+  const meta = (marketData as Record<string, unknown>).$meta;
+  const rawCategories =
+    meta && typeof meta === 'object'
+      ? (meta as Record<string, unknown>).categories
+      : undefined;
+  if (!Array.isArray(rawCategories)) {
+    return categories;
+  }
+  rawCategories.forEach((rawCategory, order) => {
+    if (!rawCategory || typeof rawCategory !== 'object') {
+      return;
+    }
+    const category = rawCategory as Record<string, unknown>;
+    const id = category.id;
+    const name = category.display_name;
+    if (
+      typeof id !== 'string' ||
+      !/^[a-z0-9][a-z0-9_]*$/.test(id) ||
+      typeof name !== 'string' ||
+      !name.trim() ||
+      categories.has(id)
+    ) {
+      return;
+    }
+    categories.set(id, {
+      id,
+      display_name: name.trim(),
+      i18n:
+        category.i18n && typeof category.i18n === 'object'
+          ? (category.i18n as Record<string, unknown>)
+          : undefined,
+      order,
+    });
+  });
+  return categories;
+};
+
 const normalizePluginMarketEntry = (
   key: string,
   rawPlugin: unknown,
+  categories: Map<string, PluginMarketCategory>,
 ): PluginMarketItem | null => {
   if (isMarketMetaKey(key)) {
     return null;
@@ -54,7 +102,11 @@ const normalizePluginMarketEntry = (
     typeof pluginData.name === 'string' && pluginData.name.trim()
       ? pluginData.name
       : key;
-  const { market_plugin_id: _ignoredMarketPluginId, ...record } = pluginData;
+  const {
+    market_plugin_id: _ignoredMarketPluginId,
+    category: _ignoredCategory,
+    ...record
+  } = pluginData;
   const item: PluginMarketItem = {
     ...record,
     name,
@@ -81,7 +133,10 @@ const normalizePluginMarketEntry = (
         ? (pluginData.i18n as Record<string, unknown>)
         : {},
     astrbot_version: toStringOr(pluginData.astrbot_version, ''),
-    category: toStringOr(pluginData.category, ''),
+    market_category:
+      typeof pluginData.category === 'string'
+        ? categories.get(pluginData.category)
+        : undefined,
     support_platforms: firstStringArray(
       pluginData.support_platforms,
       pluginData.support_platform,
@@ -99,9 +154,10 @@ const normalizePluginMarketData = (marketData: unknown): PluginMarketItem[] => {
   if (!marketData || typeof marketData !== 'object') {
     return [];
   }
+  const categories = normalizeMarketCategories(marketData);
 
   return Object.entries(marketData).flatMap(([key, rawPlugin]) => {
-    const item = normalizePluginMarketEntry(key, rawPlugin);
+    const item = normalizePluginMarketEntry(key, rawPlugin, categories);
     return item ? [item] : [];
   });
 };

@@ -34,8 +34,10 @@ vi.mock('@/api/v1', () => ({
       data: {
         status: 'ok',
         data: {
-          content: Array.from({ length: 120 }, (_, index) => `Line ${index}`)
-            .join('\n\n'),
+          content: Array.from(
+            { length: 120 },
+            (_, index) => `Line ${index}`,
+          ).join('\n\n'),
         },
       },
     })),
@@ -128,7 +130,7 @@ describe('extension runtime smokes', () => {
           refreshingMarket: ref(false),
           sortBy: ref('default'),
           sortOrder: ref('desc'),
-          marketCategoryFilter: ref('all'),
+          marketCategoryFilter: ref(''),
           marketCategoryItems: ref([]),
           randomPlugins: ref([]),
           refreshRandomPlugins: vi.fn(),

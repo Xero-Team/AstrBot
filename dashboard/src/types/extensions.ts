@@ -35,6 +35,13 @@ export interface InstalledPlugin extends PluginData {
   [key: string]: unknown;
 }
 
+export interface PluginMarketCategory {
+  id: string;
+  display_name?: string;
+  i18n?: Record<string, unknown>;
+  order: number;
+}
+
 export interface PluginMarketItem {
   name: string;
   trimmedName?: string;
@@ -56,7 +63,7 @@ export interface PluginMarketItem {
   download_url?: string;
   i18n?: Record<string, unknown>;
   astrbot_version?: string;
-  category?: string;
+  market_category?: PluginMarketCategory;
   market_plugin_id?: string;
   support_platforms?: string[];
   astrbot_support_checked?: boolean;

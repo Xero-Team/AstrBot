@@ -173,7 +173,9 @@ class SlackAdapter(Platform):
         position = 0
         for match in re.finditer(r"<@([^>]+)>", message_text):
             text = message_text[position : match.start()]
-            if text.strip():
+            # Text between two mentions is a real separator even when it is
+            # whitespace-only; outer whitespace is trimmed like before.
+            if text.strip() or (position and text):
                 components.append(Plain(text=text))
             components.append(Mention(target=match.group(1), name=""))
             position = match.end()

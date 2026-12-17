@@ -479,6 +479,8 @@ class RespondStage(Stage):
         attempts: list[DeliveryAttempt] = []
         for comp in result.chain:
             await asyncio.sleep(await self._calc_comp_interval(comp))
+            if event.is_stopped() and event.get_extra("agent_stop_requested"):
+                return self._receipt_for_attempts(event, attempts)
             if comp.type == Comp.ComponentType.Record:
                 chain = result.derive([comp])
             else:

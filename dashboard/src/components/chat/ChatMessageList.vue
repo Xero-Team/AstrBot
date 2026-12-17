@@ -244,6 +244,13 @@
                       />
                     </div>
 
+                    <ChatErrorCard
+                      v-else-if="part.type === 'error'"
+                      :code="part.code"
+                      :message="part.message"
+                      @configure-models="emit('configureModels')"
+                    />
+
                     <MarkdownMessagePart
                       v-else-if="part.type === 'plain'"
                       :content="part.text || ''"
@@ -521,6 +528,7 @@ import 'markstream-vue/index.css';
 import RegenerateMenu, {
   type RegenerateModelSelection,
 } from '@/components/chat/RegenerateMenu.vue';
+import ChatErrorCard from '@/components/chat/message_list_comps/ChatErrorCard.vue';
 import ThreadedMarkdownMessagePart from '@/components/chat/ThreadedMarkdownMessagePart.vue';
 import ReasoningBlock from '@/components/chat/message_list_comps/ReasoningBlock.vue';
 import ToolCallCard from '@/components/chat/message_list_comps/ToolCallCard.vue';
@@ -596,6 +604,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
+  configureModels: [];
   'update:editDraft': [value: string];
   openEdit: [message: ChatRecord];
   cancelEdit: [];

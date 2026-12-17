@@ -62,7 +62,24 @@ class HelpCommand:
             )
             return ""
 
-    async def _build_reserved_commands(self) -> list[tuple[str, str]]:
+    async def _localized_description(
+        self, event: AstrMessageEvent, item: dict, description: str
+    ) -> str:
+        handler_name = item.get("handler_name")
+        if (
+            item.get("module_path") == "astrbot.builtin_stars.builtin_commands.main"
+            and isinstance(handler_name, str)
+            and handler_name
+        ):
+            key = f"command.{handler_name}"
+            localized = await self.context.i18n.t(event, key)
+            if localized != key:
+                return localized
+        return description
+
+    async def _build_reserved_commands(
+        self, event: AstrMessageEvent
+    ) -> list[tuple[str, str]]:
         """Build the enabled reserved command list from live command configs."""
         try:
             commands = await self.context.runtime_info.commands()
@@ -71,7 +88,7 @@ class HelpCommand:
 
         lines: list[tuple[str, str]] = []
 
-        def walk(items: list[dict]) -> None:
+        async def walk(items: list[dict]) -> None:
             for item in items:
                 if not item.get("reserved") or not item.get("enabled"):
                     continue
@@ -86,7 +103,9 @@ class HelpCommand:
                 if not effective or effective == "help":
                     continue
 
-                description = item.get("description") or ""
+                description = await self._localized_description(
+                    event, item, item.get("description") or ""
+                )
                 desc_text = f" - {description}" if description else ""
                 lines.append((f"/{effective}", desc_text))
                 for sub in item.get("sub_commands") or []:
@@ -97,11 +116,13 @@ class HelpCommand:
                     )
                     if not sub_effective:
                         continue
-                    sub_description = sub.get("description") or ""
+                    sub_description = await self._localized_description(
+                        event, sub, sub.get("description") or ""
+                    )
                     sub_desc = f" - {sub_description}" if sub_description else ""
                     lines.append((f"  /{sub_effective}", sub_desc))
 
-        walk(commands)
+        await walk(commands)
         return lines
 
     async def _build_plain_text_message(
@@ -229,7 +250,7 @@ class HelpCommand:
         notice = await self._query_astrbot_notice()
 
         dashboard_version = await self.context.runtime_info.dashboard_version()
-        commands = await self._build_reserved_commands()
+        commands = await self._build_reserved_commands(event)
         plain_text = await self._build_plain_text_message(
             event,
             dashboard_version=dashboard_version,

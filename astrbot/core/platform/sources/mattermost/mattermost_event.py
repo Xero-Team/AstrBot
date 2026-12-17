@@ -14,7 +14,7 @@ from .client import MattermostClient
 
 
 class MattermostMessageEvent(AstrMessageEvent):
-    _FALLBACK_SENTENCE_PATTERN = re.compile(r"[^。？！~…]+[。？！~…]+")
+    _FALLBACK_SENTENCE_DELIMITERS = re.compile(r"[。？！~…]+")
 
     def __init__(
         self,
@@ -39,7 +39,7 @@ class MattermostMessageEvent(AstrMessageEvent):
         return await self.send_non_streaming_response(
             generator,
             use_fallback=use_fallback,
-            sentence_pattern=self._FALLBACK_SENTENCE_PATTERN,
+            sentence_delimiter_pattern=self._FALLBACK_SENTENCE_DELIMITERS,
             sleep=asyncio.sleep,
             record_empty=True,
         )

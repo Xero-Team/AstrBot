@@ -35,6 +35,7 @@
           :is-streaming="sending"
           :is-touch-device="isTouchDevice"
           variant="thread"
+          @configure-models="emit('configureModels')"
         />
       </div>
 
@@ -67,6 +68,7 @@ import { chatApi } from '@/api/v1';
 import { fetchWithAuth } from '@/api/http';
 import {
   appendCompletePlainSuffix,
+  appendError,
   appendPlain,
   appendReasoningPart,
   extractReasoningText,
@@ -98,6 +100,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  configureModels: [];
   'update:modelValue': [value: boolean];
   delete: [thread: ChatThread];
   'consume-step-up': [];
@@ -229,10 +232,7 @@ async function send() {
     });
   } catch (error) {
     if (abort.signal.aborted) return;
-    appendPlain(
-      threadBotRecord,
-      `\n\n${String((error as Error)?.message || error)}`,
-    );
+    appendError(threadBotRecord, error, 'connection_error');
     console.error('Failed to send thread message:', error);
   } finally {
     if (activeAbort === abort) {
@@ -352,8 +352,7 @@ function applyAgentStats(botRecord: ChatRecord, data: unknown) {
 }
 
 function applyErrorMessage(botRecord: ChatRecord, data: unknown) {
-  markMessageStarted(botRecord);
-  appendPlain(botRecord, `\n\n${String(data)}`);
+  appendError(botRecord, data);
 }
 
 function applyCompleteMessage(

@@ -134,6 +134,7 @@ _LOCAL_ROLE_METADATA = {
 DEFAULT_CONFIG = {
     "schema_revision": CONFIG_SCHEMA_REVISION,
     "platform_settings": {
+        "locale": "zh-CN",
         "unique_session": False,
         "group_sender_concurrency": False,
         "rate_limit": {
@@ -1267,6 +1268,10 @@ CONFIG_METADATA_2 = {
             "platform_settings": {
                 "type": "object",
                 "items": {
+                    "locale": {
+                        "type": "string",
+                        "options": ["zh-CN", "en-US"],
+                    },
                     "unique_session": {
                         "type": "bool",
                     },
@@ -1473,7 +1478,7 @@ CONFIG_METADATA_2 = {
                             "sexually_explicit": "BLOCK_MEDIUM_AND_ABOVE",
                             "dangerous_content": "BLOCK_MEDIUM_AND_ABOVE",
                         },
-                        "gm_thinking_config": {"budget": 0, "level": "HIGH"},
+                        "gm_thinking_config": {"budget": None, "level": "AUTO"},
                         "proxy_mode": "inherit",
                         "proxy_url": "",
                     },
@@ -1937,6 +1942,19 @@ CONFIG_METADATA_2 = {
                         "proxy_mode": "inherit",
                         "proxy_url": "",
                     },
+                    "DeepSeek STT(API)": {
+                        "id": "deepseek_stt",
+                        "provider": "deepseek",
+                        "type": "deepseek_stt_api",
+                        "provider_type": "speech_to_text",
+                        "enable": False,
+                        "api_key": "",
+                        "api_base": "https://api.deepseek.com/v1",
+                        "timeout": "120",
+                        "proxy_mode": "inherit",
+                        "proxy_url": "",
+                        "custom_headers": {},
+                    },
                     "Whisper(Local)": {
                         "provider": "openai",
                         "type": "openai_whisper_selfhost",
@@ -1968,6 +1986,21 @@ CONFIG_METADATA_2 = {
                         "timeout": "20",
                         "proxy_mode": "inherit",
                         "proxy_url": "",
+                    },
+                    "DeepSeek TTS(API)": {
+                        "id": "deepseek_tts",
+                        "type": "deepseek_tts_api",
+                        "provider": "deepseek",
+                        "provider_type": "text_to_speech",
+                        "enable": False,
+                        "api_key": "",
+                        "api_base": "https://api.deepseek.com/v1",
+                        "deepseek-tts-voice": "stella",
+                        "deepseek-tts-filter-markdown": True,
+                        "timeout": "20",
+                        "proxy_mode": "inherit",
+                        "proxy_url": "",
+                        "custom_headers": {},
                     },
                     "MiMo TTS(API)": {
                         "id": "mimo_tts",
@@ -2084,6 +2117,7 @@ CONFIG_METADATA_2 = {
                         "api_key": "",
                         "model": "cosyvoice-v1",
                         "dashscope_tts_voice": "",
+                        "dashscope_tts_websocket_url": "",
                         "timeout": "20",
                     },
                     "Azure TTS": {
@@ -2756,6 +2790,11 @@ CONFIG_METADATA_2 = {
                         "hint": "Azure_TTS 服务的订阅密钥（注意不是令牌）",
                     },
                     "dashscope_tts_voice": {"description": "音色", "type": "string"},
+                    "dashscope_tts_websocket_url": {
+                        "description": "WebSocket Endpoint",
+                        "type": "string",
+                        "hint": "可选，使用 Qwen-Audio-TTS 模型时填写。留空使用 DashScope SDK 默认地址。请填写完整 WebSocket 地址，例如 wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference，并将 {WorkspaceId} 替换为实际业务空间 ID。",
+                    },
                     "gm_resp_image_modal": {
                         "description": "启用图片模态",
                         "type": "bool",
@@ -2834,17 +2873,20 @@ CONFIG_METADATA_2 = {
                             "budget": {
                                 "description": "Thinking Budget",
                                 "type": "int",
-                                "hint": "Guides the model on the specific number of thinking tokens to use for reasoning. See: https://ai.google.dev/gemini-api/docs/thinking#set-budget",
+                                "nullable": True,
+                                "hint": "Thinking token budget for Gemini 2.5. Leave blank to use the model default. See https://ai.google.dev/gemini-api/docs/thinking#set-budget",
                             },
                             "level": {
                                 "description": "Thinking Level",
                                 "type": "string",
-                                "hint": "Recommended for Gemini 3 models and onwards, lets you control reasoning behavior.See: https://ai.google.dev/gemini-api/docs/thinking#thinking-levels",
+                                "hint": "AUTO uses Google's model default. See https://ai.google.dev/gemini-api/docs/thinking#thinking-levels",
                                 "options": [
+                                    "AUTO",
                                     "MINIMAL",
                                     "LOW",
                                     "MEDIUM",
                                     "HIGH",
+                                    "XHIGH",
                                 ],
                             },
                         },
@@ -3033,6 +3075,18 @@ CONFIG_METADATA_2 = {
                         "description": "voice",
                         "type": "string",
                         "hint": "OpenAI TTS 的声音。OpenAI 默认支持：'alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'",
+                    },
+                    "deepseek-tts-voice": {
+                        "description": "音色",
+                        "type": "string",
+                        "hint": "DeepSeek TTS 音色，实际请求使用对应的 voice_id。",
+                        "options": ["stella", "tide"],
+                        "labels": ["海星（女声，默认）", "暗潮（男声）"],
+                    },
+                    "deepseek-tts-filter-markdown": {
+                        "description": "过滤 Markdown",
+                        "type": "bool",
+                        "hint": "朗读前移除 Markdown 格式，默认启用。",
                     },
                     "mimo-tts-voice": {
                         "description": "音色",
@@ -4474,6 +4528,13 @@ CONFIG_METADATA_3 = {
                 "docs": "use/group-wake.html",
                 "type": "object",
                 "items": {
+                    "platform_settings.locale": {
+                        "description": "系统语言",
+                        "type": "string",
+                        "options": ["zh-CN", "en-US"],
+                        "labels": ["🇨🇳 简体中文", "🇺🇸 English"],
+                        "hint": "设置系统的语言，用于插件、错误信息回复等地方。不会改变模型回答或 WebUI 的语言。",
+                    },
                     "platform_settings.unique_session": {
                         "description": "隔离会话",
                         "type": "bool",
@@ -4532,6 +4593,7 @@ CONFIG_METADATA_3 = {
                         "description": "回复时的文本前缀",
                         "hint": "回复中附带的文本前缀。",
                         "type": "string",
+                        "collapsed": True,
                     },
                     "platform_settings.reply_with_mention": {
                         "description": "回复时 @ 发送人",
@@ -4547,11 +4609,13 @@ CONFIG_METADATA_3 = {
                         "description": "转发消息的字数阈值",
                         "hint": "在受支持的平台上，当回复消息过长时，采用 “合并消息转发” 的方式发送消息。",
                         "type": "int",
+                        "collapsed": True,
                     },
                     "platform_settings.empty_mention_waiting": {
                         "description": "只打指令前缀是否触发等待",
                         "hint": "当发送一条只有指令前缀的消息时，是否在接下来的 1 分钟内保持唤醒状态等待用户的第二条消息。",
                         "type": "bool",
+                        "collapsed": True,
                     },
                     "platform_settings.onebot_forward.expand_on_ingress": {
                         "description": "入口展开合并转发",

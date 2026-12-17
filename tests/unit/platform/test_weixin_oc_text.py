@@ -36,3 +36,21 @@ def test_parse_tool_progress_start_and_result():
         "tool_name": "web_search",
         "status": "failed",
     }
+
+
+def test_parse_tool_progress_english_markers():
+    assert parse_tool_progress("🔨 Calling tool: web_search") == {
+        "phase": "start",
+        "tool_name": "web_search",
+        "status": "unknown",
+    }
+    assert parse_tool_progress("🔨 Calling tool: web_search\n📎 Result: ok") == {
+        "phase": "end",
+        "tool_name": "web_search",
+        "status": "completed",
+    }
+    assert parse_tool_progress("🔨 Calling tool: web_search\n📎 Result: FAILED") == {
+        "phase": "end",
+        "tool_name": "web_search",
+        "status": "failed",
+    }

@@ -21,6 +21,19 @@ async def require_system_scope(request: Request) -> AuthContext:
     return await require_scope(request, "system")
 
 
+async def require_stats_read(request: Request) -> AuthContext:
+    """Allow the read-only overview for operators while keeping system writes root-only."""
+
+    auth = await require_scope(request, "system", authorize_action=False)
+    await require_resource_action(
+        request,
+        auth,
+        action="stats.read",
+        resource=Resource.named("system", "stats"),
+    )
+    return auth
+
+
 async def require_system_restart_scope(request: Request) -> AuthContext:
     """Require the specific, reauthenticated capability to restart AstrBot."""
 
@@ -53,10 +66,11 @@ async def _run(operation):
 @router.get("/stats")
 async def get_stats(
     offset_sec: int = Query(default=86400),
-    _auth: AuthContext = Depends(require_system_scope),
+    sections: str | None = Query(default=None),
+    _auth: AuthContext = Depends(require_stats_read),
     service: StatService = Depends(get_service),
 ):
-    return await _run(service.get_stat(offset_sec))
+    return await _run(service.get_stat(offset_sec, sections=sections))
 
 
 @router.get("/stats/provider-tokens")

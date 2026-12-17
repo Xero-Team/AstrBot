@@ -28,13 +28,9 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, type PropType } from 'vue';
+import type * as Shiki from '@/utils/shiki';
 import DOMPurify from 'dompurify';
 import { useModuleI18n } from '@/i18n/composables';
-import {
-  ensureShikiLanguages,
-  escapeHtml,
-  renderShikiCode,
-} from '@/utils/shiki';
 
 const props = defineProps({
   toolCall: {
@@ -61,8 +57,9 @@ const props = defineProps({
 
 const { tm } = useModuleI18n('features/chat');
 const isExpanded = ref(props.initialExpanded);
+let shiki: typeof Shiki;
 const shikiHighlighter = ref<Awaited<
-  ReturnType<typeof ensureShikiLanguages>
+  ReturnType<typeof Shiki.ensureShikiLanguages>
 > | null>(null);
 const shikiReady = ref(false);
 
@@ -90,11 +87,11 @@ const formattedResult = computed(() => {
 });
 
 const highlightedCode = computed(() => {
-  if (!shikiReady.value || !shikiHighlighter.value || !code.value) {
+  if (!shiki || !shikiReady.value || !shikiHighlighter.value || !code.value) {
     return '';
   }
   try {
-    const html = renderShikiCode(
+    const html = shiki.renderShikiCode(
       shikiHighlighter.value,
       code.value,
       'python',
@@ -104,7 +101,7 @@ const highlightedCode = computed(() => {
   } catch (err) {
     console.error('Failed to highlight code:', err);
     return DOMPurify.sanitize(
-      `<pre><code>${escapeHtml(code.value)}</code></pre>`,
+      `<pre><code>${shiki.escapeHtml(code.value)}</code></pre>`,
     );
   }
 });
@@ -118,7 +115,8 @@ const displayExpanded = computed(() => {
 
 onMounted(async () => {
   try {
-    shikiHighlighter.value = await ensureShikiLanguages(['python']);
+    shiki = await import('@/utils/shiki');
+    shikiHighlighter.value = await shiki.ensureShikiLanguages(['python']);
     shikiReady.value = true;
   } catch (err) {
     console.error('Failed to initialize Shiki:', err);

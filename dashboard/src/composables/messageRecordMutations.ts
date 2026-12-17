@@ -12,6 +12,24 @@ export function appendPlain(record: ChatRecord, text: string, append = true) {
   last.text = append ? `${last.text || ''}${text}` : text;
 }
 
+export function appendError(
+  record: ChatRecord,
+  error: unknown,
+  code = 'agent_error',
+) {
+  markMessageStarted(record);
+  const data =
+    error && typeof error === 'object'
+      ? (error as { code?: unknown; message?: unknown })
+      : undefined;
+  record.content.message.push({
+    type: 'error',
+    code: typeof data?.code === 'string' ? data.code : code,
+    message:
+      typeof data?.message === 'string' ? data.message : payloadText(error),
+  });
+}
+
 export function appendReasoningPart(record: ChatRecord, text: string) {
   markMessageStarted(record);
   if (!text) return;

@@ -408,7 +408,7 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
         return await self.send_non_streaming_response(
             generator,
             use_fallback=use_fallback,
-            sentence_pattern=re.compile(r"[^。？！~…]+[。？！~…]+"),
+            sentence_delimiter_pattern=re.compile(r"[。？！~…]+"),
         )
 
     async def get_group(self, group_id=None, **kwargs):

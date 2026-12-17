@@ -4,7 +4,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-LLM_ERROR_MESSAGE_EXTRA_KEY = "_llm_error_message"
+from astrbot.core.llm_error_messages import (
+    LLM_ERROR_MESSAGE_EXTRA_KEY as LLM_ERROR_MESSAGE_EXTRA_KEY,
+)
 
 
 @dataclass(slots=True)

@@ -2,7 +2,8 @@
   <CodeBlockNode
     :key="themeRenderKey"
     v-bind="forwardedBindings"
-    @copy="handleCopy"
+    :clipboard-writer="writeCodeToClipboard"
+    @copy="emit('copy', $event)"
   >
     <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
       <slot :name="slotName" v-bind="slotProps || {}" />
@@ -23,23 +24,17 @@ defineOptions({
 const props = defineProps<{
   node: CodeBlockNodeProps['node'];
   isDark?: boolean;
+  codeBlockOptions?: CodeBlockNodeProps['codeBlockOptions'];
 }>();
 
 const emit = defineEmits<{
   copy: [payload: string];
 }>();
 
-function handleCopy(payload: string) {
-  if (typeof payload !== 'string') return;
-
-  if (
-    typeof window === 'undefined' ||
-    !window.isSecureContext ||
-    !navigator.clipboard?.writeText
-  ) {
-    void copyToClipboard(payload);
+async function writeCodeToClipboard(code: string) {
+  if (!(await copyToClipboard(code))) {
+    throw new Error('Failed to copy code to the clipboard');
   }
-  emit('copy', payload);
 }
 
 const injectedIsDark = inject<Ref<boolean> | boolean>('isDark');
@@ -63,6 +58,13 @@ const forwardedBindings = computed(() => ({
   ...props,
   node: settledNode.value,
   isDark: effectiveIsDark.value,
+  codeBlockOptions: {
+    fontSize: 14,
+    overflow: 'scroll',
+    diffStyle: 'unified',
+    disableLineNumbers: !props.node.diff,
+    ...props.codeBlockOptions,
+  } satisfies CodeBlockNodeProps['codeBlockOptions'],
 }));
 const themeRenderKey = computed(() =>
   effectiveIsDark.value ? 'dark' : 'light',

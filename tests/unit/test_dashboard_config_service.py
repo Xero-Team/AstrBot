@@ -711,6 +711,41 @@ async def test_save_config_async_validates_grouped_sections() -> None:
 
 
 @pytest.mark.asyncio
+async def test_save_config_async_preserves_nullable_gemini_thinking_budget() -> None:
+    class FakeConfig(dict):
+        def __init__(self, initial: dict) -> None:
+            super().__init__(copy.deepcopy(initial))
+            self.saved = None
+
+        async def save_config_async(
+            self,
+            post_config=None,
+            *,
+            indent: int = 2,
+        ) -> bool:  # noqa: ARG002
+            self.saved = copy.deepcopy(post_config)
+            self.clear()
+            self.update(post_config)
+            return True
+
+    current = FakeConfig({"provider": []})
+    posted = {
+        "provider": [
+            {
+                "id": "gemini",
+                "type": "googlegenai_chat_completion",
+                "provider_type": "chat_completion",
+                "gm_thinking_config": {"budget": None, "level": "AUTO"},
+            }
+        ]
+    }
+
+    await config_service.save_config_async(posted, current, is_core=True)
+
+    assert current.saved["provider"][0]["gm_thinking_config"]["budget"] is None
+
+
+@pytest.mark.asyncio
 async def test_save_config_async_uses_plain_dict_snapshot_for_live_config(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,

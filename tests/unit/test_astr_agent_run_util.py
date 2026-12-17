@@ -140,6 +140,90 @@ async def test_run_agent_replaces_non_streaming_provider_error():
     assert "provider-secret" not in chains[0].get_plain_text()
 
 
+@pytest.mark.asyncio
+async def test_run_agent_streaming_webchat_provider_error_emits_chatui_error_chain():
+    event = FakeEvent(platform_name="webchat")
+    runner = FakeRunner(
+        [
+            SimpleNamespace(
+                type="err",
+                data={"chain": MessageChain().message("raw provider error")},
+            )
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    chains = [chain async for chain in util.run_agent(runner)]
+
+    assert len(chains) == 1
+    assert chains[0].type == "chatui_error"
+    assert [comp.data for comp in chains[0].chain] == [
+        {
+            "code": "provider_error",
+            "message": "Error occurred during AI execution.",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_run_agent_non_streaming_webchat_provider_error_sets_chatui_result():
+    event = FakeEvent(platform_name="webchat")
+    runner = FakeRunner(
+        [
+            SimpleNamespace(
+                type="err",
+                data={"chain": MessageChain().message("raw provider error")},
+            )
+        ],
+        event=event,
+    )
+
+    outputs = [chain async for chain in util.run_agent(runner)]
+
+    assert [chain.type for chain in outputs] == ["chatui_error"]
+    assert [comp.data for comp in event.result_history[0].chain] == [
+        {"code": "provider_error", "message": "Error occurred during AI execution."}
+    ]
+
+
+def test_build_agent_error_chain_prefers_localized_llm_error_message():
+    event = FakeEvent(platform_name="webchat")
+    event.set_extra("_llm_error_code", "noProvider")
+    event.set_extra("_llm_error_message", "LLM 请求失败：未找到可用模型。")
+
+    chain = util.build_agent_error_chain(event)
+
+    assert [comp.data for comp in chain.chain] == [
+        {"code": "noProvider", "message": "LLM 请求失败：未找到可用模型。"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_run_agent_non_streaming_webchat_exception_sets_chatui_error_result():
+    event = FakeEvent(platform_name="webchat")
+    runner = FakeRunner(RuntimeError("boom"), event=event)
+
+    outputs = [chain async for chain in util.run_agent(runner)]
+
+    assert outputs == []
+    assert len(event.result_history) == 1
+    result = event.result_history[0]
+    assert result.type == "chatui_error"
+    assert [comp.data for comp in result.chain] == [
+        {"code": "agent_error", "message": "Error occurred during AI execution."}
+    ]
+
+
+def test_build_agent_error_chain_uses_plain_text_outside_webchat():
+    event = FakeEvent(platform_name="telegram")
+
+    chain = util.build_agent_error_chain(event, "custom failure")
+
+    assert chain.type is None
+    assert chain.get_plain_text() == "custom failure"
+
+
 class MultiStepRunner(FakeRunner):
     def __init__(self, step_responses, *, event: FakeEvent, streaming: bool = False):
         super().__init__([], event=event, streaming=streaming)
@@ -246,6 +330,66 @@ async def test_run_agent_buffers_llm_results_until_done():
     assert len(event.result_history) == 1
     assert event.result_history[0].result_content_type == ResultContentType.LLM_RESULT
     assert event.clear_result_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_run_agent_emits_buffered_partial_before_provider_error():
+    event = FakeEvent(platform_name="webchat")
+    runner = FakeRunner(
+        [
+            _response("llm_result", MessageChain().message("partial")),
+            _response("err", MessageChain().message("raw provider error")),
+        ],
+        event=event,
+    )
+
+    outputs = [
+        chain
+        async for chain in util.run_agent(
+            runner,
+            buffer_intermediate_messages=True,
+        )
+    ]
+
+    assert len(outputs) == 2
+    assert outputs[0].get_plain_text() == "partial"
+    assert outputs[1].type == "chatui_error"
+    assert [comp.data for comp in outputs[1].chain] == [
+        {"code": "provider_error", "message": "Error occurred during AI execution."}
+    ]
+    assert len(event.result_history) == 2
+    assert event.result_history[0].get_plain_text() == "partial"
+    assert [comp.data for comp in event.result_history[1].chain] == [
+        {"code": "provider_error", "message": "Error occurred during AI execution."}
+    ]
+
+
+class BufferedThenRaiseRunner(FakeRunner):
+    async def step(self):
+        yield _response("llm_result", MessageChain().message("partial"))
+        raise RuntimeError("boom")
+
+
+@pytest.mark.asyncio
+async def test_run_agent_preserves_buffered_partial_on_exception():
+    event = FakeEvent(platform_name="webchat")
+    runner = BufferedThenRaiseRunner([], event=event)
+
+    outputs = [
+        chain
+        async for chain in util.run_agent(
+            runner,
+            buffer_intermediate_messages=True,
+        )
+    ]
+
+    assert [chain.get_plain_text() for chain in outputs] == ["partial"]
+    assert len(event.result_history) == 2
+    assert event.result_history[0].get_plain_text() == "partial"
+    assert event.result_history[1].type == "chatui_error"
+    assert [comp.data for comp in event.result_history[1].chain] == [
+        {"code": "agent_error", "message": "Error occurred during AI execution."}
+    ]
 
 
 @pytest.mark.asyncio
@@ -1083,3 +1227,27 @@ async def test_buffered_llm_output_is_flushed_when_the_step_limit_ends_the_run()
     ]
 
     assert [chain.get_plain_text() for chain in outputs] == ["intermediate"]
+
+
+def test_tool_status_messages_and_locale_resolution_localize_to_english():
+    chain = MessageChain(chain=[Json(data={"id": "call-1", "result": "ok"})])
+
+    assert (
+        util._build_tool_call_status_message({"name": "search"}, "en-US")
+        == "🔨 Calling tool: search"
+    )
+    assert util._build_tool_call_status_message(None, "en-US") == "🔨 Calling tool..."
+    assert util._build_tool_result_status_message(
+        chain, {"call-1": "search"}, "en-US"
+    ) == ("🔨 Calling tool: search\n📎 Result: ok")
+
+    runner = SimpleNamespace(
+        run_context=SimpleNamespace(
+            context=SimpleNamespace(context=SimpleNamespace(locale=lambda umo: "en-US"))
+        )
+    )
+    event = SimpleNamespace(unified_msg_origin="napcat:FriendMessage:1")
+    assert util._resolve_agent_locale(runner, event) == "en-US"
+    assert util._resolve_agent_locale(SimpleNamespace(run_context=None), event) == (
+        "zh-CN"
+    )

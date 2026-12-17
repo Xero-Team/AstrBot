@@ -1,8 +1,22 @@
 import { defineComponent, nextTick, reactive, ref } from 'vue';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import Chat from '@/components/chat/Chat.vue';
+import vuetify from '@/plugins/vuetify';
 import { mountWithVuetify } from './utils/mountWithVuetify';
+
+const defaultViewportWidth = window.innerWidth;
+
+function setViewportWidth(width: number) {
+  Object.defineProperty(window, 'innerWidth', {
+    configurable: true,
+    writable: true,
+    value: width,
+  });
+  vuetify.display.update();
+}
 
 const nextAnimationFrame = () =>
   new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
@@ -11,10 +25,12 @@ const testState = vi.hoisted(() => ({
   route: {
     path: '/chat',
     params: {} as Record<string, unknown>,
+    query: {} as Record<string, unknown>,
   },
   customizer: {
     uiTheme: 'AstrBotLight',
     chatSidebarOpen: true,
+    chatNavigationInSidebar: false,
     SET_CHAT_SIDEBAR(value: boolean) {
       testState.customizer.chatSidebarOpen = value;
     },
@@ -141,10 +157,15 @@ vi.mock('@/composables/useMediaHandling', () => ({
 }));
 
 vi.mock('@/composables/useRecording', () => ({
+  RECORDING_SAMPLE_INTERVAL_MS: 150,
   useRecording: () => ({
     isRecording: ref(false),
+    isStarting: ref(false),
+    levels: ref([]),
+    error: ref(null),
     startRecording: vi.fn(),
     stopRecording: vi.fn(),
+    cancelRecording: vi.fn(),
   }),
 }));
 
@@ -294,6 +315,14 @@ vi.mock('@/components/provider/ProviderChatCompletionPanel.vue', () => ({
   },
 }));
 
+vi.mock('@/views/ProviderPage.vue', () => ({
+  default: {
+    props: { defaultTab: String, embedded: Boolean },
+    template:
+      '<div class="provider-page-stub" :data-default-tab="defaultTab" :data-embedded="embedded ? \'true\' : \'false\'"></div>',
+  },
+}));
+
 function mountChat() {
   const Host = defineComponent({
     components: { Chat },
@@ -308,11 +337,15 @@ describe('Chat view smoke', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
+    setViewportWidth(defaultViewportWidth);
     localStorage.setItem('user', 'alice');
     testState.route.path = '/chat';
     testState.route.params = {};
+    testState.route.query = {};
     testState.customizer.uiTheme = 'AstrBotLight';
     testState.customizer.chatSidebarOpen = true;
+    testState.customizer.chatNavigationInSidebar = false;
     testState.sessions = [];
     testState.projects = [];
     testState.selectedProjectId = null;
@@ -339,12 +372,97 @@ describe('Chat view smoke', () => {
     };
   });
 
+  afterEach(() => {
+    setViewportWidth(defaultViewportWidth);
+  });
+
   it('renders the welcome chat state without crashing', async () => {
     const wrapper = mountChat();
     await flushPromises();
 
     expect(wrapper.find('.welcome-title').text()).toBe('How can AstrBot help?');
     expect(wrapper.find('.chat-input-stub').exists()).toBe(true);
+  });
+
+  it('returns to the last bot route from the sidebar chat navigation', async () => {
+    testState.customizer.chatNavigationInSidebar = true;
+    sessionStorage.setItem('astrbot:last_bot_route', '/platforms');
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    const backButton = wrapper.get('.sidebar-back-btn');
+    expect(backButton.text()).toContain('core.navigation.backToNavigation');
+    await backButton.trigger('click');
+    await flushPromises();
+
+    expect(testState.routerPushMock).toHaveBeenCalledWith('/platforms');
+  });
+
+  it('falls back to the dashboard root for a stale chat route', async () => {
+    testState.customizer.chatNavigationInSidebar = true;
+    sessionStorage.setItem('astrbot:last_bot_route', '/chat/session-old');
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    await wrapper.get('.sidebar-back-btn').trigger('click');
+    await flushPromises();
+
+    expect(testState.routerPushMock).toHaveBeenCalledWith('/');
+  });
+
+  it('pairs the chat sidebar beside the navigation rail on desktop', async () => {
+    setViewportWidth(1440);
+    testState.customizer.chatNavigationInSidebar = true;
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    const sidebar = wrapper.get('.chat-sidebar');
+    expect(sidebar.classes()).toContain('chat-sidebar--paired');
+    expect(sidebar.classes()).toContain('sidebar-page-navigation');
+    expect(wrapper.find('.sidebar-back-btn').exists()).toBe(false);
+    expect(
+      wrapper.findComponent({ name: 'VNavigationDrawer' }).props('order'),
+    ).toBe(1);
+
+    const toggle = wrapper.get('.session-section-toggle');
+    expect(toggle.attributes('aria-expanded')).toBe('true');
+    expect(wrapper.get('.session-list').isVisible()).toBe(true);
+
+    await toggle.trigger('click');
+    await flushPromises();
+
+    expect(
+      wrapper.get('.session-section-toggle').attributes('aria-expanded'),
+    ).toBe('false');
+    expect(wrapper.get('.session-list').isVisible()).toBe(false);
+    expect(localStorage.getItem('chatSessionsExpanded')).toBe('false');
+
+    const sidebarSource = readFileSync(
+      resolve(process.cwd(), 'src/components/chat/ChatSidebar.vue'),
+      'utf8',
+    );
+    const headerRule = sidebarSource.slice(
+      sidebarSource.indexOf('.session-section-header {'),
+      sidebarSource.indexOf(
+        '}',
+        sidebarSource.indexOf('.session-section-header {'),
+      ),
+    );
+    expect(headerRule).toContain('color: var(--chat-muted);');
+    expect(headerRule).not.toContain('--chat-section-label');
+
+    wrapper.unmount();
+
+    const remounted = mountChat();
+    await flushPromises();
+    expect(
+      remounted.get('.session-section-toggle').attributes('aria-expanded'),
+    ).toBe('false');
+    expect(remounted.get('.session-list').isVisible()).toBe(false);
+    remounted.unmount();
   });
 
   it('mounts when browser storage is unavailable', async () => {
@@ -406,6 +524,34 @@ describe('Chat view smoke', () => {
     await flushPromises();
   });
 
+  it('starts loading the selected session before route navigation completes', async () => {
+    let resolvePush!: () => void;
+    testState.sessions = [
+      {
+        session_id: 'session-1',
+        display_name: 'Session 1',
+      },
+    ];
+    testState.routerPushMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePush = resolve;
+        }),
+    );
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    await wrapper.get('.session-item').trigger('click');
+    await nextTick();
+
+    expect(testState.routerPushMock).toHaveBeenCalledWith('/chat/session-1');
+    expect(testState.loadSessionMessagesMock).toHaveBeenCalledWith('session-1');
+
+    resolvePush();
+    await flushPromises();
+  });
+
   it('does not navigate away after another session wins a deletion race', async () => {
     let resolveDelete!: (deleted: boolean) => void;
     testState.currSessionId = 'session-a';
@@ -448,6 +594,60 @@ describe('Chat view smoke', () => {
 
     expect(wrapper.find('.provider-workspace-stub').exists()).toBe(true);
     expect(wrapper.find('.welcome-title').exists()).toBe(false);
+  });
+
+  it('switches provider workspace types from the embedded selector', async () => {
+    testState.route.path = '/chat/models';
+    testState.route.params = { conversationId: 'models' };
+    testState.route.query = {};
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    const trigger = wrapper.get('.provider-type-trigger');
+    expect(trigger.attributes('aria-label')).toBe(
+      'providerWorkspace.selectType',
+    );
+    expect(trigger.text()).toContain('providerWorkspace.chatCompletion');
+
+    const speechItem = wrapper
+      .findAll('.provider-workspace-toolbar .v-list-item')
+      .find((item) => item.text().includes('providerWorkspace.speechToText'));
+    expect(speechItem).toBeDefined();
+    await speechItem!.trigger('click');
+    await flushPromises();
+    expect(testState.routerPushMock).toHaveBeenCalledWith({
+      path: '/chat/models',
+      query: { type: 'speech_to_text' },
+    });
+
+    const ttsItem = wrapper
+      .findAll('.provider-workspace-toolbar .v-list-item')
+      .find((item) => item.text().includes('providerWorkspace.textToSpeech'));
+    expect(ttsItem).toBeDefined();
+    await ttsItem!.trigger('click');
+    await flushPromises();
+    expect(testState.routerPushMock).toHaveBeenCalledWith({
+      path: '/chat/models',
+      query: { type: 'text_to_speech' },
+    });
+  });
+
+  it('renders the embedded provider page for the selected workspace type', async () => {
+    testState.route.path = '/chat/models';
+    testState.route.params = { conversationId: 'models' };
+    testState.route.query = { type: 'speech_to_text' };
+
+    const wrapper = mountChat();
+    await flushPromises();
+
+    const page = wrapper.get('.provider-page-stub');
+    expect(page.attributes('data-default-tab')).toBe('speech_to_text');
+    expect(page.attributes('data-embedded')).toBe('true');
+    expect(wrapper.find('.provider-workspace-stub').exists()).toBe(false);
+    expect(wrapper.get('.provider-type-trigger').text()).toContain(
+      'providerWorkspace.speechToText',
+    );
   });
 
   it('passes the project placeholder only to the project composer', async () => {

@@ -45,6 +45,7 @@ def _provider(model: str = "qwen3-tts-flash") -> ProviderDashscopeTTSAPI:
     provider.voice = "test-voice"
     provider.chosen_api_key = "test-key"
     provider.timeout_ms = 1_000
+    provider.websocket_url = None
     return provider
 
 
@@ -239,6 +240,48 @@ async def test_dashscope_tts_download_reads_until_eof(monkeypatch) -> None:
     assert await provider._download_audio_from_url("https://example.test/a.wav") == (
         b"first-second"
     )
+
+
+@pytest.mark.asyncio
+async def test_dashscope_tts_qwen_audio_uses_synthesizer_endpoint_and_instance_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    provider = _provider("qwen-audio-tts")
+    provider.request_headers = {
+        "User-Agent": "astrbot/test",
+        "Authorization": "Bearer stale-key",
+    }
+    provider.websocket_url = (
+        "wss://workspace.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference"
+    )
+    captured: dict[str, object] = {}
+
+    class _Synthesizer:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+        def call(self, _text: str, _timeout: int) -> bytes:
+            return b"audio"
+
+    monkeypatch.setattr(dashscope_tts, "SpeechSynthesizer", _Synthesizer)
+    monkeypatch.setattr(dashscope_tts, "get_astrbot_temp_path", lambda: str(tmp_path))
+
+    audio_path = await provider.get_audio("hello")
+
+    assert Path(audio_path).read_bytes() == b"audio"
+    assert captured["url"] == provider.websocket_url
+    assert captured["model"] == "qwen-audio-tts"
+    assert captured["headers"] == {
+        "user-agent": "astrbot/test",
+        "Authorization": "Bearer test-key",
+    }
+
+
+def test_dashscope_tts_routes_qwen_audio_to_synthesizer() -> None:
+    provider = _provider()
+    assert provider._is_qwen_tts_model("qwen3-tts-flash") is True
+    assert provider._is_qwen_tts_model("qwen-audio-tts") is False
+    assert provider._is_qwen_tts_model("cosyvoice-v1") is False
 
 
 def test_dashscope_tts_selects_voice_for_model_family() -> None:

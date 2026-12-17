@@ -294,6 +294,7 @@ def create_dashboard_asgi_app(
             platform_message_history_manager=runtime.platform_message_history_manager,
             umop_config_router=runtime.umop_config_router,
             webchat_run_coordinator=runtime.webchat_run_coordinator,
+            provider_manager=runtime.provider_manager,
             authorization=getattr(runtime.services, "authorization", None),
             active_event_control=runtime.execution_context.active_event_registry,
         ),

@@ -324,3 +324,36 @@ async def test_star_request_process_redacts_im_reply_and_hook_traceback(monkeypa
     assert "password=[REDACTED]" in im_text
     assert "[REDACTED_URL]" in im_text
     assert event.is_stopped() is True
+
+
+@pytest.mark.asyncio
+async def test_star_request_handler_error_localizes_to_english(monkeypatch):
+    stage, catalogs = _stage_with_runtime()
+    stage.ctx.astrbot_config = {"platform_settings": {"locale": "en-US"}}
+    handler = _handler_meta("boom")
+    event = FakeEvent(
+        {"activated_handlers": [handler], "handlers_parsed_params": {}},
+        at_or_wake=True,
+    )
+    _publish_plugin(catalogs, "plugin.module")
+
+    async def fake_call_handler(event_arg, handler_obj, **params):
+        if False:
+            yield None
+        raise RuntimeError("broken handler")
+
+    monkeypatch.setattr(star_request, "call_handler", fake_call_handler)
+    monkeypatch.setattr(star_request, "call_event_hook", AsyncMock(return_value=False))
+
+    yielded = [item async for item in stage.process(event)]
+
+    assert yielded == [None]
+    assert (
+        event.result_history[-1]
+        .get_plain_text()
+        .startswith(
+            ":("
+            + "\n\n"
+            + "An error occurred in handler boom of plugin demo-plugin: broken handler"
+        )
+    )

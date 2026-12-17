@@ -73,6 +73,7 @@ describe('chat interaction smokes', () => {
 
     expect(wrapper.find('.project-list-wrap').isVisible()).toBe(true);
     expect(wrapper.text()).toContain('Inbox');
+    expect(localStorage.getItem('projectsExpanded')).toBe('true');
 
     await wrapper.find('.create-project-item').trigger('click');
     expect(wrapper.emitted('createProject')).toHaveLength(1);
@@ -97,6 +98,29 @@ describe('chat interaction smokes', () => {
         ),
       ),
     ).toBe(false);
+  });
+
+  it('shows the empty project state and recovers from invalid collapse storage', async () => {
+    localStorage.setItem('projectsExpanded', 'not-json');
+
+    const wrapper = mountWithVuetify(ProjectList, {
+      props: {
+        initialExpanded: true,
+        selectedProjectId: null,
+        projects: [],
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.find('.project-list-wrap').isVisible()).toBe(true);
+    expect(wrapper.find('.project-list-empty').text()).toBe('No projects');
+
+    await wrapper.find('.project-btn').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.project-list-wrap').isVisible()).toBe(false);
+    expect(localStorage.getItem('projectsExpanded')).toBe('false');
+    wrapper.unmount();
   });
 
   it('keeps the project dialog open and disables actions while saving', async () => {

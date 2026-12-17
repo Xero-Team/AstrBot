@@ -2,11 +2,16 @@
   <v-navigation-drawer
     v-model="chatSidebarDrawer"
     class="chat-sidebar"
-    :class="{ collapsed: isSidebarCollapsed }"
+    :class="{
+      collapsed: isSidebarCollapsed,
+      'sidebar-page-navigation': showBackToNavigation || pairedNavigation,
+      'chat-sidebar--paired': pairedNavigation,
+    }"
     :permanent="lgAndUp"
     :temporary="!lgAndUp"
     :rail="lgAndUp && collapsed"
     :width="280"
+    :order="1"
     :rail-width="68"
     location="left"
     floating
@@ -18,6 +23,13 @@
           size="small"
           variant="text"
           class="sidebar-toggle"
+          :aria-label="
+            t(
+              isSidebarCollapsed
+                ? 'core.navigation.expandSidebar'
+                : 'core.navigation.collapseSidebar',
+            )
+          "
           @click="emit('update:collapsed', !collapsed)"
         >
           <v-icon
@@ -29,6 +41,33 @@
           </v-icon>
         </v-btn>
       </div>
+
+      <v-btn
+        v-if="showBackToNavigation"
+        class="new-chat-btn sidebar-back-btn"
+        :class="{ 'icon-only': isSidebarCollapsed }"
+        variant="text"
+        :icon="isSidebarCollapsed"
+        :aria-label="t('core.navigation.backToNavigation')"
+        @click="emit('back-to-navigation')"
+      >
+        <v-icon
+          size="20"
+          class="sidebar-action-icon"
+          :class="{ 'mr-2': !isSidebarCollapsed }"
+          >mdi-arrow-left</v-icon
+        >
+        <span v-if="!isSidebarCollapsed">{{
+          t('core.navigation.backToNavigation')
+        }}</span>
+        <v-tooltip
+          v-if="isSidebarCollapsed"
+          activator="parent"
+          location="right"
+          :text="t('core.navigation.backToNavigation')"
+          :open-delay="0"
+        />
+      </v-btn>
 
       <v-btn
         class="new-chat-btn sidebar-provider-btn"
@@ -93,8 +132,23 @@
       />
     </div>
 
+    <div v-if="!isSidebarCollapsed" class="session-section-header">
+      <button
+        type="button"
+        class="session-section-toggle"
+        :aria-expanded="sessionsExpanded"
+        @click="sessionsExpanded = !sessionsExpanded"
+      >
+        <span>{{ tm('conversation.title') }}</span>
+        <v-icon size="16" aria-hidden="true">
+          {{ sessionsExpanded ? 'mdi-chevron-down' : 'mdi-chevron-right' }}
+        </v-icon>
+      </button>
+    </div>
+
     <div
       v-if="!isSidebarCollapsed"
+      v-show="sessionsExpanded"
       ref="sidebarContent"
       class="session-list"
       @scroll.passive="loadMoreSessions"
@@ -158,14 +212,14 @@
       </div>
 
       <v-progress-linear
-        v-if="sessionsPagination.loading"
+        v-if="sessionsExpanded && sessionsPagination.loading"
         color="primary"
         height="2"
         indeterminate
         :aria-label="tm('conversation.loading')"
       />
       <ChatLoadError
-        v-if="sessionsPagination.error"
+        v-if="sessionsExpanded && sessionsPagination.error"
         :message="tm('conversation.loadFailed')"
         :loading="sessionsPagination.loading"
         @retry="emit('load-sessions', sessionsPagination.append)"
@@ -330,6 +384,10 @@ import { useDisplay } from 'vuetify';
 import StyledMenu from '@/components/shared/StyledMenu.vue';
 import ProjectList, { type Project } from '@/components/chat/ProjectList.vue';
 import ChatLoadError from '@/components/chat/ChatLoadError.vue';
+import {
+  readStoredValue,
+  writeStoredValue,
+} from '@/components/chat/chatHelpers';
 import { useCustomizerStore } from '@/stores/customizer';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import type { Locale } from '@/i18n/types';
@@ -352,6 +410,8 @@ interface SidebarPagination {
 interface Props {
   collapsed: boolean;
   isSidebarCollapsed: boolean;
+  showBackToNavigation?: boolean;
+  pairedNavigation?: boolean;
   projects: Project[];
   selectedProjectId: string | null;
   sessions: Session[];
@@ -385,6 +445,7 @@ const emit = defineEmits<{
   'switch-language': [locale: Locale];
   'toggle-theme': [];
   'update:collapsed': [collapsed: boolean];
+  'back-to-navigation': [];
   'load-sessions': [append: boolean];
   'search-sessions': [value: string];
 }>();
@@ -432,11 +493,19 @@ onBeforeUnmount(() => {
 });
 
 const sidebarContent = ref<HTMLElement | null>(null);
+const sessionsExpanded = ref(
+  readStoredValue('chatSessionsExpanded') !== 'false',
+);
+
+watch(sessionsExpanded, (expanded) => {
+  writeStoredValue('chatSessionsExpanded', String(expanded));
+});
 
 /** Request the next sidebar page when the scroll container nears its end. */
 function loadMoreSessions() {
   const container = sidebarContent.value;
   if (
+    !sessionsExpanded.value ||
     !container ||
     container.clientHeight === 0 ||
     props.isSidebarCollapsed ||
@@ -460,6 +529,7 @@ watch(
     () => props.sessionsPagination.loading,
     () => props.sessions.length,
     () => props.isSidebarCollapsed,
+    sessionsExpanded,
   ],
   () => {
     void nextTick(loadMoreSessions);
@@ -480,6 +550,28 @@ function sessionTitle(session: Session) {
 
 .chat-sidebar.collapsed {
   background: transparent;
+}
+
+.chat-sidebar--paired {
+  border-radius: 16px 0 0 16px;
+  animation: paired-sidebar-enter 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes paired-sidebar-enter {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 0 100%);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-sidebar--paired {
+    animation: none;
+  }
 }
 
 .chat-sidebar :deep(.v-navigation-drawer__content) {
@@ -533,6 +625,33 @@ function sessionTitle(session: Session) {
   margin-bottom: 8px;
 }
 
+.sidebar-back-btn {
+  margin-bottom: 8px;
+}
+
+.sidebar-page-navigation .sidebar-top > :not(.brand-row),
+.sidebar-page-navigation .session-list {
+  animation: sidebar-page-forward 180ms ease-out;
+}
+
+@keyframes sidebar-page-forward {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-page-navigation .sidebar-top > :not(.brand-row),
+  .sidebar-page-navigation .session-list {
+    animation: none;
+  }
+}
+
 .new-chat-btn:not(.icon-only),
 .settings-btn:not(.icon-only) {
   padding-inline: 12px;
@@ -571,10 +690,31 @@ function sessionTitle(session: Session) {
   padding: 4px 12px 0;
 }
 
+.session-section-header {
+  padding: 4px 12px 0;
+  color: var(--chat-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.session-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.session-section-toggle:hover {
+  color: rgb(var(--v-theme-on-surface));
+}
+
 .session-list {
   flex: 1;
   overflow-y: auto;
-  padding: 4px 12px 12px;
+  padding: 0 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;

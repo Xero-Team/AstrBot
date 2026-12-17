@@ -94,6 +94,19 @@ test('scanUsedIcons extracts mdi-* icon names from files', () => {
   assert.deepEqual(icons, expectedIcons);
 });
 
+test('scanUsedIcons ignores mdi-prefixed path segments and file names', () => {
+  const tmp = makeTmpDir();
+  writeFileSync(
+    join(tmp, 'A.vue'),
+    'src="/assets/mdi-unknown.svg" icon="mdi-home" class="foo-mdi-ignored"',
+  );
+
+  const icons = scanUsedIcons(collectFiles(tmp, ['.vue']));
+  assert.ok(icons.has('mdi-home'));
+  assert.ok(!icons.has('mdi-unknown'));
+  assert.ok(!icons.has('mdi-ignored'));
+});
+
 test('scanUsedIcons excludes utility classes', () => {
   const tmp = makeTmpDir();
   writeFileSync(

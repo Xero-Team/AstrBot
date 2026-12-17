@@ -1,5 +1,5 @@
 {
-  "welcome": "欢迎",
+  "welcome": "总览",
   "platforms": "机器人",
   "providers": "模型提供商",
   "commands": "指令管理",
@@ -23,6 +23,7 @@
   },
   "config": "配置文件",
   "chat": "聊天",
+  "backToNavigation": "返回导航",
   "cron": "未来任务",
   "sessionManagement": "自定义规则",
   "dataFiles": "数据文件",
@@ -37,6 +38,8 @@
   "faq": "FAQ",
   "github": "GitHub",
   "toggleSidebar": "切换导航栏",
+  "expandSidebar": "展开侧边栏",
+  "collapseSidebar": "收起侧边栏",
   "drag": "拖拽",
   "groups": {
     "more": "更多功能"

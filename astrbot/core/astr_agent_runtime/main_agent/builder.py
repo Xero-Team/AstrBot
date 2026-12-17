@@ -28,7 +28,6 @@ from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
 from astrbot.core.astr_agent_runtime.runner import AgentRunner
 from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
 from astrbot.core.astr_main_agent_resources import (
-    TOOL_CALL_PROMPT,
     TOOL_CALL_PROMPT_SKILLS_LIKE_MODE,
 )
 from astrbot.core.config.agent_runner import coerce_provider_ids
@@ -38,7 +37,6 @@ from astrbot.core.conversation_mgr import (
     load_sanitized_history,
 )
 from astrbot.core.db.protocols import PlatformSessionStore
-from astrbot.core.message.json_card import coalesce_prompt_with_json_cards
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
@@ -308,10 +306,8 @@ async def build_main_agent(
             req.audio_urls = []
             if sel_model := event.get_extra("selected_model"):
                 req.model = sel_model
-            req.prompt = coalesce_prompt_with_json_cards(
-                event,
-                event.message_str,
-            )
+            req.prompt = event.message_str
+            event.set_extra("_default_event_prompt", True)
 
             is_work_run = loop_mode_of(event.get_extra("btw_loop")) == "work"
             conversation = await request._get_session_conv(
@@ -398,9 +394,9 @@ async def build_main_agent(
 
     if req.func_tool and req.func_tool.tools:
         tool_prompt = (
-            TOOL_CALL_PROMPT
-            if config.tool_schema_mode == "full"
-            else TOOL_CALL_PROMPT_SKILLS_LIKE_MODE
+            TOOL_CALL_PROMPT_SKILLS_LIKE_MODE
+            if config.tool_schema_mode == "skills_like"
+            else ""
         )
 
         if config.computer_use_runtime == "local":
@@ -411,7 +407,8 @@ async def build_main_agent(
                 "perform all file-related operations in this workspace.\n"
             )
 
-        req.system_prompt += f"\n{tool_prompt}\n"
+        if tool_prompt:
+            req.system_prompt += f"\n{tool_prompt}\n"
 
     web_search._apply_web_search_citation_prompt(event, req)
 

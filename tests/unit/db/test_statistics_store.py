@@ -2,21 +2,28 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+import astrbot.core.db.stores.statistics as statistics_store
 from astrbot.core.db.po import ProviderStat
 from astrbot.core.db.sqlite import SQLiteDatabase
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("minute", [5, 45], ids=["past-boundary", "before-boundary"])
 async def test_platform_stats_upsert_count_and_time_window_ordering(
     temp_db: SQLiteDatabase,
+    monkeypatch: pytest.MonkeyPatch,
+    minute: int,
 ):
-    now = (
-        datetime.now(UTC)
-        .replace(tzinfo=None)
-        .replace(minute=0, second=0, microsecond=0)
-    )
-    older_hour = now - timedelta(hours=2)
-    newer_hour = now - timedelta(hours=1)
+    fixed_now = datetime(2026, 12, 16, 2, minute, tzinfo=UTC)
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+    monkeypatch.setattr(statistics_store, "datetime", _FixedDateTime)
+    older_hour = statistics_store.utc_local_hour_bucket(fixed_now - timedelta(hours=2))
+    newer_hour = statistics_store.utc_local_hour_bucket(fixed_now - timedelta(hours=1))
 
     await temp_db.insert_platform_stats(
         "telegram",
@@ -87,7 +94,7 @@ async def test_insert_provider_stat_normalizes_defaults_and_persists_numbers(
 
 
 @pytest.mark.asyncio
-async def test_platform_stats_default_timestamp_is_utc_hour_bucket(
+async def test_platform_stats_default_timestamp_is_local_hour_bucket_in_utc(
     temp_db: SQLiteDatabase,
 ):
     await temp_db.insert_platform_stats("slack", "bot", count=1)
@@ -96,8 +103,9 @@ async def test_platform_stats_default_timestamp_is_utc_hour_bucket(
 
     assert len(rows) == 1
     stored = rows[0].timestamp
-    assert stored.minute == 0
-    assert stored.second == 0
-    assert stored.microsecond == 0
+    local_stored = stored.replace(tzinfo=UTC).astimezone()
+    assert local_stored.minute == 0
+    assert local_stored.second == 0
+    assert local_stored.microsecond == 0
     age = datetime.now(UTC).replace(tzinfo=None) - stored
     assert timedelta(0) <= age < timedelta(hours=1, minutes=1)

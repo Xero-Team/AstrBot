@@ -103,10 +103,13 @@ class BotMessageAccumulator:
         else:
             self.pending_text = result_text
 
-    def add_attachment(self, part: dict | None) -> None:
+    def add_part(self, part: dict | None) -> None:
         if part:
             self._flush_pending_text()
             self.parts.append(part)
+
+    def add_attachment(self, part: dict | None) -> None:
+        self.add_part(part)
 
     def build_message_parts(
         self, *, include_pending_tool_calls: bool = False

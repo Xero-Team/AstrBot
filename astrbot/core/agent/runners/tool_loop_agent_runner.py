@@ -35,6 +35,7 @@ from astrbot.core.agent.tool import (
 )
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.exceptions import EmptyModelOutputError, ProviderResponseError
+from astrbot.core.i18n import translate
 from astrbot.core.message.components import Json
 from astrbot.core.message.message_event_result import (
     MessageChain,
@@ -95,6 +96,9 @@ class _HandleFunctionToolsResult:
 class FollowUpTicket:
     seq: int
     text: str
+    temp_text: str | None = None
+    """Temporary reminder text appended beside the follow-up; it stays visible
+    for the current run but is excluded from restored long-term history."""
     consumed: bool = False
     resolved: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -127,13 +131,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     STOP_HISTORY_USER_TEXT = "Stop output."
     STOP_HISTORY_ASSISTANT_TEXT = "Output stopped."
     STOP_CLEANUP_GRACE_SECONDS = 0.25
-    FOLLOW_UP_NOTICE_TEMPLATE = (
-        "\n\n[SYSTEM NOTICE] User sent follow-up messages while tool execution "
-        "was in progress. Prioritize these follow-up instructions in your next "
-        "actions. In your very next action, briefly acknowledge to the user "
-        "that their follow-up message(s) were received before continuing.\n"
-        "{{follow_up_lines}}"
-    )
     MAX_STEPS_REACHED_PROMPT = (
         "[SYSTEM NOTICE: Agent step budget exhausted] "
         "Remaining steps: 0. Stop using tools; summarize results and unfinished work. "
@@ -200,10 +197,27 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         event = getattr(self.run_context.context, "event", None)
         return extract_prompt_custom_error_message_from_event(event)
 
+    def _run_locale(self) -> str:
+        """Return the effective reply language for the active run context."""
+        run_context = getattr(self, "run_context", None)
+        context = getattr(run_context, "context", None)
+        execution = getattr(context, "context", None)
+        get_locale = getattr(execution, "locale", None)
+        if callable(get_locale):
+            event = getattr(context, "event", None)
+            try:
+                return str(get_locale(getattr(event, "unified_msg_origin", None)))
+            except Exception:  # noqa: BLE001
+                return "zh-CN"
+        return "zh-CN"
+
     async def _complete_with_assistant_response(self, llm_resp: LLMResponse) -> None:
-        """Finalize the current step as a plain assistant response with no tool calls."""
+        """Record a plain reply and continue if accepted steering is still pending.
+
+        Args:
+            llm_resp: Assistant response without tool calls.
+        """
         self.final_llm_resp = llm_resp
-        self._transition_state(AgentState.DONE)
         self.stats.end_time = time.time()
 
         parts = []
@@ -226,6 +240,29 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             )
         )
 
+        # step() counts before each request, and the forced final request runs
+        # one step past the regular budget.
+        step_budget_exhausted = (
+            self._step_budget_max is not None
+            and self._step_budget_used > self._step_budget_max
+        )
+        if self._pending_follow_ups and not step_budget_exhausted:
+            # A plain reply is also a safe boundary for accepted user input.
+            follow_ups = list(self._pending_follow_ups)
+            self.run_context.messages.append(
+                Message(
+                    role="user",
+                    content=self._follow_up_user_content(follow_ups),
+                )
+            )
+            del self._pending_follow_ups[: len(follow_ups)]
+            for ticket in follow_ups:
+                ticket.consumed = True
+                ticket.resolved.set()
+            self.final_llm_resp = None
+            return
+
+        self._transition_state(AgentState.DONE)
         await self._notify_agent_done(llm_resp)
         self._resolve_unconsumed_follow_ups()
 
@@ -849,17 +886,48 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self,
         *,
         message_text: str,
+        temp_text: str | None = None,
     ) -> FollowUpTicket | None:
-        """Queue a follow-up message for the next tool result."""
+        """Queue user input after the next tool batch or plain assistant reply.
+
+        Args:
+            message_text: Additional user input to append without modification.
+            temp_text: Optional temporary reminder stored beside the input.
+
+        Returns:
+            A consumption ticket, or None if the input cannot be accepted.
+        """
         if self.done() or self._is_stop_requested():
             return None
-        text = (message_text or "").strip()
-        if not text:
+        text = message_text or ""
+        if not text.strip():
             return None
-        ticket = FollowUpTicket(seq=self._follow_up_seq, text=text)
+        ticket = FollowUpTicket(
+            seq=self._follow_up_seq,
+            text=text,
+            temp_text=temp_text,
+        )
         self._follow_up_seq += 1
         self._pending_follow_ups.append(ticket)
         return ticket
+
+    @staticmethod
+    def _follow_up_user_content(follow_ups: list[FollowUpTicket]) -> list[TextPart]:
+        """Assemble consumed follow-up text with optional temporary reminders.
+
+        Args:
+            follow_ups: Tickets consumed at this safe boundary.
+
+        Returns:
+            User content parts; reminders stay visible for the current run
+            but are excluded from restored long-term history.
+        """
+        content: list[TextPart] = []
+        for index, ticket in enumerate(follow_ups):
+            content.append(TextPart(text=("\n" if index else "") + ticket.text))
+            if ticket.temp_text:
+                content.append(TextPart(text=ticket.temp_text).mark_as_temp())
+        return content
 
     def _resolve_unconsumed_follow_ups(self) -> None:
         if not self._pending_follow_ups:
@@ -868,28 +936,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._pending_follow_ups = []
         for ticket in follow_ups:
             ticket.resolved.set()
-
-    def _consume_follow_up_notice(self) -> str:
-        if not self._pending_follow_ups:
-            return ""
-        follow_ups = self._pending_follow_ups
-        self._pending_follow_ups = []
-        for ticket in follow_ups:
-            ticket.consumed = True
-            ticket.resolved.set()
-        follow_up_lines = "\n".join(
-            f"{idx}. {ticket.text}" for idx, ticket in enumerate(follow_ups, start=1)
-        )
-        return interpolate_placeholders(
-            self.FOLLOW_UP_NOTICE_TEMPLATE,
-            {"follow_up_lines": follow_up_lines},
-        )
-
-    def _merge_follow_up_notice(self, content: str) -> str:
-        notice = self._consume_follow_up_notice()
-        if not notice:
-            return content
-        return f"{content}{notice}"
 
     def _track_tool_call_streak(
         self,
@@ -1139,6 +1185,21 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._append_cached_tool_images(cached_images)
         self.req.append_tool_calls_result(tool_calls_result)
 
+        if result_blocks and self._pending_follow_ups:
+            # Keep all tool replies together before adding new user input.
+            follow_ups = list(self._pending_follow_ups)
+            self.run_context.messages.append(
+                Message(
+                    role="user",
+                    content=self._follow_up_user_content(follow_ups),
+                )
+            )
+            # Preserve inputs arriving while the context was being updated.
+            del self._pending_follow_ups[: len(follow_ups)]
+            for ticket in follow_ups:
+                ticket.consumed = True
+                ticket.resolved.set()
+
     def _append_cached_tool_images(self, cached_images: list[T.Any]) -> None:
         if not cached_images:
             return
@@ -1268,8 +1329,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self._transition_state(AgentState.ERROR)
             self._resolve_unconsumed_follow_ups()
             custom_error_message = self._get_prompt_custom_error_message()
-            error_text = custom_error_message or (
-                f"LLM 响应错误: {llm_resp.completion_text or '未知错误'}"
+            locale = self._run_locale()
+            error_text = custom_error_message or translate(
+                "llm_response_error",
+                locale,
+                detail=llm_resp.completion_text or translate("unknown_error", locale),
             )
             yield AgentResponse(
                 type="err",
@@ -1837,7 +1901,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             block = ToolCallMessageSegment(
                 role="tool",
                 tool_call_id=outcome.tool_call_id,
-                content=self._merge_follow_up_notice(outcome.content),
+                content=outcome.content,
             )
             result_blocks.append(block)
             yield _HandleFunctionToolsResult.from_message_chain(
@@ -1880,7 +1944,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 ToolCallMessageSegment(
                     role="tool",
                     tool_call_id=tool_call_id,
-                    content=self._merge_follow_up_notice(content),
+                    content=content,
                 ),
             )
 

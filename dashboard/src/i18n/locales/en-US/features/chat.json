@@ -1,6 +1,12 @@
 {
   "title": "Let's Chat!",
   "subtitle": "Chat with AI Assistant",
+  "providerWorkspace": {
+    "selectType": "Select provider type",
+    "chatCompletion": "Chat Completion",
+    "speechToText": "Speech to Text",
+    "textToSpeech": "Text to Speech"
+  },
   "input": {
     "placeholder": "Start typing...",
     "projectPlaceholder": "What should we work on next?",
@@ -29,6 +35,15 @@
     "loading": "Thinking..."
   },
   "voice": {
+    "transcribing": "Dictating…",
+    "transcribe": "Dictate text",
+    "sendAudio": "Record and send audio",
+    "cancel": "Cancel recording",
+    "finishTranscription": "Finish and transcribe",
+    "sttModel": "Transcription model",
+    "configure": "Configure",
+    "noSttProvider": "Configure an available speech-to-text model first",
+    "transcriptionFailed": "Transcription failed. Please try again.",
     "start": "Start Recording",
     "stop": "Stop Recording",
     "recording": "New Recording",
@@ -89,6 +104,7 @@
   "conversation": {
     "loading": "Loading conversations",
     "loadFailed": "Could not load conversations",
+    "title": "Conversations",
     "searchPlaceholder": "Search conversations",
     "newConversation": "New Conversation",
     "noHistory": "No conversation history",
@@ -161,6 +177,7 @@
     "emoji": "Icon (Emoji)",
     "description": "Description (Optional)",
     "noSessions": "No conversations in this project",
+    "noProjects": "No projects",
     "confirmDelete": "Are you sure you want to delete project \"{title}\"? Conversations in this project will not be deleted.",
     "createFailed": "Failed to create project",
     "updateFailed": "Failed to update project",
@@ -268,5 +285,25 @@
     "button": "Compare models",
     "selected": "{count} models",
     "empty": "No chat providers available."
+  },
+  "executionError": {
+    "noModel": {
+      "title": "No chat model available",
+      "description": "Configure and enable a model to start chatting."
+    },
+    "modelConfiguration": {
+      "title": "This model is unavailable",
+      "description": "Check the model configuration or select another available chat model."
+    },
+    "connection": {
+      "title": "Connection problem",
+      "description": "Check your network connection and try again shortly."
+    },
+    "generic": {
+      "title": "This reply could not be completed",
+      "description": "Try again later or open the details to learn more."
+    },
+    "configureModels": "Configure models",
+    "details": "View details"
   }
 }

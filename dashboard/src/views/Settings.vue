@@ -124,6 +124,30 @@
               <div class="settings-item">
                 <div class="settings-item__label">
                   <div class="settings-item__title">
+                    {{ tm('chatNavigation.title') }}
+                  </div>
+                  <div class="settings-item__subtitle">
+                    {{ tm('chatNavigation.subtitle') }}
+                  </div>
+                </div>
+                <div class="settings-item__control">
+                  <v-switch
+                    :model-value="customizer.chatNavigationInSidebar"
+                    @update:model-value="
+                      customizer.SET_CHAT_NAVIGATION_IN_SIDEBAR(Boolean($event))
+                    "
+                    :aria-label="tm('chatNavigation.title')"
+                    color="primary"
+                    inset
+                    hide-details
+                    density="compact"
+                  />
+                </div>
+              </div>
+
+              <div class="settings-item">
+                <div class="settings-item__label">
+                  <div class="settings-item__title">
                     {{ tm('sidebar.customize.title') }}
                   </div>
                   <div class="settings-item__subtitle">
@@ -617,6 +641,7 @@ import { useModuleI18n } from '@/i18n/composables';
 import { docsHref } from '@/utils/docsHref';
 import { useTheme } from 'vuetify';
 import { applyUserThemeColors, defaultThemeColors } from '@/design/theme';
+import { useCustomizerStore } from '@/stores/customizer';
 import { useToastStore, type ToastColor } from '@/stores/toast';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
 
@@ -738,6 +763,7 @@ interface ApiKeyCreatePayload {
 
 const { tm } = useModuleI18n('features/settings');
 const { tm: tmMeta } = useModuleI18n('features/config-metadata');
+const customizer = useCustomizerStore();
 const toastStore = useToastStore();
 const confirmDialog = useConfirmDialog();
 const theme = useTheme();

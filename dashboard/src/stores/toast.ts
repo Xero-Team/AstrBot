@@ -3,6 +3,11 @@ import { computed, ref } from 'vue';
 
 export type ToastColor = 'info' | 'success' | 'error' | 'primary' | 'warning';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: number;
   message: string;
@@ -10,6 +15,7 @@ export interface ToastItem {
   timeout: number;
   closable: boolean;
   location: string;
+  action: ToastAction | null;
 }
 
 export interface ToastPayload {
@@ -18,6 +24,7 @@ export interface ToastPayload {
   timeout?: number;
   closable?: boolean;
   location?: string;
+  action?: ToastAction | null;
 }
 
 export const useToastStore = defineStore('toast', () => {
@@ -31,6 +38,7 @@ export const useToastStore = defineStore('toast', () => {
     timeout = 3000,
     closable = true,
     location = 'top center',
+    action = null,
   }: ToastPayload): void {
     queue.value.push({
       id: nextId++,
@@ -39,6 +47,7 @@ export const useToastStore = defineStore('toast', () => {
       timeout,
       closable,
       location,
+      action,
     });
   }
 

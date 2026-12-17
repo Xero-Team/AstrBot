@@ -28,6 +28,14 @@ import type {
 } from './types';
 
 export const chatApi = {
+  transcribeAudio(file: File, providerId: string, signal?: AbortSignal) {
+    return typed<{ text: string; provider_id: string }>(
+      openApiV1.transcribeChatAudio({
+        body: { file, provider_id: providerId },
+        signal,
+      }),
+    );
+  },
   send(payload: ChatRequest) {
     return typed<OpenConfig>(openApiV1.sendChatMessage({ body: payload }));
   },

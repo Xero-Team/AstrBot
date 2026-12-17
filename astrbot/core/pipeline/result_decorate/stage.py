@@ -6,6 +6,7 @@ import traceback
 from collections.abc import AsyncGenerator
 
 from astrbot import logger
+from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import (
     Image,
     Json,
@@ -366,7 +367,16 @@ class ResultDecorateStage(Stage):
                 ),
             )
         else:
-            result.chain.insert(0, Plain(f"🤔 思考: {reasoning}\n\n────\n"))
+            result.chain.insert(
+                0,
+                Plain(
+                    translate(
+                        "reasoning",
+                        get_config_locale(self.ctx.astrbot_config),
+                        content=str(reasoning),
+                    )
+                ),
+            )
 
     async def _apply_t2i(self, event, result) -> None:
         if not (

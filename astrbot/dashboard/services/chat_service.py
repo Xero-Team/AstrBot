@@ -19,11 +19,15 @@ from astrbot.core.agent.message import get_checkpoint_id, is_checkpoint_message
 from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.active_event_registry import ActiveEventControl
-from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+from astrbot.core.utils.astrbot_path import (
+    get_astrbot_data_path,
+    get_astrbot_system_tmp_path,
+)
 from astrbot.core.utils.datetime_utils import to_utc_isoformat
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import (
     MEDIA_MIME_EXTENSIONS,
+    convert_audio_to_wav,
     detect_image_mime_type_async,
 )
 from astrbot.core.webchat.message_parts import (
@@ -52,6 +56,7 @@ from astrbot.dashboard.upload_utils import UploadLimitError, save_upload_to_path
 if TYPE_CHECKING:
     from astrbot.core.conversation_mgr import ConversationManager
     from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
+    from astrbot.core.provider.manager import ProviderManager
     from astrbot.core.umop_config_router import UmopConfigRouter
     from astrbot.core.utils.shared_preferences import SharedPreferences
 
@@ -504,12 +509,14 @@ class ChatService:
         umop_config_router: UmopConfigRouter,
         webchat_run_coordinator: WebChatRunCoordinator,
         active_event_control: ActiveEventControl,
+        provider_manager: ProviderManager,
         authorization: object | None = None,
     ) -> None:
         self.db = db
         self.preferences = preferences
         self.webchat_run_coordinator = webchat_run_coordinator
         self.active_event_control = active_event_control
+        self.provider_manager = provider_manager
         self.authorization = authorization
         self.attachments_dir = os.path.join(get_astrbot_data_path(), "attachments")
         self.webchat_img_dir = os.path.join(get_astrbot_data_path(), "webchat", "imgs")
@@ -599,6 +606,65 @@ class ChatService:
         attachment_id: str | None,
     ) -> tuple[str, str | None]:
         return await self.resolve_attachment_file(attachment_id)
+
+    async def transcribe_audio(self, file: Any, provider_id: str = "") -> dict:
+        """Transcribe a temporary recording without creating a chat message.
+
+        Args:
+            file: Uploaded audio with an asynchronous read interface.
+            provider_id: Configured STT provider ID, or empty for the first provider.
+
+        Returns:
+            Recognized text and the provider ID used for transcription.
+
+        Raises:
+            ChatServiceError: If the provider, recording, or transcription is invalid.
+        """
+        providers = self.provider_manager.stt_provider_insts
+        provider = (
+            next((item for item in providers if item.meta().id == provider_id), None)
+            if provider_id
+            else next(iter(providers), None)
+        )
+        if provider is None:
+            raise ChatServiceError(
+                "No available STT provider"
+                if not provider_id
+                else "STT provider is unavailable"
+            )
+        if not (file.content_type or "").startswith("audio/"):
+            raise ChatServiceError("An audio recording is required")
+
+        temp_dir = Path(get_astrbot_system_tmp_path())
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        recording_id = uuid.uuid4().hex
+        source = temp_dir / f"transcription_{recording_id}.audio"
+        wav = temp_dir / f"transcription_{recording_id}.wav"
+        try:
+            size = await save_upload_to_path(
+                file, source, root=temp_dir, max_bytes=25 * 1024 * 1024
+            )
+            if not size:
+                raise ChatServiceError("Recording is empty")
+            await convert_audio_to_wav(
+                str(source), str(wav), sample_rate=16000, channels=1
+            )
+            text = await asyncio.wait_for(provider.get_text(str(wav)), timeout=120)
+            if not isinstance(text, str) or not text.strip():
+                raise ChatServiceError("No speech was recognized")
+            return {"text": text.strip(), "provider_id": provider.meta().id}
+        except UploadLimitError as exc:
+            raise ChatServiceError("Recording exceeds the 25 MB limit") from exc
+        except TimeoutError as exc:
+            raise ChatServiceError("Audio transcription timed out") from exc
+        except ChatServiceError:
+            raise
+        except Exception as exc:
+            logger.error("Audio transcription failed: %s", safe_error("", exc))
+            raise ChatServiceError("Audio transcription failed") from exc
+        finally:
+            source.unlink(missing_ok=True)
+            wav.unlink(missing_ok=True)
 
     async def save_uploaded_file(self, file: Any) -> dict:
         declared_size = getattr(file, "size", None) or 0
@@ -1167,6 +1233,15 @@ class ChatService:
                             chain_type=chain_type,
                             streaming=streaming,
                         )
+                elif msg_type == "error":
+                    error = (
+                        result_text
+                        if isinstance(result_text, dict)
+                        else {"code": "agent_error", "message": str(result_text)}
+                    )
+                    part = {**error, "type": "error"}
+                    for accumulator in (pending_accumulator, display_accumulator):
+                        accumulator.add_part(part)
                 elif msg_type in {"image", "record", "file", "video"}:
                     attachment = parse_webchat_attachment(msg_type, result_text)
                     assert attachment is not None
@@ -1228,10 +1303,13 @@ class ChatService:
         except Exception as exc:
             run.run.status = "failed"
             logger.error("WebChat run unexpected error: %s", safe_error("", exc))
-            self._publish_chat_run(
-                run,
-                {"type": "error", "data": "WebChat run failed"},
+            error = {"code": "agent_error", "message": "WebChat run failed"}
+            for accumulator in (pending_accumulator, display_accumulator):
+                accumulator.add_part({**error, "type": "error"})
+            run.message_parts = deepcopy(display_accumulator).build_message_parts(
+                include_pending_tool_calls=True
             )
+            self._publish_chat_run(run, {"type": "error", "data": error})
         finally:
 
             async def finalize_run() -> None:

@@ -1,9 +1,11 @@
+import os
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -92,7 +94,9 @@ async def test_stat_service_get_stat_accepts_unix_second_timestamps(
         platform_manager=SimpleNamespace(get_platform_count=lambda: 1),
     )
 
-    data = await service.get_stat(offset_sec=3600)
+    data = await service.get_stat(
+        offset_sec=3600, sections="messages,process,instances"
+    )
 
     assert data["message_count"] == 4
     assert data["platform"] == [
@@ -103,12 +107,26 @@ async def test_stat_service_get_stat_accepts_unix_second_timestamps(
         }
     ]
     assert data["cpu_percent"] == 12.5
+    assert set(data) == {
+        "platform",
+        "message_count",
+        "message_time_series",
+        "cpu_percent",
+        "memory",
+        "running",
+        "start_time",
+        "thread_count",
+        "platform_count",
+        "plugin_count",
+        "plugins",
+    }
 
 
 @pytest.mark.asyncio
 async def test_stat_service_get_stat_message_count_includes_history_outside_window(
     temp_db,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ):
     now = datetime.now()
     await temp_db.insert_platform_stats(
@@ -130,9 +148,22 @@ async def test_stat_service_get_stat_message_count_includes_history_outside_wind
         lambda: 1,
     )
     monkeypatch.setattr(
-        "astrbot.dashboard.services.stat_service.psutil.virtual_memory",
-        lambda: SimpleNamespace(total=1024 << 20),
+        "astrbot.dashboard.services.stat_service.psutil.cpu_percent",
+        lambda interval=0.1: 0.0,
     )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.virtual_memory",
+        lambda: SimpleNamespace(
+            total=1024 << 20,
+            available=512 << 20,
+            percent=50.0,
+        ),
+    )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.disk_usage",
+        lambda _path: SimpleNamespace(used=100, total=200, percent=50.0),
+    )
+    monkeypatch.setattr(stat_service, "get_astrbot_data_path", lambda: str(tmp_path))
 
     service = StatService(
         temp_db,
@@ -151,6 +182,217 @@ async def test_stat_service_get_stat_message_count_includes_history_outside_wind
     assert len(data["platform"]) == 1
     assert data["platform"][0]["name"] == "qq-main"
     assert data["platform"][0]["count"] == 3
+    assert set(data["daily_usage"]) == {"today", "yesterday"}
+    assert set(data["system"]) == {"uptime_seconds", "cpu_percent", "memory", "disk"}
+    assert data["system"]["disk"] == {"used": 100, "total": 200, "percent": 50.0}
+
+
+@pytest.mark.asyncio
+async def test_stat_service_get_stat_selects_daily_usage_and_system_sections(
+    temp_db,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    today_utc = today.astimezone(UTC).replace(tzinfo=None)
+    await temp_db.insert_platform_stats(
+        "qq-main",
+        "onebot",
+        count=3,
+        timestamp=today_utc + timedelta(minutes=30),
+    )
+    await temp_db.insert_platform_stats(
+        "qq-main",
+        "onebot",
+        count=5,
+        timestamp=today_utc - timedelta(days=1) + timedelta(minutes=30),
+    )
+    await temp_db.insert_provider_stat(
+        umo="qq:GroupMessage:session-a",
+        provider_id="provider-1",
+        stats={"token_usage": {"input_other": 10, "input_cached": 5, "output": 2}},
+    )
+    await temp_db.insert_provider_stat(
+        umo="qq:GroupMessage:session-b",
+        provider_id="provider-1",
+        stats={"token_usage": {"input_other": 1, "input_cached": 0, "output": 2}},
+    )
+
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.cpu_percent",
+        lambda interval=0.1: 12.5,
+    )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.virtual_memory",
+        lambda: SimpleNamespace(
+            total=2048 << 20,
+            available=1536 << 20,
+            percent=25.0,
+        ),
+    )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.disk_usage",
+        lambda _path: SimpleNamespace(used=150, total=300, percent=50.0),
+    )
+    monkeypatch.setattr(stat_service, "get_astrbot_data_path", lambda: str(tmp_path))
+
+    service = StatService(
+        temp_db,
+        SimpleNamespace(),
+        {},
+        demo_mode=False,
+        start_time=int(time.time()) - 90,
+        html_renderer=SimpleNamespace(get_runtime_stats=lambda: {}),
+        plugin_catalog=SimpleNamespace(all=lambda: ()),
+        platform_manager=SimpleNamespace(get_platform_count=lambda: 1),
+    )
+
+    data = await service.get_stat(offset_sec=3600, sections="daily_usage, system")
+
+    assert set(data) == {"daily_usage", "system"}
+    assert data["daily_usage"]["today"] == {
+        "tokens": 20,
+        "messages": 3,
+        "active_sessions": 2,
+    }
+    assert data["daily_usage"]["yesterday"] == {
+        "tokens": 0,
+        "messages": 5,
+        "active_sessions": 0,
+    }
+    assert data["system"] == {
+        "uptime_seconds": data["system"]["uptime_seconds"],
+        "cpu_percent": 12.5,
+        "memory": {
+            "used": 512 << 20,
+            "total": 2048 << 20,
+            "percent": 25.0,
+        },
+        "disk": {"used": 150, "total": 300, "percent": 50.0},
+    }
+    assert data["system"]["uptime_seconds"] >= 90
+
+
+@pytest.mark.asyncio
+async def test_stat_service_get_stat_reuses_runtime_snapshot_for_process_and_system(
+    temp_db,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.Process",
+        lambda: SimpleNamespace(
+            cpu_percent=lambda interval=0.5: 0.0,
+            memory_info=lambda: SimpleNamespace(rss=128 << 20),
+        ),
+    )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.cpu_count",
+        lambda: 1,
+    )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.cpu_percent",
+        lambda interval=0.1: 10.0,
+    )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.virtual_memory",
+        lambda: SimpleNamespace(
+            total=1024 << 20,
+            available=256 << 20,
+            percent=75.0,
+        ),
+    )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.disk_usage",
+        lambda _path: SimpleNamespace(used=10, total=20, percent=50.0),
+    )
+    monkeypatch.setattr(stat_service, "get_astrbot_data_path", lambda: str(tmp_path))
+
+    ticks = iter([1000, 1001, 1002])
+    monkeypatch.setattr(
+        stat_service,
+        "time",
+        SimpleNamespace(time=lambda: next(ticks)),
+    )
+
+    service = StatService(
+        temp_db,
+        SimpleNamespace(),
+        {},
+        demo_mode=False,
+        start_time=900,
+        html_renderer=SimpleNamespace(get_runtime_stats=lambda: {}),
+        plugin_catalog=SimpleNamespace(all=lambda: ()),
+        platform_manager=SimpleNamespace(get_platform_count=lambda: 1),
+    )
+
+    data = await service.get_stat(offset_sec=3600, sections="process,system")
+
+    assert set(data) == {
+        "running",
+        "start_time",
+        "cpu_percent",
+        "memory",
+        "thread_count",
+        "system",
+    }
+    assert data["system"]["uptime_seconds"] == 100
+    assert data["running"] == service.get_running_time_components(
+        data["system"]["uptime_seconds"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_stat_service_get_stat_reports_unavailable_disk(
+    temp_db,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.cpu_percent",
+        lambda interval=0.1: 0.0,
+    )
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.virtual_memory",
+        lambda: SimpleNamespace(
+            total=1024 << 20,
+            available=512 << 20,
+            percent=50.0,
+        ),
+    )
+
+    def _raise_disk(_path):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.stat_service.psutil.disk_usage",
+        _raise_disk,
+    )
+    monkeypatch.setattr(stat_service, "get_astrbot_data_path", lambda: str(tmp_path))
+
+    service = StatService(
+        temp_db,
+        SimpleNamespace(),
+        {},
+        demo_mode=False,
+        start_time=int(time.time()),
+        html_renderer=SimpleNamespace(get_runtime_stats=lambda: {}),
+        plugin_catalog=SimpleNamespace(all=lambda: ()),
+        platform_manager=SimpleNamespace(get_platform_count=lambda: 1),
+    )
+
+    data = await service.get_stat(offset_sec=3600, sections="system")
+
+    assert data["system"]["disk"] is None
+
+
+@pytest.mark.parametrize("sections", ["unknown", "", "messages,unknown"])
+@pytest.mark.asyncio
+async def test_stat_service_get_stat_rejects_invalid_sections(sections: str):
+    service = object.__new__(StatService)
+
+    with pytest.raises(stat_service.StatServiceError, match="sections must be"):
+        await service.get_stat(offset_sec=3600, sections=sections)
 
 
 def test_stat_service_get_first_notice_uses_only_supported_locales(
@@ -493,3 +735,58 @@ async def test_pypi_index_speed_removes_the_sample_when_the_download_fails(
         await service.measure_pypi_index_speed("https://mirror.example/simple")
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.fixture
+def kolkata_timezone():
+    if not hasattr(time, "tzset"):
+        pytest.skip("tzset is unavailable on this platform")
+    previous = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Kolkata"
+    time.tzset()
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()
+
+
+@pytest.mark.asyncio
+async def test_daily_usage_attributes_post_midnight_message_in_fractional_timezone(
+    temp_db,
+    kolkata_timezone,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # 00:15 local in Asia/Kolkata is 18:45 UTC on the previous UTC day.
+    await temp_db.insert_platform_stats(
+        "qq-main",
+        "onebot",
+        count=2,
+        timestamp=datetime(2026, 6, 30, 0, 15, tzinfo=ZoneInfo("Asia/Kolkata")),
+    )
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = datetime(2026, 6, 30, 0, 15)
+            return fixed if tz is None else fixed.replace(tzinfo=tz)
+
+    monkeypatch.setattr(stat_service, "datetime", _FixedDateTime)
+    service = StatService(
+        temp_db,
+        SimpleNamespace(),
+        {},
+        demo_mode=False,
+        start_time=int(time.time()) - 90,
+        html_renderer=SimpleNamespace(get_runtime_stats=lambda: {}),
+        plugin_catalog=SimpleNamespace(all=lambda: ()),
+        platform_manager=SimpleNamespace(get_platform_count=lambda: 1),
+    )
+
+    data = await service.get_stat(offset_sec=3600, sections="daily_usage")
+
+    assert data["daily_usage"]["today"]["messages"] == 2
+    assert data["daily_usage"]["yesterday"]["messages"] == 0

@@ -177,7 +177,7 @@
         @update-selected-index="selectedCommandIndex = $event"
       />
 
-      <div class="composer-row">
+      <div class="composer-row" :class="{ 'is-recording': !!recordingMode }">
         <div class="input-left-actions">
           <!-- Settings Menu -->
           <StyledMenu
@@ -191,6 +191,7 @@
                 icon="mdi-plus"
                 variant="outlined"
                 class="input-neutral-btn input-outline-control"
+                :disabled="disabled || !!recordingMode"
                 :aria-label="tm('input.moreOptions')"
               />
             </template>
@@ -216,6 +217,44 @@
               :initial-config-id="props.configId"
               @config-changed="handleConfigChange"
             />
+
+            <template v-if="props.sttProviders?.length">
+              <v-divider class="my-1" />
+              <v-list-subheader>{{ tm('voice.sttModel') }}</v-list-subheader>
+              <v-list-item
+                v-for="provider in props.sttProviders"
+                :key="provider.value"
+                class="styled-menu-item"
+                rounded="md"
+                @click="emit('update:sttProvider', provider.value)"
+              >
+                <template #prepend>
+                  <v-icon
+                    :icon="
+                      provider.value === props.sttProvider
+                        ? 'mdi-check'
+                        : 'mdi-microphone-message'
+                    "
+                    size="small"
+                  />
+                </template>
+                <v-list-item-title>
+                  {{ provider.title }}
+                </v-list-item-title>
+              </v-list-item>
+              <v-list-item
+                class="styled-menu-item"
+                rounded="md"
+                @click="emit('configureStt')"
+              >
+                <template #prepend>
+                  <v-icon icon="mdi-cog-outline" size="small" />
+                </template>
+                <v-list-item-title>
+                  {{ tm('voice.configure') }}
+                </v-list-item-title>
+              </v-list-item>
+            </template>
 
             <!-- Streaming Toggle in Menu -->
             <v-list-item
@@ -273,6 +312,39 @@
               </v-list-item-title>
             </v-list-item>
           </StyledMenu>
+          <v-btn
+            v-if="recordingMode !== 'audio'"
+            icon
+            variant="text"
+            class="input-neutral-btn input-icon-btn"
+            :disabled="!recordingMode && (disabled || voiceBusy)"
+            :aria-label="
+              tm(
+                recordingMode === 'transcribe'
+                  ? 'voice.cancel'
+                  : 'voice.transcribe',
+              )
+            "
+            @click="
+              recordingMode === 'transcribe'
+                ? emit('cancelRecording')
+                : emit('startRecording', 'transcribe')
+            "
+          >
+            <v-icon
+              :icon="
+                recordingMode === 'transcribe' ? 'mdi-close' : 'mdi-microphone'
+              "
+              size="20"
+            />
+            <v-tooltip activator="parent" location="top">{{
+              tm(
+                recordingMode === 'transcribe'
+                  ? 'voice.cancel'
+                  : 'voice.transcribe',
+              )
+            }}</v-tooltip>
+          </v-btn>
         </div>
         <div class="input-field-shell">
           <textarea
@@ -286,8 +358,12 @@
             @compositioncancel="handleCompositionEnd"
             @blur="handleBlur"
             @paste="handlePaste"
-            :disabled="disabled"
-            :placeholder="props.placeholder ?? tm('input.placeholder')"
+            :disabled="disabled || !!recordingMode"
+            :placeholder="
+              recordingMode === 'transcribe'
+                ? tm('voice.transcribing')
+                : (props.placeholder ?? tm('input.placeholder'))
+            "
             class="chat-textarea"
             autocomplete="off"
             autocorrect="off"
@@ -295,6 +371,12 @@
             spellcheck="false"
           ></textarea>
         </div>
+        <AudioWaveform
+          v-if="recordingMode"
+          class="composer-waveform"
+          :levels="audioLevels"
+          :active="isRecording"
+        />
         <div class="input-right-actions">
           <input
             type="file"
@@ -305,23 +387,35 @@
           />
           <!-- Provider/Model Selector Menu -->
           <ProviderModelMenu
-            v-if="props.showProviderSelector && providerSelectorAvailable"
+            v-if="
+              !recordingMode &&
+              props.showProviderSelector &&
+              providerSelectorAvailable
+            "
             ref="providerModelMenuRef"
           />
           <MultiModelMenu
-            v-if="props.multiModelEnabled && props.showProviderSelector"
+            v-if="
+              !recordingMode &&
+              props.multiModelEnabled &&
+              props.showProviderSelector
+            "
             :model-value="props.multiModelSelection"
             :max-models="props.multiModelMax"
             @update:model-value="emit('update:multiModelSelection', $event)"
           />
           <v-progress-circular
-            v-if="disabled && !mobile"
+            v-if="!recordingMode && disabled && !mobile"
             indeterminate
             size="16"
             class="mr-1"
             width="1.5"
           />
-          <v-tooltip v-if="tokenUsageVisible" location="top" max-width="320">
+          <v-tooltip
+            v-if="!recordingMode && tokenUsageVisible"
+            location="top"
+            max-width="320"
+          >
             <template #activator="{ props: tokenTooltipProps }">
               <span v-bind="tokenTooltipProps" class="token-usage-indicator">
                 <v-progress-circular
@@ -335,47 +429,92 @@
             <span>{{ props.tokenUsage?.tooltip }}</span>
           </v-tooltip>
           <v-btn
-            @click="handleRecordClick"
+            v-if="recordingMode !== 'transcribe'"
+            :disabled="!recordingMode && (disabled || voiceBusy)"
+            :aria-label="
+              tm(recordingMode === 'audio' ? 'voice.cancel' : 'voice.sendAudio')
+            "
             icon
             variant="text"
             class="record-btn input-icon-btn"
-            :aria-label="
-              isRecording ? tm('voice.speaking') : tm('voice.startRecording')
+            @click="
+              recordingMode === 'audio'
+                ? emit('cancelRecording')
+                : emit('startRecording', 'audio')
             "
           >
             <v-icon
-              :icon="isRecording ? 'mdi-stop-circle' : 'mdi-microphone'"
+              :icon="recordingMode === 'audio' ? 'mdi-close' : 'mdi-waveform'"
               variant="text"
               plain
             ></v-icon>
             <v-tooltip activator="parent" location="top">
               {{
-                isRecording ? tm('voice.speaking') : tm('voice.startRecording')
+                tm(
+                  recordingMode === 'audio'
+                    ? 'voice.cancel'
+                    : 'voice.sendAudio',
+                )
               }}
             </v-tooltip>
           </v-btn>
           <v-btn
-            v-if="!isRunning"
-            @click="$emit('send')"
-            icon="mdi-arrow-up"
-            variant="tonal"
-            :disabled="!canSend"
-            class="send-btn input-action-btn"
-            :aria-label="tm('input.send')"
-          />
-          <v-btn
-            v-if="isRunning"
+            v-if="recordingMode"
             icon
-            @click="$emit('stop')"
             variant="tonal"
-            class="stop-btn input-action-btn"
-            :aria-label="tm('input.stopGenerating')"
+            class="send-btn input-action-btn"
+            :disabled="voiceBusy || !isRecording"
+            :loading="voiceBusy"
+            :aria-label="
+              tm(
+                recordingMode === 'transcribe'
+                  ? 'voice.finishTranscription'
+                  : 'input.send',
+              )
+            "
+            @click="emit('stopRecording')"
           >
-            <v-icon icon="mdi-stop" variant="text" plain></v-icon>
+            <v-icon
+              :icon="
+                recordingMode === 'transcribe' ? 'mdi-check' : 'mdi-arrow-up'
+              "
+              variant="text"
+              plain
+            ></v-icon>
             <v-tooltip activator="parent" location="top">
-              {{ tm('input.stopGenerating') }}
+              {{
+                tm(
+                  recordingMode === 'transcribe'
+                    ? 'voice.finishTranscription'
+                    : 'input.send',
+                )
+              }}
             </v-tooltip>
           </v-btn>
+          <template v-else>
+            <v-btn
+              v-if="!isRunning"
+              @click="$emit('send')"
+              icon="mdi-arrow-up"
+              variant="tonal"
+              :disabled="!canSend"
+              class="send-btn input-action-btn"
+              :aria-label="tm('input.send')"
+            />
+            <v-btn
+              v-if="isRunning"
+              icon
+              @click="$emit('stop')"
+              variant="tonal"
+              class="stop-btn input-action-btn"
+              :aria-label="tm('input.stopGenerating')"
+            >
+              <v-icon icon="mdi-stop" variant="text" plain></v-icon>
+              <v-tooltip activator="parent" location="top">
+                {{ tm('input.stopGenerating') }}
+              </v-tooltip>
+            </v-btn>
+          </template>
         </div>
       </div>
     </div>
@@ -419,6 +558,7 @@ import MultiModelMenu, { type MultiModelSelection } from './MultiModelMenu.vue';
 import StyledMenu from '@/components/shared/StyledMenu.vue';
 import CommandSuggestion from './CommandSuggestion.vue';
 import { attachmentPresentation } from './attachmentPresentation';
+import AudioWaveform from './AudioWaveform.vue';
 import type {
   FailedUploadView,
   ActiveUploadView,
@@ -461,6 +601,11 @@ interface Props {
   enableStreaming: boolean;
   enableReasoning: boolean;
   isRecording: boolean;
+  recordingMode?: 'transcribe' | 'audio' | null;
+  voiceBusy?: boolean;
+  audioLevels?: number[];
+  sttProviders?: { title: string; value: string }[];
+  sttProvider?: string;
   isRunning: boolean;
   sessionId?: string | null;
   currentSession?: Session | null;
@@ -492,6 +637,11 @@ const props = withDefaults(defineProps<Props>(), {
   tokenUsage: null,
   webChatToolsEnabled: false,
   enableReasoning: true,
+  recordingMode: null,
+  voiceBusy: false,
+  audioLevels: () => [],
+  sttProviders: () => [],
+  sttProvider: '',
 });
 
 const emit = defineEmits<{
@@ -506,14 +656,17 @@ const emit = defineEmits<{
   retryFailedUpload: [index: number];
   discardFailedUpload: [index: number];
   cancelActiveUpload: [index: number];
-  startRecording: [];
+  startRecording: [mode: 'transcribe' | 'audio'];
+  cancelRecording: [];
   stopRecording: [];
   pasteImage: [event: ClipboardEvent];
   fileSelect: [files: FileList];
   clearReply: [];
   toggleWebChatTools: [];
+  configureStt: [];
   'config-changed': [payload: { configId: string; agentRunnerType: string }];
   'update:multiModelSelection': [value: MultiModelSelection[]];
+  'update:sttProvider': [value: string];
 }>();
 
 const { tm } = useModuleI18n('features/chat');
@@ -813,8 +966,8 @@ function handleRecordingShortcut(e: KeyboardEvent) {
   if (ctrlKeyDown.value) return;
   ctrlKeyDown.value = true;
   ctrlKeyTimer.value = window.setTimeout(() => {
-    if (ctrlKeyDown.value && !props.isRecording) {
-      emit('startRecording');
+    if (ctrlKeyDown.value && !props.recordingMode && !props.disabled) {
+      emit('startRecording', 'audio');
     }
   }, ctrlKeyLongPressThreshold);
 }
@@ -952,7 +1105,7 @@ function handleKeyUp(e: KeyboardEvent) {
       ctrlKeyTimer.value = null;
     }
 
-    if (props.isRecording) {
+    if (props.isRecording && props.recordingMode === 'audio') {
       emit('stopRecording');
     }
   }
@@ -973,14 +1126,6 @@ function handleFileSelect(event: Event) {
     emit('fileSelect', files);
   }
   target.value = '';
-}
-
-function handleRecordClick() {
-  if (props.isRecording) {
-    emit('stopRecording');
-  } else {
-    emit('startRecording');
-  }
 }
 
 function handleConfigChange(payload: {
@@ -1176,6 +1321,24 @@ defineExpose({
     'left . right';
   row-gap: 10px;
   align-items: end;
+}
+
+.composer-row.is-recording {
+  grid-template-rows: auto 28px;
+  grid-template-areas:
+    'field field field'
+    'left waveform right';
+  row-gap: 8px;
+  align-items: center;
+}
+
+.composer-row.is-recording .input-field-shell {
+  min-height: 0;
+  align-items: flex-start;
+}
+
+.composer-waveform {
+  grid-area: waveform;
 }
 
 .input-field-shell {
@@ -1635,6 +1798,14 @@ defineExpose({
       'left . right';
     min-height: auto;
     row-gap: 4px;
+  }
+
+  .composer-row.is-recording {
+    grid-template-rows: auto 28px;
+    grid-template-areas:
+      'field field field'
+      'left waveform right';
+    row-gap: 6px;
   }
 
   .input-field-shell {

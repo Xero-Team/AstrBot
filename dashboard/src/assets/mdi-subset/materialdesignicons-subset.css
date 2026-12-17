@@ -1,4 +1,4 @@
-/* Auto-generated MDI subset – 287 icons */
+/* Auto-generated MDI subset – 293 icons */
 /* Do not edit manually. Run: pnpm run subset-icons */
 
 @font-face {
@@ -34,6 +34,10 @@
 
 .mdi-account-edit-outline::before {
   content: "\F0FFB";
+}
+
+.mdi-account-multiple-outline::before {
+  content: "\F000F";
 }
 
 .mdi-alert::before {
@@ -108,6 +112,10 @@
   content: "\F006F";
 }
 
+.mdi-book-open-outline::before {
+  content: "\F0B63";
+}
+
 .mdi-book-open-page-variant::before {
   content: "\F05DA";
 }
@@ -170,6 +178,10 @@
 
 .mdi-chat::before {
   content: "\F0B79";
+}
+
+.mdi-chat-outline::before {
+  content: "\F0EDE";
 }
 
 .mdi-chat-processing::before {
@@ -318,6 +330,10 @@
 
 .mdi-content-save-outline::before {
   content: "\F0818";
+}
+
+.mdi-cpu-64-bit::before {
+  content: "\F0EE0";
 }
 
 .mdi-creation::before {
@@ -572,8 +588,8 @@
   content: "\F0D7C";
 }
 
-.mdi-hand-wave-outline::before {
-  content: "\F1822";
+.mdi-harddisk::before {
+  content: "\F02CA";
 }
 
 .mdi-heart::before {
@@ -646,6 +662,10 @@
 
 .mdi-layers-outline::before {
   content: "\F09FE";
+}
+
+.mdi-layers-triple-outline::before {
+  content: "\F0F59";
 }
 
 .mdi-lightbulb-outline::before {
@@ -928,6 +948,10 @@
   content: "\F167A";
 }
 
+.mdi-rocket-launch-outline::before {
+  content: "\F14DF";
+}
+
 .mdi-routes::before {
   content: "\F046A";
 }
@@ -1040,10 +1064,6 @@
   content: "\F04DB";
 }
 
-.mdi-stop-circle::before {
-  content: "\F0666";
-}
-
 .mdi-store::before {
   content: "\F04DC";
 }
@@ -1138,6 +1158,10 @@
 
 .mdi-volume-high::before {
   content: "\F057E";
+}
+
+.mdi-waveform::before {
+  content: "\F147D";
 }
 
 .mdi-weather-night::before {

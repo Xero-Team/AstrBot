@@ -686,7 +686,7 @@ class AstrMessageEvent(abc.ABC):
         generator: AsyncGenerator[MessageChain],
         *,
         use_fallback: bool,
-        sentence_pattern: re.Pattern | None = None,
+        sentence_delimiter_pattern: re.Pattern | None = None,
         component_delay: float = 1.5,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         record_empty: bool = False,
@@ -704,9 +704,9 @@ class AstrMessageEvent(abc.ABC):
                 record_empty=record_empty,
             )
 
-        text_buffer = ""
+        text_parts: list[str] = []
+        leading_punctuation: list[str] = []
         attempts: list[DeliveryAttempt] = []
-        for_sentence_flush = sentence_pattern is not None
 
         async def send_text(text: str) -> None:
             if not text:
@@ -715,23 +715,42 @@ class AstrMessageEvent(abc.ABC):
                 await self._send_streaming_fragment(MessageChain([Plain(text)])),
             )
 
+        async def flush_text() -> None:
+            buffer = "".join(leading_punctuation + text_parts).strip()
+            if buffer:
+                await send_text(buffer)
+            text_parts.clear()
+            leading_punctuation.clear()
+
         async for chain in generator:
             if not isinstance(chain, MessageChain):
                 continue
             for component in chain.chain:
                 if isinstance(component, Plain):
-                    text_buffer += component.text
-                    if for_sentence_flush and sentence_pattern is not None:
-                        while match := sentence_pattern.search(text_buffer):
-                            matched_text = match.group().strip()
-                            if matched_text:
-                                await send_text(matched_text)
+                    text = component.text
+                    if sentence_delimiter_pattern is None:
+                        text_parts.append(text)
+                        continue
+                    # Scan only the incoming text; unfinished fragments stay in
+                    # text_parts so a long tail is never rescanned or recopied.
+                    start = 0
+                    for match in sentence_delimiter_pattern.finditer(text):
+                        if match.start() > start:
+                            text_parts.append(text[start : match.start()])
+                        if text_parts:
+                            sentence = ("".join(text_parts) + match.group()).strip()
+                            if sentence:
+                                await send_text(sentence)
                                 await sleep(component_delay)
-                            text_buffer = text_buffer[match.end() :]
+                            text_parts.clear()
+                            leading_punctuation.clear()
+                        else:
+                            leading_punctuation.append(match.group())
+                        start = match.end()
+                    if start < len(text):
+                        text_parts.append(text[start:])
                 else:
-                    if text_buffer.strip():
-                        await send_text(text_buffer.strip())
-                        text_buffer = ""
+                    await flush_text()
                     attempts.append(
                         await self._send_streaming_fragment(
                             MessageChain(chain=[component]),
@@ -739,8 +758,7 @@ class AstrMessageEvent(abc.ABC):
                     )
                     await sleep(component_delay)
 
-        if text_buffer.strip():
-            await send_text(text_buffer.strip())
+        await flush_text()
         if not attempts:
             if record_empty:
                 return await AstrMessageEvent.send_streaming(

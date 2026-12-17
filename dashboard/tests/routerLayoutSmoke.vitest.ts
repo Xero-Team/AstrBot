@@ -4,6 +4,7 @@ import { flushPromises } from '@vue/test-utils';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 import { createPinia, setActivePinia } from 'pinia';
 import FullLayout from '@/layouts/full/FullLayout.vue';
+import { useCustomizerStore } from '@/stores/customizer';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 vi.mock('axios', () => ({
@@ -122,6 +123,18 @@ describe('router layout smoke', () => {
     await router.push('/platforms');
     await flushPromises();
     expect(wrapper.find('.platform-route-stub').exists()).toBe(true);
+
+    const customizer = useCustomizerStore();
+    customizer.SET_SIDEBAR_RESIZING(true);
+    await flushPromises();
+    expect(wrapper.get('.dashboard-app').classes()).toContain(
+      'sidebar-resizing',
+    );
+    customizer.SET_SIDEBAR_RESIZING(false);
+    await flushPromises();
+    expect(wrapper.get('.dashboard-app').classes()).not.toContain(
+      'sidebar-resizing',
+    );
 
     const criticalMessages = [
       'Extraneous non-props attributes',

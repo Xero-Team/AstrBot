@@ -10,6 +10,7 @@ These entries match the default WebUI sidebar. If you customized the sidebar, ch
 
 | Previous entry point                            | Current entry point                                                                 |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Welcome / Welcome page                          | Overview (the `/welcome` URL remains available)                                     |
 | Providers → Add Provider → Agent Runner         | Config → Select a profile → AI → `…` next to the AI heading → Change execution mode |
 | Data / Dashboard                                | More Features → Data and Logs → Statistics                                          |
 | Conversation Management / Conversations         | More Features → Data and Logs → Conversations                                       |
@@ -220,6 +221,12 @@ The message list and message-received node show the platform logo. The message-r
 
 AstrBot includes a built-in ChatUI for talking to configured models directly in your browser.
 
+With the sidebar chat entry enabled under **System Settings → Appearance**, selecting **Chat** on desktop smoothly narrows the main navigation: labels fade out while icons move into the left rail, with the chat sidebar alongside it. The Chat icon becomes a **left arrow (Back to navigation)**. Select it to return to the previous page and restore the previous navigation width, or select any rail icon to navigate directly. The system settings button at the bottom of the rail is hidden in this mode; chat settings remain in the chat sidebar. Reduced-motion preferences disable the animation; narrow screens keep a single drawer.
+
+Entry mapping: **Chat sidebar → Back to navigation** moves to **Left navigation rail → Left arrow**. Disabling this appearance option keeps the existing chat switcher.
+
+![Chat dual sidebars: navigation rail and conversation list (Chinese interface)](images/chat-dual-sidebar.jpg)
+
 ChatUI supports these common workflows:
 
 - The sidebar initially loads the 30 most recent conversations. Scroll near the bottom to automatically load older conversations, with a progress bar while loading. Automatic requests pause after a failure; select **Retry** to continue. If the list does not fill the sidebar, more pages load automatically. Opening an older conversation by URL keeps its title and selected sidebar entry visible before its page loads.
@@ -298,6 +305,8 @@ The developer model is in [Architecture](/en/dev/architecture#unified-authorizat
 
 In the admin panel, you can configure AstrBot's plugins through visual configuration. Click `Config` in the left sidebar to enter the configuration page. Profiles, session binding, and priority versus custom rules are in [Configuration profiles](./config-profiles).
 
+In `AI → Capabilities`, settings appear in this order: Web Search, Agent Computer Use, Knowledge Base, and Proactive Agent.
+
 ![image](https://files.astrbot.app/docs/source/images/webui/image-3.png)
 
 After modifying the configuration, you need to click the `Save` button in the bottom right corner to successfully save the configuration.
@@ -307,6 +316,14 @@ Use the first circular button in the bottom right corner to switch to `Code Edit
 After editing, first click `Apply This Configuration`, which will apply the configuration to the visual configuration, then click the `Save` button in the bottom right corner to save the configuration. If you don't click `Apply This Configuration`, your modifications won't take effect.
 
 ![alt text](https://files.astrbot.app/docs/source/images/webui/image-5.png)
+
+### System Language
+
+In a configuration profile, open **Platform → General → System language**, select **🇨🇳 简体中文** or **🇺🇸 English**, and save. The configuration key is `platform_settings.locale`: `zh-CN` by default, or `en-US` for English.
+
+This controls Core tool activity messages, tool result labels, model response errors, reasoning prefixes, permission notices, command diagnostics, and plugin handler error messages. Built-in plugin replies and command descriptions in `/help` also use this language. Third-party plugin error details, command descriptions, and reply bodies keep their original text unless the plugin adopts the system language. Model-generated content and the WebUI display language are unaffected.
+
+Use existing profile routing to select different languages for different sessions. Missing or unsupported values fall back to Simplified Chinese.
 
 ## Extensions (plugins)
 

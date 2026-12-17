@@ -376,3 +376,20 @@ async def test_result_decorate_suppresses_pending_result_on_hook_stop():
 
     assert calls == ["stop"]
     assert state["result"] is None
+
+
+def test_result_decorate_localizes_reasoning_prefix():
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    stage.show_reasoning = True
+    stage.ctx.astrbot_config["platform_settings"] = {"locale": "en-US"}
+    result = MessageEventResult(chain=[Plain("answer")])
+    event = SimpleNamespace(
+        get_extra=lambda key, default=None: (
+            "reasoning steps" if key == "_llm_reasoning_content" else default
+        ),
+        get_platform_name=lambda: "napcat",
+    )
+
+    stage._add_reasoning(event, result)
+
+    assert result.chain[0].text == "🤔 Thinking: reasoning steps\n\n────\n"

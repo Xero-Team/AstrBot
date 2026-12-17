@@ -203,8 +203,20 @@
                   </div>
                 </v-col>
                 <v-col cols="7" class="pl-2 d-flex align-center justify-end">
+                  <v-select
+                    v-if="template.options"
+                    :model-value="getTemplateSelectValue(templateKey)"
+                    :items="template.options"
+                    :aria-label="getTemplateTitle(template, templateKey)"
+                    @update:model-value="
+                      updateTemplateValue(templateKey, $event)
+                    "
+                    density="compact"
+                    variant="outlined"
+                    hide-details
+                  ></v-select>
                   <v-text-field
-                    v-if="template.type === 'string'"
+                    v-else-if="template.type === 'string'"
                     :model-value="getTemplateValue(templateKey)"
                     @update:model-value="
                       updateTemplateValue(templateKey, $event)
@@ -381,6 +393,7 @@ interface TemplateField {
   description?: string;
   hint?: string;
   default?: unknown;
+  options?: string[];
   slider?: TemplateSlider;
 }
 
@@ -654,6 +667,11 @@ function getTemplateValue(templateKey: string) {
   return template?.default !== undefined
     ? template.default
     : getDefaultValueForType(template?.type || 'string');
+}
+
+function getTemplateSelectValue(templateKey: string): string | null {
+  const value = getTemplateValue(templateKey);
+  return value === null || value === undefined ? null : String(value);
 }
 
 function updateTemplateValue(templateKey: string, newValue: unknown) {

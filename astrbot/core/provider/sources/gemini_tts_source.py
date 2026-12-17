@@ -11,9 +11,10 @@ from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.error_redaction import safe_error
 
 from ..entities import ProviderType
-from ..headers import drop_sdk_user_agent
+from ..headers import DEFAULT_USER_AGENT, drop_sdk_user_agent
 from ..provider import TTSProvider
 from ..register import register_provider_adapter
+from .gemini_api_common import gemini_api_version
 
 _REQUEST_ERROR = "Gemini TTS audio generation failed"
 
@@ -34,7 +35,9 @@ class ProviderGeminiTTSAPI(TTSProvider):
         api_base: str | None = provider_config.get("gemini_tts_api_base")
         timeout: int = int(provider_config.get("gemini_tts_timeout", 20))
         http_options = types.HttpOptions(
-            timeout=timeout * 1000, headers=self.request_headers
+            api_version=gemini_api_version(),
+            timeout=timeout * 1000,
+            headers=self.request_headers,
         )
 
         if api_base:
@@ -49,7 +52,10 @@ class ProviderGeminiTTSAPI(TTSProvider):
         http_options.async_client_args = httpx_client_kwargs(route)
 
         self.client = genai.Client(api_key=api_key, http_options=http_options).aio
-        drop_sdk_user_agent(self.client)
+        drop_sdk_user_agent(
+            self.client,
+            self.request_headers.get("User-Agent", DEFAULT_USER_AGENT),
+        )
         self.model: str = provider_config.get(
             "gemini_tts_model",
             "gemini-3.8-flash-tts",

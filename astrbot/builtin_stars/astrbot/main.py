@@ -9,6 +9,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
 
 from .group_chat_context import GroupChatContext
+from .i18n import MESSAGES
 
 
 def _iter_message_components(event: AstrMessageEvent):
@@ -57,6 +58,9 @@ class Main(star.Star):
             if mode == "off":
                 return
 
+            messages_i18n = MESSAGES.get(
+                self.context.locale(event.unified_msg_origin), MESSAGES["zh-CN"]
+            )
             if p_settings.get("empty_mention_waiting_need_reply", True):
                 try:
                     curr_cid = await self.context.conversations.current_id(
@@ -88,7 +92,7 @@ class Main(star.Star):
                     )
                 except Exception as e:
                     logger.error(f"LLM response failed: {e!s}")
-                    yield event.plain_result("想要问什么呢？😄")
+                    yield event.plain_result(messages_i18n["empty_mention"])
 
             async def prefix_only_waiter(
                 controller,
@@ -111,7 +115,7 @@ class Main(star.Star):
             except TimeoutError:
                 pass
             except Exception as e:
-                yield event.plain_result("发生错误，请联系管理员: " + str(e))
+                yield event.plain_result(messages_i18n["error"].format(detail=str(e)))
             finally:
                 event.stop_event()
         except Exception as e:

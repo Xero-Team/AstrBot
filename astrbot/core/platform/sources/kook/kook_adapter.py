@@ -98,7 +98,14 @@ class KookPlatformAdapter(Platform):
         if guild_id and guild_id.isdigit():
             self._roles_cache.prefetch_guild_roles(int(guild_id))
         event_type = event.type
-        if event_type in (KookMessageType.KMARKDOWN, KookMessageType.CARD):
+        if event_type in (
+            KookMessageType.KMARKDOWN,
+            KookMessageType.CARD,
+            KookMessageType.IMAGE,
+            KookMessageType.FILE,
+            KookMessageType.AUDIO,
+            KookMessageType.VIDEO,
+        ):
             if self._should_ignore_event_by_bot_nickname(event.author_id):
                 logger.debug("[KOOK] 判断此消息为来自机器人自身的消息, 忽略此消息")
                 return
@@ -435,7 +442,7 @@ class KookPlatformAdapter(Platform):
                 logger.warning("[KOOK] 屏蔽非http文件url")
                 continue
             if file_type == KookModuleType.FILE:
-                message.append(File(name=file_name, file=file_url))
+                message.append(File(name=file_name, url=file_url))
             elif file_type == KookModuleType.VIDEO:
                 message.append(Video(file=file_url))
             elif file_type == KookModuleType.AUDIO:
@@ -518,6 +525,29 @@ class KookPlatformAdapter(Platform):
                 logger.error(f"[KOOK] 原始消息内容: {data.to_json()}")
                 abm.message_str = "[卡片消息解析失败]"
                 abm.message = [Plain(text="[卡片消息解析失败]")]
+        elif data.type in (
+            KookMessageType.IMAGE,
+            KookMessageType.FILE,
+            KookMessageType.AUDIO,
+            KookMessageType.VIDEO,
+        ):
+            content = str(data.content)
+            abm.message_str = f"[{data.type.name.lower()}]"
+            if not content.startswith(("http://", "https://")):
+                logger.warning(f"[KOOK] 屏蔽非http{data.type.name.lower()}媒体url")
+                abm.message = [Plain(text=abm.message_str)]
+            elif data.type == KookMessageType.IMAGE:
+                abm.message = [Image(file=content)]
+            elif data.type == KookMessageType.FILE:
+                attachments = getattr(data.extra, "attachments", None)
+                file_name = (
+                    attachments.get("name") if isinstance(attachments, dict) else None
+                )
+                abm.message = [File(name=file_name or "file", url=content)]
+            elif data.type == KookMessageType.AUDIO:
+                abm.message = [Record(file=content, url=content)]
+            else:
+                abm.message = [Video(file=content)]
         else:
             logger.warning(f'[KOOK] 不支持的kook消息类型: "{data.type.name}"')
             abm.message_str = "[不支持的消息类型]"

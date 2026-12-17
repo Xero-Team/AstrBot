@@ -62,6 +62,7 @@ The current runtime supports:
 - `obvious_hint` makes the hint prominent in the form.
 - `default` sets an explicit default of the same type.
 - `invisible` hides the field from the WebUI while keeping it in configuration.
+- `collapsed` applies to `object` fields only. Every `object` group can be expanded or collapsed from its title on the plugin config page; `collapsed: true` makes the group start collapsed (only its title and hint stay visible), while omitting it keeps the group expanded. See [Collapsible configuration groups](#collapsible-configuration-groups).
 - `secret` applies to `string` and string `list` fields. When `true`, the dashboard masks the value and lets the user temporarily reveal it. This only affects the UI; it does not encrypt the stored configuration.
 - `options` supplies a string or numeric choice list.
 - `labels` supplies display text corresponding to `options`; translate it with a `labels` array in [Plugin Internationalization](./plugin-i18n).
@@ -76,6 +77,37 @@ configuration: it is not shown for core settings. For an `object`, the runtime
 builds the restored value recursively from `items`; an object-level `default`
 does not replace that structure. Unknown types and `readonly` fields do not
 offer restoration.
+
+### Collapsible configuration groups
+
+Every `object` group in the plugin config page can be collapsed from its title: click the title to expand or collapse it (focusing it and pressing Enter / Space works too). The fold state is remembered per group for the current page only: switching configs, reopening the dialog, or navigating inside the page keeps it, while a reload or a freshly opened page starts again from the schema default. Nested groups fold independently.
+
+Groups start **expanded** by default. For a group with many children, or one that belongs to "usually no need to touch" advanced settings, add `"collapsed": true` so it starts collapsed and only its title and hint stay visible:
+
+```json
+{
+  "advanced": {
+    "description": "Advanced settings",
+    "hint": "The defaults are usually fine.",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "concurrency": {
+        "description": "Concurrency",
+        "type": "int",
+        "default": 4
+      },
+      "timeout": {
+        "description": "Timeout (seconds)",
+        "type": "int",
+        "default": 30
+      }
+    }
+  }
+}
+```
+
+Groups without `collapsed` are still collapsible, they just start expanded. Note that the outermost plugin config object cannot be folded; put `collapsed` on a nested group to see the effect.
 
 Common stable `_special` values for plugins include:
 

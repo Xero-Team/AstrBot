@@ -413,12 +413,14 @@ class AiocqhttpAdapter(Platform):
         for t, m_group in itertools.groupby(event.message, key=lambda x: x["type"]):
             a = None
             if t == "text":
-                current_text = "".join(m["data"]["text"] for m in m_group).strip()
-                if not current_text:
+                raw_text = "".join(m["data"]["text"] for m in m_group)
+                if not raw_text:
                     # 如果文本段为空，则跳过
                     continue
-                message_str += current_text
-                a = ComponentTypes[t](text=current_text)
+                current_text = raw_text.strip()
+                if current_text:
+                    message_str += current_text
+                a = ComponentTypes[t](text=raw_text)
                 abm.message.append(a)
 
             elif t == "file":

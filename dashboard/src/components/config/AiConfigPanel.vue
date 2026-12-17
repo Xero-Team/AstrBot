@@ -398,9 +398,9 @@ const localTabGroups = computed(() => {
         ]
       : [],
     capabilities: [
-      'knowledgebase',
       'websearch',
       'agent_computer_use',
+      'knowledgebase',
       'proactive_capability',
       // `btw` lives on its own page now (More Features > BTW Dual Loop); the
       // work loop is a separate execution path with its own boundary, and it

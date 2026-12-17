@@ -64,6 +64,25 @@ def response(client, status=200, body=None):
 
 
 @pytest.mark.asyncio
+async def test_connection_test_includes_boolean_criteria(provider):
+    instance, client, _ = provider
+    response(
+        client,
+        body={
+            "model": "jev-1.13.0",
+            "answers": {"test": {"type": "noul", "noul": 0.9}},
+            "usage": {"input_tokens": 10, "output_tokens": 1},
+        },
+    )
+
+    await instance.test()
+
+    question = client.post.call_args.kwargs["json"]["questions"]["test"]
+    assert question["type"] == "noul"
+    assert question["criteria"] == {"true": "", "false": ""}
+
+
+@pytest.mark.asyncio
 async def test_wire_contract_and_proxy_tls_defaults(provider):
     instance, client, factory = provider
     response(client)

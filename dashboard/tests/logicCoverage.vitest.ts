@@ -237,7 +237,7 @@ describe('frontend logic coverage', () => {
     const recording = useRecording();
     await expect(recording.startRecording()).rejects.toThrow(/not supported/);
     await expect(recording.stopRecording()).rejects.toThrow(
-      /No media recorder/,
+      /No active recording/,
     );
 
     const commands = ref([

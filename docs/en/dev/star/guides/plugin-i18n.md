@@ -2,6 +2,18 @@
 
 Plugins can provide `.astrbot-plugin/i18n/*.json` files in their own directory so the WebUI can display plugin names, descriptions, and configuration text in the current language.
 
+## Message Reply Language
+
+Call `self.context.locale(event.unified_msg_origin)` to obtain the session's system language: `zh-CN` or `en-US`. The method reads the effective configuration profile for that session. Calling `self.context.locale()` without a UMO reads the default profile.
+
+Users configure `platform_settings.locale` under **Platform → General → System language**. Missing or unsupported values fall back to `zh-CN`. This setting is independent of the WebUI display language. Runtime translation resources and formatting belong to the plugin; Core provides the locale lookup API. The built-in plugins keep their runtime translations in their own `i18n.py` modules or command catalogs. Plugins supply their own reply translations, for example:
+
+```python
+locale = self.context.locale(event.unified_msg_origin)
+text = "操作成功。" if locale == "zh-CN" else "Operation successful."
+yield event.plain_result(text)
+```
+
 ## Directory Structure
 
 ```text
@@ -79,7 +91,7 @@ Corresponding `.astrbot-plugin/i18n/zh-CN.json`:
 
 ## Command Replies
 
-`commands` holds runtime command replies. Read them with `context.i18n.t(event, message_key, **kwargs)`. Locale order is the event extra `locale`, then the session preference `locale`, then `zh-CN`. A missing key falls back to `en-US`, then to the key itself.
+`commands` holds runtime command replies. Read them with `context.i18n.t(event, message_key, **kwargs)`. Locale order is the event extra `locale`, then the session preference `locale`, then the effective configuration's system language, then `zh-CN`. A missing key falls back to `en-US`, then to the key itself.
 
 ```json
 {

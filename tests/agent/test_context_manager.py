@@ -1,5 +1,6 @@
 """Comprehensive tests for ContextManager."""
 
+import math
 import sys
 from pathlib import Path
 from typing import Literal
@@ -12,8 +13,16 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from astrbot.core.agent.context.config import ContextConfig
 from astrbot.core.agent.context.manager import ContextManager
+from astrbot.core.agent.context.token_counter import EstimateTokenCounter
 from astrbot.core.agent.llm_types import LLMResponse
-from astrbot.core.agent.message import AudioURLPart, ImageURLPart, Message, TextPart
+from astrbot.core.agent.message import (
+    AudioURLPart,
+    ImageURLPart,
+    Message,
+    TextPart,
+    ThinkPart,
+    ToolCall,
+)
 
 
 class MockProvider:
@@ -609,6 +618,120 @@ class TestContextManager:
         result = await manager._run_compression(messages, prev_tokens=230)
 
         assert result == [messages[0], messages[-1]]
+
+    def _rounds_with_tool_chain(self, latest_request: str) -> list[Message]:
+        """System prompt, a long first round, a round with a tool chain, and
+        the latest request."""
+        return [
+            self.create_message("system", "s" * 10),
+            self.create_message("user", "a" * 300),
+            self.create_message("assistant", "b" * 300),
+            self.create_message("user", "c" * 50),
+            Message(
+                role="assistant",
+                tool_calls=[
+                    ToolCall(
+                        id="call_1",
+                        function=ToolCall.FunctionBody(name="lookup", arguments="{}"),
+                    )
+                ],
+            ),
+            Message(role="tool", content="d" * 100, tool_call_id="call_1"),
+            self.create_message("assistant", "e" * 50),
+            self.create_message("user", latest_request),
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("summary", [False, True])
+    @pytest.mark.parametrize("custom_counter", [False, True])
+    @pytest.mark.parametrize("oversized_latest", [False, True])
+    async def test_fallback_preserves_mixed_rounds_and_custom_token_counts(
+        self, summary, custom_counter, oversized_latest
+    ):
+        """Keep whole tool rounds and honor non-additive custom token counters."""
+
+        class RequestOverheadCounter(EstimateTokenCounter):
+            def count_tokens(self, messages, trusted_token_usage=0):
+                return super().count_tokens(messages, trusted_token_usage) + 1000
+
+        class FailingProvider(MockProvider):
+            async def text_chat(self, **kwargs):
+                raise RuntimeError("quota exhausted")
+
+        counter = RequestOverheadCounter() if custom_counter else EstimateTokenCounter()
+        original = self._rounds_with_tool_chain(
+            "f" * (5000 if oversized_latest else 20)
+        )
+        messages = [
+            original[0],
+            Message(
+                role="user",
+                content=[
+                    TextPart(text="old context 中文 😀" * 1000),
+                    ImageURLPart(
+                        image_url=ImageURLPart.ImageURL(
+                            url="https://example.com/image.png"
+                        )
+                    ),
+                    AudioURLPart(
+                        audio_url=AudioURLPart.AudioURL(
+                            url="https://example.com/audio.wav"
+                        )
+                    ),
+                ],
+            ),
+            Message(
+                role="assistant",
+                content=[ThinkPart(think="old reasoning" * 100)],
+            ),
+            *original[1:],
+        ]
+        before = [message.model_dump() for message in messages]
+        expected = (
+            [messages[0], messages[-1]]
+            if oversized_latest
+            else [original[0], *original[3:]]
+        )
+        config = ContextConfig(
+            max_context_tokens=(
+                100
+                if oversized_latest
+                else math.ceil(counter.count_tokens(expected) / 0.82)
+            ),
+            llm_compress_provider=FailingProvider() if summary else None,  # type: ignore[arg-type]
+        )
+        manager = ContextManager(config)
+        manager.token_counter = counter
+
+        result = await manager.process(messages)
+
+        assert result == expected
+        assert [message.model_dump() for message in messages] == before
+
+    @pytest.mark.asyncio
+    async def test_custom_compressor_receives_matching_history_and_token_count(self):
+        """Custom compression checks must see the current retained messages."""
+        from astrbot.core.agent.context.compressor import TruncateByTurnsCompressor
+
+        counter = EstimateTokenCounter()
+
+        class InspectingCompressor(TruncateByTurnsCompressor):
+            async def __call__(self, messages):
+                return messages
+
+            def should_compress(self, messages, current_tokens, max_tokens):
+                assert current_tokens == counter.count_tokens(messages)
+                return super().should_compress(messages, current_tokens, max_tokens)
+
+        messages = self._rounds_with_tool_chain("latest request")
+        before = [message.model_dump() for message in messages]
+        manager = ContextManager(ContextConfig(max_context_tokens=100))
+        manager.compressor = InspectingCompressor()
+
+        result = await manager.process(messages)
+
+        assert result == [messages[0], messages[-1]]
+        assert [message.model_dump() for message in messages] == before
 
     # ==================== Combined Truncation and Compression Tests ====================
 

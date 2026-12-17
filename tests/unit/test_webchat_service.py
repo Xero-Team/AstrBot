@@ -1691,3 +1691,155 @@ async def test_handle_chat_message_send_persists_agent_stats_and_attachment(
         for payload in sent_payloads
     )
     assert removed_request_ids == ["msg-2"]
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_message_send_persists_error_part(monkeypatch):
+    service = _service()
+    service.platform_history_mgr.insert = AsyncMock(return_value=_record(31))
+    service.ensure_chat_subscription = AsyncMock(return_value="sub-error")
+    service.build_chat_message_parts = AsyncMock(
+        return_value=[{"type": "plain", "text": "hello"}]
+    )
+    service.save_bot_message = AsyncMock(return_value=_record(32))
+    session = service.create_session("alice")
+    chat_queue: asyncio.Queue = asyncio.Queue()
+    back_queue: asyncio.Queue = asyncio.Queue()
+    sent_payloads: list[dict] = []
+    removed_request_ids: list[str] = []
+    error = {"code": "noProvider", "message": "Configure a model"}
+
+    back_queue.put_nowait(
+        {
+            "message_id": "msg-error",
+            "type": "plain",
+            "data": "Partial reply",
+            "streaming": True,
+        }
+    )
+    back_queue.put_nowait(
+        {
+            "message_id": "msg-error",
+            "type": "error",
+            "data": error,
+            "streaming": True,
+            "chain_type": "chatui_error",
+        }
+    )
+    back_queue.put_nowait(
+        {
+            "message_id": "msg-error",
+            "type": "end",
+            "data": "",
+            "streaming": False,
+        }
+    )
+
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_queue",
+        lambda _conversation_id: chat_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_back_queue",
+        lambda _request_id, _conversation_id=None: back_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "remove_back_queue",
+        removed_request_ids.append,
+    )
+
+    async def send_json(payload: dict) -> None:
+        sent_payloads.append(payload)
+
+    await service.handle_chat_message(
+        session,
+        {
+            "t": "send",
+            "session_id": "chat-session",
+            "message_id": "msg-error",
+            "message": [{"type": "plain", "text": "hello"}],
+        },
+        send_json,
+    )
+
+    service.save_bot_message.assert_awaited_once()
+    save_args = service.save_bot_message.await_args.args
+    assert save_args[1] == [
+        {"type": "plain", "text": "Partial reply"},
+        {"type": "error", **error},
+    ]
+    assert any(
+        payload.get("type") == "error" and payload.get("data") == error
+        for payload in sent_payloads
+    )
+    assert removed_request_ids == ["msg-error"]
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_message_send_persists_error_part_on_stream_failure(
+    monkeypatch,
+):
+    service = _service()
+    service.platform_history_mgr.insert = AsyncMock(return_value=_record(41))
+    service.ensure_chat_subscription = AsyncMock(return_value="sub-stream")
+    service.build_chat_message_parts = AsyncMock(
+        return_value=[{"type": "plain", "text": "hello"}]
+    )
+    service.save_bot_message = AsyncMock(return_value=_record(42))
+    session = service.create_session("alice")
+    chat_queue: asyncio.Queue = asyncio.Queue()
+    back_queue: asyncio.Queue = asyncio.Queue()
+    sent_payloads: list[dict] = []
+    removed_request_ids: list[str] = []
+
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_queue",
+        lambda _conversation_id: chat_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_back_queue",
+        lambda _request_id, _conversation_id=None: back_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "remove_back_queue",
+        removed_request_ids.append,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator,
+        "next_result",
+        AsyncMock(side_effect=RuntimeError("stream broke")),
+    )
+
+    async def send_json(payload: dict) -> None:
+        sent_payloads.append(payload)
+
+    await service.handle_chat_message(
+        session,
+        {
+            "t": "send",
+            "session_id": "chat-session",
+            "message_id": "msg-fail",
+            "message": [{"type": "plain", "text": "hello"}],
+        },
+        send_json,
+    )
+
+    service.save_bot_message.assert_awaited_once()
+    assert service.save_bot_message.await_args.args[1] == [
+        {
+            "type": "error",
+            "code": "agent_error",
+            "message": "Unable to process the message.",
+        }
+    ]
+    assert any(
+        payload.get("t") == "error" and payload.get("code") == "PROCESSING_ERROR"
+        for payload in sent_payloads
+    )
+    assert removed_request_ids == ["msg-fail"]

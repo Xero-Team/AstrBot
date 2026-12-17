@@ -507,10 +507,6 @@ describe('ts gap coverage', () => {
     );
     expect(resolved.mainItems.length).toBeGreaterThan(0);
 
-    await expect(import('@/utils/streamMonacoDisabled')).rejects.toThrow(
-      /disabled/,
-    );
-
     const localesReport = await new I18nValidator().validateLocales([
       'zh-CN',
       'en-US',

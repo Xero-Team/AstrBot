@@ -388,6 +388,7 @@ const updateDialogPluginLogo = computed(() => {
             :plugin-name="curr_namespace"
             :plugin-i18n="extension_config.i18n"
             enable-default-reset
+            foldable
           />
           <p v-else>{{ tm('dialogs.config.noConfig') }}</p>
         </div>
@@ -1306,6 +1307,9 @@ const updateDialogPluginLogo = computed(() => {
 }
 
 .extension-config-dialog__panel {
+  /* v-card-text padding, published for the fold headers so their hover highlight
+     reaches the card edges. */
+  --config-group-inset: 16px;
   min-height: 0;
   padding-right: 8px;
 }

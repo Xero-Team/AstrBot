@@ -141,6 +141,106 @@ describe('ChatInput recording shortcut', () => {
   });
 });
 
+describe('ChatInput voice controls', () => {
+  it('starts dictation and audio recording modes', async () => {
+    const wrapper = mountWithVuetify(ChatInput, { props: baseProps });
+    await flushPromises();
+
+    await wrapper.get('[aria-label="voice.transcribe"]').trigger('click');
+    expect(wrapper.emitted('startRecording')).toEqual([['transcribe']]);
+
+    await wrapper.get('[aria-label="voice.sendAudio"]').trigger('click');
+    expect(wrapper.emitted('startRecording')).toEqual([
+      ['transcribe'],
+      ['audio'],
+    ]);
+  });
+
+  it('shows cancel and finish controls during dictation', async () => {
+    const wrapper = mountWithVuetify(ChatInput, {
+      props: {
+        ...baseProps,
+        recordingMode: 'transcribe',
+        isRecording: true,
+        audioLevels: [0.5],
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.get('textarea.chat-textarea').attributes('disabled')).toBe(
+      '',
+    );
+    expect(
+      wrapper.get('textarea.chat-textarea').attributes('placeholder'),
+    ).toBe('voice.transcribing');
+    expect(wrapper.find('.composer-waveform').exists()).toBe(true);
+    expect(wrapper.find('[aria-label="voice.sendAudio"]').exists()).toBe(false);
+
+    await wrapper.get('[aria-label="voice.cancel"]').trigger('click');
+    expect(wrapper.emitted('cancelRecording')).toHaveLength(1);
+
+    await wrapper
+      .get('[aria-label="voice.finishTranscription"]')
+      .trigger('click');
+    expect(wrapper.emitted('stopRecording')).toHaveLength(1);
+  });
+
+  it('shows cancel and send controls while recording audio', async () => {
+    const wrapper = mountWithVuetify(ChatInput, {
+      props: {
+        ...baseProps,
+        recordingMode: 'audio',
+        isRecording: true,
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.find('[aria-label="voice.transcribe"]').exists()).toBe(
+      false,
+    );
+    await wrapper.get('[aria-label="voice.cancel"]').trigger('click');
+    expect(wrapper.emitted('cancelRecording')).toHaveLength(1);
+    await wrapper.get('[aria-label="input.send"]').trigger('click');
+    expect(wrapper.emitted('stopRecording')).toHaveLength(1);
+  });
+
+  it('lists STT providers in the composer menu', async () => {
+    const wrapper = mountWithVuetify(ChatInput, {
+      props: {
+        ...baseProps,
+        sttProviders: [{ title: 'Whisper', value: 'whisper' }],
+        sttProvider: 'whisper',
+      },
+    });
+    await flushPromises();
+
+    const item = wrapper
+      .findAll('.styled-menu-item')
+      .find((candidate) => candidate.text().includes('Whisper'));
+    expect(item).toBeDefined();
+    await item!.trigger('click');
+    expect(wrapper.emitted('update:sttProvider')).toEqual([['whisper']]);
+  });
+
+  it('lets users configure STT from the composer menu when providers exist', async () => {
+    const wrapper = mountWithVuetify(ChatInput, {
+      props: {
+        ...baseProps,
+        sttProviders: [{ title: 'Whisper', value: 'whisper' }],
+        sttProvider: 'whisper',
+      },
+    });
+    await flushPromises();
+
+    const configureItem = wrapper
+      .findAll('.styled-menu-item')
+      .find((candidate) => candidate.text().includes('voice.configure'));
+    expect(configureItem).toBeDefined();
+    await configureItem!.trigger('click');
+    expect(wrapper.emitted('configureStt')).toHaveLength(1);
+  });
+});
+
 describe('ChatInput high-risk tools control', () => {
   it('renders the high-risk tools control in the plus menu', async () => {
     const wrapper = mountWithVuetify(ChatInput, {

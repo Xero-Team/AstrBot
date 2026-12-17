@@ -26,7 +26,7 @@ export function escapeHtml(value = ''): string {
     .replaceAll("'", '&#39;');
 }
 
-export async function getShikiHighlighter(): Promise<ShikiHighlighter> {
+async function getShikiHighlighter(): Promise<ShikiHighlighter> {
   if (!highlighterPromise) {
     highlighterPromise = createHighlighter({
       themes: [SHIKI_THEMES.light, SHIKI_THEMES.dark],

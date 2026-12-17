@@ -74,6 +74,20 @@ async def emit_webchat_response(
             if not accepted:
                 return None
         elif isinstance(comp, Json):
+            if message.type == "chatui_error":
+                accepted = await queue_manager.put_back_queue(
+                    request_id,
+                    {
+                        "type": "error",
+                        "data": comp.data,
+                        "streaming": streaming,
+                        "chain_type": message.type,
+                        "message_id": message_id,
+                    },
+                )
+                if not accepted:
+                    return None
+                continue
             if message.type == "llm_sources":
                 raw_sources = comp.data if isinstance(comp.data, dict) else {}
                 used: list[dict] = []

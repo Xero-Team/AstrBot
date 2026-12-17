@@ -1,3 +1,6 @@
+from openai.types.chat.chat_completion import ChatCompletion
+from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
+
 from ..register import register_provider_adapter
 from .openai_chat_completions_source import ProviderOpenAIChatCompletions
 
@@ -19,3 +22,42 @@ class ProviderOpenRouter(ProviderOpenAIChatCompletions):
         custom_headers["X-OpenRouter-Categories"] = "general-chat,personal-agent"
         self.client._custom_headers = custom_headers
         self.reasoning_key = "reasoning"
+
+    def _extract_reasoning_content(
+        self, completion: ChatCompletion | ChatCompletionChunk
+    ) -> str | None:
+        reasoning = super()._extract_reasoning_content(completion)
+        if (
+            reasoning
+            or not isinstance(completion, ChatCompletion)
+            or not completion.choices
+        ):
+            return reasoning
+
+        details = getattr(completion.choices[0].message, "reasoning_details", None)
+        if not isinstance(details, list):
+            return reasoning
+
+        parts: list[str] = []
+        previous_type = None
+        for detail in details:
+            if not isinstance(detail, dict):
+                continue
+            detail_type = detail.get("type")
+            if detail_type == "reasoning.summary":
+                text = detail.get("summary")
+            elif detail_type == "reasoning.text":
+                text = detail.get("text")
+            else:
+                continue
+            if isinstance(text, str) and text:
+                if (
+                    parts
+                    and detail_type != previous_type
+                    and not parts[-1][-1].isspace()
+                    and not text[0].isspace()
+                ):
+                    parts.append("\n\n")
+                parts.append(text)
+                previous_type = detail_type
+        return "".join(parts) if parts else reasoning

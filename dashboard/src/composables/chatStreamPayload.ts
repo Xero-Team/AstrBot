@@ -7,6 +7,7 @@ import type {
 import { messageContent } from './messageContent';
 import {
   appendCompletePlainSuffix,
+  appendError,
   appendPlain,
   appendReasoningPart,
   finishToolCall,
@@ -254,8 +255,7 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
       return true;
     }
     if (msgType === 'error') {
-      markMessageStarted(botRecord);
-      appendPlain(botRecord, `\n\n${String(data)}`);
+      appendError(botRecord, data);
       return true;
     }
     if (msgType === 'complete' || msgType === 'break') {

@@ -67,6 +67,7 @@ ACTIONS = frozenset(
         "extension.plugin_install",
         "data.manage",
         "data.export_all",
+        "stats.read",
         "system.manage",
         "system.restart",
         "system.pip_install",

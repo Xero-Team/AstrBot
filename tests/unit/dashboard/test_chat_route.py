@@ -38,6 +38,7 @@ def chat_service_instance(monkeypatch, tmp_path):
         umop_config_router=Mock(),
         webchat_run_coordinator=WebChatRunCoordinator(WebChatQueueManager()),
         active_event_control=Mock(),
+        provider_manager=Mock(stt_provider_insts=[]),
     )
     service.build_user_message_parts = AsyncMock(
         return_value=[{"type": "plain", "text": "hello"}]

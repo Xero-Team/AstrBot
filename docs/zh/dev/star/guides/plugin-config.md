@@ -62,6 +62,7 @@ Schema 文件必须是**严格 JSON**，不能包含注释、尾随逗号或 Pyt
 - `obvious_hint`：让 hint 在表单中醒目显示。
 - `default`：明确默认值；类型必须与 `type` 一致。
 - `invisible`：从 WebUI 隐藏，但仍存在于配置中。
+- `collapsed`：仅对 `object` 字段生效。插件配置页中每个 `object` 分组都可以从标题展开或折叠；`collapsed: true` 让分组默认折叠（只显示标题和 hint），省略则默认展开。详见[可折叠配置分组](#可折叠配置分组)。
 - `secret`：仅对 `string` 和字符串 `list` 生效。为 `true` 时，管理面板会遮罩该值，并允许用户临时显示。此选项只影响界面，不会加密配置文件。
 - `options`：字符串/数值选项列表，渲染为选择器。
 - `labels`：与 `options` 一一对应的显示文本；可通过[插件国际化](./plugin-i18n)中的 `labels` 数组翻译。
@@ -71,6 +72,37 @@ Schema 文件必须是**严格 JSON**，不能包含注释、尾随逗号或 Pyt
 - `_special`：使用 AstrBot 提供的动态选择器。
 
 在 WebUI 编辑插件配置时，已修改且可写的字段可恢复为此 schema 默认值。该控件只用于插件配置，不会出现在 Core 设置中。`object` 类型会从 `items` 递归构造恢复值，object 自身的 `default` 不会覆盖这一结构；未知类型和 `readonly` 字段不会显示恢复控件。
+
+### 可折叠配置分组
+
+插件配置页中每个 `object` 分组都可以从标题折叠：点击标题即可展开或折叠（聚焦后按 Enter / 空格也可以）。折叠状态只按分组记忆在当前页面实例中：切换配置、重新打开对话框或在页面内跳转时保留，刷新或重新打开页面后重新按 schema 默认值显示。嵌套分组各自独立折叠。
+
+分组默认**展开**。对于子项较多或属于“通常不需要改动”的高级设置，可以加 `"collapsed": true` 让它默认折叠，只保留标题和 hint：
+
+```json
+{
+  "advanced": {
+    "description": "高级设置",
+    "hint": "保持默认通常即可。",
+    "type": "object",
+    "collapsed": true,
+    "items": {
+      "concurrency": {
+        "description": "并发数",
+        "type": "int",
+        "default": 4
+      },
+      "timeout": {
+        "description": "超时（秒）",
+        "type": "int",
+        "default": 30
+      }
+    }
+  }
+}
+```
+
+没有 `collapsed` 的分组同样可以折叠，只是默认展开。注意最外层的插件配置对象本身不可折叠，需要在嵌套分组上设置 `collapsed` 才能看到效果。
 
 插件可稳定使用的常见 `_special` 值包括：
 

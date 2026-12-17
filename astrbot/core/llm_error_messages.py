@@ -1,5 +1,8 @@
 """Translations for built-in LLM request failures."""
 
+LLM_ERROR_MESSAGE_EXTRA_KEY = "_llm_error_message"
+LLM_ERROR_CODE_EXTRA_KEY = "_llm_error_code"
+
 LLM_ERROR_MESSAGES = {
     "zh-CN": {
         "invalidSessionProviderType": "该会话来源的对话模型（提供商）的类型不正确: {provider_type}",

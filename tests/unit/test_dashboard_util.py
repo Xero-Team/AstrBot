@@ -180,6 +180,24 @@ def test_validate_config_core_validates_grouped_sections():
     assert any("trace.db_path" in error for error in errors)
 
 
+def test_validate_config_core_preserves_nullable_none_values():
+    data = {
+        "provider": [
+            {
+                "id": "gemini",
+                "type": "googlegenai_chat_completion",
+                "provider_type": "chat_completion",
+                "gm_thinking_config": {"budget": None, "level": "AUTO"},
+            }
+        ]
+    }
+
+    errors, validated = validate_config(data, CONFIG_METADATA_2, is_core=True)
+
+    assert errors == []
+    assert validated["provider"][0]["gm_thinking_config"]["budget"] is None
+
+
 def test_validate_config_core_keeps_default_keys_and_drops_unknown():
     data = {
         "dashboard": {"enable": True},

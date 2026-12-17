@@ -17,6 +17,7 @@ from astrbot.core.command import (
     CommandResolutionKind,
     render_diagnostic,
 )
+from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import Reply
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
@@ -135,6 +136,9 @@ class WakingCheckStage(Stage):
             background_tasks if isinstance(background_tasks, set) else None,
         )
 
+    def _locale(self) -> str:
+        return get_config_locale(self.ctx.astrbot_config)
+
     def _llm_access_for_event(self, event: AstrMessageEvent):
         if event.get_extra("skip_private_wake"):
             return self.llm_access.__class__(
@@ -220,6 +224,7 @@ class WakingCheckStage(Stage):
         event.set_extra("should_run_llm", route.should_run_llm)
         event.set_extra("route_kind", route.route_kind)
         event.set_extra("wake_reasons", set(route.wake_reasons))
+        event.set_extra("_consumed_route_prefix", route.consumed_prefix)
         event.is_wake = (
             route.should_run_command
             or route.should_run_llm
@@ -243,7 +248,9 @@ class WakingCheckStage(Stage):
                 await event.send(
                     MessageEventResult()
                     .message(
-                        render_diagnostic(exc.diagnostic, event.message_str, "zh-CN")
+                        render_diagnostic(
+                            exc.diagnostic, event.message_str, self._locale()
+                        )
                     )
                     .use_markdown(False)
                 )
@@ -527,6 +534,7 @@ class WakingCheckStage(Stage):
         event.set_extra("should_run_llm", route.should_run_llm)
         event.set_extra("route_kind", route.route_kind)
         event.set_extra("wake_reasons", set(route.wake_reasons))
+        event.set_extra("_consumed_route_prefix", route.consumed_prefix)
         event.is_wake = (
             route.should_run_command
             or route.should_run_llm
@@ -642,7 +650,9 @@ class WakingCheckStage(Stage):
                 return activated_handlers, handlers_parsed_params, True
             await event.send(
                 MessageEventResult()
-                .message(render_diagnostic(exc.diagnostic, event.message_str, "zh-CN"))
+                .message(
+                    render_diagnostic(exc.diagnostic, event.message_str, self._locale())
+                )
                 .use_markdown(False)
             )
             event.stop_event()
@@ -719,7 +729,7 @@ class WakingCheckStage(Stage):
                         MessageEventResult()
                         .message(
                             render_diagnostic(
-                                exc.diagnostic, event.message_str, "zh-CN"
+                                exc.diagnostic, event.message_str, self._locale()
                             )
                         )
                         .use_markdown(False)
@@ -732,7 +742,7 @@ class WakingCheckStage(Stage):
                     )
                     await event.send(
                         MessageEventResult()
-                        .message("指令处理失败，请稍后重试。")
+                        .message(translate("command_failed", self._locale()))
                         .use_markdown(False),
                     )
                     event.stop_event()
@@ -746,7 +756,11 @@ class WakingCheckStage(Stage):
                     if self.no_permission_reply:
                         await event.send(
                             MessageChain().message(
-                                f"您(ID: {event.get_sender_id()})的权限不足以使用此指令。通过 /session info 获取 ID 并请管理员添加。",
+                                translate(
+                                    "permission_denied",
+                                    self._locale(),
+                                    sender_id=event.get_sender_id(),
+                                ),
                             ),
                         )
                     plugin = self.ctx.plugins.get_by_module(handler.handler_module_path)
@@ -933,8 +947,11 @@ class WakingCheckStage(Stage):
         if self.no_permission_reply:
             await event.send(
                 MessageChain().message(
-                    f"您(ID: {event.get_sender_id()})的权限不足以使用此指令。"
-                    "通过 /session info 获取 ID 并请管理员添加。",
+                    translate(
+                        "permission_denied",
+                        self._locale(),
+                        sender_id=event.get_sender_id(),
+                    ),
                 ),
             )
         plugin = (
@@ -968,7 +985,7 @@ class WakingCheckStage(Stage):
         )
         await event.send(
             MessageEventResult()
-            .message("指令处理失败，请稍后重试。")
+            .message(translate("command_failed", self._locale()))
             .use_markdown(False),
         )
         event.stop_event()

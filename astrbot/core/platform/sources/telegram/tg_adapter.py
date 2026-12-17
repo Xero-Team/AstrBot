@@ -1140,13 +1140,26 @@ class TelegramPlatformAdapter(Platform):
         return str(file_path)
 
     @staticmethod
-    def _normalize_telegram_mentions(
+    def _parse_text_entities(
         text: str,
         entities: Sequence[MessageEntity] | None,
         bot_username: str,
         bot_id: int,
-    ) -> tuple[str, list[Comp.Mention]]:
-        """Extract mentions, remove own mentions, and keep hidden link URLs."""
+        *,
+        strip_self_mention: bool = False,
+    ) -> tuple[str, list[Comp.Plain | Comp.Mention]]:
+        """Build command text and an ordered message chain from Telegram entities.
+
+        Args:
+            text: Original message body or media caption.
+            entities: Telegram entities with UTF-16 offsets into the text.
+            bot_username: Bot username used to identify self mentions.
+            bot_id: Bot numeric id used for self mention targets.
+            strip_self_mention: Remove self mentions from command text.
+
+        Returns:
+            Command text and the ordered text and mention components.
+        """
         # Telegram offsets count UTF-16 code units, not Python code points.
         boundaries = {0: 0}
         offset = 0
@@ -1154,74 +1167,87 @@ class TelegramPlatformAdapter(Platform):
             offset += 2 if ord(char) > 0xFFFF else 1
             boundaries[offset] = index + 1
 
-        mentions: list[Comp.Mention] = []
-        removals: list[tuple[int, int]] = []
+        mentions: list[tuple[int, int, Comp.Mention, bool]] = []
+        seen_mentions: set[tuple[int, int]] = set()
         insertions: dict[int, list[str]] = {}
         for entity in entities or ():
+            entity_offset = getattr(entity, "offset", None)
+            entity_length = getattr(entity, "length", None)
             if (
-                type(entity.offset) is not int
-                or type(entity.length) is not int
-                or entity.length <= 0
+                type(entity_offset) is not int
+                or type(entity_length) is not int
+                or entity_length <= 0
             ):
                 continue
-            start = boundaries.get(entity.offset)
-            end = boundaries.get(entity.offset + entity.length)
-            if start is None or end is None:
+            start = boundaries.get(entity_offset)
+            end = boundaries.get(entity_offset + entity_length)
+            if start is None or end is None or start >= end:
                 continue
-            if entity.type == "text_link":
+            value = text[start:end]
+            entity_type = getattr(entity, "type", None)
+            if entity_type == "text_link":
                 # Telegram hides the URL behind the linked text; keep it visible.
                 url = getattr(entity, "url", None)
                 if isinstance(url, str) and url:
                     insertions.setdefault(end, []).append(f" ({url})")
                 continue
-            if entity.type not in {"mention", "text_mention"}:
-                continue
-            value = text[start:end]
-            if entity.type == "mention":
+            if entity_type == "mention":
                 if re.fullmatch(r"@[A-Za-z0-9_]+", value) is None:
                     continue
                 name = value[1:]
-                target = name
-                is_self_mention = name.lower() == bot_username.lower()
-            else:
+                is_self = name.lower() == bot_username.lower()
+                target = str(bot_id) if is_self else name
+                mention = Comp.Mention(target=target, name=name)
+            elif entity_type == "text_mention":
                 user = getattr(entity, "user", None)
                 user_id = getattr(user, "id", None)
                 if type(user_id) is not int:
                     continue
                 name = value
-                target = str(user_id)
-                is_self_mention = user_id == bot_id
-            if is_self_mention:
-                target = str(bot_id)
-            mentions.append(Comp.Mention(target=target, name=name))
-            if is_self_mention:
-                removals.append((start, end))
-
-        merged: list[tuple[int, int]] = []
-        for start, end in sorted(removals):
-            if merged and start <= merged[-1][1]:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                is_self = user_id == bot_id
+                mention = Comp.Mention(target=str(user_id), name=name)
             else:
-                merged.append((start, end))
-
-        parts: list[str] = []
-        removal = 0
-        index = 0
-        length = len(text)
-        while index <= length:
-            parts.extend(insertions.get(index, ()))
-            if removal < len(merged) and index == merged[removal][0]:
-                skip_end = merged[removal][1]
-                # A link may end inside the removed self mention; keep its URL.
-                for skipped in range(index + 1, skip_end):
-                    parts.extend(insertions.get(skipped, ()))
-                index = skip_end
-                removal += 1
                 continue
-            if index < length:
-                parts.append(text[index])
-            index += 1
-        return "".join(parts), mentions
+            if (start, end) in seen_mentions:
+                continue
+            seen_mentions.add((start, end))
+            mentions.append((start, end, mention, is_self))
+
+        mentions.sort(key=lambda item: (item[0], item[1]))
+        mention_starts: dict[int, list[Comp.Mention]] = {}
+        plain_skip: set[int] = set()
+        command_skip: set[int] = set()
+        for start, end, mention, is_self in mentions:
+            mention_starts.setdefault(start, []).append(mention)
+            plain_skip.update(range(start, end))
+            if is_self and strip_self_mention:
+                command_skip.update(range(start, end))
+
+        components: list[Comp.Plain | Comp.Mention] = []
+        plain_parts: list[str] = []
+        command_parts: list[str] = []
+
+        def flush_plain() -> None:
+            if plain_parts:
+                components.append(Comp.Plain("".join(plain_parts)))
+                plain_parts.clear()
+
+        length = len(text)
+        for index in range(length + 1):
+            for insertion in insertions.get(index, ()):
+                plain_parts.append(insertion)
+                command_parts.append(insertion)
+            if index in mention_starts:
+                flush_plain()
+                components.extend(mention_starts[index])
+            if index == length:
+                break
+            if index not in plain_skip:
+                plain_parts.append(text[index])
+            if index not in command_skip:
+                command_parts.append(text[index])
+        flush_plain()
+        return "".join(command_parts), components
 
     @staticmethod
     def _apply_quote_hidden_links(telegram_message, quote_text: str) -> str:
@@ -1291,16 +1317,14 @@ class TelegramPlatformAdapter(Platform):
         context: ContextTypes.DEFAULT_TYPE,
     ) -> None:
         if telegram_message.caption:
-            text, mentions = self._normalize_telegram_mentions(
+            message.message_str, components = self._parse_text_entities(
                 telegram_message.caption,
                 telegram_message.caption_entities,
                 context.bot.username,
                 context.bot.id,
+                strip_self_mention=True,
             )
-            message.message_str = text
-            if text:
-                message.message.append(Comp.Plain(text))
-            message.message.extend(mentions)
+            message.message.extend(components)
 
     async def _populate_telegram_message_content(
         self,
@@ -1314,14 +1338,15 @@ class TelegramPlatformAdapter(Platform):
             return True
 
         if telegram_message.text:
-            plain_text, mentions = self._normalize_telegram_mentions(
+            plain_text, components = self._parse_text_entities(
                 telegram_message.text,
                 telegram_message.entities,
                 context.bot.username,
                 context.bot.id,
+                strip_self_mention=True,
             )
-            message.message.extend(mentions)
 
+            # 群聊场景命令特殊处理
             if plain_text.startswith("/"):
                 command_parts = plain_text.split(" ", 1)
                 if "@" in command_parts[0]:
@@ -1330,9 +1355,16 @@ class TelegramPlatformAdapter(Platform):
                         plain_text = command + (
                             f" {command_parts[1]}" if len(command_parts) > 1 else ""
                         )
+                        for component in components:
+                            if isinstance(component, Comp.Plain):
+                                if component.text.startswith(command_parts[0]):
+                                    component.text = (
+                                        command
+                                        + component.text[len(command_parts[0]) :]
+                                    )
+                                break
 
-            if plain_text:
-                message.message.append(Comp.Plain(plain_text))
+            message.message.extend(components)
             message.message_str = plain_text
             if message.message_str.strip() == "/start":
                 await self.start(update, context)

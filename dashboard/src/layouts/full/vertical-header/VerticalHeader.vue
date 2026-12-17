@@ -362,7 +362,7 @@ const changeLanguage = async (langCode: string) => {
 
     <v-btn
       v-if="isChatPath"
-      class="hidden-lg-and-up ms-1"
+      class="top-header__chat-menu-button hidden-lg-and-up"
       icon
       rounded="sm"
       variant="flat"
@@ -403,6 +403,7 @@ const changeLanguage = async (langCode: string) => {
 
     <!-- Bot/Chat 模式切换按钮 - 手机端隐藏，移入 ... 菜单 -->
     <v-btn-toggle
+      v-if="!customizer.chatNavigationInSidebar"
       v-model="currentMode"
       mandatory
       variant="outlined"
@@ -437,7 +438,7 @@ const changeLanguage = async (langCode: string) => {
       </template>
 
       <!-- Bot/Chat 模式切换 - 仅在手机端显示 -->
-      <template v-if="xs">
+      <template v-if="xs && !customizer.chatNavigationInSidebar">
         <div class="mobile-mode-toggle-wrapper">
           <v-btn-toggle
             v-model="currentMode"
@@ -767,6 +768,11 @@ const changeLanguage = async (langCode: string) => {
 <style>
 .top-header__menu-button {
   margin-left: var(--astrbot-space-4);
+}
+
+.top-header .v-toolbar__content > .top-header__chat-menu-button:first-child {
+  margin-inline-start: -12px;
+  margin-inline-end: 12px;
 }
 
 .top-header__chat-label {

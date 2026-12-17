@@ -572,6 +572,13 @@ class OpenApiService:
 
                 if msg_type == "plain":
                     reducer.accumulate_plain(result)
+                elif msg_type == "error":
+                    error = (
+                        result_text
+                        if isinstance(result_text, dict)
+                        else {"code": "agent_error", "message": str(result_text)}
+                    )
+                    reducer.accumulator.add_part({**error, "type": "error"})
                 elif msg_type in {"image", "record", "file", "video"}:
                     attachment = parse_webchat_attachment(msg_type, result_text)
                     assert attachment is not None

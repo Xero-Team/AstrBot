@@ -7,10 +7,11 @@ import type {
 import type { OpenConfig, UploadedFileData } from './types';
 
 export const fileApi = {
-  upload(formData: FormData) {
+  upload(formData: FormData, signal?: AbortSignal) {
     return typed<UploadedFileData>(
       openApiV1.uploadFile({
         body: generatedFormData(formData) as unknown as FileUploadRequest,
+        signal,
       }),
     );
   },

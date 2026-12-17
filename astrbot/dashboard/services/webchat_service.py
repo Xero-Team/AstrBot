@@ -619,6 +619,7 @@ class WebChatService:
         llm_checkpoint_id = str(uuid.uuid4())
 
         pending_bot_message_flusher = None
+        message_accumulator = BotMessageAccumulator()
         try:
             await self.ensure_chat_subscription(session, session_id, send_json)
             principal_payload = self._dashboard_principal_payload(
@@ -666,7 +667,6 @@ class WebChatService:
                 send_json,
             )
 
-            message_accumulator = BotMessageAccumulator()
             agent_stats = {}
             refs = {}
 
@@ -818,6 +818,11 @@ class WebChatService:
 
         except Exception as exc:
             logger.error(f"[WebChat] 处理 chat 消息失败: {exc}", exc_info=True)
+            error = {
+                "code": "agent_error",
+                "message": "Unable to process the message.",
+            }
+            message_accumulator.add_part({**error, "type": "error"})
             await self.send_chat_payload(
                 session,
                 {
@@ -866,6 +871,14 @@ class WebChatService:
                 chain_type=chain_type,
                 streaming=streaming,
             )
+            return
+        if result_type == "error":
+            error = (
+                result_text
+                if isinstance(result_text, dict)
+                else {"code": "agent_error", "message": str(result_text)}
+            )
+            accumulator.add_part({**error, "type": "error"})
             return
         attachment = parse_webchat_attachment(result_type, result_text)
         if attachment is None:

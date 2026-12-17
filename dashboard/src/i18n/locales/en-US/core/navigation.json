@@ -1,5 +1,5 @@
 {
-  "welcome": "Welcome",
+  "welcome": "Overview",
   "platforms": "Platforms",
   "providers": "Providers",
   "commands": "Commands",
@@ -15,6 +15,7 @@
   "toolUse": "MCP Tools",
   "config": "Config",
   "chat": "Chat",
+  "backToNavigation": "Back to navigation",
   "cron": "Future Tasks",
   "extension": "Extensions",
   "extensionTabs": {
@@ -37,6 +38,8 @@
   "faq": "FAQ",
   "github": "GitHub",
   "toggleSidebar": "Toggle navigation",
+  "expandSidebar": "Expand sidebar",
+  "collapseSidebar": "Collapse sidebar",
   "drag": "Drag",
   "groups": {
     "more": "More Features"

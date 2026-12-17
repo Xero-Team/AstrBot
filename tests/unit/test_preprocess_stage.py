@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import wave
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -395,6 +396,7 @@ async def test_stt_replaces_top_level_and_reply_records_and_updates_message_stri
     assert isinstance(event.get_messages()[0], Plain)
     assert isinstance(event.get_messages()[1].chain[0], Plain)
     assert event.message_str == event.message_obj.message_str == "top textreply text"
+    assert event.get_extra("_quoted_voice_transcript") == "reply text"
 
 
 @pytest.mark.asyncio
@@ -440,3 +442,57 @@ async def test_stt_without_provider_keeps_current_message(monkeypatch):
     await stage.process(event)
 
     assert event.get_messages()[0] is record
+
+
+@pytest.mark.asyncio
+async def test_preprocess_stt_does_not_log_transcription(tmp_path, caplog, monkeypatch):
+    audio_path = tmp_path / "voice.wav"
+    with wave.open(str(audio_path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(16000)
+        wav_file.writeframes(b"\x00\x00" * 160)
+
+    async def record_path(self) -> str:
+        return str(audio_path)
+
+    class Provider:
+        async def get_text(self, *, audio_url: str) -> str:
+            assert audio_url == str(audio_path)
+            return "private transcription"
+
+    monkeypatch.setattr(Record, "convert_to_file_path", record_path)
+    event = FakeEvent([Record(file=str(audio_path))])
+    stage = _stage(provider_stt_settings={"enable": True})
+    stage.ctx.execution_context.get_using_stt_provider = lambda _umo: Provider()
+
+    await stage.process(event)
+
+    assert isinstance(event.get_messages()[0], Plain)
+    assert event.get_messages()[0].text == "private transcription"
+    assert "private transcription" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_preprocess_stt_propagates_cancellation(tmp_path, monkeypatch):
+    audio_path = tmp_path / "voice.wav"
+    with wave.open(str(audio_path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(16000)
+        wav_file.writeframes(b"\x00\x00" * 160)
+
+    async def record_path(self) -> str:
+        return str(audio_path)
+
+    class Provider:
+        async def get_text(self, *, audio_url: str) -> str:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(Record, "convert_to_file_path", record_path)
+    event = FakeEvent([Record(file=str(audio_path))])
+    stage = _stage(provider_stt_settings={"enable": True})
+    stage.ctx.execution_context.get_using_stt_provider = lambda _umo: Provider()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stage.process(event)

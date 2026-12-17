@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 from astrbot import logger
+from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.message_event_result import MessageEventResult
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.star.filter.command import CommandFilter
@@ -129,7 +130,15 @@ class StarRequestSubStage(Stage):
                     event.get_extra("should_run_command")
                     or event.get_extra("should_run_llm")
                 ):
-                    ret = f":(\n\n在调用插件 {md.name} 的处理函数 {handler.handler_name} 时出现异常：{error_text}"
+                    ret = translate(
+                        "plugin_handler_error",
+                        get_config_locale(
+                            getattr(self.ctx, "astrbot_config", None) or {}
+                        ),
+                        plugin=md.name,
+                        handler=handler.handler_name,
+                        detail=error_text,
+                    )
                     event.set_result(MessageEventResult().message(ret))
                     yield
                     event.clear_result()

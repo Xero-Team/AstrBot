@@ -67,38 +67,24 @@ const itemTitle = computed(() => {
     :class="{ 'rail-group': rail }"
   >
     <template #activator="{ props: activatorProps }">
-      <v-tooltip
-        v-if="rail"
-        location="right"
-        :text="itemTitle"
-        open-delay="180"
-      >
-        <template #activator="{ props: tooltipProps }">
-          <v-list-item
-            v-bind="{ ...activatorProps, ...tooltipProps }"
-            rounded="sm"
-            class="nav-item mb-1"
-            color="secondary"
-            :prepend-icon="item.icon"
-            :aria-label="itemTitle"
-          >
-            <v-list-item-title class="nav-item-title">
-              {{ itemTitle }}
-            </v-list-item-title>
-          </v-list-item>
-        </template>
-      </v-tooltip>
       <v-list-item
-        v-else
         v-bind="activatorProps"
         rounded="sm"
         class="nav-item mb-1"
         color="secondary"
         :prepend-icon="item.icon"
+        :aria-label="itemTitle"
       >
         <v-list-item-title class="nav-item-title">
           {{ itemTitle }}
         </v-list-item-title>
+        <v-tooltip
+          :disabled="!rail"
+          activator="parent"
+          location="right"
+          :text="itemTitle"
+          open-delay="180"
+        />
       </v-list-item>
     </template>
 
@@ -111,41 +97,6 @@ const itemTitle = computed(() => {
     </template>
   </v-list-group>
 
-  <v-tooltip
-    v-else-if="rail"
-    location="right"
-    :text="itemTitle"
-    open-delay="180"
-  >
-    <template #activator="{ props: tooltipProps }">
-      <v-list-item
-        v-bind="tooltipProps"
-        :to="item.type === 'external' ? '' : item.to"
-        :href="item.type === 'external' ? item.to : ''"
-        :active="isItemActive"
-        rounded="sm"
-        class="nav-item mb-1"
-        color="secondary"
-        :disabled="item.disabled"
-        :target="item.type === 'external' ? '_blank' : ''"
-        :style="itemStyle"
-        :aria-label="itemTitle"
-      >
-        <template #prepend>
-          <v-icon
-            v-if="item.icon"
-            :size="item.iconSize"
-            class="hide-menu"
-            :icon="item.icon"
-          ></v-icon>
-        </template>
-        <v-list-item-title class="nav-item-title">{{
-          itemTitle
-        }}</v-list-item-title>
-      </v-list-item>
-    </template>
-  </v-tooltip>
-
   <v-list-item
     v-else
     :to="item.type === 'external' ? '' : item.to"
@@ -157,6 +108,7 @@ const itemTitle = computed(() => {
     :disabled="item.disabled"
     :target="item.type === 'external' ? '_blank' : ''"
     :style="itemStyle"
+    :aria-label="itemTitle"
   >
     <template #prepend>
       <v-icon
@@ -186,6 +138,13 @@ const itemTitle = computed(() => {
         {{ item.chip }}
       </v-chip>
     </template>
+    <v-tooltip
+      :disabled="!rail"
+      activator="parent"
+      location="right"
+      :text="itemTitle"
+      open-delay="180"
+    />
   </v-list-item>
 </template>
 

@@ -138,7 +138,7 @@
 import DOMPurify from 'dompurify';
 import { onMounted, ref, watch } from 'vue';
 import { useTheme } from 'vuetify';
-import { getShikiHighlighter, renderShikiCode } from '@/utils/shiki';
+import type * as Shiki from '@/utils/shiki';
 import { useModuleI18n } from '@/i18n/composables';
 import { chatApi } from '@/api/v1/chat';
 import type { Project } from '@/components/chat/ProjectList.vue';
@@ -177,26 +177,38 @@ interface WorkspaceEntry {
 const workspacePath = ref('');
 const workspaceEntries = ref<WorkspaceEntry[]>([]);
 const workspacePreview = ref<{
+  path?: string;
   content?: string;
   size: number;
   binary: boolean;
 } | null>(null);
 const highlightedContent = ref('');
 const theme = useTheme();
+let highlightRequestId = 0;
+let shiki: typeof Shiki;
 
 async function updateHighlightedContent() {
+  const requestId = ++highlightRequestId;
   highlightedContent.value = '';
   const content = workspacePreview.value?.content;
-  const path = workspacePath.value;
+  const path = workspacePreview.value?.path;
   if (!content || !path || workspacePreview.value?.binary) return;
   try {
-    const highlighter = await getShikiHighlighter();
     const name = path.split('/').pop()?.toLowerCase() || '';
     const language = name.startsWith('dockerfile.')
       ? 'dockerfile'
-      : name.split('.').pop();
+      : name.split('.').pop() || 'text';
+    shiki = await import('@/utils/shiki');
+    const highlighter = await shiki.ensureShikiLanguages([language]);
+    if (
+      requestId !== highlightRequestId ||
+      workspacePreview.value?.content !== content ||
+      workspacePreview.value?.path !== path
+    ) {
+      return;
+    }
     highlightedContent.value = DOMPurify.sanitize(
-      renderShikiCode(
+      shiki.renderShikiCode(
         highlighter,
         content,
         language,

@@ -5,6 +5,8 @@ import pytest
 
 from astrbot.core.agent.follow_up import FollowUpCapture, FollowUpCoordinator
 from astrbot.core.agent.runners.tool_loop_agent_runner import FollowUpTicket
+from astrbot.core.message.components import Mention, Plain
+from astrbot.core.platform.message_type import MessageType
 
 
 class FakeEvent:
@@ -16,12 +18,15 @@ class FakeEvent:
         message_str: str = "",
         outline: str = "",
         extras: dict | None = None,
+        message_obj: object | None = None,
     ) -> None:
         self.unified_msg_origin = unified_msg_origin
         self._sender_id = sender_id
         self._message_str = message_str
         self._outline = outline
         self._extras = extras or {}
+        if message_obj is not None:
+            self.message_obj = message_obj
 
     def get_sender_id(self) -> str | None:
         return self._sender_id
@@ -64,9 +69,9 @@ async def test_try_capture_follow_up_uses_outline_when_message_text_is_blank(
     captured_texts: list[str] = []
     runner_event = FakeEvent(sender_id="owner")
 
-    def _follow_up(*, message_text: str):
+    def _follow_up(*, message_text: str, temp_text: str | None = None):
         captured_texts.append(message_text)
-        return FollowUpTicket(seq=7, text=message_text)
+        return FollowUpTicket(seq=7, text=message_text, temp_text=temp_text)
 
     runner = SimpleNamespace(
         run_context=SimpleNamespace(context=SimpleNamespace(event=runner_event)),
@@ -83,7 +88,82 @@ async def test_try_capture_follow_up_uses_outline_when_message_text_is_blank(
 
     assert capture is not None
     assert capture.order_seq == 0
-    assert captured_texts == ["fallback outline"]
+    assert captured_texts == ["  fallback outline  "]
+    capture.ticket.resolved.set()
+    await coordinator.finalize_capture(
+        capture,
+        activated=False,
+        consumed_marked=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_try_capture_preserves_whitespace_padded_message_text(
+    coordinator: FollowUpCoordinator,
+):
+    captured_texts: list[str] = []
+    runner_event = FakeEvent(sender_id="owner")
+
+    def _follow_up(*, message_text: str, temp_text: str | None = None):
+        captured_texts.append(message_text)
+        return FollowUpTicket(seq=8, text=message_text, temp_text=temp_text)
+
+    runner = SimpleNamespace(
+        run_context=SimpleNamespace(context=SimpleNamespace(event=runner_event)),
+        follow_up=_follow_up,
+    )
+    coordinator.register_active_runner("umo-1", runner)
+    event = FakeEvent(
+        sender_id="owner",
+        message_str="  indented line\n  second line  ",
+        outline="unused outline",
+    )
+
+    capture = coordinator.try_capture(event)
+
+    assert capture is not None
+    assert captured_texts == ["  indented line\n  second line  "]
+    capture.ticket.resolved.set()
+    await coordinator.finalize_capture(
+        capture,
+        activated=False,
+        consumed_marked=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_try_capture_follow_up_forwards_rendered_mention_and_reminder(
+    coordinator: FollowUpCoordinator,
+):
+    calls: list[tuple[str, str | None]] = []
+    runner_event = FakeEvent(sender_id="owner")
+
+    def _follow_up(*, message_text: str, temp_text: str | None = None):
+        calls.append((message_text, temp_text))
+        return FollowUpTicket(seq=9, text=message_text, temp_text=temp_text)
+
+    runner = SimpleNamespace(
+        run_context=SimpleNamespace(context=SimpleNamespace(event=runner_event)),
+        follow_up=_follow_up,
+    )
+    coordinator.register_active_runner("umo-1", runner)
+    event = FakeEvent(
+        sender_id="owner",
+        message_str="hello",
+        message_obj=SimpleNamespace(
+            type=MessageType.GROUP_MESSAGE,
+            self_id="bot-1",
+            message=[Mention(target="bot-1", name="Bot"), Plain(" /hello")],
+        ),
+        extras={"_consumed_route_prefix": "/"},
+    )
+
+    capture = coordinator.try_capture(event)
+
+    reminder = "<system_reminder>@Bot refers to you (Your ID: bot-1).</system_reminder>"
+    assert capture is not None
+    assert calls == [("@Bot hello", reminder)]
+    assert capture.ticket.temp_text == reminder
     capture.ticket.resolved.set()
     await coordinator.finalize_capture(
         capture,

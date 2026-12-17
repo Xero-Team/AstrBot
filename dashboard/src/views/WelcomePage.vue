@@ -1,190 +1,152 @@
 <template>
   <div class="welcome-page">
-    <v-container fluid class="pa-0">
-      <v-row class="px-4 py-3 pb-6">
-        <v-col cols="12">
-          <header class="page-header welcome-header">
-            <div class="page-header__copy">
-              <h1 class="page-header__title">
-                {{ greetingText }} {{ greetingEmoji }}
-              </h1>
-              <p class="page-header__subtitle">{{ tm('subtitle') }}</p>
-            </div>
-          </header>
-        </v-col>
-      </v-row>
+    <header class="page-header overview-header">
+      <div class="page-header__copy">
+        <h1 class="page-header__title">
+          {{ greetingText }}
+          <span class="overview-greeting__emoji">{{ greetingEmoji }}</span>
+        </h1>
+        <p class="page-header__subtitle">{{ tm('subtitle') }}</p>
+      </div>
+      <OverviewStatus />
+    </header>
 
-      <v-row class="px-4">
-        <v-col cols="12">
-          <v-card class="welcome-card pa-6" elevation="0" border>
-            <h2 class="page-section-title mb-4">
-              {{ tm('onboard.title') }}
-            </h2>
+    <v-alert v-if="statsFailed" type="warning" variant="tonal" class="mb-4">
+      {{ tm('metrics.loadFailed') }}
+      <template #append>
+        <v-btn variant="text" :loading="statsLoading" @click="loadOverview">
+          {{ tm('health.refresh') }}
+        </v-btn>
+      </template>
+    </v-alert>
 
-            <v-timeline
-              align="start"
-              side="end"
-              density="compact"
-              class="welcome-timeline"
-              truncate-line="both"
+    <section
+      class="metrics-grid"
+      :aria-label="tm('metrics.title')"
+      :aria-busy="statsLoading"
+    >
+      <article
+        v-for="metric in metrics"
+        :key="metric.key"
+        class="metric-card"
+        :class="`metric-card--${metric.tone}`"
+      >
+        <div class="metric-icon">
+          <v-icon size="24">{{ metric.icon }}</v-icon>
+        </div>
+        <div class="metric-content">
+          <h2 class="metric-label">{{ tm(`metrics.${metric.key}`) }}</h2>
+          <div class="metric-value" :title="metric.exact">
+            {{ metric.value }}
+          </div>
+          <div class="metric-comparison">
+            <span
+              :class="
+                metric.direction > 0
+                  ? 'text-success'
+                  : metric.direction < 0
+                    ? 'text-error'
+                    : 'text-medium-emphasis'
+              "
             >
-              <v-timeline-item
-                :dot-color="
-                  providerStepState === 'completed' ? 'success' : 'primary'
-                "
-                icon="mdi-numeric-1"
-                fill-dot
-                size="small"
-              >
-                <div class="pl-2">
-                  <div class="text-title-small font-weight-bold mb-1">
-                    {{ tm('onboard.step1Title') }}
-                  </div>
-                  <p class="text-body-2 text-medium-emphasis mb-3">
-                    {{ tm('onboard.step1Desc') }}
-                  </p>
-                  <div class="d-flex align-center">
-                    <v-btn
-                      color="primary"
-                      variant="flat"
-                      rounded="md"
-                      class="px-6"
-                      @click="openProviderDialog"
-                    >
-                      {{ tm('onboard.configure') }}
-                    </v-btn>
-                    <div
-                      v-if="providerStepState === 'completed'"
-                      class="text-success d-flex align-center text-body-2 font-weight-medium ml-3"
-                    >
-                      {{ tm('onboard.completed') }}
-                    </div>
-                  </div>
-                </div>
-              </v-timeline-item>
+              <v-icon v-if="metric.direction" size="18">
+                {{ metric.direction > 0 ? 'mdi-arrow-up' : 'mdi-arrow-down' }}
+              </v-icon>
+              {{ metric.change }}
+            </span>
+            <span class="text-medium-emphasis">
+              {{ tm('metrics.vsYesterday') }}
+            </span>
+          </div>
+        </div>
+      </article>
+    </section>
 
-              <v-timeline-item
-                :dot-color="
-                  platformStepState === 'completed' ? 'success' : 'primary'
-                "
-                icon="mdi-numeric-2"
-                fill-dot
-                size="small"
-              >
-                <div class="pl-2">
-                  <div class="text-title-small font-weight-bold mb-1">
-                    {{ tm('onboard.step2Title') }}
-                  </div>
-                  <p class="text-body-2 text-medium-emphasis mb-3">
-                    {{ tm('onboard.step2Desc') }}
-                  </p>
-                  <div class="d-flex align-center">
-                    <v-btn
-                      color="primary"
-                      variant="flat"
-                      rounded="md"
-                      class="px-6"
-                      :loading="loadingPlatformDialog"
-                      @click="openPlatformDialog"
-                    >
-                      {{ tm('onboard.configure') }}
-                    </v-btn>
-                    <div
-                      v-if="platformStepState === 'completed'"
-                      class="text-success d-flex align-center text-body-2 font-weight-medium ml-3"
-                    >
-                      {{ tm('onboard.completed') }}
-                    </div>
-                  </div>
-                </div>
-              </v-timeline-item>
+    <OverviewSystemStats
+      :system="overview?.system"
+      :system-unavailable="statsFailed"
+    />
 
-              <v-timeline-item
-                :dot-color="
-                  computerAccessStepState === 'completed'
-                    ? 'success'
-                    : 'primary'
-                "
-                icon="mdi-numeric-3"
-                fill-dot
-                size="small"
-              >
-                <div class="pl-2">
-                  <div class="d-flex align-center mb-1">
-                    <div class="text-title-small font-weight-bold">
-                      {{ tm('onboard.step3Title') }}
-                    </div>
-                    <v-btn
-                      icon
-                      variant="text"
-                      density="comfortable"
-                      size="small"
-                      class="ml-1"
-                      @click="showComputerAccessHelpDialog = true"
-                    >
-                      <span class="text-body-2 font-weight-bold">?</span>
-                    </v-btn>
-                  </div>
-                  <p class="text-body-2 text-medium-emphasis mb-3">
-                    {{ tm('onboard.step3Desc') }}
-                  </p>
-                  <div class="d-flex flex-wrap align-center ga-3">
-                    <v-select
-                      v-model="computerAccessRuntime"
-                      :items="computerAccessOptions"
-                      item-title="title"
-                      item-value="value"
-                      :label="tm('onboard.step3SelectLabel')"
-                      :loading="savingComputerAccess"
-                      :disabled="savingComputerAccess"
-                      hide-details
-                      density="comfortable"
-                      variant="outlined"
-                      class="computer-access-select"
-                    />
-                  </div>
-                </div>
-              </v-timeline-item>
-            </v-timeline>
-          </v-card>
-        </v-col>
-      </v-row>
-
-      <v-row class="px-4 mt-4">
-        <v-col cols="12">
-          <v-card class="welcome-card pa-6" elevation="0" border>
-            <h2 class="page-section-title mb-2">
-              {{ tm('help.title') }}
-            </h2>
-            <p class="text-body-2 text-medium-emphasis mb-4">
-              {{ tm('help.subtitle') }}
-            </p>
-            <div class="welcome-help-grid">
-              <a
-                v-for="item in helpLinks"
-                :key="item.path"
-                class="welcome-help-tile surface"
-                :href="docsHref(item.path, locale)"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <v-icon size="28" class="welcome-help-tile__icon">
-                  {{ item.icon }}
-                </v-icon>
-                <div class="welcome-help-tile__body">
-                  <div class="welcome-help-tile__title">
-                    {{ tm(item.titleKey) }}
-                  </div>
-                  <p class="welcome-help-tile__desc">
-                    {{ tm(item.descKey) }}
-                  </p>
-                </div>
-              </a>
+    <div class="overview-panels">
+      <section class="overview-panel surface">
+        <div class="panel-header">
+          <div class="panel-icon">
+            <v-icon size="22">mdi-rocket-launch-outline</v-icon>
+          </div>
+          <div class="panel-heading">
+            <h2 class="page-section-title">{{ tm('onboard.title') }}</h2>
+            <p>{{ tm('onboard.subtitle') }}</p>
+          </div>
+        </div>
+        <ol class="onboarding-steps">
+          <li
+            v-for="(step, index) in onboardingSteps"
+            :key="step.key"
+            class="onboarding-step"
+          >
+            <div
+              class="step-marker"
+              :class="{ 'step-marker--completed': step.completed }"
+            >
+              <v-icon v-if="step.completed" size="16">mdi-check</v-icon>
+              <span v-else>{{ index + 1 }}</span>
             </div>
-          </v-card>
-        </v-col>
-      </v-row>
-    </v-container>
+            <div class="step-copy">
+              <h3>{{ tm(`onboard.${step.key}Title`) }}</h3>
+              <p>{{ tm(`onboard.${step.key}Desc`) }}</p>
+            </div>
+            <v-btn
+              :color="step.completed ? 'success' : 'primary'"
+              variant="tonal"
+              rounded="md"
+              size="small"
+              :prepend-icon="step.completed ? 'mdi-check' : undefined"
+              :append-icon="step.completed ? undefined : 'mdi-arrow-right'"
+              :loading="step.key === 'step2' && loadingPlatformDialog"
+              @click="step.action"
+            >
+              {{
+                tm(step.completed ? 'onboard.completed' : 'onboard.configure')
+              }}
+            </v-btn>
+          </li>
+        </ol>
+      </section>
+
+      <section class="overview-panel surface">
+        <div class="panel-header">
+          <div class="panel-icon">
+            <v-icon size="22">mdi-book-open-outline</v-icon>
+          </div>
+          <div class="panel-heading">
+            <h2 class="page-section-title">{{ tm('help.title') }}</h2>
+            <p>{{ tm('help.subtitle') }}</p>
+          </div>
+        </div>
+        <div class="welcome-help-grid">
+          <a
+            v-for="item in helpLinks"
+            :key="item.path"
+            class="welcome-help-tile surface"
+            :href="docsHref(item.path, locale)"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <v-icon size="28" class="welcome-help-tile__icon">
+              {{ item.icon }}
+            </v-icon>
+            <div class="welcome-help-tile__body">
+              <div class="welcome-help-tile__title">
+                {{ tm(item.titleKey) }}
+              </div>
+              <p class="welcome-help-tile__desc">
+                {{ tm(item.descKey) }}
+              </p>
+            </div>
+          </a>
+        </div>
+      </section>
+    </div>
 
     <AddNewPlatform
       v-model:show="showAddPlatformDialog"
@@ -202,6 +164,48 @@
       @confirm="submitStepUp"
       @cancel="cancelStepUp"
     />
+    <v-dialog v-model="showComputerAccessDialog" max-width="540">
+      <v-card>
+        <v-card-title class="text-headline-small pa-4 pb-0 pl-6">
+          {{ tm('onboard.step3Title') }}
+        </v-card-title>
+        <v-card-text class="pa-6">
+          <p class="text-body-2 text-medium-emphasis mb-5">
+            {{ tm('onboard.step3Desc') }}
+          </p>
+          <v-select
+            v-model="computerAccessRuntime"
+            :items="computerAccessOptions"
+            item-title="title"
+            item-value="value"
+            :label="tm('onboard.step3SelectLabel')"
+            :loading="savingComputerAccess"
+            :disabled="savingComputerAccess"
+            hide-details
+            density="comfortable"
+            variant="outlined"
+          />
+          <v-btn
+            variant="text"
+            color="primary"
+            class="mt-3"
+            @click="showComputerAccessHelpDialog = true"
+          >
+            {{ tm('onboard.learnMore') }}
+          </v-btn>
+        </v-card-text>
+        <v-card-actions class="px-6 pb-4">
+          <v-spacer />
+          <v-btn
+            variant="tonal"
+            color="primary"
+            @click="showComputerAccessDialog = false"
+          >
+            {{ tm('onboard.step3HelpClose') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
     <v-dialog
       v-model="showComputerAccessHelpDialog"
       max-width="640"
@@ -235,11 +239,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onMounted } from 'vue';
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
+import OverviewStatus from '@/components/overview/OverviewStatus.vue';
+import OverviewSystemStats from '@/components/overview/OverviewSystemStats.vue';
 import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
 import ProviderConfigDialog from '@/components/chat/ProviderConfigDialog.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
-import { configProfileApi, providerApi, systemConfigApi } from '@/api/v1';
+import {
+  configProfileApi,
+  providerApi,
+  statsApi,
+  systemConfigApi,
+} from '@/api/v1';
+import type { StatsDailyUsage, StatsSystemResources } from '@/api/v1';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { docsHref } from '@/utils/docsHref';
@@ -296,6 +308,14 @@ interface ProviderTemplatePayload {
   provider_sources?: ProviderSourceEntry[];
 }
 
+interface OverviewData {
+  daily_usage?: {
+    today: StatsDailyUsage;
+    yesterday: StatsDailyUsage;
+  };
+  system?: StatsSystemResources;
+}
+
 const { locale } = useI18n();
 const { tm } = useModuleI18n('features/welcome');
 const { success: showSuccess, error: showError } = useToast();
@@ -335,8 +355,14 @@ const helpLinks = [
   },
 ] as const;
 
+const overview = ref<OverviewData | null>(null);
+const statsLoading = ref(false);
+const statsFailed = ref(false);
+let overviewTimer: ReturnType<typeof setInterval> | undefined;
+
 const showAddPlatformDialog = ref(false);
 const showProviderDialog = ref(false);
+const showComputerAccessDialog = ref(false);
 const showComputerAccessHelpDialog = ref(false);
 const loadingPlatformDialog = ref(false);
 
@@ -351,6 +377,105 @@ const computerAccessStepState = ref<StepState>('pending');
 const computerAccessRuntime = ref<ComputerAccessRuntime>('none');
 const savedComputerAccessRuntime = ref<ComputerAccessRuntime>('none');
 const savingComputerAccess = ref(false);
+
+function formatMetricValue(
+  key: 'tokens' | 'messages' | 'active_sessions',
+  current: number | undefined,
+): string {
+  if (current === undefined) return '—';
+  const notation =
+    key === 'tokens' && current >= 100000 ? 'compact' : 'standard';
+  return new Intl.NumberFormat(locale.value, {
+    notation,
+    maximumFractionDigits: 2,
+  }).format(current);
+}
+
+function formatMetricChange(
+  current: number | undefined,
+  delta: number,
+  percentage: number | null,
+): string {
+  if (current === undefined) return '—';
+  if (percentage !== null) {
+    const sign = percentage > 0 ? '+' : '';
+    return `${sign}${percentage.toLocaleString(locale.value, {
+      maximumFractionDigits: 1,
+    })}%`;
+  }
+  return delta > 0 ? tm('metrics.newActivity') : '0%';
+}
+
+const metrics = computed(() =>
+  [
+    {
+      key: 'tokens' as const,
+      icon: 'mdi-layers-triple-outline',
+      tone: 'primary',
+    },
+    { key: 'messages' as const, icon: 'mdi-chat-outline', tone: 'info' },
+    {
+      key: 'active_sessions' as const,
+      icon: 'mdi-account-multiple-outline',
+      tone: 'success',
+    },
+  ].map((metric) => {
+    const current = overview.value?.daily_usage?.today[metric.key];
+    const previous = overview.value?.daily_usage?.yesterday[metric.key];
+    const delta =
+      current !== undefined && previous !== undefined ? current - previous : 0;
+    const percentage = previous ? (delta / previous) * 100 : null;
+    return {
+      ...metric,
+      exact: current?.toLocaleString(locale.value),
+      value: formatMetricValue(metric.key, current),
+      direction: delta === 0 ? 0 : Math.sign(delta),
+      change: formatMetricChange(current, delta, percentage),
+    };
+  }),
+);
+
+const onboardingSteps = computed(() => [
+  {
+    key: 'step1',
+    completed: providerStepState.value === 'completed',
+    action: () => {
+      void openProviderDialog();
+    },
+  },
+  {
+    key: 'step2',
+    completed: platformStepState.value === 'completed',
+    action: () => {
+      void openPlatformDialog();
+    },
+  },
+  {
+    key: 'step3',
+    completed: computerAccessStepState.value === 'completed',
+    action: () => {
+      showComputerAccessDialog.value = true;
+    },
+  },
+]);
+
+async function loadOverview() {
+  if (statsLoading.value) return;
+  statsLoading.value = true;
+  try {
+    const response = await statsApi.get(undefined, 'daily_usage,system');
+    if (response.data.status !== 'ok') {
+      throw new Error(response.data.message || 'Failed to load overview');
+    }
+    overview.value = response.data.data;
+    statsFailed.value = false;
+  } catch (error) {
+    statsFailed.value = true;
+    console.error('Failed to load overview metrics:', error);
+  } finally {
+    statsLoading.value = false;
+  }
+}
 
 const springFestivalDates: Record<number, string> = {
   2025: '01-29',
@@ -409,7 +534,7 @@ const greetingEmoji = computed(() => {
   if (hour >= 0 && hour < 5) {
     return '😴';
   }
-  return '😊';
+  return '👋';
 });
 
 const greetingText = computed(() => {
@@ -564,6 +689,7 @@ async function saveComputerAccessRuntime() {
       ),
     );
   } catch (err: unknown) {
+    computerAccessRuntime.value = savedComputerAccessRuntime.value;
     showError(
       resolveErrorMessage(err, tm('onboard.computerAccessUpdateFailed')),
     );
@@ -573,6 +699,11 @@ async function saveComputerAccessRuntime() {
 }
 
 onMounted(async () => {
+  void loadOverview();
+  overviewTimer = setInterval(() => {
+    if (!document.hidden) void loadOverview();
+  }, 30000);
+
   try {
     await loadPlatformConfigBase();
     if ((platformConfigData.value.platform || []).length > 0) {
@@ -597,6 +728,10 @@ onMounted(async () => {
   } catch (e) {
     console.error(e);
   }
+});
+
+onUnmounted(() => {
+  if (overviewTimer) clearInterval(overviewTimer);
 });
 
 function handlePlatformToast({
@@ -679,17 +814,186 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 
 <style scoped>
 .welcome-page {
-  height: 100%;
+  max-width: 1560px;
+  margin: 0 auto;
 }
 
-.welcome-card {
-  border-radius: 16px;
+.overview-header {
+  align-items: flex-start;
+}
+
+.overview-greeting__emoji {
+  display: inline-block;
+  margin-inline-start: 4px;
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--astrbot-space-4);
+  margin-bottom: var(--astrbot-space-4);
+}
+
+.metric-card {
+  --metric-color: var(--v-theme-primary);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--astrbot-space-4);
+  padding: var(--astrbot-space-4);
+  border: 1px solid rgb(var(--v-theme-outline-variant));
+  border-radius: 8px;
+  background: rgba(var(--metric-color), 0.07);
+}
+
+.metric-card--info {
+  --metric-color: var(--v-theme-info);
+}
+
+.metric-card--success {
+  --metric-color: var(--v-theme-success);
+}
+
+.metric-icon,
+.panel-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(var(--metric-color, var(--v-theme-primary)), 0.09);
+  color: rgb(var(--metric-color, var(--v-theme-primary)));
+}
+
+.metric-content {
+  min-width: 0;
+}
+
+.metric-label {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.metric-value {
+  font-size: clamp(26px, 2.4vw, 30px);
+  line-height: 1.25;
+  font-weight: 700;
+  margin: 6px 0;
+  letter-spacing: -1px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.metric-comparison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.overview-panels {
+  display: grid;
+  grid-template-columns: 1.08fr 1fr;
+  gap: var(--astrbot-space-4);
+}
+
+.overview-panel {
+  min-width: 0;
+  padding: var(--astrbot-space-4);
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: var(--astrbot-space-3);
+  margin-bottom: var(--astrbot-space-4);
+}
+
+.panel-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.panel-heading p,
+.step-copy p {
+  color: rgb(var(--v-theme-on-surface-variant));
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 4px 0 0;
+}
+
+.panel-icon {
+  width: 40px;
+  height: 40px;
+  color: rgb(var(--v-theme-primary));
+}
+
+.onboarding-steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.onboarding-step {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--astrbot-space-3);
+  padding: 10px 0;
+  min-height: 66px;
+}
+
+.onboarding-step:not(:last-child)::after {
+  position: absolute;
+  content: '';
+  top: calc(50% + 13px);
+  bottom: calc(-50% + 13px);
+  left: 13px;
+  width: 2px;
+  background: rgb(var(--v-theme-outline-variant));
+}
+
+.step-marker {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: rgb(var(--v-theme-on-primary));
+  background: rgb(var(--v-theme-primary));
+  font-size: 13px;
+  z-index: 1;
+}
+
+.step-marker--completed {
+  background: rgb(var(--v-theme-success));
+  color: rgb(var(--v-theme-on-success));
+}
+
+.step-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.step-copy h3 {
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+.onboarding-step .v-btn {
+  flex-shrink: 0;
+  font-size: 12px;
+  letter-spacing: 0;
 }
 
 .welcome-help-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--astrbot-space-4);
+  gap: var(--astrbot-space-3);
 }
 
 .welcome-help-tile {
@@ -733,31 +1037,6 @@ watch(computerAccessRuntime, async (value, oldValue) => {
   line-height: 20px;
 }
 
-@media (max-width: 960px) {
-  .welcome-help-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.welcome-header {
-  margin-bottom: 0;
-}
-
-@media (max-width: 600px) {
-  .welcome-card {
-    padding: var(--astrbot-space-4) !important;
-  }
-}
-
-.welcome-announcement-markdown {
-  line-height: 1.7;
-}
-
-.computer-access-select {
-  max-width: 240px;
-  min-width: 220px;
-}
-
 .computer-access-help-list {
   margin: 0;
   padding-left: 1.25rem;
@@ -778,5 +1057,56 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 
 .computer-access-help-dialog__actions {
   flex: 0 0 auto;
+}
+
+@media (max-width: 1200px) {
+  .overview-panels {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 960px) {
+  .welcome-help-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 700px) {
+  .overview-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--astrbot-space-3);
+  }
+
+  .metrics-grid {
+    grid-template-columns: 1fr;
+    gap: var(--astrbot-space-3);
+  }
+
+  .metric-card {
+    padding: var(--astrbot-space-3);
+    gap: var(--astrbot-space-3);
+  }
+
+  .panel-header {
+    flex-wrap: wrap;
+  }
+
+  .onboarding-step {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 8px 12px;
+    padding-block: 12px;
+  }
+
+  .onboarding-step .v-btn {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .onboarding-step:not(:last-child)::after {
+    top: 40px;
+    bottom: -12px;
+  }
 }
 </style>

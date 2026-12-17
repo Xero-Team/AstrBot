@@ -50,13 +50,18 @@ def parse_tool_progress(text: str) -> dict[str, Any]:
         ``status`` for result items.
     """
     normalized = text.strip()
-    is_result = "返回结果" in normalized
+    is_result = "返回结果" in normalized or "Result:" in normalized
     tool_name = "tool"
-    marker = "调用工具:"
-    if marker in normalized:
-        rest = normalized.split(marker, 1)[1]
-        tool_name = rest.split("\n", 1)[0].strip() or "tool"
+    for marker in ("调用工具:", "Calling tool:"):
+        if marker in normalized:
+            rest = normalized.split(marker, 1)[1]
+            tool_name = rest.split("\n", 1)[0].strip() or "tool"
+            break
     if is_result:
-        status = "failed" if "失败" in normalized else "completed"
-        return {"phase": "end", "tool_name": tool_name, "status": status}
+        failed = "失败" in normalized or "failed" in normalized.lower()
+        return {
+            "phase": "end",
+            "tool_name": tool_name,
+            "status": "failed" if failed else "completed",
+        }
     return {"phase": "start", "tool_name": tool_name, "status": "unknown"}

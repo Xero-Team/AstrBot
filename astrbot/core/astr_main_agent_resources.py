@@ -11,14 +11,6 @@ Follow these rules:
 - Refuse unsafe requests politely and offer a safe alternative.
 """
 
-TOOL_CALL_PROMPT = (
-    "When using tools: "
-    "never return an empty response; "
-    "briefly explain the purpose when starting a new type of task, but not before every tool call; "
-    "follow the tool schema exactly and do not invent parameters; "
-    "keep the conversation style consistent."
-)
-
 TOOL_CALL_PROMPT_SKILLS_LIKE_MODE = (
     "You MUST NOT return an empty response, especially after invoking a tool."
     " When starting a new kind of task, briefly explain the purpose to the user, but do not repeat that explanation before every tool call."
@@ -64,7 +56,10 @@ PROACTIVE_AGENT_CRON_WOKE_USER_PROMPT = (
     "You are now responding to a scheduled task. "
     "Proceed according to your system instructions. "
     "Output using same language as previous conversation. "
-    "After completing your task, summarize and output your actions and results."
+    "You can use `send_message_to_user` to send images, files, and other generated artifacts. "
+    "Only messages sent through `send_message_to_user` are delivered to the user. "
+    "Use it for all user-facing messages, including any necessary summary. "
+    'When finished, respond only with "Task complete".'
 )
 
 BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT = (

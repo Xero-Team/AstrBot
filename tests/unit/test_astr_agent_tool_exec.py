@@ -839,6 +839,15 @@ async def test_background_wakeup_passes_history_and_provider_settings_to_main_ag
     assert request.contexts == history
     assert "ok {{prompt}}" in request.system_prompt
     assert "{{background_task_result}}" not in request.system_prompt
+    assert (
+        "Only messages sent through `send_message_to_user` are delivered to the user."
+        in request.prompt
+    )
+    assert 'When finished, respond only with "Task complete".' in request.prompt
+    assert (
+        "After completing your task, summarize and output your actions and results."
+        not in request.prompt
+    )
     assert captured["event"].plugins_name == ["allowed"]
     cron_context = captured["event"].auth_context
     assert cron_context is not event.auth_context

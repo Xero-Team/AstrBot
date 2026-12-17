@@ -128,6 +128,7 @@ import { useToolActions } from '@/components/extension/componentPanel/composable
 import { useMediaHandling } from '@/composables/useMediaHandling';
 import { useRecording } from '@/composables/useRecording';
 import { useCommonStore } from '@/stores/common';
+import { useCustomizerStore } from '@/stores/customizer';
 import MainRoutes from '@/router/MainRoutes';
 import AuthRoutes from '@/router/AuthRoutes';
 import ChatBoxRoutes from '@/router/ChatBoxRoutes';
@@ -306,7 +307,13 @@ describe('high-value coverage mounts', () => {
       global: { stubs: { ...monacoStubs, BackupDialog: true } },
     });
     await flushPromises();
-    expect(settings.text().length).toBeGreaterThan(0);
+    expect(settings.text()).toContain('Show Chat in the sidebar');
+    await settings
+      .findComponent({ name: 'VSwitch' })
+      .vm.$emit('update:modelValue', true);
+    const customizer = useCustomizerStore();
+    expect(customizer.chatNavigationInSidebar).toBe(true);
+    expect(localStorage.getItem('chatNavigationInSidebar')).toBe('true');
     settings.unmount();
   });
 

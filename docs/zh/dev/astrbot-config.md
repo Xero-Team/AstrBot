@@ -160,7 +160,7 @@ API Key 属于敏感配置。不要把真实 `cmd_config.json`、截图、日志
 
 - `prompt_pool`：本配置档可选 Prompt，`["*"]` 表示全部。
 - `prompt_prefix`：用户提示词模板。占位符语法是无逻辑的 `{{name}}`，不是 Jinja2。允许的键只有 `prompt`。模板含 `{{prompt}}` 时替换为用户输入；不含该占位符时，把前缀拼在用户输入前面。Prompt `system_prompt` 和 workspace `EXTRA_PROMPT.md` 不是模板。
-- 内置 LLM 模板使用同一套 `{{name}}` 语法。cron 唤醒允许 `cron_job`；后台任务唤醒允许 `background_task_result`；tool-loop 通知允许 `follow_up_lines`、`tool_names`、`tool_name`、`streak`、`overflow_path`、`read_tool_hint`。未知 `{{name}}` 保持字面量，替换值不会再次扫描。
+- 内置 LLM 模板使用同一套 `{{name}}` 语法。cron 唤醒允许 `cron_job`；后台任务唤醒允许 `background_task_result`；tool-loop 通知允许 `tool_names`、`tool_name`、`streak`、`overflow_path`、`read_tool_hint`。未知 `{{name}}` 保持字面量，替换值不会再次扫描。
 - `identifier`、`group_name_display`：在本轮最后一条 user 消息后附加用户 ID 或群名的 `<system_reminder>`，并写入会话历史。
 - `datetime_system_prompt`：开启后在本轮最后一条 user 消息后附加临时当前时间 `<system_reminder>`，不写入会话历史，也不写入 system prompt。
 

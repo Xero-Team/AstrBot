@@ -92,7 +92,10 @@ describe('StatsPage', () => {
     await wrapper.findAll('button.range-chip')[1]!.trigger('click');
     await flushPromises();
 
-    expect(api.get).toHaveBeenLastCalledWith(3 * 24 * 60 * 60);
+    expect(api.get).toHaveBeenLastCalledWith(
+      3 * 24 * 60 * 60,
+      'messages,process,instances',
+    );
     expect(api.providerTokens).toHaveBeenLastCalledWith(3);
     expect(wrapper.text()).toContain(
       'Failed to switch the statistics range. Please try again later.',

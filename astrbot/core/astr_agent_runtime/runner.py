@@ -355,12 +355,12 @@ def _prepare_forced_final_step(
         return
     if agent_runner.req:
         agent_runner.req.func_tool = None
-    agent_runner.run_context.messages.append(
-        Message(
-            role="user",
-            content=ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT,
-        )
+    limit_message = Message(
+        role="user",
+        content=ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT,
     )
+    limit_message._turn_continuation = True
+    agent_runner.run_context.messages.append(limit_message)
 
 
 async def _complete_agent_step(agent_runner: AgentRunner, astr_event) -> bool:

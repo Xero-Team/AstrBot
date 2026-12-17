@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import astrbot.core.astr_agent_runtime.runner as util
+from astrbot.core.agent.context.truncator import ContextTruncator
+from astrbot.core.agent.message import Message, ToolCall
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.message.components import Json
 from astrbot.core.message.message_event_result import (
@@ -828,6 +830,45 @@ async def test_run_agent_max_step_disables_tools_and_injects_summary_prompt():
         runner.run_context.messages[0].content
         == ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT
     )
+
+
+@pytest.mark.asyncio
+async def test_run_agent_max_step_notice_stays_with_originating_turn():
+    event = FakeEvent()
+    runner = MultiStepRunner(
+        [
+            [],
+            [_response("llm_result", MessageChain().message("final"))],
+        ],
+        event=event,
+    )
+    older_turn = [
+        Message(role="user", content="older request"),
+        Message(role="assistant", content="older reply"),
+    ]
+    current_turn = [
+        Message(role="user", content="original request"),
+        Message(
+            role="assistant",
+            tool_calls=[
+                ToolCall(
+                    id="call-1",
+                    function=ToolCall.FunctionBody(name="read", arguments="{}"),
+                )
+            ],
+        ),
+        Message(role="tool", tool_call_id="call-1", content="tool result"),
+    ]
+    runner.run_context.messages.extend(older_turn + current_turn)
+
+    [chain async for chain in util.run_agent(runner, max_step=1)]
+
+    notice = runner.run_context.messages[-1]
+    assert notice.content == ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT
+    assert notice._turn_continuation is True
+    assert ContextTruncator().truncate_by_turns(
+        runner.run_context.messages, keep_most_recent_turns=1
+    ) == current_turn + [notice]
 
 
 @pytest.mark.asyncio

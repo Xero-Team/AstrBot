@@ -310,7 +310,6 @@ export const useExtensionPage = () => {
       }
     }
 
-    if (categories.size === 0) return [];
     return [
       {
         value: '',

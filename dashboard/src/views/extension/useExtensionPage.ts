@@ -1571,7 +1571,7 @@ export const useExtensionPage = () => {
       await getExtensions({ withLoading: false });
 
       // 加载自定义插件源
-      void loadCustomSources();
+      await loadCustomSources();
 
       // 检查是否有 open_config 参数
       const plugin_name = Array.isArray(route.query.open_config)

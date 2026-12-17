@@ -1990,6 +1990,15 @@ async def test_skills_like_requery_passes_extra_user_content_parts(tmp_path: Pat
         tool_schema_mode="skills_like",
     )
 
+    assert runner.req.func_tool is tool_set
+    assert runner.run_context.tools is tool_set
+    light_tool_set = runner._func_tool_for_provider()
+    assert light_tool_set is not None
+    light_tool = light_tool_set.get_tool("test_tool")
+    assert light_tool is not None
+    assert light_tool.handler is None
+    assert light_tool.parameters["properties"] == {}
+
     async for _ in runner.step():
         pass
 

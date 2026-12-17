@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator as AsyncGeneratorABC
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import aclosing
+from copy import copy
 from dataclasses import replace
 
 import mcp
@@ -439,8 +440,17 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             return None if toolset.empty() else toolset
 
         toolset = ToolSet()
+        available_tools = run_context.tools
         for tool_name_or_obj in tools:
             if isinstance(tool_name_or_obj, str):
+                resolved_tool = (
+                    available_tools.get_tool(tool_name_or_obj)
+                    if available_tools
+                    else None
+                )
+                if resolved_tool is not None and resolved_tool.active:
+                    toolset.add_tool(resolved_tool)
+                    continue
                 registered_tool = tool_mgr.get_tool(tool_name_or_obj)
                 if registered_tool and registered_tool.active:
                     toolset.add_tool(registered_tool)
@@ -569,6 +579,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         if registry.get_background_stop_signal(event).is_set():
             return
         task_id = uuid.uuid4().hex
+        # The SDK may reuse the run context before the background handoff starts.
+        run_context = copy(run_context)
 
         async def _run_handoff_in_background() -> None:
             try:

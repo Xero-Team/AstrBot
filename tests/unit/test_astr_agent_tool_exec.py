@@ -9,7 +9,7 @@ import pytest
 from astrbot.core.agent.agent import Agent
 from astrbot.core.agent.handoff import HandoffTool
 from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.astr_agent_runtime.tool_executor import (
     FunctionToolExecutor,
     call_local_llm_tool,
@@ -279,6 +279,39 @@ def test_build_handoff_toolset_keeps_declared_tools(runtime):
     assert (toolset.get_tool("astrbot_execute_shell") is not None) == (
         runtime == "local"
     )
+
+
+def test_build_handoff_toolset_prefers_parent_executable_tools():
+    manager = FunctionToolManager()
+    manager_tool = FunctionTool(
+        name="child_tool",
+        description="manager copy",
+        parameters={"type": "object", "properties": {}},
+        required_actions=("plugin:child:read",),
+    )
+    manager.func_list = [manager_tool]
+    parent_tool = FunctionTool(
+        name="child_tool",
+        description="parent copy",
+        parameters={"type": "object", "properties": {}},
+        required_actions=("plugin:child:read",),
+    )
+    event = _DummyEvent()
+    context = SimpleNamespace(
+        get_config=lambda **_: {
+            "provider_settings": {"computer_use_runtime": "none"},
+        },
+        get_llm_tool_manager=lambda: manager,
+    )
+    run_context = ContextWrapper(
+        context=SimpleNamespace(event=event, context=context),
+        tools=ToolSet([parent_tool]),
+    )
+
+    toolset = FunctionToolExecutor._build_handoff_toolset(run_context, ["child_tool"])
+
+    assert toolset is not None
+    assert toolset.get_tool("child_tool") is parent_tool
 
 
 @pytest.mark.parametrize("tool_selection", ["all", "names", "objects"])

@@ -1,7 +1,7 @@
 import copy
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import jsonschema
 import mcp
@@ -10,7 +10,10 @@ from pydantic.dataclasses import dataclass
 
 from astrbot.core.message.message_event_result import MessageEventResult
 
-from .run_context import ContextWrapper
+if TYPE_CHECKING:
+    from .run_context import ContextWrapper
+
+TContext = TypeVar("TContext", default=Any)
 
 ParametersType = dict[str, Any]
 ToolExecResult = str | mcp.types.CallToolResult

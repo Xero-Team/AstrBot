@@ -345,6 +345,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.tool_executor = tool_executor
         self.agent_hooks = agent_hooks
         self.run_context = run_context
+        self.run_context.tools = request.func_tool
         self._aborted = False
         self._abort_signal = asyncio.Event()
         self._pending_follow_ups: list[FollowUpTicket] = []
@@ -359,24 +360,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._stop_cleanup_tasks: set[asyncio.Future[T.Any]] = set()
         self._agent_done_notified = False
 
-        # These two are used for tool schema mode handling
-        # We now have two modes:
+        # Tool schema modes:
         # - "full": use full tool schema for LLM calls, default.
-        # - "skills_like": use light tool schema for LLM calls, and re-query with param-only schema when needed.
-        #   Light tool schema does not include tool parameters.
-        #   This can reduce token usage when tools have large descriptions.
-        # See #4681
+        # - "skills_like": expose light schemas to the LLM and re-query with
+        #   param-only schemas when needed. The executable request tool set is
+        #   kept intact so tool calls resolve real tool instances.
         self.tool_schema_mode = tool_schema_mode
         self._tool_schema_param_set = None
-        self._skill_like_raw_tool_set = None
-        if tool_schema_mode == "skills_like":
-            tool_set = self.req.func_tool
-            if tool_set:
-                self._skill_like_raw_tool_set = tool_set
-                light_set = tool_set.get_light_tool_set()
-                self._tool_schema_param_set = tool_set.get_param_only_tool_set()
-                # MODIFIE the req.func_tool to use light tool schemas
-                self.req.func_tool = light_set
+        self._light_tool_set = None
 
         # append existing messages in the run context
         contexts = request.contexts or []
@@ -862,7 +853,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         return sanitized_contexts
 
     def _func_tool_for_provider(self) -> ToolSet | None:
-        if not self.req.func_tool:
+        tool_set = self.req.func_tool
+        if not tool_set:
             return None
         modalities = self.provider.provider_config.get("modalities", None)
         if isinstance(modalities, list) and modalities and "tool_use" not in modalities:
@@ -871,7 +863,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 self.provider,
             )
             return None
-        return self.req.func_tool
+        if self.tool_schema_mode == "skills_like":
+            if self._light_tool_set is None:
+                self._light_tool_set = tool_set.get_light_tool_set()
+            return self._light_tool_set or None
+        return tool_set
 
     def _simple_print_message_role(self, tag: str, messages: list):
         roles = [m.role for m in messages]
@@ -1446,6 +1442,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             # 拔掉所有工具
             if self.req:
                 self.req.func_tool = None
+                self.run_context.tools = None
             # 注入提示词
             self.run_context.messages.append(
                 Message(
@@ -1465,10 +1462,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     ) -> tuple[FunctionTool | None, dict[str, T.Any], list[str]]:
         """Resolve a tool and discard arguments outside its declared schema."""
         tool_args = tool_args or {}
-        if self.tool_schema_mode == "skills_like" and self._skill_like_raw_tool_set:
-            tool_set = self._skill_like_raw_tool_set
-        else:
-            tool_set = req.func_tool
+        tool_set = req.func_tool
         if not tool_set:
             return None, tool_args, []
 
@@ -1990,7 +1984,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 func_tool_args = func_tool_args or {}
                 logger.info(f"使用工具：{func_tool_name}，参数：{func_tool_args}")
 
-                if not func_tool:
+                if not func_tool or not func_tool.active:
+                    available_tools = [
+                        tool.name for tool in req.func_tool if tool.active
+                    ]
                     logger.warning(f"未找到指定的工具: {func_tool_name}，将跳过。")
                     _append_tool_call_result(
                         func_tool_id,
@@ -2198,6 +2195,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if not subset.tools:
             return llm_resp, full_tool_set
 
+        if self._tool_schema_param_set is None:
+            self._tool_schema_param_set = full_tool_set.get_param_only_tool_set()
         if isinstance(self._tool_schema_param_set, ToolSet):
             param_subset = self._build_tool_subset(
                 self._tool_schema_param_set, tool_names

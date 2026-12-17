@@ -2066,6 +2066,9 @@
       "ollama_embedding": {
         "hint": "Ollama Embedding. Default API Base is http://localhost:11434; an API key is usually not required."
       },
+      "volcengine_embedding": {
+        "hint": "Volcengine Embedding. Default API Base is https://ark.cn-beijing.volces.com/api/v3; Agent Plan uses https://ark.cn-beijing.volces.com/api/plan/v3."
+      },
       "volcengine_cluster": {
         "description": "Volcengine cluster",
         "hint": "For voice cloning models, choose volcano_icl or volcano_icl_concurr; default is volcano_tts."

@@ -46,6 +46,7 @@ PROVIDER_MODULES = {
     "gemini_embedding": "astrbot.core.provider.sources.gemini_embedding_source",
     "nvidia_embedding": "astrbot.core.provider.sources.nvidia_embedding_source",
     "ollama_embedding": "astrbot.core.provider.sources.ollama_embedding_source",
+    "volcengine_embedding": "astrbot.core.provider.sources.volcengine_embedding_source",
     "vllm_rerank": "astrbot.core.provider.sources.vllm_rerank_source",
     "xinference_rerank": "astrbot.core.provider.sources.xinference_rerank_source",
     "bailian_rerank": "astrbot.core.provider.sources.bailian_rerank_source",

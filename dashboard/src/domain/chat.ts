@@ -2,6 +2,8 @@
 export interface MessagePart {
   type: string;
   text?: string;
+  code?: string;
+  message?: string;
   think?: string;
   message_id?: string | number;
   selected_text?: string;

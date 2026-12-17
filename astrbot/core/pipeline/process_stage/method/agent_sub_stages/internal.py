@@ -44,7 +44,11 @@ from astrbot.core.astr_agent_runtime.main_agent.config import (
 from astrbot.core.astr_agent_runtime.main_agent.providers import (
     _set_llm_error_message,
 )
-from astrbot.core.astr_agent_runtime.runner import AgentRunner, run_agent
+from astrbot.core.astr_agent_runtime.runner import (
+    AgentRunner,
+    build_agent_error_chain,
+    run_agent,
+)
 from astrbot.core.conversation_mgr import load_sanitized_history
 from astrbot.core.group_sender_concurrency import (
     ConcurrentTurn,
@@ -257,7 +261,7 @@ class InternalAgentSubStage:
         return config if isinstance(config, dict) else {}
 
     async def _send_llm_error_message(self, event: AstrMessageEvent) -> None:
-        await event.send(MessageChain().message(get_agent_error_message(event)))
+        await event.send(build_agent_error_chain(event, get_agent_error_message(event)))
 
     async def _refresh_prepared_request(
         self,
@@ -656,7 +660,9 @@ class InternalAgentSubStage:
                 "Error occurred while processing agent: %s",
                 safe_error("", e),
             )
-            await event.send(MessageChain().message(get_agent_error_message(event)))
+            await event.send(
+                build_agent_error_chain(event, get_agent_error_message(event))
+            )
         finally:
             if typing_requested:
                 try:

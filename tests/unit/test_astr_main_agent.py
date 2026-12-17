@@ -842,7 +842,9 @@ class TestSelectProvider:
         result = ma_providers._select_provider(mock_event, mock_context)
 
         assert result is None
-        mock_event.set_extra.assert_called_once()
+        extras = dict(call.args for call in mock_event.set_extra.call_args_list)
+        assert extras["_llm_error_code"] == "invalidProviderType"
+        assert "选择的提供商类型无效" in extras["_llm_error_message"]
 
     def test_select_provider_fallback(self, mock_event, mock_context, mock_provider):
         """Test provider selection fallback to using provider."""

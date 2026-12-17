@@ -1,6 +1,8 @@
 from collections.abc import Mapping
 from typing import Any
 
+from astrbot.core.llm_error_messages import LLM_ERROR_MESSAGE_EXTRA_KEY
+
 PROMPT_CUSTOM_ERROR_MESSAGE_EXTRA_KEY = "prompt_custom_error_message"
 DEFAULT_AGENT_ERROR_MESSAGE = "Error occurred during AI execution."
 
@@ -33,10 +35,21 @@ def extract_prompt_custom_error_message_from_event(event: Any) -> str | None:
         return None
 
 
+def _extract_llm_error_message_from_event(event: Any) -> str | None:
+    try:
+        if event is None or not hasattr(event, "get_extra"):
+            return None
+        raw_message = event.get_extra(LLM_ERROR_MESSAGE_EXTRA_KEY)
+    except Exception:
+        return None
+    return normalize_prompt_custom_error_message(raw_message)
+
+
 def get_agent_error_message(event: Any) -> str:
-    """Return a prompt override or the stable user-safe fallback."""
+    """Return a prompt override, localized LLM error, or safe fallback."""
     return (
         extract_prompt_custom_error_message_from_event(event)
+        or _extract_llm_error_message_from_event(event)
         or DEFAULT_AGENT_ERROR_MESSAGE
     )
 

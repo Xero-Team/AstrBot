@@ -25,6 +25,7 @@
         :is-streaming="
           Boolean(currSessionId && isSessionRunning(currSessionId))
         "
+        @configure-models="openModelConfiguration"
       />
     </section>
 
@@ -171,6 +172,10 @@ const {
 
 function openSttConfiguration() {
   void router.push('/providers?type=speech_to_text');
+}
+
+function openModelConfiguration() {
+  void router.push('/providers?type=chat_completion');
 }
 
 function selectSttProvider(value: string) {

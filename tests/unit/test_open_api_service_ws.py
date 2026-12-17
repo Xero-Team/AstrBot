@@ -704,3 +704,87 @@ async def test_ws_handshake_and_send_use_explicit_capabilities(tmp_path):
     ]
     await authorization.close()
     await db.close()
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_ws_send_persists_error_part(monkeypatch):
+    service = _service()
+    back_queue = asyncio.Queue()
+    chat_queue = asyncio.Queue()
+    service.prepare_chat_send = AsyncMock(return_value=("alice", "session-1", None))
+    service.update_session_config_route = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_back_queue",
+        lambda *_args: back_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_queue",
+        lambda *_args: chat_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "remove_back_queue",
+        MagicMock(),
+    )
+
+    async def build_user_message_parts(_message):
+        return [{"type": "plain", "text": "question"}]
+
+    saved = []
+
+    async def save_bot_message(*args):
+        saved.append(args)
+        return SimpleNamespace(id=99, created_at=datetime.now(UTC))
+
+    bridge = OpenApiWebSocketChatBridge(
+        build_user_message_parts=build_user_message_parts,
+        create_attachment_from_file=AsyncMock(),
+        extract_web_search_refs=lambda *_args: {},
+        insert_user_message=AsyncMock(),
+        save_bot_message=save_bot_message,
+    )
+    error = {"code": "noProvider", "message": "Configure a model"}
+    await back_queue.put(
+        {
+            "message_id": "message-error",
+            "type": "plain",
+            "data": "Partial reply",
+            "streaming": True,
+        }
+    )
+    await back_queue.put(
+        {
+            "message_id": "message-error",
+            "type": "error",
+            "data": error,
+            "streaming": True,
+            "chain_type": "chatui_error",
+        }
+    )
+    await back_queue.put({"message_id": "message-error", "type": "end", "data": ""})
+    sent = []
+
+    async def send_json(payload):
+        sent.append(payload)
+
+    async def send_error(*_args):
+        raise AssertionError("send_error should not be called")
+
+    await service.handle_chat_ws_send(
+        post_data={"message": "question", "message_id": "message-error"},
+        conf_list=[],
+        chat_bridge=bridge,
+        send_json=send_json,
+        send_error=send_error,
+    )
+
+    assert len(saved) == 1
+    assert saved[0][1] == [
+        {"type": "plain", "text": "Partial reply"},
+        {"type": "error", **error},
+    ]
+    assert any(
+        item.get("type") == "error" and item.get("data") == error for item in sent
+    )

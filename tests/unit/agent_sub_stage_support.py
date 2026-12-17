@@ -22,15 +22,25 @@ from astrbot.core.utils import task_utils
 
 
 class FakeEvent:
-    def __init__(self, *, extras: dict | None = None, stopped: bool = False):
+    def __init__(
+        self,
+        *,
+        extras: dict | None = None,
+        stopped: bool = False,
+        platform_name: str = "test",
+    ):
         self.unified_msg_origin = "webchat:FriendMessage:test-session"
         self._extras = extras or {}
+        self._platform_name = platform_name
         self.result_history: list[MessageEventResult] = []
         self.temporary_local_files: list[str] = []
         self._stopped = stopped
 
     def get_extra(self, key: str):
         return self._extras.get(key)
+
+    def get_platform_name(self) -> str:
+        return self._platform_name
 
     def is_stopped(self) -> bool:
         return self._stopped
@@ -57,8 +67,9 @@ class FakeInternalProcessEvent(FakeEvent):
         extras: dict | None = None,
         message_components: list | None = None,
         stopped: bool = False,
+        platform_name: str = "test",
     ):
-        super().__init__(extras=extras)
+        super().__init__(extras=extras, platform_name=platform_name)
         self.message_str = message_str
         self.message_obj = SimpleNamespace(message=message_components or [])
         self.platform_meta = SimpleNamespace(support_streaming_message=True)

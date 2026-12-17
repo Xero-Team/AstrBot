@@ -5,7 +5,10 @@ from typing import TYPE_CHECKING, TypeGuard
 from astrbot import logger
 from astrbot.core.agent.chat_model import ChatModel
 from astrbot.core.agent.llm_types import ProviderRequest
-from astrbot.core.llm_error_messages import LLM_ERROR_MESSAGES
+from astrbot.core.llm_error_messages import (
+    LLM_ERROR_CODE_EXTRA_KEY,
+    LLM_ERROR_MESSAGES,
+)
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
 from . import config
@@ -43,6 +46,7 @@ def _set_llm_error_message(event: AstrMessageEvent, key: str, **params: str) -> 
     if not isinstance(locale, str):
         locale = "zh-CN"
     messages = LLM_ERROR_MESSAGES.get(locale, LLM_ERROR_MESSAGES["zh-CN"])
+    event.set_extra(LLM_ERROR_CODE_EXTRA_KEY, key)
     event.set_extra(LLM_ERROR_MESSAGE_EXTRA_KEY, messages[key].format(**params))
 
 

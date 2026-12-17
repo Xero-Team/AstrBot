@@ -314,10 +314,7 @@ async def test_internal_process_sends_llm_error_message_when_build_returns_none(
 
     assert yielded == []
     event.send.assert_awaited_once()
-    assert (
-        event.send.await_args.args[0].get_plain_text()
-        == "Error occurred during AI execution."
-    )
+    assert event.send.await_args.args[0].get_plain_text() == "provider unavailable"
     event.stop_typing.assert_awaited_once()
 
 
@@ -363,10 +360,7 @@ async def test_internal_process_build_none_finalizes_follow_up_capture(monkeypat
 
     assert yielded == []
     event.send.assert_awaited_once()
-    assert (
-        event.send.await_args.args[0].get_plain_text()
-        == "Error occurred during AI execution."
-    )
+    assert event.send.await_args.args[0].get_plain_text() == "provider unavailable"
     finalize.assert_awaited_once_with(
         capture,
         activated=True,
@@ -580,10 +574,7 @@ async def test_internal_process_continues_when_send_typing_fails(monkeypatch, de
 
     assert yielded == []
     event.send.assert_awaited_once()
-    assert (
-        event.send.await_args.args[0].get_plain_text()
-        == "Error occurred during AI execution."
-    )
+    assert event.send.await_args.args[0].get_plain_text() == "provider unavailable"
     event.stop_typing.assert_awaited_once()
     logger_warning.assert_called()
     assert bool(event.get_extra("btw_work_failed")) is detached
@@ -635,15 +626,14 @@ async def test_internal_process_sends_error_for_blocked_provider_api_base(
     stage.ctx = _pipeline_context(_internal_plugin_context())
     event = FakeInternalProcessEvent(message_str="hello")
     runner = FakeInternalRunner()
+    blocked_api_base = f"https://{next(iter(internal.BLOCKED_PROVIDER_HOSTS))}/v1"
     build_result = SimpleNamespace(
         agent_runner=runner,
         provider_request=ProviderRequest(
             conversation=SimpleNamespace(cid="conv-blocked")
         ),
         provider=SimpleNamespace(
-            provider_config={
-                "api_base": f"https://{next(iter(internal.BLOCKED_PROVIDER_HOSTS))}/v1"
-            },
+            provider_config={"api_base": blocked_api_base},
             get_model=lambda: "fake-model",
         ),
         reset_coro=None,
@@ -673,9 +663,9 @@ async def test_internal_process_sends_error_for_blocked_provider_api_base(
     register_runner.assert_not_called()
     assert bool(event.get_extra("btw_work_failed")) is detached
     event.send.assert_awaited_once()
-    assert (
-        event.send.await_args.args[0].get_plain_text()
-        == "Error occurred during AI execution."
+    assert event.send.await_args.args[0].get_plain_text() == (
+        "LLM 请求失败：Provider API base "
+        f"`{blocked_api_base}` 因安全原因被拦截，请更换可用的 AI 提供商。"
     )
     event.stop_typing.assert_awaited_once()
 
@@ -1226,3 +1216,24 @@ async def test_prepare_file_attachments_fetches_direct_and_quoted_files(monkeypa
     await internal._prepare_file_attachments(event)
 
     assert get_file.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_send_llm_error_message_uses_chatui_error_card_for_webchat():
+    from astrbot.core.llm_error_messages import LLM_ERROR_CODE_EXTRA_KEY
+
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    event = FakeInternalProcessEvent(platform_name="webchat")
+    event.set_extra(LLM_ERROR_CODE_EXTRA_KEY, "noProvider")
+    event.set_extra(
+        internal.LLM_ERROR_MESSAGE_EXTRA_KEY, "LLM 请求失败：未找到可用模型。"
+    )
+
+    await stage._send_llm_error_message(event)
+
+    event.send.assert_awaited_once()
+    sent = event.send.await_args.args[0]
+    assert sent.type == "chatui_error"
+    assert [comp.data for comp in sent.chain] == [
+        {"code": "noProvider", "message": "LLM 请求失败：未找到可用模型。"}
+    ]

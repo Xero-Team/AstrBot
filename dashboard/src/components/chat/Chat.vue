@@ -210,6 +210,7 @@
               @open-reasoning="openReasoningPanel"
               @open-refs="openRefsSidebar"
               @select-branch="setBranchSelection"
+              @configure-models="openProviderWorkspace()"
             />
           </div>
         </section>
@@ -263,6 +264,7 @@
       :get-provider-selection="getSelectedProviderSelection"
       @delete="deleteThread"
       @consume-step-up="webChatStepUpTokens = null"
+      @configure-models="openProviderWorkspace()"
     />
     <ReasoningSidebar
       v-model="reasoningPanelOpen"

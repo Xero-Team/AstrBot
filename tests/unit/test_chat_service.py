@@ -310,6 +310,19 @@ def test_bot_message_accumulator_flushes_unfinished_tool_calls_when_requested():
     assert accumulator.pending_tool_calls == {}
 
 
+def test_bot_message_accumulator_add_part_flushes_pending_text():
+    accumulator = BotMessageAccumulator()
+
+    accumulator.add_plain("Partial", chain_type=None, streaming=True)
+    accumulator.add_part({"type": "error", "code": "noProvider", "message": "No model"})
+
+    assert accumulator.has_content() is True
+    assert accumulator.build_message_parts() == [
+        {"type": "plain", "text": "Partial"},
+        {"type": "error", "code": "noProvider", "message": "No model"},
+    ]
+
+
 def test_extract_web_search_refs_filters_supported_results_and_adds_favicon():
     preferences = SimpleNamespace(
         temporary_cache={"_ws_favicon": {"https://example.com": "favicon.ico"}}
@@ -698,6 +711,137 @@ async def test_build_chat_stream_saves_plain_response_and_emits_saved_events(
         "end",
     ]
     assert payloads[3]["data"]["id"] == 2
+
+
+@pytest.mark.asyncio
+async def test_build_chat_stream_preserves_error_part_and_partial_output(monkeypatch):
+    service = _service()
+    queue = AsyncMock()
+    back_queue = asyncio.Queue()
+    service.build_user_message_parts = AsyncMock(
+        return_value=[{"type": "plain", "text": "hello"}]
+    )
+    service.platform_history_mgr.insert = AsyncMock(
+        return_value=_history_record(
+            1,
+            {"type": "user", "message": [{"type": "plain", "text": "hello"}]},
+        )
+    )
+    bot_record = _history_record(
+        2,
+        {"type": "bot", "message": [{"type": "plain", "text": "Partial reply"}]},
+    )
+    service.save_bot_message = AsyncMock(return_value=bot_record)
+
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_back_queue",
+        lambda *_args: back_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_queue",
+        lambda *_args: queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "remove_back_queue",
+        MagicMock(),
+    )
+    error = {"code": "noProvider", "message": "Configure a model"}
+    frames = [
+        {
+            "message_id": "mid-error",
+            "type": "plain",
+            "data": "Partial reply",
+            "streaming": True,
+        },
+        {
+            "message_id": "mid-error",
+            "type": "error",
+            "data": error,
+            "streaming": True,
+            "chain_type": "chatui_error",
+        },
+        {
+            "message_id": "mid-error",
+            "type": "complete",
+            "data": "Partial reply",
+            "streaming": True,
+        },
+        {
+            "message_id": "mid-error",
+            "type": "end",
+            "data": "",
+            "streaming": False,
+        },
+    ]
+    for frame in frames:
+        await back_queue.put(frame)
+    monkeypatch.setattr(chat_service_module.uuid, "uuid4", lambda: "mid-error")
+
+    stream = await service.build_chat_stream(
+        "alice",
+        {
+            "session_id": "error-session",
+            "message": [{"type": "plain", "text": "hello"}],
+            "_skip_user_history": True,
+        },
+    )
+    run = service.chat_run_states["mid-error"]
+    webchat_run = service.webchat_run_coordinator.get_run("mid-error")
+    assert webchat_run is not None
+    events = await _collect(stream)
+    assert webchat_run.task is not None
+    await webchat_run.task
+
+    expected = [
+        {"type": "plain", "text": "Partial reply"},
+        {"type": "error", "code": "noProvider", "message": "Configure a model"},
+    ]
+    assert run.message_parts == expected
+    assert service.save_bot_message.await_args.args[1] == expected
+    payloads = [
+        json.loads(event.removeprefix("data: ").strip())
+        for event in events
+        if event.startswith("data: {")
+    ]
+    assert [payload["data"] for payload in payloads if payload["type"] == "error"] == [
+        error
+    ]
+
+
+@pytest.mark.asyncio
+async def test_consume_chat_run_persists_error_part_on_unexpected_failure():
+    service = _service()
+    service.save_bot_message = AsyncMock(
+        return_value=_history_record(9, {"type": "bot", "message": []})
+    )
+    service.webchat_run_coordinator.next_result = AsyncMock(
+        side_effect=RuntimeError("queue broke")
+    )
+    webchat_run = _create_webchat_run(
+        service,
+        session_id="session-1",
+        username="alice",
+        request_id="run-error",
+    )
+    run = ChatRunState(
+        run=webchat_run,
+        llm_checkpoint_id="ck-error",
+        platform_history_id="webchat",
+    )
+    service.chat_run_states["run-error"] = run
+
+    await service._consume_chat_run(run)
+
+    expected = [
+        {"type": "error", "code": "agent_error", "message": "WebChat run failed"}
+    ]
+    assert webchat_run.status == "failed"
+    assert run.message_parts == expected
+    service.save_bot_message.assert_awaited_once()
+    assert service.save_bot_message.await_args.args[1] == expected
 
 
 @pytest.mark.asyncio

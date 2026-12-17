@@ -296,3 +296,26 @@ async def test_webchat_reply_history_is_scoped_to_the_current_conversation():
     )
     assert foreign_components[0].message_str == ""
     assert foreign_components[0].chain == []
+
+
+@pytest.mark.asyncio
+async def test_webchat_chatui_error_emits_error_payload(tmp_path):
+    queue_manager = WebChatQueueManager()
+    queue = queue_manager.get_or_create_back_queue("message-error")
+    error = {"code": "noProvider", "message": "No available model"}
+
+    await emit_webchat_response(
+        queue_manager,
+        "message-error",
+        MessageChain(type="chatui_error", chain=[Json(data=error)]),
+        attachments_dir=tmp_path,
+        streaming=True,
+    )
+
+    assert await queue.get() == {
+        "type": "error",
+        "data": error,
+        "streaming": True,
+        "chain_type": "chatui_error",
+        "message_id": "message-error",
+    }

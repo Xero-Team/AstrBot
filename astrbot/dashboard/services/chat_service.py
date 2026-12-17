@@ -1233,6 +1233,15 @@ class ChatService:
                             chain_type=chain_type,
                             streaming=streaming,
                         )
+                elif msg_type == "error":
+                    error = (
+                        result_text
+                        if isinstance(result_text, dict)
+                        else {"code": "agent_error", "message": str(result_text)}
+                    )
+                    part = {**error, "type": "error"}
+                    for accumulator in (pending_accumulator, display_accumulator):
+                        accumulator.add_part(part)
                 elif msg_type in {"image", "record", "file", "video"}:
                     attachment = parse_webchat_attachment(msg_type, result_text)
                     assert attachment is not None
@@ -1294,10 +1303,13 @@ class ChatService:
         except Exception as exc:
             run.run.status = "failed"
             logger.error("WebChat run unexpected error: %s", safe_error("", exc))
-            self._publish_chat_run(
-                run,
-                {"type": "error", "data": "WebChat run failed"},
+            error = {"code": "agent_error", "message": "WebChat run failed"}
+            for accumulator in (pending_accumulator, display_accumulator):
+                accumulator.add_part({**error, "type": "error"})
+            run.message_parts = deepcopy(display_accumulator).build_message_parts(
+                include_pending_tool_calls=True
             )
+            self._publish_chat_run(run, {"type": "error", "data": error})
         finally:
 
             async def finalize_run() -> None:

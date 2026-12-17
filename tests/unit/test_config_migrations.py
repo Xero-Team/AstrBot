@@ -247,6 +247,26 @@ def test_local_permission_migration_is_idempotent():
     assert json.dumps(conf, sort_keys=True) == snapshot
 
 
+def test_revision_seven_drops_qqofficial_use_markdown_only():
+    conf = {
+        "schema_revision": 6,
+        "platform": [
+            {"type": "qq_official", "use_markdown": False},
+            {"type": "qq_official_webhook", "use_markdown": True},
+            {"type": "aiocqhttp", "use_markdown": True},
+        ],
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert "use_markdown" not in conf["platform"][0]
+    assert "use_markdown" not in conf["platform"][1]
+    assert conf["platform"][2]["use_markdown"] is True
+    snapshot = json.dumps(conf, sort_keys=True)
+    assert migrate_config_dict(conf) is False
+    assert json.dumps(conf, sort_keys=True) == snapshot
+
+
 def test_local_sandbox_migration_round_trips_through_config_store(tmp_path):
     config_path = tmp_path / "cmd_config.json"
     config_path.write_text(

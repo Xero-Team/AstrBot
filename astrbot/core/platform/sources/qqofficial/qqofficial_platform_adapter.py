@@ -334,11 +334,6 @@ class QQOfficialPlatformAdapter(Platform):
         self.secret = platform_config["secret"]
         qq_group = platform_config["enable_group_c2c"]
         guild_dm = platform_config["enable_guild_direct_message"]
-        # Archives without this key default to Markdown. That changes this
-        # fork's previous send_by_session content payload; bots that reject
-        # native Markdown fall back to content.
-        self.use_markdown_default = platform_config.get("use_markdown", True)
-
         if qq_group:
             self.intents = botpy.Intents(
                 public_messages=True,
@@ -471,7 +466,7 @@ class QQOfficialPlatformAdapter(Platform):
             )
 
         use_md = getattr(message_chain, "use_markdown_", None)
-        if use_md is False or (use_md is None and not self.use_markdown_default):
+        if use_md is False:
             payload: dict[str, Any] = {"content": plain_text}
         else:
             payload = {

@@ -1,5 +1,6 @@
 """Verify Ark multimodal requests through the real OpenAI HTTP transport."""
 
+import logging
 import socket
 from typing import TypedDict
 
@@ -145,11 +146,22 @@ async def test_configured_dimensions_and_headers(ark_provider):
 
 
 @pytest.mark.asyncio
-async def test_request_failure_is_generic_and_redacted(ark_provider):
+async def test_request_failure_is_generic_and_redacted(ark_provider, caplog):
     provider, _, response = ark_provider
-    response.update(status=401, body={"error": {"message": "Invalid API key"}})
-    with pytest.raises(RuntimeError, match="Volcengine embedding request failed"):
-        await provider.get_embedding("hello")
+    response.update(
+        status=401,
+        body={
+            "error": {
+                "message": "Invalid key sk-testsecret1234567890 at https://ark.example.com/v3?token=abc"
+            }
+        },
+    )
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(RuntimeError, match="Volcengine embedding request failed"):
+            await provider.get_embedding("hello")
+
+    assert "sk-testsecret1234567890" not in caplog.text
+    assert "https://ark.example.com" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -158,4 +170,20 @@ async def test_missing_vectors_are_rejected(ark_provider, body):
     provider, _, response = ark_provider
     response["body"] = body
     with pytest.raises(ValueError, match="no dense vector"):
+        await provider.get_embedding("hello")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"data": {"embedding": [0.1, float("nan")]}},
+        {"data": {"embedding": [0.1, float("inf")]}},
+        {"data": {"embedding": ["not-a-number"]}},
+    ],
+)
+async def test_invalid_vectors_are_rejected(ark_provider, body):
+    provider, _, response = ark_provider
+    response["body"] = body
+    with pytest.raises(ValueError):
         await provider.get_embedding("hello")

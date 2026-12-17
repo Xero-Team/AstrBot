@@ -1,4 +1,5 @@
 import asyncio
+import math
 
 from astrbot import logger
 from astrbot.core.utils.error_redaction import safe_error
@@ -65,8 +66,11 @@ class VolcengineEmbeddingProvider(OpenAIEmbeddingProvider):
         dimensions = self.get_dim()
         if dimensions > 0:
             payload["dimensions"] = dimensions
+        client = self.client
+        if client is None:
+            raise RuntimeError(_REQUEST_ERROR)
         try:
-            response = await self.client.post(
+            response = await client.post(
                 "/embeddings/multimodal", body=payload, cast_to=dict[str, object]
             )
         except asyncio.CancelledError:
@@ -80,7 +84,10 @@ class VolcengineEmbeddingProvider(OpenAIEmbeddingProvider):
         embedding = data.get("embedding") if isinstance(data, dict) else None
         if not isinstance(embedding, list) or not embedding:
             raise ValueError("Volcengine Embedding response contains no dense vector")
-        return embedding
+        vector = [float(value) for value in embedding]
+        if not all(math.isfinite(value) for value in vector):
+            raise ValueError("Volcengine Embedding response contains non-finite values")
+        return vector
 
     async def get_embeddings(self, text: list[str]) -> list[list[float]]:
         """Get a separate vector for each text in input order.

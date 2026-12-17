@@ -1259,21 +1259,31 @@ class MCPClient:
         self._mcp_server_config = _prepare_config(mcp_server_config)
         self._server_name = name
         self.name = name
-        self._stop_event.clear()
-        self._reconnect_event.clear()
-        ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self._connection_task = asyncio.create_task(
-            self._run_connection(ready, watch_catalog=watch_catalog),
-            name=f"mcp-connection:{name}",
-        )
-        try:
-            await ready
-        except asyncio.CancelledError:
-            await self.cleanup()
-            raise
-        except Exception:
-            await self.cleanup()
-            raise
+        for attempt in range(2):
+            self._stop_event.clear()
+            self._reconnect_event.clear()
+            ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            self._connection_task = asyncio.create_task(
+                self._run_connection(ready, watch_catalog=watch_catalog),
+                name=f"mcp-connection:{name}",
+            )
+            try:
+                await ready
+                return
+            except asyncio.CancelledError:
+                await self.cleanup()
+                raise
+            except Exception as exc:
+                await self.cleanup()
+                if attempt == 0:
+                    logger.warning(
+                        "Initial connection to MCP server %s failed, retrying once: %s",
+                        name,
+                        safe_error("", exc),
+                    )
+                    await asyncio.sleep(1)
+                    continue
+                raise
 
     async def _list_all(self, method_name: str, result_field: str) -> list[Any]:
         client = self.client

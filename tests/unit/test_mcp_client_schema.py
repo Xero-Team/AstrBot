@@ -425,3 +425,56 @@ async def test_connect_to_server_rejects_unsupported_mcp_major(monkeypatch, vers
         await client.connect_to_server({"command": "bash"}, "demo_server")
 
     assert client._connection_task is None
+
+
+@pytest.mark.asyncio
+async def test_connect_to_server_retries_initial_connection_once(monkeypatch):
+    client = mcp_client_module.MCPClient()
+    calls: list[str] = []
+
+    async def fake_run_connection(ready, *, watch_catalog=True):
+        calls.append("attempt")
+        if len(calls) == 1:
+            ready.set_exception(RuntimeError("transient failure"))
+            return
+        client.connection_status = "connected"
+        ready.set_result(None)
+
+    async def fake_sleep(_delay):
+        calls.append("sleep")
+
+    monkeypatch.setattr(client, "_run_connection", fake_run_connection)
+    monkeypatch.setattr(mcp_client_module.asyncio, "sleep", fake_sleep)
+
+    await client.connect_to_server(
+        {"command": "python", "args": ["-m", "demo_mcp_server"]}, "demo_server"
+    )
+
+    assert calls == ["attempt", "sleep", "attempt"]
+    assert client.connection_status == "connected"
+    await client.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_connect_to_server_reports_failure_after_single_retry(monkeypatch):
+    client = mcp_client_module.MCPClient()
+    attempts = 0
+
+    async def fake_run_connection(ready, *, watch_catalog=True):
+        nonlocal attempts
+        attempts += 1
+        ready.set_exception(RuntimeError(f"failure {attempts}"))
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(client, "_run_connection", fake_run_connection)
+    monkeypatch.setattr(mcp_client_module.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(RuntimeError, match="failure 2"):
+        await client.connect_to_server(
+            {"command": "python", "args": ["-m", "demo_mcp_server"]}, "demo_server"
+        )
+
+    assert attempts == 2
+    assert client._connection_task is None

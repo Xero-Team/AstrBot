@@ -5,28 +5,38 @@ upstream:
   branch: master
 
 last_synced:
-  commit: a6c2b31db16343467c22db6069c24454aaca8f83
-  synced_at_utc: 2026-11-02T00:38:24Z
+  commit: 22834e6277fedef68914582947abf2e134092169
+  synced_at_utc: 2026-12-17T19:01:19Z
   sync_method: adapt
   source_pr: >-
-    10785, 10767, 10788, 10790, 10685, 10657, 10773, 10771, 10896, 10875,
-    10902, 10877, 10904
+    10466, 10949, 9617, 10740, 10860, 10828, 10997, 11036, 11046, 10794, 10792,
+    11051, 11068, 11067, 10989, 11090, 11100, 11102, 11103, 11107, 11118,
+    11138, 11152, 11141, 11143, 11170, 11182, 10495, 11167, 11196, 11198,
+    11219, 11168, 11229, 11184, 11062, 11231, 11242, 11193, 11228, 11251,
+    11115, 11254, 11255, 11259, 11192
   note: >-
-    Reviewed 29 commits from c5c08a22901d361d2a5d5d6bbe91a96c9ffe96eb
-    (a6c2b31db16343467c22db6069c24454aaca8f83, oldest first). Absorbed group
-    cron task listing and admin deletion, the PyPI mirror picker and verified
-    default mirror TLS, SerpApi Google News, Gemini quick templates and native
-    tool hints, console backpressure that no longer blocks the event loop,
-    per-key web-search failover, and plugin-attributed failure logs, plus the
-    community/provider documentation updates and the GitHub Actions dependency
-    bump. Kept the fork's bounded console sink, web-search router registration
-    for SerpApi, runtime-owned key rotation, split plugin runtime loader, and
-    en-US/zh-CN-only locale/docs scope. Skipped already-implemented fixes
-    (skill file-tool preference, plugin configuration reload wiring, DashScope
-    timeout, text_chat final retry, ChatUI project workspace, plugin-page SSE),
-    the Firefox-only scrollbar scoping, upstream 4.29.4's version bump, and all
-    GitHub Project sync automation (no workflow, script, or tests in this
-    fork). Deferred portable message buttons (#9809) and the main-agent
-    construction/wakeup refactor (#10934, #10936) as revisit pending dedicated
-    design decisions. Fork changes are recorded in changelogs/v4.30.0.md; no
-    version bump was made because the fork tracks its next release as 4.30.0.
+    Reviewed 89 commits from a6c2b31db16343467c22db6069c24454aaca8f83
+    (22834e6277fedef68914582947abf2e134092169, oldest first): 45 adapt, one
+    cherry-pick, 32 skip, 11 revisit. Absorbed the native Windows AppContainer
+    Local isolation, container-query provider configuration surfaces,
+    collapsible plugin config groups, DeepSeek STT/TTS and DashScope
+    Qwen-Audio-TTS, the Dashboard audio transcription endpoint and ChatUI voice
+    input, the astr_agent_runtime module reorganization, Gemini 4 reasoning
+    effort and thinking levels, QQ Official sender profiles plus non-merged
+    group streaming, KOOK standalone media, OpenRouter reasoning details, the
+    system language setting, ChatUI error cards and animated dual sidebars,
+    group cron task editing, and the MDI icon scan fix. Skipped upstream
+    Project delivery automation, the 4.30.0-alpha.1/beta.1 version bumps,
+    upstream-only CI and test pruning, docs streamlining, NapCat deployment
+    guidance, Material Design Icons untracking, and features built on absent
+    upstream agent-output, plugin-view, and decision-provider layers. Deferred
+    eleven decisions that build on the deferred runtime-session,
+    conversation-store, and agent-output work, plus QQ button-reply media
+    preservation. Fork changes are recorded in changelogs/v4.30.0.md; the fork
+    version stays 4.29.1 while it tracks its next release as 4.30.0. The
+    decisions for this interval were recorded by the 2026-12-02 and 2026-12-17
+    sync runs without advancing this cursor, so this entry advances it
+    afterwards in a metadata-only record commit. Residual: 23 pre-existing
+    ledger audit errors from the 2026-12-02 run (11 records without
+    reviewed_at_utc, 12 integration commits without an upstream provenance
+    trailer).

@@ -271,6 +271,44 @@ def _make_empty_mention_main():
 
 
 @pytest.mark.asyncio
+async def test_empty_mention_records_group_context_before_conversation_await():
+    main = _make_empty_mention_main()
+    main.context.config.get.return_value = {
+        "platform_settings": {
+            "empty_mention_waiting": True,
+            "empty_mention_waiting_need_reply": True,
+        },
+        "command_prefixes": ["/"],
+        "provider_ltm_settings": {"group_icl_enable": True},
+    }
+    calls: list[str] = []
+
+    async def record(event):
+        _ = event
+        calls.append("record")
+
+    async def current_id(umo):
+        _ = umo
+        calls.append("conversation")
+        return "cid-1"
+
+    main.group_chat_context = SimpleNamespace(handle_message=record)
+    main.context.conversations.current_id = AsyncMock(side_effect=current_id)
+    event = MagicMock()
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
+    event.get_messages.return_value = [Plain("/")]
+    event.is_private_chat.return_value = False
+    event.get_self_id.return_value = "bot"
+    event.get_platform_id.return_value = "aiocqhttp"
+    event.request_llm = MagicMock(return_value="llm")
+
+    results = [item async for item in main.handle_empty_mention(event)]
+
+    assert results == ["llm"]
+    assert calls == ["record", "conversation"]
+
+
+@pytest.mark.asyncio
 async def test_empty_mention_does_not_request_llm_or_resubmit():
     main = _make_empty_mention_main()
     event = MagicMock()

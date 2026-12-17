@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.message import TextPart
-from astrbot.core.message.components import Mention, MentionAll, Plain
+from astrbot.core.message.components import Mention, MentionAll, Plain, Reply
 from astrbot.core.message.mention_render import (
     follow_up_text,
     render_mention_body,
@@ -171,26 +171,43 @@ def test_supplement_mention_display_noops_without_renderable_mention():
     assert req.extra_user_content_parts == []
 
 
-def test_follow_up_text_renders_mentions_with_quoted_voice():
+def test_follow_up_text_renders_mentions_with_quoted_reply():
     event = _group_event(
         [
             Plain("/ "),
             Mention(target="bot-1", name="Bot"),
             Plain(" there"),
+            Reply(
+                id="r",
+                sender_nickname="Alice",
+                chain=[Plain("Tomorrow at ten.")],
+            ),
         ],
         message_str="hello",
-        extras={
-            "_consumed_route_prefix": "/",
-            "_quoted_voice_transcript": "quoted voice",
-        },
+        extras={"_consumed_route_prefix": "/"},
     )
 
     text, reminder = follow_up_text(event)
 
-    assert text == "@Bot therequoted voice"
+    assert text == (
+        "@Bot there\n\n<Quoted Message>\n(Alice): Tomorrow at ten.\n</Quoted Message>"
+    )
     assert reminder == (
         "<system_reminder>@Bot refers to you (Your ID: bot-1).</system_reminder>"
     )
+
+
+def test_follow_up_text_uses_quoted_reply_when_message_has_no_text():
+    event = _group_event(
+        [Reply(id="r", chain=[Plain("quoted only")])],
+        message_str="",
+        outline="outline only",
+    )
+
+    text, reminder = follow_up_text(event)
+
+    assert text == "<Quoted Message>\nquoted only\n</Quoted Message>"
+    assert reminder is None
 
 
 def test_follow_up_text_blank_message_uses_outline_and_keeps_reminder():

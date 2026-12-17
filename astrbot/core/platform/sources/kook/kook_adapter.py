@@ -2,9 +2,6 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable
-
-from pydantic import PrivateAttr
 
 from astrbot import logger
 from astrbot.core.message.components import (
@@ -60,29 +57,17 @@ AT_MENTION_PREFIX_REGEX = re.compile(r"^@[^\s]+(\s*-\s*[^\s]+)?\s*")
 class _KookVoiceRecord(Record):
     """Represents a KOOK voice card whose audio is fetched on first read."""
 
-    _get_voice_url: Callable[[], Awaitable[str]] = PrivateAttr()
-
     def __init__(
         self, client: KookClient, event: KookMessageEventData, media_id: int
     ) -> None:
         super().__init__(file=None)
 
         # Session waiters copy message components without copying the HTTP client.
-        async def get_voice_url() -> str:
-            return await client.get_voice_url(event, media_id)
+        async def resolve_voice_path() -> str:
+            url = await client.get_voice_url(event, media_id)
+            return await Record(file=url).convert_to_file_path()
 
-        self._get_voice_url = get_voice_url
-
-    async def _resolve_file_source(self) -> str:
-        """Downloads audio from a temporary playback URL on first read.
-
-        Returns:
-            The local audio path.
-        """
-        if self.file is None:
-            url = await self._get_voice_url()
-            self.file = await Record(file=url).convert_to_file_path()
-        return self.file
+        self.set_source_resolver(resolve_voice_path)
 
 
 @register_platform_adapter(

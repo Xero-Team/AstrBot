@@ -282,7 +282,7 @@ class FileModule(KookCardModelBase):
 
 
 class VoiceModule(KookCardModelBase):
-    type: Literal[KookModuleType.VOICE] = KookModuleType.VOICE
+    type: str = KookModuleType.VOICE
     media_id: int
 
 

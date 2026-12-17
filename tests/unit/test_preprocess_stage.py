@@ -396,6 +396,7 @@ async def test_stt_replaces_top_level_and_reply_records_and_updates_message_stri
     assert isinstance(event.get_messages()[0], Plain)
     assert isinstance(event.get_messages()[1].chain[0], Plain)
     assert event.message_str == event.message_obj.message_str == "top textreply text"
+    assert event.get_extra("_quoted_voice_transcript") == "reply text"
 
 
 @pytest.mark.asyncio

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from astrbot import logger
+from astrbot.core.message.mention_render import follow_up_text
+
+if TYPE_CHECKING:
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
 
 class FollowUpEvent(Protocol):
@@ -109,7 +113,8 @@ class FollowUpCoordinator:
         if runner_event.get_extra("agent_stop_requested"):
             return None
 
-        ticket = runner.follow_up(message_text=self._event_follow_up_text(event))
+        text, temp_text = follow_up_text(cast("AstrMessageEvent", event))
+        ticket = runner.follow_up(message_text=text, temp_text=temp_text)
         if ticket is None:
             return None
         self._pending_tickets.append(ticket)
@@ -197,13 +202,6 @@ class FollowUpCoordinator:
                 state["closed"] = True
                 condition.notify_all()
         self._order_states.clear()
-
-    @staticmethod
-    def _event_follow_up_text(event: FollowUpEvent) -> str:
-        message_str = event.get_message_str() or ""
-        if message_str.strip():
-            return message_str
-        return event.get_message_outline() or ""
 
     def _get_order_state(self, key: str | tuple[str, str]) -> dict[str, object]:
         state = self._order_states.get(key)

@@ -17,6 +17,7 @@ from astrbot.core.conversation_mgr import (
 from astrbot.core.conversation_models import Conversation
 from astrbot.core.message.components import Reply
 from astrbot.core.message.json_card import coalesce_prompt_with_json_cards
+from astrbot.core.message.mention_render import supplement_mention_display
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.utils.string_utils import (
     interpolate_placeholders,
@@ -279,6 +280,10 @@ async def _prepare_request_for_agent(
     provider: ChatModel,
 ) -> bool:
     """Normalize a request and apply request-scoped capabilities."""
+    # Record whether the user actually supplied prompt text before attachment
+    # handling and placeholder defaults fill the prompt: the mention display
+    # must replace only real user text, never the defaults generated below.
+    prompt_has_text = bool((req.prompt or "").strip())
     if isinstance(req.contexts, str):
         req.contexts = load_sanitized_history(req.contexts)
     if thread_selected_text := event.get_extra("thread_selected_text"):
@@ -306,6 +311,10 @@ async def _prepare_request_for_agent(
             req.prompt = "<attachment>"
         else:
             return False
+
+    if event.get_extra("_default_event_prompt"):
+        event.set_extra("_default_event_prompt", False)
+        supplement_mention_display(event, req, prompt_has_text=prompt_has_text)
 
     await _decorate_llm_request(event, req, plugin_context, config, provider=provider)
     await knowledge_base._apply_kb(event, req, plugin_context, config)

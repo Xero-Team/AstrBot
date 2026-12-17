@@ -37,7 +37,6 @@ from astrbot.core.conversation_mgr import (
     load_sanitized_history,
 )
 from astrbot.core.db.protocols import PlatformSessionStore
-from astrbot.core.message.json_card import coalesce_prompt_with_json_cards
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_system_tmp_path,
@@ -307,10 +306,8 @@ async def build_main_agent(
             req.audio_urls = []
             if sel_model := event.get_extra("selected_model"):
                 req.model = sel_model
-            req.prompt = coalesce_prompt_with_json_cards(
-                event,
-                event.message_str,
-            )
+            req.prompt = event.message_str
+            event.set_extra("_default_event_prompt", True)
 
             is_work_run = loop_mode_of(event.get_extra("btw_loop")) == "work"
             conversation = await request._get_session_conv(

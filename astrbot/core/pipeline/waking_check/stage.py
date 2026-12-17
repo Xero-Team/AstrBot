@@ -224,6 +224,7 @@ class WakingCheckStage(Stage):
         event.set_extra("should_run_llm", route.should_run_llm)
         event.set_extra("route_kind", route.route_kind)
         event.set_extra("wake_reasons", set(route.wake_reasons))
+        event.set_extra("_consumed_route_prefix", route.consumed_prefix)
         event.is_wake = (
             route.should_run_command
             or route.should_run_llm
@@ -533,6 +534,7 @@ class WakingCheckStage(Stage):
         event.set_extra("should_run_llm", route.should_run_llm)
         event.set_extra("route_kind", route.route_kind)
         event.set_extra("wake_reasons", set(route.wake_reasons))
+        event.set_extra("_consumed_route_prefix", route.consumed_prefix)
         event.is_wake = (
             route.should_run_command
             or route.should_run_llm

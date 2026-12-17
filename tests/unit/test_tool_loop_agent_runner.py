@@ -15,7 +15,12 @@ from astrbot.core.agent.agent import Agent
 from astrbot.core.agent.handoff import HandoffTool
 from astrbot.core.agent.hooks import BaseAgentRunHooks
 from astrbot.core.agent.llm_types import LLMResponse, ProviderRequest, TokenUsage
-from astrbot.core.agent.message import ImageURLPart, Message, TextPart
+from astrbot.core.agent.message import (
+    ImageURLPart,
+    Message,
+    TextPart,
+    dump_messages_with_checkpoints,
+)
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.agent.tool import FunctionTool, ToolSet
@@ -1781,6 +1786,48 @@ async def test_follow_up_after_plain_reply_continues_agent(
         and message.content == [TextPart(text="steer after reply")]
         for message in provider.received_contexts[1]
     )
+
+
+@pytest.mark.asyncio
+async def test_follow_up_temp_reminder_is_provider_visible_but_not_saved(
+    runner, mock_tool_executor, mock_hooks, provider_request
+):
+    provider = CapturingProvider(modalities=[])
+    mock_event = MockEvent("test:FriendMessage:follow_up_temp", "u1")
+    run_context = ContextWrapper(context=MockAgentContext(mock_event))
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=run_context,
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+    reminder = "<system_reminder>@Bot refers to you (Your ID: bot-1).</system_reminder>"
+    ticket = runner.follow_up(message_text="@Bot hello", temp_text=reminder)
+    assert ticket is not None
+    assert ticket.temp_text == reminder
+
+    async for _ in runner.step_until_done(3):
+        pass
+
+    assert provider.call_count == 2
+    assert ticket.consumed is True
+    user_message = runner.run_context.messages[-2]
+    assert user_message.role == "user"
+    assert [part.text for part in user_message.content] == ["@Bot hello", reminder]
+    assert [part.is_temp for part in user_message.content] == [False, True]
+    assert any(
+        message.role == "user"
+        and [part.text for part in message.content] == ["@Bot hello", reminder]
+        for message in provider.received_contexts[1]
+    )
+    assert dump_messages_with_checkpoints([user_message]) == [
+        {
+            "role": "user",
+            "content": [{"type": "text", "text": "@Bot hello"}],
+        }
+    ]
 
 
 @pytest.mark.asyncio

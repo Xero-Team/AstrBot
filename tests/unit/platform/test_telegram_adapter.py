@@ -515,7 +515,7 @@ async def test_telegram_hidden_links_and_mentions_use_original_offsets():
     ] == [str(context.bot.id), str(context.bot.id)]
 
 
-def test_telegram_normalize_keeps_link_ending_inside_removed_mention():
+def test_telegram_parse_keeps_link_ending_inside_removed_mention():
     """A link ending inside a removed self mention still keeps its URL."""
     adapter = _load_telegram_adapter()
     text = "hi @test_bot there"
@@ -524,13 +524,19 @@ def test_telegram_normalize_keeps_link_ending_inside_removed_mention():
         MessageEntity("text_link", 5, 4, url="https://example.com/x"),
     ]
 
-    normalized, mentions = adapter._normalize_telegram_mentions(
-        text, entities, "test_bot", 42
+    normalized, components = adapter._parse_text_entities(
+        text, entities, "test_bot", 42, strip_self_mention=True
     )
 
     assert "https://example.com/x" in normalized
     assert "@test_bot" not in normalized
-    assert [mention.target for mention in mentions] == ["42"]
+    assert [part.target for part in components if isinstance(part, Comp.Mention)] == [
+        "42"
+    ]
+    assert (
+        "".join(part.text for part in components if isinstance(part, Comp.Plain))
+        == "hi  (https://example.com/x) there"
+    )
 
 
 @pytest.mark.asyncio
@@ -565,14 +571,10 @@ async def test_telegram_document_caption_populates_message_text_and_plain():
         "https://api.telegram.org/file/test/report.md"
     )
     document.get_file.assert_awaited_once()
-    assert any(
-        isinstance(component, Comp.Plain) and component.text == "@alice 请总结这份文档"
-        for component in result.message
-    )
-    assert any(
-        isinstance(component, Comp.Mention) and component.target == "alice"
-        for component in result.message
-    )
+    assert result.message[1:] == [
+        Comp.Mention(target="alice", name="alice"),
+        Comp.Plain(" 请总结这份文档"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -1164,16 +1166,11 @@ async def test_telegram_group_command_strips_only_current_bot_mention():
 
     assert result is not None
     assert result.message_str == "/ask hi"
-    assert any(
-        isinstance(component, Comp.Mention)
-        and component.target == str(context.bot.id)
-        and component.name == "test_bot"
-        for component in result.message
-    )
-    assert any(
-        isinstance(component, Comp.Plain) and component.text == "/ask hi"
-        for component in result.message
-    )
+    assert result.message == [
+        Comp.Plain("/ask"),
+        Comp.Mention(target=str(context.bot.id), name="test_bot"),
+        Comp.Plain(" hi"),
+    ]
 
     async def ask_handler(self, event) -> None:
         return None
@@ -1235,14 +1232,10 @@ async def test_telegram_group_command_keeps_other_bot_mentions():
 
     assert result is not None
     assert result.message_str == "ping @other_bot"
-    assert any(
-        isinstance(component, Comp.Mention) and component.target == "other_bot"
-        for component in result.message
-    )
-    assert any(
-        isinstance(component, Comp.Plain) and component.text == "ping @other_bot"
-        for component in result.message
-    )
+    assert result.message == [
+        Comp.Plain("ping "),
+        Comp.Mention(target="other_bot", name="other_bot"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -3739,16 +3732,23 @@ async def test_telegram_real_entities_preserve_text(
 
     assert result is not None
     assert result.message_str == expected
-    assert [
-        part.target for part in result.message if isinstance(part, Comp.Mention)
-    ] == [
-        str(context.bot.id) if name.lower() == context.bot.username.lower() else name
-        for name in names
-    ]
-    assert (
-        "".join(part.text for part in result.message if isinstance(part, Comp.Plain))
-        == expected
+    for part in result.message:
+        if isinstance(part, Comp.Mention):
+            expected_target = (
+                str(context.bot.id)
+                if part.name and part.name.lower() == context.bot.username.lower()
+                else part.name
+            )
+            assert part.target == expected_target
+    rendered = "".join(
+        f"@{part.name}"
+        if isinstance(part, Comp.Mention)
+        else part.text
+        if isinstance(part, Comp.Plain)
+        else ""
+        for part in result.message
     )
+    assert rendered == text
 
 
 @pytest.mark.asyncio

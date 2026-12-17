@@ -21,6 +21,7 @@ from astrbot.api.message_components import (
     Video,
 )
 from astrbot.core.assistant_history import make_projection
+from astrbot.core.message.mention_render import follow_up_text
 from astrbot.core.message.message_event_result import (
     MessageEventResult,
     ResultContentType,
@@ -46,6 +47,9 @@ from astrbot.core.platform.sources.qqofficial.qqofficial_platform_adapter import
 )
 from astrbot.core.platform.sources.qqofficial_webhook.qo_webhook_adapter import (
     QQOfficialWebhookPlatformAdapter,
+)
+from astrbot.core.platform.sources.qqofficial_webhook.qo_webhook_adapter import (
+    botClient as QQOfficialWebhookBotClient,
 )
 
 
@@ -206,7 +210,7 @@ async def test_parse_group_message_create_bot_mention_cleans_plain_text(
     assert abm.message[0].target == "bot-123"
     assert abm.self_id == "bot-123"
     assert isinstance(abm.message[1], Plain)
-    assert abm.message[1].text == "hello there"
+    assert abm.message[1].text == " hello there"
     assert abm.message_str == "hello there"
     assert abm.sender.user_id == "member-1"
     assert abm.group_id == "group-1"
@@ -263,24 +267,42 @@ async def test_parse_to_qqofficial_ignores_empty_at_component(target: str | None
 
 
 @pytest.mark.asyncio
-async def test_legacy_group_at_path_forces_bot_mention_when_mentions_missing():
-    message = botpy.message.GroupMessage(
-        None,
-        "event-legacy",
-        _make_group_payload(content="legacy text", mentions=[])["d"],
-    )
+@pytest.mark.parametrize(
+    "client_class",
+    [QQOfficialBotClient, QQOfficialWebhookBotClient],
+    ids=["qq_official", "qq_official_webhook"],
+)
+async def test_group_at_message_create_delegates_to_group_message_create(
+    client_class,
+):
+    _, message = _dispatch_group_message(_make_group_payload())
+    committed: list = []
+    remembered_scenes: list[tuple[str, str]] = []
 
-    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
-        message,
-        MessageType.GROUP_MESSAGE,
-        force_group_mention=True,
-    )
+    class PlatformStub:
+        def remember_session_scene(self, session_id: str, scene: str) -> None:
+            remembered_scenes.append((session_id, scene))
 
-    assert isinstance(abm.message[0], Mention)
-    assert abm.message[0].target == "qq_official"
-    assert abm.self_id == "qq_official"
-    assert isinstance(abm.message[1], Plain)
-    assert abm.message[1].text == "legacy text"
+        def remember_session_message_id(self, session_id: str, message_id: str) -> None:
+            pass
+
+        def create_event(self, message_obj):
+            return message_obj
+
+        def commit_event(self, event) -> None:
+            committed.append(event)
+
+    client = client_class(
+        intents=botpy.Intents(public_messages=True),
+        bot_log=False,
+    )
+    client.set_platform(cast(Any, PlatformStub()))
+
+    await client.on_group_at_message_create(message)
+
+    assert remembered_scenes == [("group-1", "group")]
+    assert committed[0].group_id == "group-1"
+    assert committed[0].session_id == "group-1"
 
 
 @pytest.mark.asyncio
@@ -2199,3 +2221,51 @@ async def test_ws_group_send_by_session_missing_use_markdown_defaults_to_markdow
     assert kwargs["markdown"]["content"] == "legacy archive"
     assert kwargs["msg_type"] == 2
     assert "content" not in kwargs
+
+
+@pytest.mark.parametrize("platform", ["qq_official", "qq_official_webhook"])
+@pytest.mark.asyncio
+async def test_group_message_without_tag_keeps_plain_text(platform):
+    _, message = _dispatch_group_message(
+        _make_group_payload(content="plain group text", mentions=[])
+    )
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message, MessageType.GROUP_MESSAGE
+    )
+
+    assert abm.message == [Plain("plain group text")]
+    event = QQOfficialMessageEvent(
+        abm.message_str,
+        abm,
+        SimpleNamespace(name=platform, id=platform),
+        "group-1",
+        None,
+    )
+    assert follow_up_text(event) == ("plain group text", None)
+
+
+@pytest.mark.asyncio
+async def test_guild_channel_does_not_generate_placeholder_mention():
+    message = botpy.message.Message(
+        None,
+        "event-channel",
+        {
+            "id": "channel-message",
+            "channel_id": "channel-1",
+            "content": "<@bot-123> channel text",
+            "author": {"id": "user-1", "username": "User"},
+            "mentions": [{"id": "bot-123", "username": "AstrBot"}],
+        },
+    )
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message, MessageType.GROUP_MESSAGE
+    )
+    assert abm.message == [Plain("channel text")]
+    event = QQOfficialMessageEvent(
+        abm.message_str,
+        abm,
+        SimpleNamespace(name="qq_official", id="qq_official"),
+        "channel-1",
+        None,
+    )
+    assert follow_up_text(event) == ("channel text", None)

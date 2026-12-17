@@ -9,9 +9,11 @@ import pytest
 
 from astrbot.core.command import CommandCatalogStore
 from astrbot.core.message.components import Mention, MentionAll, MFace, Plain, Reply
+from astrbot.core.message.mention_render import render_mention_body
 from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 
 pytestmark = pytest.mark.platform
@@ -112,6 +114,111 @@ async def test_aiocqhttp_group_at_conversion_skips_member_lookup(
         "999999",
     ]
     adapter.bot.call_action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_aiocqhttp_group_bot_mention_preserves_text_separator(monkeypatch):
+    from tests.fixtures.mocks.aiocqhttp import create_mock_aiocqhttp_modules
+
+    mock_aiocqhttp = create_mock_aiocqhttp_modules()
+    mock_aiocqhttp.CQHttp = _FakeCQHttp
+    monkeypatch.setitem(sys.modules, "aiocqhttp", mock_aiocqhttp)
+    monkeypatch.setitem(sys.modules, "aiocqhttp.exceptions", mock_aiocqhttp.exceptions)
+
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
+        AiocqhttpMessageEvent,
+    )
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
+        AiocqhttpAdapter,
+    )
+
+    adapter = AiocqhttpAdapter.__new__(AiocqhttpAdapter)
+    adapter.bot = AsyncMock()
+    adapter.bot.call_action = AsyncMock()
+    raw_event = _FakeEvent(
+        {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 654321,
+            "self_id": 123456,
+            "message_id": 779,
+            "message": [
+                {"type": "at", "data": {"qq": "123456"}},
+                {"type": "text", "data": {"text": " hello"}},
+            ],
+            "sender": {"user_id": 111222, "nickname": "tester"},
+        }
+    )
+
+    abm = await adapter._convert_handle_message_event(raw_event)
+
+    assert abm.message_str == "hello"
+    assert abm.message == [Mention(target="123456", name=""), Plain(" hello")]
+    event = AiocqhttpMessageEvent(
+        abm.message_str,
+        abm,
+        PlatformMetadata(name="aiocqhttp", description="test", id="aiocqhttp-test"),
+        abm.session_id,
+        adapter.bot,
+    )
+    assert render_mention_body(event, []) == ("@123456 hello", "123456")
+
+
+@pytest.mark.asyncio
+async def test_aiocqhttp_group_whitespace_between_mentions_renders_separator(
+    monkeypatch,
+):
+    from tests.fixtures.mocks.aiocqhttp import create_mock_aiocqhttp_modules
+
+    mock_aiocqhttp = create_mock_aiocqhttp_modules()
+    mock_aiocqhttp.CQHttp = _FakeCQHttp
+    monkeypatch.setitem(sys.modules, "aiocqhttp", mock_aiocqhttp)
+    monkeypatch.setitem(sys.modules, "aiocqhttp.exceptions", mock_aiocqhttp.exceptions)
+
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
+        AiocqhttpMessageEvent,
+    )
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
+        AiocqhttpAdapter,
+    )
+
+    adapter = AiocqhttpAdapter.__new__(AiocqhttpAdapter)
+    adapter.bot = AsyncMock()
+    adapter.bot.call_action = AsyncMock()
+    raw_event = _FakeEvent(
+        {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 654321,
+            "self_id": 123456,
+            "message_id": 780,
+            "message": [
+                {"type": "at", "data": {"qq": "123456"}},
+                {"type": "text", "data": {"text": " "}},
+                {"type": "at", "data": {"qq": "777"}},
+                {"type": "text", "data": {"text": " hello"}},
+            ],
+            "sender": {"user_id": 111222, "nickname": "tester"},
+        }
+    )
+
+    abm = await adapter._convert_handle_message_event(raw_event)
+
+    assert abm.message_str.strip() == "@777 hello"
+    assert abm.message == [
+        Mention(target="123456", name=""),
+        Plain(" "),
+        Mention(target="777", name=""),
+        Plain(" hello"),
+    ]
+    event = AiocqhttpMessageEvent(
+        abm.message_str,
+        abm,
+        PlatformMetadata(name="aiocqhttp", description="test", id="aiocqhttp-test"),
+        abm.session_id,
+        adapter.bot,
+    )
+    assert render_mention_body(event, []) == ("@123456 @777 hello", "123456")
 
 
 @pytest.mark.asyncio

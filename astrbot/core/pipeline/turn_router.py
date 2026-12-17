@@ -70,6 +70,7 @@ class TurnRouteResult:
     message_str: str
     stop: bool
     resolution: CommandResolution | None = None
+    consumed_prefix: str | None = None
 
 
 def longest_prefix_match(text: str, prefixes: Sequence[str]) -> str | None:
@@ -208,6 +209,7 @@ def route_turn(inp: TurnRouteInput) -> TurnRouteResult:
                 command_text,
                 False,
                 resolution,
+                consumed_prefix=command_prefix,
             )
         if resolution.kind is CommandResolutionKind.INCOMPLETE_GROUP:
             return TurnRouteResult(
@@ -218,6 +220,7 @@ def route_turn(inp: TurnRouteInput) -> TurnRouteResult:
                 command_text,
                 True,
                 resolution,
+                consumed_prefix=command_prefix,
             )
         if resolution.kind is CommandResolutionKind.UNKNOWN_SUBCOMMAND:
             return TurnRouteResult(
@@ -228,12 +231,15 @@ def route_turn(inp: TurnRouteInput) -> TurnRouteResult:
                 command_text,
                 True,
                 resolution,
+                consumed_prefix=command_prefix,
             )
 
     if inp.explicit_surface:
         mode = inp.llm_access.private if inp.is_private else inp.llm_access.group
         if mode != "off":
-            llm_text, reasons = _llm_payload(inp, blocked_by_other_mention)
+            llm_text, reasons, consumed_prefix = _llm_payload(
+                inp, blocked_by_other_mention
+            )
             return TurnRouteResult(
                 False,
                 True,
@@ -241,11 +247,14 @@ def route_turn(inp: TurnRouteInput) -> TurnRouteResult:
                 frozenset({"explicit_surface", *reasons}),
                 llm_text,
                 False,
+                consumed_prefix=consumed_prefix,
             )
 
     llm_ok, reasons = _llm_gate(inp, blocked_by_other_mention)
     if llm_ok:
-        llm_text, extra_reasons = _llm_payload(inp, blocked_by_other_mention)
+        llm_text, extra_reasons, consumed_prefix = _llm_payload(
+            inp, blocked_by_other_mention
+        )
         return TurnRouteResult(
             False,
             True,
@@ -253,6 +262,7 @@ def route_turn(inp: TurnRouteInput) -> TurnRouteResult:
             frozenset(reasons | extra_reasons),
             llm_text,
             False,
+            consumed_prefix=consumed_prefix,
         )
     return TurnRouteResult(False, False, "ordinary", frozenset(), inp.message_str, True)
 
@@ -334,14 +344,14 @@ def _llm_gate(
 
 def _llm_payload(
     inp: TurnRouteInput, blocked_by_other_mention: bool
-) -> tuple[str, set[str]]:
+) -> tuple[str, set[str], str | None]:
     text = inp.message_str.strip(" \t")
     if blocked_by_other_mention:
-        return text, set()
+        return text, set(), None
     prefix = longest_prefix_match(text, inp.llm_access.prefixes)
     if prefix is None:
-        return text, set()
-    return text[len(prefix) :].strip(" \t"), {"llm_prefix"}
+        return text, set(), None
+    return text[len(prefix) :].strip(" \t"), {"llm_prefix"}, prefix
 
 
 def _reply_to_bot(inp: TurnRouteInput) -> bool:

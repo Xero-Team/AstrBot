@@ -131,6 +131,7 @@ async def test_online_plugins_stale_cache_fallback_reloads_latest_cache(
     fetch_md5 = AsyncMock(return_value="new-md5")
     monkeypatch.setattr(service, "fetch_remote_md5", fetch_md5)
 
+    load_calls = _spy_json_load(monkeypatch)
     data, warning = await service.get_online_plugins(
         custom_registry=None,
         force_refresh=False,
@@ -138,4 +139,5 @@ async def test_online_plugins_stale_cache_fallback_reloads_latest_cache(
 
     assert data == newer
     assert warning is not None
+    assert len(load_calls) == 1
     fetch_md5.assert_not_awaited()

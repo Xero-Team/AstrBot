@@ -932,7 +932,7 @@ class PluginService:
     ) -> tuple[Any, str | None]:
         source = self.build_registry_source(custom_registry)
 
-        if not force_refresh:
+        if not force_refresh and source.md5_url:
             cache_entry = self._read_plugin_cache(source.cache_file)
             cached_data = None
             if cache_entry and "data" in cache_entry and "timestamp" in cache_entry:
@@ -941,7 +941,7 @@ class PluginService:
                 )
                 cached_data = cache_entry["data"]
             cached_md5 = cache_entry.get("md5") if cache_entry else None
-            if cached_data and cached_md5 and source.md5_url:
+            if cached_data and cached_md5:
                 remote_md5 = await self.fetch_remote_md5(source.md5_url)
                 if remote_md5 is None:
                     logger.warning(
@@ -955,7 +955,7 @@ class PluginService:
                 if is_valid:
                     logger.debug("缓存MD5匹配，使用缓存的插件市场数据")
                     return cached_data, None
-            elif not cached_md5 or not source.md5_url:
+            elif not cached_md5:
                 logger.debug("MD5 not found in cache, treating cache as invalid")
             del cache_entry, cached_data
 

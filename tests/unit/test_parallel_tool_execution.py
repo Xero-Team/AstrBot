@@ -118,6 +118,75 @@ async def test_parallel_tools_overlap_and_preserve_result_order(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_parallel_tool_images_keep_their_result_index(tmp_path):
+    from base64 import b64encode
+
+    from mcp.types import CallToolResult, ImageContent
+
+    from astrbot.core.agent.message import ImageURLPart
+
+    payloads = {"a": b"image-a", "b": b"image-b"}
+
+    async def execute(tool, run_context, value):
+        image = ImageContent(
+            type="image",
+            mimeType="image/png",
+            data=b64encode(payloads[value]).decode(),
+        )
+        yield CallToolResult(content=[image])
+
+    async def handler(_event, value: str):
+        return value
+
+    tools = [
+        FunctionTool(
+            name=f"read_{suffix}",
+            description="read",
+            parameters={"type": "object", "properties": {"value": {"type": "string"}}},
+            handler=handler,
+            handler_module_path="tests.parallel_tools",
+            parallel_policy="safe",
+            required_actions=("session.read",),
+        )
+        for suffix in ("a", "b")
+    ]
+    runner = _make_runner(
+        tmp_path,
+        _Preferences(
+            {
+                "enabled": True,
+                "allowed_tool_ids": [get_tool_id(tool) for tool in tools],
+                "max_calls": 8,
+            }
+        ),
+    )
+    runner.provider = SimpleNamespace(provider_config={"modalities": ["image"]})
+    runner.tool_executor = SimpleNamespace(execute=execute)
+    request = ProviderRequest(func_tool=ToolSet(tools=tools), contexts=[])
+    response = LLMResponse(
+        role="assistant",
+        tools_call_name=["read_a", "read_b"],
+        tools_call_args=[{"value": "a"}, {"value": "b"}],
+        tools_call_ids=["call-a", "call-b"],
+    )
+
+    results = [item async for item in runner._handle_function_tools(request, response)]
+    image_parts = [
+        part
+        for item in results
+        if item.kind == "image_parts"
+        for part in item.image_parts or []
+        if isinstance(part, ImageURLPart)
+    ]
+
+    assert [part.image_url.tool_result_index for part in image_parts] == [0, 1]
+    assert [part.image_url.url for part in image_parts] == [
+        f"data:image/png;base64,{b64encode(payloads[value]).decode()}"
+        for value in ("a", "b")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_parallel_feature_requires_explicit_tool_allowlist(tmp_path):
     calls: list[str] = []
 

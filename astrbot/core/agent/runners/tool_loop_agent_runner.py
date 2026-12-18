@@ -73,10 +73,10 @@ from .base import AgentResponse, AgentState, BaseAgentRunner
 
 @dataclass(slots=True)
 class _HandleFunctionToolsResult:
-    kind: T.Literal["message_chain", "tool_call_result_blocks", "cached_image"]
+    kind: T.Literal["message_chain", "tool_call_result_blocks", "image_parts"]
     message_chain: MessageChain | None = None
     tool_call_result_blocks: list[ToolCallMessageSegment] | None = None
-    cached_image: T.Any = None
+    image_parts: list[ContentPart] | None = None
 
     @classmethod
     def from_message_chain(cls, chain: MessageChain) -> _HandleFunctionToolsResult:
@@ -89,8 +89,10 @@ class _HandleFunctionToolsResult:
         return cls(kind="tool_call_result_blocks", tool_call_result_blocks=blocks)
 
     @classmethod
-    def from_cached_image(cls, image: T.Any) -> _HandleFunctionToolsResult:
-        return cls(kind="cached_image", cached_image=image)
+    def from_image_parts(
+        cls, image_parts: list[ContentPart]
+    ) -> _HandleFunctionToolsResult:
+        return cls(kind="image_parts", image_parts=image_parts)
 
 
 @dataclass(slots=True)
@@ -120,7 +122,7 @@ class _ParallelToolOutcome:
     tool_call_id: str
     tool_call_streak: int
     content: str
-    cached_images: list[T.Any] = field(default_factory=list)
+    image_parts: list[ContentPart] = field(default_factory=list)
     final_response: CallToolResult | None = None
 
 
@@ -1229,7 +1231,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self,
         response: LLMResponse,
         result_blocks: list[ToolCallMessageSegment],
-        cached_images: list[T.Any],
+        image_parts: list[ContentPart],
     ) -> None:
         """Record tool calls and their results for the next provider round."""
         parts = []
@@ -1251,19 +1253,24 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             tool_calls_result=result_blocks,
         )
         self.run_context.messages.extend(tool_calls_result.to_message_models())
-        self._append_cached_tool_images(cached_images)
+        self._append_tool_result_images(image_parts)
         self.req.append_tool_calls_result(tool_calls_result)
 
         if result_blocks:
             self._append_pending_follow_ups()
 
-    def _append_cached_tool_images(self, cached_images: list[T.Any]) -> None:
+    def _build_tool_result_image_parts(
+        self,
+        cached_images: list[T.Any],
+        *,
+        tool_result_index: int | None = None,
+    ) -> list[ContentPart]:
         if not cached_images:
-            return
+            return []
         modalities = self.provider.provider_config.get("modalities", [])
         if not isinstance(modalities, list) or "image" not in modalities:
-            return
-        image_parts = []
+            return []
+        image_parts: list[ContentPart] = []
         for cached_image in cached_images:
             image_data = self.tool_image_cache.get_image_base64_by_path(
                 cached_image.file_path,
@@ -1285,17 +1292,22 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     image_url=ImageURLPart.ImageURL(
                         url=f"data:{mime_type};base64,{base64_data}",
                         id=cached_image.file_path,
+                        tool_result_index=tool_result_index,
                     )
                 )
             )
-        if image_parts:
-            image_message = Message(role="user", content=image_parts)
-            image_message._turn_continuation = True
-            self.run_context.messages.append(image_message)
-            logger.debug(
-                "Appended %d cached image(s) to context for LLM review",
-                len(cached_images),
-            )
+        return image_parts
+
+    def _append_tool_result_images(self, image_parts: list[ContentPart]) -> None:
+        if not image_parts:
+            return
+        image_message = Message(role="user", content=image_parts)
+        image_message._turn_continuation = True
+        self.run_context.messages.append(image_message)
+        logger.debug(
+            "Appended %d cached image(s) to context for LLM review",
+            len(image_parts) // 2,
+        )
 
     async def _resolve_skills_like_tool_call(
         self,
@@ -1470,16 +1482,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 llm_resp = resolved_response
 
                 tool_call_result_blocks = []
-                cached_images = []  # Collect cached images for LLM visibility
+                image_parts: list[ContentPart] = []
                 try:
                     async for result in self._handle_function_tools(self.req, llm_resp):
                         if result.kind == "tool_call_result_blocks":
                             if result.tool_call_result_blocks is not None:
                                 tool_call_result_blocks = result.tool_call_result_blocks
-                        elif result.kind == "cached_image":
-                            if result.cached_image is not None:
-                                # Collect cached image info
-                                cached_images.append(result.cached_image)
+                        elif result.image_parts:
+                            image_parts.extend(result.image_parts)
                         elif result.kind == "message_chain":
                             chain = result.message_chain
                             if chain is None or chain.type is None:
@@ -1502,7 +1512,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 self._append_tool_results_to_context(
                     llm_resp,
                     tool_call_result_blocks,
-                    cached_images,
+                    image_parts,
                 )
             return
 
@@ -1772,7 +1782,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         final_response: CallToolResult | None = None
         result_parts: list[str] = []
-        cached_images: list[T.Any] = []
+        image_parts: list[ContentPart] = []
         hook_started = False
         try:
             try:
@@ -1833,7 +1843,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         tool_call_id=tool_call_id,
                         tool_name=tool_name,
                     )
-                    cached_images.extend(images)
+                    image_parts.extend(self._build_tool_result_image_parts(images))
                     if inline_result:
                         if bool(
                             getattr(resp, "is_error", False)
@@ -1886,7 +1896,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             tool_call_id,
             tool_call_streak,
             content + guidance,
-            cached_images,
+            image_parts,
             final_response,
         )
 
@@ -1973,8 +1983,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         for outcome in outcomes:
             if outcome is None:
                 continue
-            for cached_image in outcome.cached_images:
-                yield _HandleFunctionToolsResult.from_cached_image(cached_image)
+            for image_part in outcome.image_parts:
+                if isinstance(image_part, ImageURLPart):
+                    image_part.image_url.tool_result_index = len(result_blocks)
+            if outcome.image_parts:
+                yield _HandleFunctionToolsResult.from_image_parts(outcome.image_parts)
             block = ToolCallMessageSegment(
                 role="tool",
                 tool_call_id=outcome.tool_call_id,
@@ -2127,9 +2140,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             tool_call_id=func_tool_id,
                             tool_name=func_tool_name,
                         )
-                        for cached_image in cached_images:
-                            yield _HandleFunctionToolsResult.from_cached_image(
-                                cached_image
+                        image_parts = self._build_tool_result_image_parts(
+                            cached_images,
+                            tool_result_index=len(tool_call_result_blocks),
+                        )
+                        if image_parts:
+                            yield _HandleFunctionToolsResult.from_image_parts(
+                                image_parts
                             )
                         if inline_result:
                             if bool(

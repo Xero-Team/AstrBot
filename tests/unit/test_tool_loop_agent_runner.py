@@ -983,6 +983,78 @@ async def test_hooks_called_with_max_step(
 
 
 @pytest.mark.asyncio
+async def test_gemini_tool_responses_own_their_images(
+    runner, provider_request, mock_hooks
+):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from google.genai import types
+    from mcp.types import CallToolResult, ImageContent
+    from PIL import Image
+
+    from astrbot.core.provider.sources.gemini_source import ProviderGoogleGenAI
+
+    provider = CapturingProvider(modalities=["image"])
+    colors = ("red", "blue")
+    images = {}
+
+    async def execute(tool, run_context, query):
+        output = BytesIO()
+        Image.new("RGB", (1, 1), query).save(output, format="PNG")
+        images[query] = output.getvalue()
+        image = ImageContent(
+            type="image", mimeType="image/png", data=b64encode(images[query]).decode()
+        )
+        yield CallToolResult(content=[image])
+
+    gemini = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    calls = [
+        types.Part.from_function_call(name="test_tool", args={"query": color})
+        for color in colors
+    ]
+    reply = LLMResponse(role="assistant")
+    gemini._process_content_parts(
+        types.Candidate(content=types.ModelContent(parts=calls)), reply
+    )
+    provider.text_chat = AsyncMock(return_value=reply)
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=SimpleNamespace(execute=execute),
+        agent_hooks=mock_hooks,
+    )
+    async for _ in runner.step():
+        pass
+
+    history = gemini._ensure_message_to_dicts(runner.run_context.messages)
+    contents = await gemini._prepare_conversation(
+        {"model": "gemini-3-flash-preview", "messages": history}
+    )
+    parts = contents[-1].parts
+    responses = [p.function_response for p in parts if p.function_response]
+    for color, response in zip(colors, responses, strict=True):
+        (attachment,) = response.parts
+        assert attachment.inline_data.mime_type == "image/png"
+        assert attachment.inline_data.data == images[color]
+    assert all(p.inline_data is None for p in parts)
+
+    legacy_contents = await gemini._prepare_conversation(
+        {"model": "gemini-2.5-pro", "messages": history}
+    )
+    legacy_parts = legacy_contents[-1].parts
+    legacy_responses = [
+        p.function_response for p in legacy_parts if p.function_response
+    ]
+    assert all(response.parts is None for response in legacy_responses)
+    legacy_images = [p.inline_data for p in legacy_parts if p.inline_data is not None]
+    assert [image.data for image in legacy_images] == [
+        images[color] for color in colors
+    ]
+
+
+@pytest.mark.asyncio
 async def test_tool_result_includes_all_calltoolresult_content(
     runner, mock_provider, provider_request, mock_hooks, monkeypatch
 ):

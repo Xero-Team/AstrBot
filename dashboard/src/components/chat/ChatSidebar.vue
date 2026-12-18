@@ -140,9 +140,15 @@
         @click="sessionsExpanded = !sessionsExpanded"
       >
         <span>{{ tm('conversation.title') }}</span>
-        <v-icon size="16" aria-hidden="true">
-          {{ sessionsExpanded ? 'mdi-chevron-down' : 'mdi-chevron-right' }}
+        <v-icon
+          v-if="sessionsExpanded"
+          size="16"
+          class="expanded-chevron"
+          aria-hidden="true"
+        >
+          mdi-chevron-down
         </v-icon>
+        <v-icon v-else size="16" aria-hidden="true">mdi-chevron-right</v-icon>
       </button>
     </div>
 
@@ -691,7 +697,11 @@ function sessionTitle(session: Session) {
 }
 
 .session-section-header {
-  padding: 4px 12px 0;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  /* Sidebar sections outside `.sidebar-top` keep the same text inset. */
+  padding: 4px 24px 0;
   color: var(--chat-muted);
   font-size: 12px;
   font-weight: 500;
@@ -702,6 +712,9 @@ function sessionTitle(session: Session) {
   align-items: center;
   gap: 4px;
   min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
@@ -709,6 +722,15 @@ function sessionTitle(session: Session) {
 
 .session-section-toggle:hover {
   color: rgb(var(--v-theme-on-surface));
+}
+
+.session-section-toggle .expanded-chevron {
+  opacity: 0;
+}
+
+.session-section-toggle:hover .expanded-chevron,
+.session-section-toggle:focus-visible .expanded-chevron {
+  opacity: 1;
 }
 
 .session-list {

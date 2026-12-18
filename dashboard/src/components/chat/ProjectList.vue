@@ -1,33 +1,40 @@
 <template>
   <div class="project-list-shell">
     <!-- 项目按钮 -->
-    <div class="project-button-wrap">
-      <v-btn block variant="text" class="project-btn" @click="toggleExpanded">
-        <v-icon size="20" class="project-action-icon mr-2">
-          mdi-folder-outline
+    <div class="sidebar-section-header">
+      <button
+        type="button"
+        class="project-section-toggle"
+        :aria-expanded="expanded"
+        @click="toggleExpanded"
+      >
+        <span>{{ tm('project.title') }}</span>
+        <v-icon
+          v-if="expanded"
+          size="16"
+          class="expanded-chevron"
+          aria-hidden="true"
+        >
+          mdi-chevron-down
         </v-icon>
-        <span class="project-btn-title">{{ tm('project.title') }}</span>
-        <v-spacer />
-        <v-icon size="18" class="project-toggle-icon">
-          {{ expanded ? 'mdi-chevron-up' : 'mdi-chevron-down' }}
-        </v-icon>
+        <v-icon v-else size="16" aria-hidden="true">mdi-chevron-right</v-icon>
+      </button>
+      <v-btn
+        icon
+        size="x-small"
+        variant="text"
+        class="section-action-btn"
+        :title="tm('project.create')"
+        :aria-label="tm('project.create')"
+        @click="$emit('createProject')"
+      >
+        <v-icon size="18" aria-hidden="true">mdi-plus</v-icon>
       </v-btn>
     </div>
 
     <!-- 项目列表 -->
     <v-expand-transition>
       <div v-show="expanded" class="project-list-wrap">
-        <button
-          class="project-row create-project-item"
-          type="button"
-          @click="$emit('createProject')"
-        >
-          <span class="project-emoji">
-            <v-icon size="18">mdi-plus</v-icon>
-          </span>
-          <span class="project-title">{{ tm('project.create') }}</span>
-        </button>
-
         <div v-if="!projects.length" class="project-list-empty">
           {{ tm('project.noProjects') }}
         </div>
@@ -142,29 +149,49 @@ async function handleDeleteProject(project: Project) {
   margin-top: 6px;
 }
 
-.project-button-wrap {
-  opacity: 0.6;
-}
-
-.project-btn {
-  justify-content: flex-start;
-  background-color: transparent !important;
-  border-radius: 8px;
-  padding: 8px 12px !important;
-  text-transform: none;
+.sidebar-section-header {
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px 0;
+  color: var(--chat-muted);
+  font-size: 12px;
   font-weight: 500;
 }
 
-.project-action-icon {
-  color: currentcolor;
+.project-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 
-.project-btn-title {
-  min-width: 0;
+.project-section-toggle:hover {
+  color: rgb(var(--v-theme-on-surface));
 }
 
-.project-toggle-icon {
-  margin-left: 10px;
+.project-section-toggle .expanded-chevron {
+  opacity: 0;
+}
+
+.project-section-toggle:hover .expanded-chevron,
+.project-section-toggle:focus-visible .expanded-chevron {
+  opacity: 1;
+}
+
+.section-action-btn {
+  color: var(--chat-muted);
+}
+
+.section-action-btn:hover {
+  color: rgb(var(--v-theme-on-surface));
 }
 
 .project-list-wrap {
@@ -240,14 +267,6 @@ async function handleDeleteProject(project: Project) {
 
 .edit-project-btn:hover,
 .delete-project-btn:hover {
-  opacity: 1;
-}
-
-.create-project-item {
-  opacity: 0.7;
-}
-
-.create-project-item:hover {
   opacity: 1;
 }
 </style>

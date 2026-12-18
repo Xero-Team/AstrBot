@@ -6,6 +6,7 @@ import traceback
 from collections.abc import AsyncGenerator
 
 from astrbot import logger
+from astrbot.core.config.default import DEFAULT_CONFIG
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import (
     Image,
@@ -272,7 +273,13 @@ class ResultDecorateStage(Stage):
                         traceback.format_exc(),
                     )
                     parts = re.findall(
-                        r".*?[。？！~…]+|.+$", component.text, re.DOTALL | re.MULTILINE
+                        str(
+                            DEFAULT_CONFIG["platform_settings"]["segmented_reply"][
+                                "regex"
+                            ]
+                        ),
+                        component.text,
+                        re.DOTALL | re.MULTILINE,
                     )
             if not parts:
                 chain.append(component)

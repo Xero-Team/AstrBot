@@ -205,6 +205,24 @@ async def test_result_decorate_invalid_segment_regex_falls_back():
 
 
 @pytest.mark.asyncio
+async def test_result_decorate_invalid_segment_regex_uses_current_grouped_default():
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    stage.enable_segmented_reply = True
+    stage.split_mode = "regex"
+    stage.regex = "["
+    stage.words_count_threshold = 100
+    stage.ctx.astrbot_config["t2i"] = {"enable": False}
+    result = MessageEventResult(chain=[Plain("她说“等一下。再确认。”。我在这里。")])
+
+    await _consume(stage, _make_event(result))
+
+    assert [component.text for component in result.chain] == [
+        "她说“等一下。再确认。”。",
+        "我在这里。",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_result_decorate_file_service_failure_falls_back_to_local_image(tmp_path):
     stage = _make_stage(use_file_service=True, callback_api_base="https://example.com")
     image_path = tmp_path / "rendered.png"

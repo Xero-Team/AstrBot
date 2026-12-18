@@ -356,7 +356,10 @@ class ResultDecorateStage(Stage):
             show_reasoning = bool(enable_reasoning)
         if not show_reasoning or not reasoning:
             return
-        if event.get_platform_name() == "lark":
+        if event.get_platform_name() == "webchat":
+            # Deliver reasoning with the reply, outside its plain-text segments.
+            event.set_extra("_webchat_pending_reasoning", str(reasoning))
+        elif event.get_platform_name() == "lark":
             result.chain.insert(
                 0,
                 Json(

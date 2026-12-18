@@ -1,13 +1,20 @@
+import asyncio
 from contextlib import suppress
 from pathlib import Path
 from uuid import uuid4
 
+from astrbot import logger
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
+from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.network_utils import create_proxy_client
 
 from ..entities import ProviderType
 from ..provider import TTSProvider
 from ..register import register_provider_adapter
+
+
+class StepFunTTSError(Exception):
+    """Raised when StepFun TTS cannot produce a complete WAV response."""
 
 
 @register_provider_adapter(
@@ -48,34 +55,56 @@ class ProviderStepFunTTSAPI(TTSProvider):
             Path to the generated WAV file.
 
         Raises:
-            httpx.HTTPError: If the API request fails.
-            OSError: If the WAV file cannot be written.
-            ValueError: If StepFun returns an invalid WAV response.
+            StepFunTTSError: If the request, WAV validation, or file write fails.
         """
-        response = await self.client.post(
-            f"{self.api_base}/audio/speech",
-            json={
-                "model": self.model_name,
-                "input": text,
-                "voice": self.voice,
-                "response_format": "wav",
-            },
-        )
-        response.raise_for_status()
-        audio = response.content
-        if len(audio) <= 12 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
-            raise ValueError("StepFun TTS returned an invalid WAV response")
-
         temp_dir = Path(get_astrbot_temp_path())
-        temp_dir.mkdir(parents=True, exist_ok=True)
         output_path = temp_dir / f"stepfun_tts_api_{uuid4().hex}.wav"
+        completed = False
         try:
-            output_path.write_bytes(audio)
-        except OSError:
-            with suppress(OSError):
-                output_path.unlink(missing_ok=True)
-            raise
+            try:
+                response = await self.client.post(
+                    f"{self.api_base}/audio/speech",
+                    json={
+                        "model": self.model_name,
+                        "input": text,
+                        "voice": self.voice,
+                        "response_format": "wav",
+                    },
+                )
+                response.raise_for_status()
+                audio = response.content
+                if len(audio) <= 12 or audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+                    raise StepFunTTSError(
+                        "StepFun TTS returned an invalid WAV response."
+                    )
+            except StepFunTTSError:
+                raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.error("StepFun TTS request failed: %s", safe_error("", exc))
+                raise StepFunTTSError("StepFun TTS request failed.") from None
+
+            try:
+                temp_dir.mkdir(parents=True, exist_ok=True)
+                output_path.write_bytes(audio)
+            except asyncio.CancelledError:
+                raise
+            except OSError as exc:
+                logger.error("StepFun TTS file write failed: %s", safe_error("", exc))
+                raise StepFunTTSError("StepFun TTS audio could not be saved.") from None
+            completed = True
+        finally:
+            if not completed:
+                with suppress(OSError):
+                    output_path.unlink(missing_ok=True)
         return str(output_path)
 
     async def terminate(self) -> None:
-        await self.client.aclose()
+        """Close the shared HTTP client."""
+        try:
+            await self.client.aclose()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("StepFun TTS client close failed: %s", safe_error("", exc))

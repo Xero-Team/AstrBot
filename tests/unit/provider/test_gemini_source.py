@@ -1625,6 +1625,120 @@ async def test_gemini_prepare_query_config_ignores_invalid_thinking_level(caplog
 
 
 @pytest.mark.parametrize(
+    ("raw_model", "expected_model"),
+    [
+        ("gemini-2.5-flash", "gemini-2.5-flash"),
+        ("models/gemini-2.5-flash", "gemini-2.5-flash"),
+        ("[AN]gemini-4-hydrogen", "gemini-4-hydrogen"),
+        ("【中转】gemini-4-hydrogen", "gemini-4-hydrogen"),
+        ("projects/example/models/Gemini-4-Carbon", "gemini-4-carbon"),
+        ("non-gemini-model", "non-gemini-model"),
+        ("abcgemini-4-hydrogen", "abcgemini-4-hydrogen"),
+    ],
+)
+def test_normalize_gemini_model_name(raw_model, expected_model):
+    assert (
+        gemini_source_module._normalize_gemini_model_name(raw_model) == expected_model
+    )
+
+
+@pytest.mark.asyncio
+async def test_gemini_relay_alias_applies_gemini_4_rules():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {
+        "custom_extra_body": {
+            "reasoning_effort": "low",
+            "temperature": 0.5,
+        }
+    }
+    provider.provider_settings = {"streaming_response": False}
+    provider.safety_settings = []
+    provider.model_name = "gemini-4-hydrogen"
+
+    config = await provider._prepare_query_config(
+        {"model": "[AN]gemini-4-hydrogen", "temperature": 1.2, "topP": 0.8},
+        modalities=["TEXT", "IMAGE"],
+    )
+
+    assert config.response_modalities == ["TEXT"]
+    assert config.temperature is None
+    assert config.top_p is None
+    assert config.thinking_config is not None
+    assert config.thinking_config.model_dump(exclude_none=True) == {
+        "thinking_level": google_types.ThinkingLevel.LOW,
+    }
+
+
+@pytest.mark.asyncio
+async def test_gemini_relay_alias_applies_gemini_3_thinking_level():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {"gm_thinking_config": {"level": "HIGH"}}
+    provider.provider_settings = {}
+    provider.safety_settings = []
+    provider.model_name = "gemini-3.7-flash"
+
+    config = await provider._prepare_query_config({"model": "【中转】gemini-3.7-flash"})
+
+    assert config.thinking_config is not None
+    assert config.thinking_config.model_dump(exclude_none=True) == {
+        "thinking_level": google_types.ThinkingLevel.HIGH,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-2.5-pro",
+        "gemini-2.5-pro-preview",
+        "gemini-2.5-pro-preview-06-05",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-preview",
+        "gemini-2.5-flash-preview-09-2025",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash-lite-preview-09-2025",
+        "[AN]gemini-2.5-flash-preview-09-2025",
+    ],
+)
+async def test_gemini_dated_2_5_thinking_models_receive_thinking_budget(model):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {"gm_thinking_config": {"budget": 128}}
+    provider.provider_settings = {}
+    provider.safety_settings = []
+    provider.model_name = model
+
+    config = await provider._prepare_query_config({"model": model})
+
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_budget == 128
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-2.5-flash-image",
+        "gemini-2.5-flash-image-preview",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-pro-preview-tts",
+        "gemini-2.5-flash-preview-native-audio-dialog",
+        "gemini-2.5-flash-native-audio-preview-12-2025",
+        "gemini-2.5-computer-use-preview-10-2025",
+    ],
+)
+async def test_gemini_non_thinking_2_5_variants_do_not_receive_thinking_config(model):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {"gm_thinking_config": {"budget": 128}}
+    provider.provider_settings = {}
+    provider.safety_settings = []
+    provider.model_name = model
+
+    config = await provider._prepare_query_config({"model": model})
+
+    assert config.thinking_config is None
+
+
+@pytest.mark.parametrize(
     ("env_name", "env_value", "expected"),
     [
         (None, None, "v1beta"),

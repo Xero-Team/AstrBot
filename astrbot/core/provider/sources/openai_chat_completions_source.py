@@ -6,8 +6,8 @@ import json
 import random
 import re
 from collections import Counter
-from collections.abc import AsyncGenerator
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing, asynccontextmanager
 from typing import Any, Literal
 
 import httpx2
@@ -165,6 +165,10 @@ class OpenAIChatStreamAccumulator:
 )
 class ProviderOpenAIChatCompletions(Provider):
     _ERROR_TEXT_CANDIDATE_MAX_CHARS = 4096
+    _EMPTY_OBJECT_PROPERTIES_ERROR_PATTERNS = (
+        "should be non-empty for object type",
+        "must be non-empty for object type",
+    )
 
     @classmethod
     def _truncate_error_text_candidate(cls, text: str) -> str:
@@ -802,6 +806,133 @@ class ProviderOpenAIChatCompletions(Provider):
             )
         payloads["messages"] = final
 
+    @asynccontextmanager
+    async def _open_chat_request(
+        self,
+        payloads: dict[str, Any],
+        extra_body: dict[str, Any],
+        *,
+        stream: bool,
+        conversation_id: str | None,
+        request_max_retries: int | None,
+    ) -> AsyncIterator[tuple[Any, Any]]:
+        """Open a chat request with legacy empty-schema 400 fallback.
+
+        Standard JSON Schema ``parameters`` (including ``properties: {}``) are
+        sent for zero-argument tools. If a legacy Gemini OpenAI-compatible
+        endpoint rejects empty object properties with HTTP 400 before a
+        response/stream is opened, retry once on shallow copies with empty
+        ``parameters`` omitted.
+        """
+        model_name = (
+            extra_body.get("model") or payloads.get("model") or self.get_model()
+        )
+        client = self._request_client()
+        active_payloads = payloads
+        active_extra_body = extra_body
+
+        def _create_request():
+            request_kwargs: dict[str, Any] = {
+                **active_payloads,
+                "stream": stream,
+                "extra_body": active_extra_body,
+                **self._request_extra_headers_kwargs(conversation_id),
+            }
+            if stream:
+                request_kwargs["stream_options"] = {"include_usage": True}
+            return _await_abortable(client.chat.completions.create(**request_kwargs))
+
+        retried_omit_empty_params = False
+        while True:
+            entered = False
+            try:
+                async with chat_request(
+                    self,
+                    "OpenAI",
+                    model_name,
+                    _create_request,
+                    streaming=stream,
+                    conversation_id=conversation_id,
+                    max_attempts=request_max_retries,
+                ) as result:
+                    entered = True
+                    yield result
+                return
+            except Exception as exc:
+                if entered or retried_omit_empty_params:
+                    raise
+                status_code: int | None = None
+                for attr in ("status_code", "status", "code"):
+                    value = getattr(exc, attr, None)
+                    if isinstance(value, int) and not isinstance(value, bool):
+                        status_code = value
+                        break
+                if status_code is None:
+                    response = getattr(exc, "response", None)
+                    resp_status = getattr(response, "status_code", None)
+                    if isinstance(resp_status, int) and not isinstance(
+                        resp_status, bool
+                    ):
+                        status_code = resp_status
+                if status_code is None:
+                    body = getattr(exc, "body", None)
+                    err_obj = body.get("error") if isinstance(body, dict) else None
+                    err_code = (
+                        err_obj.get("code") if isinstance(err_obj, dict) else None
+                    )
+                    if isinstance(err_code, int) and not isinstance(err_code, bool):
+                        status_code = err_code
+                if status_code != 400 or not any(
+                    pattern in candidate.lower()
+                    for candidate in self._extract_error_text_candidates(exc)
+                    for pattern in self._EMPTY_OBJECT_PROPERTIES_ERROR_PATTERNS
+                ):
+                    raise
+
+                target_in_extra = isinstance(active_extra_body.get("tools"), list)
+                source_tools = (
+                    active_extra_body["tools"]
+                    if target_in_extra
+                    else active_payloads.get("tools")
+                )
+                if not isinstance(source_tools, list) or not source_tools:
+                    raise
+                fallback_tools: list[Any] = []
+                changed = False
+                for item in source_tools:
+                    if isinstance(item, dict) and isinstance(
+                        item.get("function"), dict
+                    ):
+                        fn = item["function"]
+                        params = fn.get("parameters")
+                        if "parameters" in fn and not (
+                            isinstance(params, dict) and params.get("properties")
+                        ):
+                            fallback_tools.append(
+                                {
+                                    **item,
+                                    "function": {
+                                        k: v for k, v in fn.items() if k != "parameters"
+                                    },
+                                }
+                            )
+                            changed = True
+                            continue
+                    fallback_tools.append(item)
+                if not changed:
+                    raise
+
+                logger.warning(
+                    "Model %s rejected empty tool parameter schema (HTTP 400); "
+                    "retrying once with empty parameters omitted.",
+                    model_name,
+                )
+                if target_in_extra:
+                    active_extra_body = {**active_extra_body, "tools": fallback_tools}
+                else:
+                    active_payloads = {**active_payloads, "tools": fallback_tools}
+                retried_omit_empty_params = True
+
     async def _query(
         self,
         payloads: dict,
@@ -814,7 +945,7 @@ class ProviderOpenAIChatCompletions(Provider):
             model = str(payloads.get("model", "")).lower()
             is_gemini = "gemini" in model
             tool_list = tools.openai_chat_completions_schema(
-                omit_empty_parameter_field=is_gemini,
+                omit_empty_parameter_field=False,
                 flatten_null_unions=is_gemini,
             )
             if tool_list:
@@ -825,21 +956,12 @@ class ProviderOpenAIChatCompletions(Provider):
 
         self._sanitize_assistant_messages(payloads)
 
-        client = self._request_client()
-        async with chat_request(
-            self,
-            "OpenAI",
-            extra_body.get("model") or payloads.get("model") or self.get_model(),
-            lambda: _await_abortable(
-                client.chat.completions.create(
-                    **payloads,
-                    stream=False,
-                    extra_body=extra_body,
-                    **self._request_extra_headers_kwargs(conversation_id),
-                )
-            ),
+        async with self._open_chat_request(
+            payloads,
+            extra_body,
+            stream=False,
             conversation_id=conversation_id,
-            max_attempts=request_max_retries,
+            request_max_retries=request_max_retries,
         ) as (completion, request):
             if isinstance(completion, ChatCompletion):
                 usage = completion.usage
@@ -872,7 +994,7 @@ class ProviderOpenAIChatCompletions(Provider):
             model = str(payloads.get("model", "")).lower()
             is_gemini = "gemini" in model
             tool_list = tools.openai_chat_completions_schema(
-                omit_empty_parameter_field=is_gemini,
+                omit_empty_parameter_field=False,
                 flatten_null_unions=is_gemini,
             )
             if tool_list:
@@ -883,7 +1005,6 @@ class ProviderOpenAIChatCompletions(Provider):
 
         self._sanitize_assistant_messages(payloads)
 
-        client = self._request_client()
         llm_response = LLMResponse("assistant", is_chunk=True)
 
         state = OpenAIChatStreamAccumulator()
@@ -901,22 +1022,12 @@ class ProviderOpenAIChatCompletions(Provider):
         slot_of_index: dict[int, dict] = {}
         slot_of_id: dict[str, dict] = {}
 
-        async with chat_request(
-            self,
-            "OpenAI",
-            extra_body.get("model") or payloads.get("model") or self.get_model(),
-            lambda: _await_abortable(
-                client.chat.completions.create(
-                    **payloads,
-                    stream=True,
-                    extra_body=extra_body,
-                    stream_options={"include_usage": True},
-                    **self._request_extra_headers_kwargs(conversation_id),
-                )
-            ),
-            streaming=True,
+        async with self._open_chat_request(
+            payloads,
+            extra_body,
+            stream=True,
             conversation_id=conversation_id,
-            max_attempts=request_max_retries,
+            request_max_retries=request_max_retries,
         ) as (stream, request):
             async for chunk in stream:
                 if (signal := _abort_signal.get()) is not None and signal.is_set():

@@ -1575,6 +1575,196 @@ async def test_query_injects_reasoning_effort_none_for_ollama(monkeypatch):
         await provider.terminate()
 
 
+def _empty_parameters_toolset() -> ToolSet:
+    return ToolSet(
+        [
+            FunctionTool(
+                name="noop",
+                description="Takes no arguments.",
+                parameters={"type": "object", "properties": {}},
+            )
+        ]
+    )
+
+
+def _completion_ok(model: str = "gemini-2.5-flash") -> ChatCompletion:
+    return ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 0,
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+            },
+        }
+    )
+
+
+class _LegacyEmptyParametersError(Exception):
+    def __init__(self, message: str, *, status_code: int = 400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@pytest.mark.asyncio
+async def test_query_keeps_empty_tool_parameters_for_gemini_by_default(monkeypatch):
+    provider = _make_provider({"model": "gemini-2.5-flash"})
+    try:
+        captured: dict = {}
+
+        async def fake_create(**kwargs):
+            captured.update(kwargs)
+            return _completion_ok()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        await provider._query(
+            payloads={
+                "model": "gemini-2.5-flash",
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+            tools=_empty_parameters_toolset(),
+        )
+
+        function = captured["tools"][0]["function"]
+        assert function["parameters"] == {"type": "object", "properties": {}}
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_retries_without_empty_tool_parameters_on_legacy_400(
+    monkeypatch, caplog
+):
+    provider = _make_provider({"model": "gemini-2.5-flash"})
+    try:
+        calls: list[dict] = []
+
+        async def fake_create(**kwargs):
+            calls.append(copy.deepcopy(kwargs))
+            tools = kwargs.get("tools")
+            if tools and "parameters" in tools[0]["function"]:
+                raise _LegacyEmptyParametersError(
+                    "Invalid JSON payload received: properties must be non-empty for object type"
+                )
+            return _completion_ok()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+        toolset = _empty_parameters_toolset()
+
+        response = await provider._query(
+            payloads={
+                "model": "gemini-2.5-flash",
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+            tools=toolset,
+        )
+
+        assert response.completion_text == "ok"
+        assert len(calls) == 2
+        assert "parameters" in calls[0]["tools"][0]["function"]
+        assert "parameters" not in calls[1]["tools"][0]["function"]
+        assert toolset.openai_chat_completions_schema()[0]["function"][
+            "parameters"
+        ] == {"type": "object", "properties": {}}
+        assert "retrying once with empty parameters omitted" in caplog.text
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_does_not_retry_unrelated_400(monkeypatch):
+    provider = _make_provider({"model": "gemini-2.5-flash"})
+    try:
+        calls = 0
+
+        async def fake_create(**_kwargs):
+            nonlocal calls
+            calls += 1
+            raise _LegacyEmptyParametersError("model not found")
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        with pytest.raises(_LegacyEmptyParametersError, match="model not found"):
+            await provider._query(
+                payloads={
+                    "model": "gemini-2.5-flash",
+                    "messages": [{"role": "user", "content": "hello"}],
+                },
+                tools=_empty_parameters_toolset(),
+            )
+
+        assert calls == 1
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_stream_retries_without_empty_tool_parameters_on_legacy_400(
+    monkeypatch,
+):
+    provider = _make_provider({"model": "gemini-2.5-flash"})
+    try:
+        calls: list[dict] = []
+
+        async def fake_create(**kwargs):
+            calls.append(copy.deepcopy(kwargs))
+            tools = kwargs.get("tools")
+            if tools and "parameters" in tools[0]["function"]:
+                raise _LegacyEmptyParametersError(
+                    "Invalid JSON payload received: properties should be non-empty for object type"
+                )
+
+            async def fake_stream():
+                yield ChatCompletionChunk.model_validate(
+                    {
+                        "id": "chatcmpl-stream",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "gemini-2.5-flash",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "content": "ok"},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                    }
+                )
+
+            return fake_stream()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        chunks = [
+            chunk
+            async for chunk in provider._query_stream(
+                payloads={
+                    "model": "gemini-2.5-flash",
+                    "messages": [{"role": "user", "content": "hello"}],
+                },
+                tools=_empty_parameters_toolset(),
+            )
+        ]
+
+        assert chunks[-1].completion_text == "ok"
+        assert len(calls) == 2
+        assert "parameters" in calls[0]["tools"][0]["function"]
+        assert "parameters" not in calls[1]["tools"][0]["function"]
+    finally:
+        await provider.terminate()
+
+
 @pytest.mark.asyncio
 async def test_parse_openai_completion_raises_empty_model_output_error():
     provider = _make_provider()

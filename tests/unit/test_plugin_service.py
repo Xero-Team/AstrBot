@@ -124,9 +124,6 @@ async def test_get_online_plugins_falls_back_after_non_json_source(
     service = PluginService.__new__(PluginService)
     calls: list[str] = []
 
-    async def fake_is_cache_valid(_source) -> bool:
-        return False
-
     async def fake_fetch_json(url, policy, **kwargs):
         del policy, kwargs
         calls.append(url)
@@ -139,7 +136,6 @@ async def test_get_online_plugins_falls_back_after_non_json_source(
     async def fake_fetch_remote_md5(_md5_url):
         return None
 
-    monkeypatch.setattr(service, "is_cache_valid", fake_is_cache_valid)
     monkeypatch.setattr(
         "astrbot.dashboard.services.plugin_service.fetch_json",
         fake_fetch_json,
@@ -175,7 +171,32 @@ async def test_default_registry_cache_ignores_soulter_md5(
         md5="soulter-md5",
     )
     service = PluginService.__new__(PluginService)
-    assert await service.is_cache_valid(source) is False
+    fresh = {"demo-plugin": {"desc": "fresh"}}
+    fetched: list[str] = []
+
+    async def fake_fetch_json(url, policy, **kwargs):
+        del policy, kwargs
+        fetched.append(url)
+        return fresh
+
+    fetch_md5 = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.plugin_service.fetch_json",
+        fake_fetch_json,
+    )
+    monkeypatch.setattr(service, "fetch_remote_md5", fetch_md5)
+
+    data, message = await service.get_online_plugins(
+        custom_registry=None,
+        force_refresh=False,
+    )
+
+    assert data == fresh
+    assert message is None
+    assert fetched == [source.urls[0]]
+    # The stored md5 is ignored for the default registry; only the post-fetch
+    # md5 lookup for the saved cache happens.
+    assert fetch_md5.await_count == 1
 
 
 def test_serialize_plugin_base_uses_online_version_without_install_source() -> None:

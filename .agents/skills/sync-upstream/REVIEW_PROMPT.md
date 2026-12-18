@@ -16,16 +16,40 @@ passes is a claim that the fork change is complete, correct, and honestly tested
 - Integration base: `<base-ref-or-sha>`
 - Actor's claimed tests: `<commands and results>`
 - Ledger entry: `<current JSON record, if one exists>`
+- Precheck JSON: `<path from precheck_commit.py --json, or "none">`
+- Review worktree: `<path checked out at the integration commit>`
+- Review prompt version: `<12-hex value from the launcher>`
+
+## Run the deterministic precheck first
+
+When a precheck JSON path is supplied, read it before the diff. It already computed the
+upstream and integration changed files, fork-only files, matched `REVIEW_RULES.md` rows,
+fork-gate results, provenance checks, and duplicate-commit candidates. Treat it as a
+checklist, not a verdict: confirm every `missing` or `advisory` gate yourself, and re-read the
+source for anything it did not cover.
+
+If no precheck JSON is supplied (for example the integration commit was just created),
+run it yourself from the repository:
+
+```bash
+python .agents/skills/sync-upstream/scripts/precheck_commit.py \
+  --commit <upstream-sha> --integration-commit <fork-sha> \
+  --disposition <disposition> --json
+```
 
 ## Review every changed file
 
-Read the changed-file list from the upstream commit:
+Read the changed-file list from both commits:
 
 ```bash
 git diff-tree --no-commit-id --name-only -r <upstream-sha>
+git diff-tree --no-commit-id --name-only -r <fork-sha>
 ```
 
-Account for every path exactly once:
+Account for every path from both lists exactly once. A path that appears only in the
+integration commit is a fork-only file; it needs the same review as an upstream path because
+the fork added or changed it to make the integration work. Report it in `reviewed_files` or
+`skipped_files` with a reason:
 
 - `reviewed_files`: files you actually inspected.
 - `skipped_files`: files you intentionally did not inspect, each with a reason such as
@@ -74,6 +98,46 @@ prevents a long diff from turning into a surface-level skim.
   report it. A false finding costs the actor more than a missed minor nit.
 - Do not report naming, formatting, or comment wording unless it causes a behavioral,
   security, or maintainability defect.
+- Do not report an improvement that is merely a different but valid design choice. If the
+  fork behavior is correct and proven, leave it alone.
+- Do not ask for a new test when an existing test already exercises the changed branch and
+  passes; say so in `ruled_out` instead.
+
+## Evidence bar for every finding
+
+A finding is only accepted when it carries all four evidence fields. The checkpoint script
+refuses a finding whose `quote` does not appear in the file and whose `line` is not within a
+few lines of that quote, so fabricated line references fail hard.
+
+- `quote`: verbatim snippet of one or more consecutive lines from the changed file that
+  contains the defect. Preserve it as written; do not paraphrase or rewrap.
+- `scenario`: the concrete input, state, or call sequence that triggers the defect.
+- `actual`: what the quoted code does in that scenario.
+- `expected`: what it must do instead, with the contract or invariant it violates.
+- `confidence`: `high`, `medium`, or `low`. Use `high` only when the code path and scenario
+  prove the defect without assumption. Put anything you could not prove in `questions`
+  instead of `findings`; `low` confidence is allowed only for a real risk that the evidence
+  supports but cannot fully execute.
+
+If you cannot fill all four fields with repository evidence, do not report the finding. Use
+`questions` for missing actor intent, or `ruled_out` to record a suspicion you checked and
+dismissed; both are visible to the actor and the next reviewer.
+
+## Severity and categories
+
+Use `critical`, `high`, `medium`, or `low` for `severity`:
+
+- `critical`: security boundary bypass, data corruption, or credential exposure.
+- `high`: broken behavior, wrong result, lost provenance, or a missed fork gate on a
+  core path.
+- `medium`: real defect on a secondary path, incomplete adaptation, or unsafe assumption
+  that a focused case triggers.
+- `low`: minor correctness gap with a narrow trigger; not a style preference.
+
+Use `bug`, `security`, `performance`, `maintainability`, `test`, `documentation`,
+`provenance`, `architecture`, `generated`, or `other` for `category`. Category is not
+cosmetic: per-category precision is tracked in the ledger, so pick the category that names
+the actual failure, not the file type.
 
 ## Look for work that only looks done
 
@@ -92,19 +156,21 @@ Any of these means the commit is not complete, however much else was built.
 
 The findings go back to the actor word for word. Cite the file and line. Say what is wrong and
 what to do next. Do not write a report for a person; write the next prompt for the agent that
-did the work. Leave nothing to be inferred.
+did the work. Leave nothing to be inferred. Include `quote`, `scenario`, `actual`, and
+`expected` so the actor can locate and fix the defect without guessing.
 
 ## Verdict rules
 
 - `pass`: every changed file is accounted for, everything asked for is implemented, it works,
   the tests are real and pass, no fork gate is missed, and there is no next step worth taking.
 - `fix`: there is a concrete defect, missing test, provenance problem, or fork-gate failure
-  that the actor can fix.
+  that the actor can fix. Every finding has the full evidence bar.
 - `revisit`: the intended behavior or prerequisite cannot be established, or the conflict
   needs a human decision. Do not guess.
 
 A `revisit` records no integration commit. After two `fix` rounds without a `pass`, record
-`revisit` instead of asking for a third fix.
+`revisit` instead of asking for a third fix. Unanswered `questions` alone do not justify
+`fix`; use them to explain a `revisit` or to surface a risk in `residual_risk`.
 
 ## Output
 
@@ -120,8 +186,13 @@ Return one JSON object and no prose outside it:
     {
       "severity": "high",
       "category": "provenance",
+      "confidence": "high",
       "path": "astrbot/core/example.py",
       "line": 42,
+      "quote": "Upstream-Commit: <full upstream SHA>",
+      "scenario": "A maintainer audits the integration commit provenance.",
+      "actual": "The trailer names a shorter or different SHA.",
+      "expected": "The trailer names the exact upstream commit SHA.",
       "summary": "What is wrong.",
       "instruction": "What the actor must do next."
     }
@@ -129,12 +200,14 @@ Return one JSON object and no prose outside it:
   "tests": [
     { "command": "uv run pytest tests/unit/test_example.py", "result": "pass" }
   ],
+  "questions": ["Anything the actor must answer before a later decision."],
+  "ruled_out": ["Suspicions checked and dismissed, with the evidence."],
   "residual_risk": "Anything still unverified, or none."
 }
 ```
 
-Use `critical`, `high`, `medium`, or `low` for `severity`. Use `bug`, `security`,
-`performance`, `maintainability`, `test`, `documentation`, `provenance`, `architecture`,
-`generated`, or `other` for `category`. For `pass`, `findings` may be empty. `tests` must name
-commands you actually ran, not the actor's claims. `residual_risk` must be honest; write
-`none` only when nothing remains unverified.
+`findings` carries the full evidence fields; `path` may be empty only for a `provenance`
+finding with no file target. `tests` must name commands you actually ran, not the actor's
+claims. `questions` and `ruled_out` are optional arrays; include them when they carry real
+information for the actor or the next round. `residual_risk` must be honest; write `none`
+only when nothing remains unverified.

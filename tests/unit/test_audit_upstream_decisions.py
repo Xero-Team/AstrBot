@@ -35,6 +35,7 @@ def _record(**overrides):
         "review_notes": "checked",
         "review_rounds": 1,
         "reviewed_at_utc": "2026-10-19T00:00:00Z",
+        "review_prompt_version": "a" * 12,
     }
     record.update(overrides)
     return record
@@ -395,3 +396,38 @@ def test_follow_up_commit_must_exist_and_be_reachable(monkeypatch):
 
     unreachable = audit(_record(follow_up_commits=[follow_up]))
     assert "unreachable-follow-up-commit" in {item["code"] for item in unreachable}
+
+
+def test_missing_prompt_version_is_info_only():
+    record = _record()
+    del record["review_prompt_version"]
+    findings = _audit(record)
+    assert [item["code"] for item in findings] == ["missing-review-prompt-version"]
+    assert findings[0]["severity"] == "info"
+
+
+def test_legacy_record_does_not_report_missing_prompt_version():
+    record = _record()
+    del record["review_prompt_version"]
+    findings = _audit(record, origin_recorded_at_utc="2026-10-18T00:00:00Z")
+    assert findings == []
+
+
+def test_invalid_prompt_version_and_finding_outcomes_are_errors():
+    findings = _audit(
+        _record(
+            review_prompt_version="not-a-hash",
+            review_findings=["bug:fixed", "vibes:fixed", "bug:maybe"],
+        )
+    )
+    codes = [item["code"] for item in findings]
+    assert codes.count("invalid-review-prompt-version") == 1
+    assert codes.count("invalid-review-findings") == 2
+    assert all(item["severity"] == "error" for item in findings)
+
+
+def test_valid_finding_outcomes_pass_audit():
+    findings = _audit(
+        _record(review_findings=["bug:fixed", "test:disputed", "documentation:minor"])
+    )
+    assert findings == []

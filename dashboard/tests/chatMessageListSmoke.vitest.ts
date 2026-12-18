@@ -339,6 +339,43 @@ describe('ChatMessageList smoke', () => {
     expect(wrapper.find('.reasoning-sidebar-btn-stub').exists()).toBe(false);
   });
 
+  it('keeps the preview image source after closing the overlay', async () => {
+    const wrapper = mountWithVuetify(ChatMessageList, {
+      props: {
+        messages: [
+          {
+            id: 'bot-image',
+            created_at: '2026-06-29T12:00:00Z',
+            content: {
+              type: 'bot',
+              message: [
+                {
+                  type: 'image',
+                  attachment_id: 'img-1',
+                  filename: 'photo.png',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    await flushPromises();
+
+    await wrapper.get('.image-part').trigger('click');
+    await flushPromises();
+    const preview = document.body.querySelector<HTMLImageElement>(
+      '.image-preview-overlay img',
+    );
+    expect(preview?.getAttribute('src')).toBe('/attachments/img-1');
+
+    document.body
+      .querySelector<HTMLElement>('.image-preview-overlay')
+      ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await flushPromises();
+    expect(preview?.getAttribute('src')).toBe('/attachments/img-1');
+  });
+
   it('copies user and bot messages with a toast', async () => {
     testState.copyToClipboard.mockResolvedValue(true);
     const wrapper = mountWithVuetify(ChatMessageList, {

@@ -87,7 +87,9 @@ def _make_group_payload(
     return data
 
 
-def _dispatch_group_message(payload: dict) -> tuple[str, botpy.message.GroupMessage]:
+def _dispatch_group_message(
+    payload: dict, event_name: str = "group_message_create"
+) -> tuple[str, botpy.message.GroupMessage]:
     dispatched: list[tuple[str, botpy.message.GroupMessage]] = []
     _ensure_group_message_create_parser()
     connection = ConnectionSession(
@@ -97,7 +99,7 @@ def _dispatch_group_message(payload: dict) -> tuple[str, botpy.message.GroupMess
         loop=asyncio.get_event_loop(),
         api=None,
     )
-    connection.parser["group_message_create"](payload)
+    connection.parser[event_name](payload)
     return dispatched[0]
 
 
@@ -303,11 +305,54 @@ async def test_group_at_message_create_delegates_to_group_message_create(
     assert remembered_scenes == [("group-1", "group")]
     assert committed[0].group_id == "group-1"
     assert committed[0].session_id == "group-1"
+    assert committed[0].message[0] == Mention(target="qq_official", name="")
 
 
 @pytest.mark.asyncio
-async def test_group_message_create_handler_maps_group_session_and_scene():
-    _, message = _dispatch_group_message(_make_group_payload())
+@pytest.mark.parametrize(
+    "client_class",
+    [QQOfficialBotClient, QQOfficialWebhookBotClient],
+    ids=["qq_official", "qq_official_webhook"],
+)
+@pytest.mark.parametrize(
+    ("event_name", "content", "mentions", "expected_chain"),
+    [
+        ("group_message_create", "hello", None, [Plain("hello")]),
+        (
+            "group_at_message_create",
+            "hello",
+            None,
+            [Mention(target="qq_official", name=""), Plain("hello")],
+        ),
+        (
+            "group_message_create",
+            "hello",
+            [{"id": "bot-1", "is_you": True, "username": "Bot"}],
+            [Mention(target="bot-1", name="Bot"), Plain("hello")],
+        ),
+        (
+            "group_at_message_create",
+            "before <@bot-1> after",
+            [{"id": "bot-1", "is_you": True, "username": "Bot"}],
+            [
+                Plain("before "),
+                Mention(target="bot-1", name="Bot"),
+                Plain(" after"),
+            ],
+        ),
+    ],
+)
+async def test_group_message_handler_maps_group_session_and_mentions(
+    client_class,
+    event_name,
+    content,
+    mentions,
+    expected_chain,
+):
+    payload = _make_group_payload(content=content, mentions=mentions)
+    if mentions is None:
+        payload["d"].pop("mentions")
+    dispatched_event, message = _dispatch_group_message(payload, event_name)
     committed: list = []
     remembered_scenes: list[tuple[str, str]] = []
     remembered_ids: list[tuple[str, str]] = []
@@ -325,19 +370,28 @@ async def test_group_message_create_handler_maps_group_session_and_scene():
         def commit_event(self, event) -> None:
             committed.append(event)
 
-    client = QQOfficialBotClient(
+    client = client_class(
         intents=botpy.Intents(public_messages=True),
         bot_log=False,
     )
+    client.api = SimpleNamespace(
+        _http=SimpleNamespace(request=AsyncMock(return_value={}))
+    )
     client.set_platform(cast(Any, PlatformStub()))
 
-    await client.on_group_message_create(message)
+    await getattr(client, f"on_{dispatched_event}")(message)
 
     assert remembered_scenes == [("group-1", "group")]
     assert remembered_ids == [("group-1", "msg-1")]
     assert committed[0].type == MessageType.GROUP_MESSAGE
     assert committed[0].group_id == "group-1"
     assert committed[0].session_id == "group-1"
+    assert committed[0].message == expected_chain
+    mentions_in_chain = [
+        part.target for part in expected_chain if isinstance(part, Mention)
+    ]
+    if mentions_in_chain:
+        assert committed[0].self_id == mentions_in_chain[0]
 
 
 @pytest.mark.asyncio

@@ -9,14 +9,21 @@ import type {
 
 const { tm: tmTool } = useModuleI18n('features/tooluse');
 
-const props = defineProps<{
-  items: ToolItem[];
-  loading?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    items: ToolItem[];
+    loading?: boolean;
+    deletingSavedTools?: ReadonlySet<string>;
+  }>(),
+  {
+    deletingSavedTools: () => new Set<string>(),
+  },
+);
 
 const emit = defineEmits<{
   (e: 'toggle-tool', tool: ToolItem): void;
   (e: 'toggle-parallel', tool: ToolItem, enabled: boolean): void;
+  (e: 'delete-saved-settings', tool: ToolItem): void;
 }>();
 
 const toolHeaders = computed(() => [
@@ -174,7 +181,17 @@ const enabledConfigTags = (tool: ToolItem): BuiltinToolConfigTag[] => {
       </template>
 
       <template #item.origin_name="{ item }">
+        <v-chip
+          v-if="item.registered === false"
+          size="x-small"
+          variant="tonal"
+          color="warning"
+          class="text-caption font-weight-medium"
+        >
+          {{ tmTool('functionTools.table.unregistered') }}
+        </v-chip>
         <div
+          v-else
           class="tool-origin text-body-2 text-medium-emphasis"
           :title="item.origin_name"
         >
@@ -183,7 +200,10 @@ const enabledConfigTags = (tool: ToolItem): BuiltinToolConfigTag[] => {
       </template>
 
       <template #item.parallel="{ item }">
-        <v-tooltip v-if="item.parallel_blocked_reason" location="top">
+        <span v-if="item.registered === false" class="text-medium-emphasis">
+          -
+        </span>
+        <v-tooltip v-else-if="item.parallel_blocked_reason" location="top">
           <template #activator="{ props: tooltipProps }">
             <span v-bind="tooltipProps">
               <v-switch
@@ -212,16 +232,71 @@ const enabledConfigTags = (tool: ToolItem): BuiltinToolConfigTag[] => {
       </template>
 
       <template #item.actions="{ item }">
-        <span v-if="item.readonly" class="text-medium-emphasis">-</span>
-        <v-switch
+        <div class="d-flex flex-column align-start">
+          <span
+            v-if="
+              item.inactive_configured &&
+              (item.registered === false || item.active)
+            "
+            class="text-caption text-medium-emphasis"
+          >
+            {{ tmTool('functionTools.table.savedInactive') }}
+          </span>
+          <span
+            v-if="item.registered !== false && item.readonly"
+            class="text-medium-emphasis"
+          >
+            -
+          </span>
+          <v-switch
+            v-else-if="item.registered !== false"
+            :model-value="item.active"
+            :aria-label="tmTool('functionTools.table.actions')"
+            color="primary"
+            density="compact"
+            hide-details
+            inset
+            @update:model-value="emit('toggle-tool', item)"
+          />
+        </div>
+      </template>
+
+      <template
+        #item.data-table-expand="{
+          item,
+          internalItem,
+          isExpanded,
+          toggleExpand,
+        }"
+      >
+        <v-btn
+          v-if="item.registered !== false"
+          :icon="isExpanded(internalItem) ? '$collapse' : '$expand'"
+          size="small"
+          variant="text"
+          :aria-label="tmTool('functionTools.parameters')"
+          :aria-expanded="isExpanded(internalItem)"
+          @click.stop="toggleExpand(internalItem)"
+        />
+        <v-btn
           v-else
-          :model-value="item.active"
-          :aria-label="tmTool('functionTools.table.actions')"
-          color="primary"
-          density="compact"
-          hide-details
-          inset
-          @update:model-value="emit('toggle-tool', item)"
+          icon="mdi-delete-outline"
+          size="small"
+          color="error"
+          variant="text"
+          :ripple="false"
+          :title="
+            tmTool('functionTools.table.deleteSavedSettings', {
+              name: item.name,
+            })
+          "
+          :aria-label="
+            tmTool('functionTools.table.deleteSavedSettings', {
+              name: item.name,
+            })
+          "
+          :loading="props.deletingSavedTools.has(item.name)"
+          @click.stop="emit('delete-saved-settings', item)"
         />
       </template>
 

@@ -4990,6 +4990,10 @@ export type ListToolsData = {
   query?: {
     origin?: 'builtin' | 'plugin' | 'mcp';
     enabled?: boolean;
+    /**
+     * Include saved disabled-tool entries for unregistered tool names.
+     */
+    include_saved?: boolean;
   };
   url: '/api/v1/tools';
 };
@@ -5002,6 +5006,25 @@ export type ListToolsResponses = {
 };
 
 export type ListToolsResponse = ListToolsResponses[keyof ListToolsResponses];
+
+export type DeleteSavedToolSettingsData = {
+  body?: never;
+  path?: never;
+  query: {
+    tool_name: string;
+  };
+  url: '/api/v1/tools/saved';
+};
+
+export type DeleteSavedToolSettingsResponses = {
+  /**
+   * Standard AstrBot success response
+   */
+  200: SuccessEnvelope;
+};
+
+export type DeleteSavedToolSettingsResponse =
+  DeleteSavedToolSettingsResponses[keyof DeleteSavedToolSettingsResponses];
 
 export type SetToolEnabledData = {
   body: EnabledPatch;

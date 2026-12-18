@@ -253,20 +253,43 @@ def test_mcp_name_allocator_rejects_an_ambiguous_candidate():
         allocator.allocate("second", "two")
 
 
-def test_mcp_tool_registration_is_stable_and_refuses_empty_names():
+@pytest.mark.asyncio
+async def test_mcp_tool_registration_is_stable_and_refuses_empty_names():
     manager = FunctionToolManager()
     client = MagicMock()
     client.tools = [_mcp_tool("a.b"), _mcp_tool("a_b"), _mcp_tool("")]
 
-    first_registered = manager._register_mcp_tools("alpha", client)
+    first_registered = await manager._register_mcp_tools("alpha", client)
     first_names = [tool.name for tool in first_registered]
     assert len(first_names) == 2
     assert [tool.mcp_tool_name for tool in first_registered] == ["a.b", "a_b"]
 
     client.tools = list(reversed(client.tools[:-1]))
-    second_registered = manager._register_mcp_tools("alpha", client)
+    second_registered = await manager._register_mcp_tools("alpha", client)
     assert {tool.mcp_tool_name: tool.name for tool in second_registered} == {
         tool.mcp_tool_name: tool.name for tool in first_registered
+    }
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_registration_applies_saved_inactive_state():
+    class _Preferences:
+        async def global_get(self, key: str, default=None):
+            if key == "inactivated_llm_tools":
+                return [inactive_name]
+            return default
+
+    inactive_name = MCPToolNameAllocator().allocate("alpha", "disabled.tool")
+    manager = FunctionToolManager()
+    manager.bind_preferences(_Preferences())
+    client = MagicMock()
+    client.tools = [_mcp_tool("disabled.tool"), _mcp_tool("enabled.tool")]
+
+    registered = await manager._register_mcp_tools("alpha", client)
+
+    assert {tool.mcp_tool_name: tool.active for tool in registered} == {
+        "disabled.tool": False,
+        "enabled.tool": True,
     }
 
 

@@ -14,6 +14,7 @@
  */
 import { onMounted, ref, watch } from 'vue';
 import { useModuleI18n } from '@/i18n/composables';
+import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
 
 // Composables
 import { useComponentData } from './composables/useComponentData';
@@ -39,6 +40,7 @@ const props = withDefaults(defineProps<{ active?: boolean }>(), {
 
 const { tm } = useModuleI18n('features/command');
 const { tm: tmTool } = useModuleI18n('features/tooluse');
+const confirmDialog = useConfirmDialog();
 
 const viewMode = ref<'commands' | 'tools'>('commands');
 
@@ -86,12 +88,14 @@ const {
 const {
   toolSearch,
   showBuiltinTools,
+  deletingSavedTools,
   filteredTools,
   toolSummary,
   parallelExecutionEnabled,
   toggleTool,
   toggleToolParallel,
   toggleParallelExecution,
+  deleteSavedToolSettings,
 } = useToolActions(tools, toast);
 
 // 处理切换指令状态
@@ -127,6 +131,21 @@ const handleToggleParallelExecution = async (enabled: boolean) => {
     tmTool('messages.updateParallelExecutionSuccess'),
     tmTool('messages.updateParallelExecutionFailed'),
   );
+};
+
+const handleDeleteSavedToolSettings = async (tool: ToolItem) => {
+  if (
+    await askForConfirmation(
+      tmTool('functionTools.confirmDeleteSavedSettings', { name: tool.name }),
+      confirmDialog,
+    )
+  ) {
+    await deleteSavedToolSettings(
+      tool,
+      tmTool('messages.deleteSavedToolSettingsSuccess'),
+      tmTool('messages.deleteSavedToolSettingsError'),
+    );
+  }
 };
 
 // 处理确认重命名
@@ -362,8 +381,10 @@ watch(viewMode, async (mode) => {
             <ToolTable
               :items="filteredTools"
               :loading="toolsLoading"
+              :deleting-saved-tools="deletingSavedTools"
               @toggle-tool="handleToggleTool"
               @toggle-parallel="handleToggleToolParallel"
+              @delete-saved-settings="handleDeleteSavedToolSettings"
             />
           </div>
         </v-card-text>

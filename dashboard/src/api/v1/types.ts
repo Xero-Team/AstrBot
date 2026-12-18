@@ -696,6 +696,7 @@ export interface ProviderListParams {
 export interface ToolListParams {
   origin?: 'builtin' | 'plugin' | 'mcp';
   enabled?: boolean;
+  include_saved?: boolean;
 }
 
 export interface BackupListParams {

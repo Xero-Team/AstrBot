@@ -439,10 +439,13 @@ class InternalAgentSubStage:
                     follow_up_capture
                 )
                 if follow_up_consumed_marked:
-                    event.set_extra(
-                        "_follow_up_captured",
-                        {"target_run_id": follow_up_capture.target_run_id},
-                    )
+                    follow_up = {"target_run_id": follow_up_capture.target_run_id}
+                    if (
+                        follow_up_capture.target_turn_id
+                        and event.get_platform_name() == "webchat"
+                    ):
+                        follow_up["_target_turn_id"] = follow_up_capture.target_turn_id
+                    event.set_extra("_follow_up_captured", follow_up)
                     logger.info(
                         "Follow-up ticket already consumed, stopping processing. umo=%s, seq=%s",
                         event.unified_msg_origin,

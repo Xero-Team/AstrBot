@@ -4,6 +4,7 @@ import os
 import re
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import jwt
@@ -417,13 +418,16 @@ class WebChatService:
         agent_stats: dict,
         refs: dict,
         llm_checkpoint_id: str | None = None,
+        record=None,
     ):
         new_his = build_bot_history_content(
             message_parts,
             agent_stats=agent_stats,
             refs=refs,
         )
-
+        if record is not None:
+            await self.platform_history_mgr.update(record.id, content=new_his)
+            return record
         return await self.platform_history_mgr.insert(
             platform_id="webchat",
             user_id=webchat_conv_id,
@@ -617,9 +621,54 @@ class WebChatService:
             return
 
         llm_checkpoint_id = str(uuid.uuid4())
-
-        pending_bot_message_flusher = None
         message_accumulator = BotMessageAccumulator()
+        agent_stats: dict = {}
+        native_refs: dict = {}
+        final_saved = False
+        saved_user_created_at: datetime | None = None
+
+        async def save_reply(*, final: bool = False) -> None:
+            """Persist the reply and send its history record."""
+            parts = message_accumulator.build_message_parts(final=final)
+            if not (parts or native_refs or agent_stats):
+                return
+            try:
+                extracted_refs = self.extract_web_search_refs(
+                    collect_plain_text_from_message_parts(parts),
+                    parts,
+                )
+                refs = merge_webchat_refs(extracted_refs, native_refs)
+            except Exception as exc:
+                logger.exception(
+                    f"[WebChat] Failed to extract web search refs: {exc}",
+                    exc_info=True,
+                )
+                refs = native_refs
+            record = await self.save_bot_message(
+                session_id,
+                parts,
+                agent_stats,
+                refs,
+                llm_checkpoint_id,
+                record=message_accumulator.record,
+            )
+            message_accumulator.record = record
+            if record:
+                await self.send_chat_payload(
+                    session,
+                    {
+                        "ct": "chat",
+                        "type": "message_saved",
+                        "data": {
+                            "id": record.id,
+                            "created_at": to_utc_isoformat(record.created_at),
+                            "llm_checkpoint_id": llm_checkpoint_id,
+                        },
+                        **request_metadata,
+                    },
+                    send_json,
+                )
+
         try:
             await self.ensure_chat_subscription(session, session_id, send_json)
             principal_payload = self._dashboard_principal_payload(
@@ -652,6 +701,7 @@ class WebChatService:
                 sender_name=session.username,
                 llm_checkpoint_id=llm_checkpoint_id,
             )
+            saved_user_created_at = saved_user_record.created_at
             await self.send_chat_payload(
                 session,
                 {
@@ -666,47 +716,6 @@ class WebChatService:
                 },
                 send_json,
             )
-
-            agent_stats = {}
-            refs = {}
-
-            async def flush_pending_bot_message():
-                nonlocal message_accumulator, agent_stats, refs
-                if not (message_accumulator.has_content() or refs or agent_stats):
-                    return None
-
-                message_parts_to_save = message_accumulator.build_message_parts(
-                    include_pending_tool_calls=True
-                )
-                plain_text = collect_plain_text_from_message_parts(
-                    message_parts_to_save
-                )
-                try:
-                    extracted_refs = self.extract_web_search_refs(
-                        plain_text,
-                        message_parts_to_save,
-                    )
-                    extracted_refs = merge_webchat_refs(extracted_refs, refs)
-                except Exception as exc:
-                    logger.exception(
-                        f"[WebChat] Failed to extract web search refs: {exc}",
-                        exc_info=True,
-                    )
-                    extracted_refs = refs
-
-                saved_record = await self.save_bot_message(
-                    session_id,
-                    message_parts_to_save,
-                    agent_stats,
-                    extracted_refs,
-                    llm_checkpoint_id,
-                )
-                message_accumulator = BotMessageAccumulator()
-                agent_stats = {}
-                refs = {}
-                return saved_record
-
-            pending_bot_message_flusher = flush_pending_bot_message
 
             async def send_attachment_saved_event(part: dict | None) -> None:
                 if not part or not part.get("attachment_id") or not part.get("type"):
@@ -732,7 +741,8 @@ class WebChatService:
                     or run.interrupt_requested.is_set()
                 ):
                     session.interrupted_chat_requests.discard(message_id)
-                    await flush_pending_bot_message()
+                    await save_reply(final=True)
+                    final_saved = True
                     break
 
                 result = await self.webchat_run_coordinator.next_result(
@@ -745,76 +755,114 @@ class WebChatService:
 
                 result_text = result.get("data", "")
                 result_type = result.get("type")
-                streaming = result.get("streaming", False)
+                streaming = bool(result.get("streaming", False))
                 chain_type = result.get("chain_type")
                 if chain_type == "agent_stats":
                     try:
                         parsed_agent_stats = json.loads(result_text)
-                        agent_stats = parsed_agent_stats
-                        await self.send_chat_payload(
-                            session,
-                            {
-                                "ct": "chat",
-                                "type": "agent_stats",
-                                "data": parsed_agent_stats,
-                                **request_metadata,
-                            },
-                            send_json,
-                        )
-                    except Exception:
-                        pass
+                    except TypeError, ValueError:
+                        continue
+                    agent_stats = (
+                        parsed_agent_stats
+                        if isinstance(parsed_agent_stats, dict)
+                        else {}
+                    )
+                    await self.send_chat_payload(
+                        session,
+                        {
+                            "ct": "chat",
+                            "type": "agent_stats",
+                            "data": agent_stats,
+                            **request_metadata,
+                        },
+                        send_json,
+                    )
                     continue
 
                 if result_type == "refs":
-                    native_refs = result.get("data")
-                    if isinstance(native_refs, dict):
-                        refs = merge_webchat_refs(refs, native_refs)
+                    native = result.get("data")
+                    if isinstance(native, dict):
+                        native_refs = merge_webchat_refs(native_refs, native)
                     await self.send_chat_payload(
                         session, {"ct": "chat", **result}, send_json
                     )
                     continue
 
-                outgoing = {"ct": "chat", **result}
-                await self.send_chat_payload(session, outgoing, send_json)
-                await self._accumulate_chat_result(
-                    message_accumulator,
-                    result_type,
-                    result_text,
-                    chain_type,
-                    streaming,
-                    send_attachment_saved_event,
-                )
-                should_save = self._should_flush_bot_message(
-                    message_accumulator,
-                    refs,
-                    agent_stats,
-                    result_type,
-                    chain_type,
-                    streaming,
-                )
-
-                if should_save:
-                    saved_record = await flush_pending_bot_message()
-                    if saved_record:
-                        await self.send_chat_payload(
-                            session,
-                            {
-                                "ct": "chat",
-                                "type": "message_saved",
-                                "data": {
-                                    "id": saved_record.id,
-                                    "created_at": to_utc_isoformat(
-                                        saved_record.created_at
-                                    ),
-                                    "llm_checkpoint_id": llm_checkpoint_id,
-                                },
-                                **request_metadata,
-                            },
-                            send_json,
-                        )
-
                 if result_type == "end":
+                    await save_reply(final=True)
+                    final_saved = True
+                    await self.send_chat_payload(
+                        session, {"ct": "chat", **result}, send_json
+                    )
                     break
+
+                if result_type == "plain":
+                    outgoing_text = message_accumulator.add_plain(
+                        str(result_text),
+                        chain_type=chain_type,
+                        streaming=streaming,
+                    )
+                    if outgoing_text != result_text:
+                        result = {**result, "data": outgoing_text}
+                elif result_type == "error":
+                    error = (
+                        result_text
+                        if isinstance(result_text, dict)
+                        else {"code": "agent_error", "message": str(result_text)}
+                    )
+                    message_accumulator.add_part({**error, "type": "error"})
+                elif result_type in {"image", "record", "file", "video"}:
+                    attachment = parse_webchat_attachment(result_type, result_text)
+                    if attachment is not None:
+                        filename, attach_type, display_name = attachment
+                        if display_name is None:
+                            part = await self.create_attachment_from_file(
+                                filename, attach_type
+                            )
+                        else:
+                            part = await self.create_attachment_from_file(
+                                filename,
+                                attach_type,
+                                display_name=display_name,
+                            )
+                        message_accumulator.add_attachment(part)
+                        await send_attachment_saved_event(part)
+                elif result_type == "follow_up_captured" and isinstance(
+                    result_text, dict
+                ):
+                    target_turn_id = result_text.pop("_target_turn_id", None)
+                    if target_turn_id and saved_user_created_at is not None:
+                        from sqlalchemy import update
+
+                        from astrbot.core.db.po import PlatformMessageHistory
+
+                        # Move an already-saved reply below this follow-up.
+                        # A first insert after this transaction is already in order.
+                        display_at = saved_user_created_at + timedelta(microseconds=1)
+                        async with self.db.get_db() as db_session, db_session.begin():
+                            await db_session.execute(
+                                update(PlatformMessageHistory)
+                                .where(
+                                    PlatformMessageHistory.platform_id == "webchat",
+                                    PlatformMessageHistory.user_id == session_id,
+                                    PlatformMessageHistory.llm_checkpoint_id
+                                    == target_turn_id,
+                                    PlatformMessageHistory.content["type"].as_string()
+                                    == "bot",
+                                    PlatformMessageHistory.created_at < display_at,
+                                )
+                                .values(created_at=display_at)
+                            )
+
+                await self.send_chat_payload(
+                    session, {"ct": "chat", **result}, send_json
+                )
+                if (
+                    result_type not in {"ui_action_result", "run_started"}
+                    and (not streaming or result_type in {"complete", "view"})
+                    and chain_type not in {"tool_call", "tool_call_result"}
+                ):
+                    await save_reply()
 
         except Exception as exc:
             logger.error(f"[WebChat] 处理 chat 消息失败: {exc}", exc_info=True)
@@ -836,8 +884,8 @@ class WebChatService:
             )
         finally:
             try:
-                if pending_bot_message_flusher is not None:
-                    await pending_bot_message_flusher()
+                if not final_saved:
+                    await save_reply(final=True)
             except Exception as exc:
                 logger.exception(
                     f"[WebChat] Failed to persist pending chat message: {exc}",
@@ -855,61 +903,6 @@ class WebChatService:
         if not webchat_message_parts_have_content(message_parts):
             return None, "Message content is empty"
         return message_parts, None
-
-    async def _accumulate_chat_result(
-        self,
-        accumulator: BotMessageAccumulator,
-        result_type: str | None,
-        result_text: object,
-        chain_type: str | None,
-        streaming: bool,
-        send_attachment_saved_event: Callable[[dict | None], Awaitable[None]],
-    ) -> None:
-        if result_type == "plain":
-            accumulator.add_plain(
-                str(result_text),
-                chain_type=chain_type,
-                streaming=streaming,
-            )
-            return
-        if result_type == "error":
-            error = (
-                result_text
-                if isinstance(result_text, dict)
-                else {"code": "agent_error", "message": str(result_text)}
-            )
-            accumulator.add_part({**error, "type": "error"})
-            return
-        attachment = parse_webchat_attachment(result_type, result_text)
-        if attachment is None:
-            return
-        filename, attach_type, display_name = attachment
-        if display_name is None:
-            part = await self.create_attachment_from_file(filename, attach_type)
-        else:
-            part = await self.create_attachment_from_file(
-                filename,
-                attach_type,
-                display_name=display_name,
-            )
-        accumulator.add_attachment(part)
-        await send_attachment_saved_event(part)
-
-    @staticmethod
-    def _should_flush_bot_message(
-        accumulator: BotMessageAccumulator,
-        refs: dict,
-        agent_stats: dict,
-        result_type: str | None,
-        chain_type: str | None,
-        streaming: bool,
-    ) -> bool:
-        if result_type == "end":
-            return bool(accumulator.has_content() or refs or agent_stats)
-        return (streaming and result_type == "complete") or (
-            not streaming
-            and chain_type not in {"tool_call", "tool_call_result", "agent_stats"}
-        )
 
     async def _handle_chat_control_message(
         self,

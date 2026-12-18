@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
 from typing import Any
 
 ATTACHMENT_MARKERS = {
@@ -76,32 +75,63 @@ def build_bot_history_content(
 
 
 class BotMessageAccumulator:
-    """Build persisted WebChat message parts while preserving tool-call order."""
+    """Collect the bot output of one turn as WebChat history message parts.
+
+    A tool call takes its place in ``parts`` when it starts and is completed in
+    place when its result arrives, so later parts (such as an approval card)
+    stay after it. ``record`` is the turn's history record once first saved;
+    later saves update it, so a turn is one history entry.
+    """
 
     def __init__(self) -> None:
         self.parts: list[dict] = []
         self.pending_text = ""
+        self._plain_streaming = True
         self.pending_tool_calls: dict[str, dict] = {}
+        self.record = None
 
     def has_content(self) -> bool:
         return bool(self.parts or self.pending_text or self.pending_tool_calls)
 
     def add_plain(
         self, result_text: str, *, chain_type: str | None, streaming: bool
-    ) -> None:
+    ) -> str:
+        """Accumulate a plain frame and return the text to send to subscribers.
+
+        Args:
+            result_text: Text or serialized tool payload.
+            chain_type: Optional reasoning or tool event type.
+            streaming: Whether this frame is an incremental text chunk.
+
+        Returns:
+            The frame text, including a paragraph break when a stream follows
+            standalone text. Subscribers can then render it after reconnecting.
+        """
         if chain_type == "tool_call":
             self._flush_pending_text()
             self._store_tool_call(result_text)
-        elif chain_type == "tool_call_result":
+            return result_text
+
+        if chain_type == "tool_call_result":
             self._flush_pending_text()
             self._store_tool_call_result(result_text)
-        elif chain_type == "reasoning":
+            return result_text
+
+        if chain_type == "reasoning":
             self._flush_pending_text()
             self._append_think_part(result_text)
-        elif streaming:
-            self.pending_text += result_text
-        else:
-            self.pending_text = result_text
+            return result_text
+
+        if not result_text:
+            return result_text
+        separator = ""
+        if not streaming or not self._plain_streaming:
+            self._flush_pending_text()
+            if self.parts and self.parts[-1].get("type") == "plain":
+                separator = "\n\n"
+        self.pending_text += separator + result_text
+        self._plain_streaming = streaming
+        return separator + result_text if streaming else result_text
 
     def add_part(self, part: dict | None) -> None:
         if part:
@@ -111,15 +141,21 @@ class BotMessageAccumulator:
     def add_attachment(self, part: dict | None) -> None:
         self.add_part(part)
 
-    def build_message_parts(
-        self, *, include_pending_tool_calls: bool = False
-    ) -> list[dict]:
+    def build_message_parts(self, *, final: bool = False) -> list[dict]:
+        """Return the message parts collected so far.
+
+        Args:
+            final: Whether the turn is over. Tool calls that never returned are
+                then marked ``unknown``: whether their side effects happened
+                (stop, timeout, or a failure mid-call) cannot be known.
+
+        Returns:
+            The message parts, including running tool calls.
+        """
         self._flush_pending_text()
-        if include_pending_tool_calls and self.pending_tool_calls:
-            self.parts.extend(
-                {"type": "tool_call", "tool_calls": [tool_call]}
-                for tool_call in self.pending_tool_calls.values()
-            )
+        if final:
+            for tool_call in self.pending_tool_calls.values():
+                tool_call["phase"] = "unknown"
             self.pending_tool_calls = {}
         return self.parts
 
@@ -154,19 +190,26 @@ class BotMessageAccumulator:
 
     def _store_tool_call(self, result_text: str) -> None:
         tool_call = self._parse_json_object(result_text)
-        if tool_call and (tool_call_id := str(tool_call.get("id") or "")):
+        if not tool_call or not (tool_call_id := str(tool_call.get("id") or "")):
+            return
+        existing = self.pending_tool_calls.get(tool_call_id)
+        if existing is not None:
+            existing.update(tool_call)
+        else:
             self.pending_tool_calls[tool_call_id] = tool_call
+            self.parts.append({"type": "tool_call", "tool_calls": [tool_call]})
 
     def _store_tool_call_result(self, result_text: str) -> None:
         tool_result = self._parse_json_object(result_text)
         if not tool_result or not (tool_call_id := str(tool_result.get("id") or "")):
             return
-        tool_call = self.pending_tool_calls.pop(tool_call_id, None) or {
-            "id": tool_call_id
-        }
+        tool_call = self.pending_tool_calls.pop(tool_call_id, None)
+        if tool_call is None:
+            # A result without a known call is stored on its own.
+            tool_call = {"id": tool_call_id}
+            self.parts.append({"type": "tool_call", "tool_calls": [tool_call]})
         tool_call["result"] = tool_result.get("result")
         tool_call["finished_ts"] = tool_result.get("ts")
-        self.parts.append({"type": "tool_call", "tool_calls": [tool_call]})
 
     @staticmethod
     def _parse_json_object(raw_text: str) -> dict | None:
@@ -204,54 +247,3 @@ def parse_webchat_attachment(
     if result_type in {"file", "video"} and "|" in filename:
         filename, display_name = filename.split("|", 1)
     return filename, result_type, display_name
-
-
-@dataclass
-class WebChatResultReducer:
-    """Own the durable state common to all WebChat queue consumers."""
-
-    accumulator: BotMessageAccumulator = field(default_factory=BotMessageAccumulator)
-    agent_stats: dict = field(default_factory=dict)
-    native_refs: dict = field(default_factory=dict)
-
-    def consume_metadata(self, result: dict) -> str | None:
-        """Store metadata and return its semantic kind, if the result is metadata."""
-        chain_type = result.get("chain_type")
-        if chain_type == "agent_stats":
-            try:
-                parsed = json.loads(result.get("data", ""))
-            except TypeError, json.JSONDecodeError:
-                self.agent_stats = {}
-            else:
-                self.agent_stats = parsed if isinstance(parsed, dict) else {}
-            return "agent_stats"
-        if result.get("type") == "refs":
-            data = result.get("data")
-            if isinstance(data, dict):
-                self.native_refs = merge_webchat_refs(self.native_refs, data)
-            return "refs"
-        return None
-
-    def accumulate_plain(self, result: dict) -> None:
-        self.accumulator.add_plain(
-            str(result.get("data", "")),
-            chain_type=result.get("chain_type"),
-            streaming=bool(result.get("streaming", False)),
-        )
-
-    def should_flush(self, result: dict) -> bool:
-        result_type = result.get("type")
-        if result_type == "end":
-            return bool(
-                self.accumulator.has_content() or self.native_refs or self.agent_stats
-            )
-        return (bool(result.get("streaming")) and result_type == "complete") or (
-            not result.get("streaming")
-            and result.get("chain_type")
-            not in {"tool_call", "tool_call_result", "agent_stats"}
-        )
-
-    def reset(self) -> None:
-        self.accumulator = BotMessageAccumulator()
-        self.agent_stats = {}
-        self.native_refs = {}

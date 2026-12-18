@@ -1,4 +1,5 @@
 import hashlib
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -20,7 +21,7 @@ from astrbot.core.webchat.request_flags import (
     resolve_webchat_request_flags,
 )
 from astrbot.core.webchat.result_reducer import (
-    WebChatResultReducer,
+    BotMessageAccumulator,
     collect_plain_text_from_message_parts,
     merge_webchat_refs,
     parse_webchat_attachment,
@@ -63,8 +64,8 @@ class OpenApiWebSocketChatBridge:
     build_user_message_parts: Callable[[object], Awaitable[list]]
     create_attachment_from_file: Callable[..., Awaitable[Any]]
     extract_web_search_refs: Callable[[str, list], dict]
-    insert_user_message: Callable[[str, str, list], Awaitable[None]]
-    save_bot_message: Callable[[str, list, dict, dict], Awaitable[Any]]
+    insert_user_message: Callable[[str, str, list], Awaitable[Any]]
+    save_bot_message: Callable[..., Awaitable[Any]]
 
 
 class OpenApiService:
@@ -504,119 +505,150 @@ class OpenApiService:
         selected_model = post_data.get("selected_model")
         flags = resolve_webchat_request_flags(post_data)
 
+        message_accumulator = BotMessageAccumulator()
+        agent_stats: dict = {}
+        native_refs: dict = {}
+        finalized = False
+        stream_error: Exception | None = None
+
+        async def save_reply(*, final: bool):
+            """Save received output to the turn's existing history record."""
+            if not (message_accumulator.has_content() or native_refs or agent_stats):
+                return None
+            parts = message_accumulator.build_message_parts(final=final)
+            try:
+                extracted_refs = chat_bridge.extract_web_search_refs(
+                    collect_plain_text_from_message_parts(parts),
+                    parts,
+                )
+            except Exception as exc:
+                logger.error(
+                    "Open API WS failed to extract web search refs: %s",
+                    safe_error("", exc),
+                )
+                extracted_refs = {}
+            saved_refs = merge_webchat_refs(extracted_refs, native_refs)
+            record = await chat_bridge.save_bot_message(
+                session_id,
+                parts,
+                agent_stats,
+                saved_refs,
+                record=message_accumulator.record,
+            )
+            message_accumulator.record = record
+            return record
+
         run = None
         try:
-            run = self.webchat_run_coordinator.create_run(
-                session_id=session_id,
-                username=effective_username,
-                request_id=message_id,
-                kind="open_api",
-            )
-            self.webchat_run_coordinator.bind_task(run)
-            await self.webchat_run_coordinator.dispatch(
-                run,
-                {
-                    "message": message_parts,
-                    "selected_provider": selected_provider,
-                    "selected_model": selected_model,
-                    "flags": flags,
-                    "_api_key_principal": api_key_principal,
-                },
-            )
-
-            message_parts_for_storage = strip_message_parts_path_fields(message_parts)
-            await chat_bridge.insert_user_message(
-                session_id,
-                effective_username,
-                message_parts_for_storage,
-            )
-
-            await send_json(
-                {
-                    "type": "session_id",
-                    "data": None,
-                    "session_id": session_id,
-                    "message_id": message_id,
-                }
-            )
-
-            reducer = WebChatResultReducer()
-            while True:
-                result = await self.webchat_run_coordinator.next_result(
+            try:
+                run = self.webchat_run_coordinator.create_run(
+                    session_id=session_id,
+                    username=effective_username,
+                    request_id=message_id,
+                    kind="open_api",
+                )
+                self.webchat_run_coordinator.bind_task(run)
+                await self.webchat_run_coordinator.dispatch(
                     run,
-                    wait_seconds=1,
+                    {
+                        "message": message_parts,
+                        "selected_provider": selected_provider,
+                        "selected_model": selected_model,
+                        "flags": flags,
+                        "_api_key_principal": api_key_principal,
+                    },
                 )
 
-                if not result:
-                    continue
+                message_parts_for_storage = strip_message_parts_path_fields(
+                    message_parts
+                )
+                await chat_bridge.insert_user_message(
+                    session_id,
+                    effective_username,
+                    message_parts_for_storage,
+                )
 
-                result_text = result.get("data", "")
-                msg_type = result.get("type")
-                chain_type = result.get("chain_type")
+                await send_json(
+                    {
+                        "type": "session_id",
+                        "data": None,
+                        "session_id": session_id,
+                        "message_id": message_id,
+                    }
+                )
 
-                if chain_type == "agent_stats":
-                    if reducer.consume_metadata(result) == "agent_stats":
-                        stats_info = {
-                            "type": "agent_stats",
-                            "data": reducer.agent_stats,
-                        }
-                        await send_json(stats_info)
-                    continue
-
-                if msg_type == "refs":
-                    reducer.consume_metadata(result)
-                    await send_json(result)
-                    continue
-
-                await send_json(result)
-
-                if msg_type == "plain":
-                    reducer.accumulate_plain(result)
-                elif msg_type == "error":
-                    error = (
-                        result_text
-                        if isinstance(result_text, dict)
-                        else {"code": "agent_error", "message": str(result_text)}
+                while True:
+                    result = await self.webchat_run_coordinator.next_result(
+                        run,
+                        wait_seconds=1,
                     )
-                    reducer.accumulator.add_part({**error, "type": "error"})
-                elif msg_type in {"image", "record", "file", "video"}:
-                    attachment = parse_webchat_attachment(msg_type, result_text)
-                    assert attachment is not None
-                    filename, attach_type, display_name = attachment
-                    part = await chat_bridge.create_attachment_from_file(
-                        filename,
-                        attach_type,
-                        **({"display_name": display_name} if display_name else {}),
-                    )
-                    reducer.accumulator.add_attachment(part)
 
-                if reducer.should_flush(result):
-                    message_parts_to_save = reducer.accumulator.build_message_parts(
-                        include_pending_tool_calls=True
-                    )
-                    plain_text = collect_plain_text_from_message_parts(
-                        message_parts_to_save
-                    )
-                    try:
-                        extracted_refs = chat_bridge.extract_web_search_refs(
-                            plain_text,
-                            message_parts_to_save,
+                    if not result:
+                        continue
+
+                    result_text = result.get("data", "")
+                    msg_type = result.get("type")
+                    streaming = bool(result.get("streaming", False))
+                    chain_type = result.get("chain_type")
+
+                    if chain_type == "agent_stats":
+                        try:
+                            parsed = json.loads(result_text)
+                        except TypeError, ValueError:
+                            continue
+                        agent_stats = parsed if isinstance(parsed, dict) else {}
+                        await send_json({"type": "agent_stats", "data": agent_stats})
+                        continue
+
+                    if msg_type == "refs":
+                        native = result.get("data")
+                        if isinstance(native, dict):
+                            native_refs = merge_webchat_refs(native_refs, native)
+                        await send_json(result)
+                        continue
+
+                    if msg_type == "plain":
+                        outgoing_text = message_accumulator.add_plain(
+                            result_text,
+                            chain_type=chain_type,
+                            streaming=streaming,
                         )
-                        refs = merge_webchat_refs(extracted_refs, reducer.native_refs)
-                    except Exception as exc:
-                        logger.error(
-                            "Open API WS failed to extract web search refs: %s",
-                            safe_error("", exc),
+                        if outgoing_text != result_text:
+                            result = {**result, "data": outgoing_text}
+                    elif msg_type == "error":
+                        error = (
+                            result_text
+                            if isinstance(result_text, dict)
+                            else {"code": "agent_error", "message": str(result_text)}
                         )
+                        message_accumulator.add_part({**error, "type": "error"})
+                    elif msg_type in {"image", "record", "file", "video"}:
+                        attachment = parse_webchat_attachment(msg_type, result_text)
+                        assert attachment is not None
+                        filename, attach_type, display_name = attachment
+                        part = await chat_bridge.create_attachment_from_file(
+                            filename,
+                            attach_type,
+                            **({"display_name": display_name} if display_name else {}),
+                        )
+                        message_accumulator.add_attachment(part)
+                    elif msg_type == "follow_up_captured" and isinstance(
+                        result_text, dict
+                    ):
+                        result_text.pop("_target_turn_id", None)
 
-                        refs = reducer.native_refs
-
-                    saved_record = await chat_bridge.save_bot_message(
-                        session_id,
-                        message_parts_to_save,
-                        reducer.agent_stats,
-                        refs,
-                    )
+                    final = msg_type == "end"
+                    if not final:
+                        await send_json(result)
+                    saved_record = None
+                    if final or (
+                        (msg_type == "complete" or not streaming)
+                        and chain_type not in ("tool_call", "tool_call_result")
+                    ):
+                        saved_record = await save_reply(final=final)
+                    if final:
+                        finalized = True
+                        await send_json(result)
                     if saved_record:
                         await send_json(
                             {
@@ -630,17 +662,28 @@ class OpenApiService:
                                 "session_id": session_id,
                             }
                         )
-                    reducer.reset()
-                if msg_type == "end":
-                    break
-        except DuplicateWebChatRunError:
-            await send_error("Duplicate active message_id", "INVALID_MESSAGE")
-        except Exception as exc:
-            logger.error("Open API WS chat failed: %s", safe_error("", exc))
-            await send_error("Failed to process message", "PROCESSING_ERROR")
+                    if final:
+                        break
+            except DuplicateWebChatRunError:
+                await send_error("Duplicate active message_id", "INVALID_MESSAGE")
+            except Exception as exc:
+                logger.error("Open API WS chat failed: %s", safe_error("", exc))
+                stream_error = exc
         finally:
-            if run is not None:
-                await self.webchat_run_coordinator.close_run(run)
+            try:
+                if not finalized:
+                    try:
+                        await save_reply(final=True)
+                    except Exception as exc:
+                        logger.error(
+                            "Failed to finalize Open API WS history: %s",
+                            safe_error("", exc),
+                        )
+            finally:
+                if run is not None:
+                    await self.webchat_run_coordinator.close_run(run)
+        if stream_error is not None:
+            await send_error("Failed to process message", "PROCESSING_ERROR")
 
     async def get_chat_sessions(
         self,

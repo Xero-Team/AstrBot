@@ -370,7 +370,14 @@ async def test_chat_run_cancellation_persists_and_cleans_before_propagating(
         )
         assert not service.webchat_run_coordinator.get_session_runs(session_id)
         assert not run_state.subscribers
-        assert await subscriber.get() is None
+        pending = []
+        while (item := await subscriber.get()) is not None:
+            pending.append(item)
+        assert [payload["type"] for _, payload in pending] == [
+            "plain",
+            "message_saved",
+            "end",
+        ]
     finally:
         release_persistence.set()
         await stream.aclose()

@@ -309,6 +309,75 @@ def test_truncate_tool_result_respects_zero_and_small_limits():
     assert util._truncate_tool_result("abcdef", limit=5) == "ab..."
 
 
+def _streaming_response(text: str):
+    return _response("streaming_delta", MessageChain().message(text))
+
+
+@pytest.mark.asyncio
+async def test_run_agent_separates_consecutive_webchat_messages():
+    event = FakeEvent(platform_name="webchat")
+    runner = MultiStepRunner(
+        [
+            [_streaming_response("first")],
+            [_streaming_response("second")],
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    outputs = [
+        chain.get_plain_text() async for chain in util.run_agent(runner) if chain.chain
+    ]
+
+    assert outputs == ["first", "\n\n", "second"]
+
+
+@pytest.mark.asyncio
+async def test_run_agent_keeps_consecutive_messages_joined_off_webchat():
+    event = FakeEvent(platform_name="telegram")
+    runner = MultiStepRunner(
+        [
+            [_streaming_response("first")],
+            [_streaming_response("second")],
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    outputs = [
+        chain.get_plain_text() async for chain in util.run_agent(runner) if chain.chain
+    ]
+
+    assert outputs == ["first", "second"]
+
+
+@pytest.mark.asyncio
+async def test_run_agent_does_not_separate_webchat_messages_after_tool_call():
+    event = FakeEvent(platform_name="webchat")
+    runner = MultiStepRunner(
+        [
+            [_streaming_response("first")],
+            [
+                _response(
+                    "tool_call",
+                    MessageChain(chain=[Json(data={"id": "call-1", "name": "search"})]),
+                )
+            ],
+            [_streaming_response("second")],
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    outputs = [
+        chain.get_plain_text()
+        async for chain in util.run_agent(runner)
+        if chain.chain and chain.type != "break"
+    ]
+
+    assert outputs == ["first", "second"]
+
+
 @pytest.mark.asyncio
 async def test_run_agent_buffers_llm_results_until_done():
     event = FakeEvent()

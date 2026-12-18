@@ -393,6 +393,10 @@ async def run_agent(
         stream_to_general,
         agent_runner,
     )
+    # Track model messages so consecutive WebChat messages without a tool call
+    # between them are separated instead of running together.
+    last_text_step: int | None = None
+    tool_since_text = False
     try:
         while step_idx < max_step + 1:
             step_idx += 1
@@ -427,6 +431,9 @@ async def run_agent(
                     if _should_stop_agent(astr_event):
                         continue
 
+                    if resp.type == "tool_call":
+                        tool_since_text = True
+
                     async for chain in _emit_agent_response(
                         resp,
                         agent_runner=agent_runner,
@@ -439,6 +446,20 @@ async def run_agent(
                         can_buffer_llm_result=can_buffer_llm_result,
                         buffered_llm_chains=buffered_llm_chains,
                     ):
+                        if (
+                            chain is not None
+                            and resp.type == "streaming_delta"
+                            and chain.type != "reasoning"
+                            and astr_event.get_platform_name() == "webchat"
+                        ):
+                            if (
+                                last_text_step is not None
+                                and last_text_step != step_idx
+                                and not tool_since_text
+                            ):
+                                yield MessageChain().message("\n\n")
+                            last_text_step = step_idx
+                            tool_since_text = False
                         yield chain
 
                 if can_buffer_llm_result and agent_runner.done():

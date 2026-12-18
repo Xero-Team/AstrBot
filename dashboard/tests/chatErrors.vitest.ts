@@ -63,6 +63,56 @@ describe('chat error parts', () => {
     },
   );
 
+  it.each(['error', 'end'] as const)(
+    'marks unreturned tool calls interrupted on %s and clears on late result',
+    (terminal) => {
+      const { processStreamPayload } = createHandlers();
+      const record: ChatRecord = {
+        content: {
+          type: 'bot',
+          message: [
+            {
+              type: 'tool_call',
+              tool_calls: [
+                { id: 'running', name: 'read', ts: 1 },
+                {
+                  id: 'done',
+                  name: 'search',
+                  ts: 1,
+                  result: 'ok',
+                  finished_ts: 2,
+                },
+              ],
+            },
+          ],
+        },
+      };
+      processStreamPayload(record, {
+        type: 'plain',
+        data: 'Partial answer',
+        streaming: true,
+      });
+      processStreamPayload(
+        record,
+        terminal === 'error'
+          ? { type: 'error', data: { code: 'agent_error', message: 'failed' } }
+          : { type: 'end' },
+      );
+
+      const tools = record.content.message[0].tool_calls ?? [];
+      expect(tools[0].phase).toBe('unknown');
+      expect(tools[1].phase).toBeUndefined();
+
+      processStreamPayload(record, {
+        type: 'plain',
+        chain_type: 'tool_call_result',
+        data: JSON.stringify({ id: 'running', result: 'late', ts: 3 }),
+      });
+      expect(tools[0].phase).toBeUndefined();
+      expect(tools[0].finished_ts).toBe(3);
+    },
+  );
+
   it('turns legacy, unknown, and thrown errors into error parts', () => {
     const { processStreamPayload } = createHandlers();
     const record: ChatRecord = { content: { type: 'bot', message: [] } };

@@ -351,8 +351,19 @@ function applyAgentStats(botRecord: ChatRecord, data: unknown) {
     data && typeof data === 'object' ? { ...data } : { value: data };
 }
 
+function markInterruptedToolCalls(record: ChatRecord) {
+  for (const part of record.content.message) {
+    for (const tool of part.tool_calls || []) {
+      if (!tool.finished_ts) tool.phase = 'unknown';
+    }
+  }
+}
+
 function applyErrorMessage(botRecord: ChatRecord, data: unknown) {
   appendError(botRecord, data);
+  // A failed run may send no "end", so mark unreturned calls here too; a
+  // late result clears the mark.
+  markInterruptedToolCalls(botRecord);
 }
 
 function applyCompleteMessage(
@@ -453,6 +464,9 @@ function processPayload(
 
   if (type === 'end') {
     markMessageStarted(botRecord);
+    // Calls still without a result when the turn ends never returned; the
+    // backend stores them the same way.
+    markInterruptedToolCalls(botRecord);
     return;
   }
 

@@ -388,6 +388,29 @@ describe('remaining coverage', () => {
     expect(mounted).toBeGreaterThan(10);
   });
 
+  it('renders interrupted tool calls with an unknown result', async () => {
+    const wrapper = mountWithVuetify(ToolCallCard, {
+      props: {
+        toolCall: {
+          id: 'tool-1',
+          name: 'search',
+          args: {},
+          ts: 1,
+          phase: 'unknown',
+        },
+        initialExpanded: true,
+      },
+      global: { stubs },
+    });
+    await flushPromises();
+
+    expect(wrapper.find('.tool-call-interrupted').text()).toContain(
+      'Interrupted',
+    );
+    expect(wrapper.find('.tool-call-interrupted-detail').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
   it('clicks through SkillsSection local mode', async () => {
     const wrapper = mountWithVuetify(SkillsSection, { global: { stubs } });
     await flushPromises();
@@ -413,6 +436,38 @@ describe('remaining coverage', () => {
     markMessageStarted(record);
     expect(hasPlainText(record)).toBe(true);
     appendCompletePlainSuffix(record, 'hello world extra');
+
+    const paragraphRecord = {
+      id: 'm-plain',
+      content: {
+        type: 'bot' as const,
+        message: [] as Array<{ type: string; text?: string }>,
+      },
+    };
+    appendPlain(paragraphRecord, '');
+    appendPlain(paragraphRecord, 'first', true);
+    appendPlain(paragraphRecord, ' second', true);
+    appendPlain(paragraphRecord, 'next', false);
+    expect(paragraphRecord.content.message).toEqual([
+      { type: 'plain', text: 'first second\n\nnext' },
+    ]);
+    const interruptedRecord = {
+      id: 'm-tool',
+      content: {
+        type: 'bot' as const,
+        message: [
+          {
+            type: 'tool_call',
+            tool_calls: [{ id: 't2', name: 'read', phase: 'unknown' as const }],
+          },
+        ],
+      },
+    };
+    finishToolCall(interruptedRecord, { id: 't2', result: 'late', ts: 9 });
+    const [interruptedTool] =
+      interruptedRecord.content.message[0].tool_calls ?? [];
+    expect(interruptedTool.phase).toBeUndefined();
+    expect(interruptedTool.finished_ts).toBe(9);
     expect(payloadText({ text: 'y' })).toBe('y');
     expect(parseJsonSafe('{"a":1}')).toEqual({ a: 1 });
     const parts = normalizeMessageParts('hi', 'reason');

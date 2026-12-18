@@ -183,6 +183,14 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
     }
   }
 
+  function markInterruptedToolCalls(record: ChatRecord) {
+    for (const part of record.content.message) {
+      for (const tool of part.tool_calls || []) {
+        if (!tool.finished_ts) tool.phase = 'unknown';
+      }
+    }
+  }
+
   function applyPlainStreamPart(
     botRecord: ChatRecord,
     data: unknown,
@@ -256,6 +264,9 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
     }
     if (msgType === 'error') {
       appendError(botRecord, data);
+      // A failed run may send no "end", so mark unreturned calls here too; a
+      // late result clears the mark.
+      markInterruptedToolCalls(botRecord);
       return true;
     }
     if (msgType === 'complete' || msgType === 'break') {
@@ -269,6 +280,9 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
     }
     if (msgType === 'end') {
       markMessageStarted(botRecord);
+      // Calls still without a result when the turn ends never returned; the
+      // backend stores them the same way.
+      markInterruptedToolCalls(botRecord);
       return true;
     }
     if (msgType === 'plain') {

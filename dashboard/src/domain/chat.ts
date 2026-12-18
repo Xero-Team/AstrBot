@@ -23,6 +23,8 @@ export interface ToolCall {
   result?: unknown;
   ts?: number;
   finished_ts?: number;
+  // "unknown": the turn ended before this call returned.
+  phase?: 'unknown';
   [key: string]: unknown;
 }
 

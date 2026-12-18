@@ -1,15 +1,22 @@
 import type { ChatRecord, ToolCall } from '@/domain/chat';
 import { extractReasoningText } from './messageContent';
 
-export function appendPlain(record: ChatRecord, text: string, append = true) {
+export function appendPlain(
+  record: ChatRecord,
+  text: string,
+  streaming = true,
+) {
   markMessageStarted(record);
+  if (!text) return;
   const content = record.content;
-  let last = content.message[content.message.length - 1];
+  const last = content.message[content.message.length - 1];
   if (last?.type !== 'plain') {
-    last = { type: 'plain', text: '' };
-    content.message.push(last);
+    content.message.push({ type: 'plain', text });
+    return;
   }
-  last.text = append ? `${last.text || ''}${text}` : text;
+  const previousText = last.text || '';
+  const separator = !streaming && previousText ? '\n\n' : '';
+  last.text = `${previousText}${separator}${text}`;
 }
 
 export function appendError(
@@ -74,6 +81,8 @@ export function finishToolCall(record: ChatRecord, value: unknown) {
     if (part.type !== 'tool_call' || !Array.isArray(part.tool_calls)) continue;
     const tool = part.tool_calls.find((item) => item.id === targetId);
     if (tool) {
+      // A late result supersedes an earlier "unknown" mark.
+      delete tool.phase;
       tool.result = result.result;
       tool.finished_ts = result.ts ?? Date.now() / 1000;
       return;

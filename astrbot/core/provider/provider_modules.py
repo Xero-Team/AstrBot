@@ -29,6 +29,7 @@ PROVIDER_MODULES = {
     "openai_whisper_selfhost": "astrbot.core.provider.sources.whisper_selfhosted_source",
     "xinference_stt": "astrbot.core.provider.sources.xinference_stt_provider",
     "openai_tts_api": "astrbot.core.provider.sources.openai_tts_api_source",
+    "stepfun_tts_api": "astrbot.core.provider.sources.stepfun_tts_api_source",
     "mimo_tts_api": "astrbot.core.provider.sources.mimo_tts_api_source",
     "deepseek_tts_api": "astrbot.core.provider.sources.deepseek_tts_api_source",
     "genie_tts": "astrbot.core.provider.sources.genie_tts",

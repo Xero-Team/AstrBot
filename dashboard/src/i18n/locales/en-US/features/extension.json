@@ -67,7 +67,7 @@
     "loading": "Loading...",
     "installed": "Installed",
     "unknown": "Unknown",
-    "unsupported": "Unsupported"
+    "unsupported": "Incompatible version"
   },
   "tooltips": {
     "enable": "Click to Enable",
@@ -257,12 +257,6 @@
       "confirm": "Continue",
       "cancel": "Cancel"
     },
-    "versionSupport": {
-      "title": "Version Support Warning",
-      "message": "This plugin declares an AstrBot version range that does not match your current version. You can ignore this warning and continue installation, but it may not work correctly.",
-      "confirm": "Ignore Warning and Install",
-      "cancel": "Cancel Installation"
-    },
     "forceUpdate": {
       "title": "No New Version Detected",
       "message": "No new version detected for this plugin. Do you want to force reinstall? This will pull the latest code from the remote repository.",
@@ -323,6 +317,7 @@
     "pluginDisabled": "This plugin is disabled. Enable it before opening its page.",
     "pluginPageNotFound": "Plugin page not found",
     "pluginPageLoadFailed": "Failed to load the plugin page",
+    "incompatibleAstrbotVersion": "This plugin is incompatible with your current AstrBot version.",
     "missingMarketPluginId": "This source record is missing legal plugin identifiers, so it cannot be installed from the market",
     "sourceBindSuccess": "Plugin source updated",
     "validatingPlugin": "Validating plugin...",

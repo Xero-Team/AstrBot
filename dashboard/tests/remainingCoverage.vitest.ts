@@ -234,8 +234,6 @@ describe('remaining coverage', () => {
     page.normalizePlatformList?.(['qq']);
     page.openInstallDialog?.();
     page.closeInstallDialog?.();
-    page.showVersionSupportWarning?.('old');
-    page.cancelInstallOnVersionWarning?.();
     page.checkAlreadyInstalled?.('demo');
     await invokeFns(page);
     expect(page).toBeTruthy();

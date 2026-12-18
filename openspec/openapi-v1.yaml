@@ -7197,6 +7197,8 @@ components:
           type: string
         ignore_version_check:
           type: boolean
+          deprecated: true
+          description: Accepted for compatibility. Installation always checks AstrBot version requirements.
         install_method:
           type: string
         registry_url:
@@ -7221,6 +7223,8 @@ components:
           type: string
         ignore_version_check:
           type: boolean
+          deprecated: true
+          description: Accepted for compatibility. Installation always checks AstrBot version requirements.
         install_method:
           type: string
         registry_url:

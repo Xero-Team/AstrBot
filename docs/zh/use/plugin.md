@@ -33,12 +33,14 @@ AstrBot 把插件称为 Star。插件可以注册指令、工具、事件监听�
 
 市场分类来自当前选择的插件源。点击插件列表上方的分类标签即可筛选，标签旁显示插件数量。当前市场源没有可用分类时，标签条只显示 **全部** 和插件总数。标签放不下时可以横向滚动或点箭头展开。
 
-安装前检查插件元数据里的 `astrbot_version`。需要 Dashboard 页面的插件必须同时声明：
+AstrBot 会在安装前检查插件元数据里的 `astrbot_version` 版本范围。若该范围不包含当前版本，插件市场会禁用安装按钮，仓库 URL 与 ZIP 上传安装也会被拒绝并清理，不会留下插件记录。该检查不可忽略。
+
+需要 Dashboard 页面的插件必须同时声明：
 
 - `requires.dashboard_extension: 1`
 - Extension Protocol v1 的 `assets.v1.json` 清单
 
-不兼容时改用 URL / 文件安装，或放弃该插件。本 fork 与上游都不保证第三方插件的安全性。扩展协议见 [Dashboard 扩展](/dev/star/plugin-dashboard-extension)。
+本 fork 与上游都不保证第三方插件的安全性。扩展协议见 [Dashboard 扩展](/dev/star/plugin-dashboard-extension)。
 
 ## 配置文件里的可用插件
 

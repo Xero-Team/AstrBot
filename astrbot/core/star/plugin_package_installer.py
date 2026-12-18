@@ -16,7 +16,11 @@ from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
 from astrbot.core.utils.io import remove_dir
 from astrbot.core.utils.pip_installer import PipInstaller
 
-from .plugin_runtime_common import ensure_plugin_requirements
+from .plugin_runtime_common import (
+    PluginVersionUnsupportedError,
+    ensure_plugin_requirements,
+    validate_astrbot_version_specifier,
+)
 from .updator import PluginUpdator
 
 if TYPE_CHECKING:
@@ -221,6 +225,16 @@ class PluginPackageInstaller:
             prefix=".plugin-upload-",
         ) as staging_dir:
             plugin_path = Path(staging_dir) / "plugin"
+            if not ignore_version_check:
+                inspection = self._updator.inspect_plugin_archive(zip_file_path)
+                metadata = inspection["metadata"]
+                is_valid, message = validate_astrbot_version_specifier(
+                    metadata.get("astrbot_version")
+                    if isinstance(metadata, dict)
+                    else None
+                )
+                if not is_valid:
+                    raise PluginVersionUnsupportedError(message)
             self._updator.unzip_file(zip_file_path, str(plugin_path))
             plugin_info = await self._install_from_staged_directory(
                 str(plugin_path),
@@ -267,6 +281,13 @@ class PluginPackageInstaller:
             target = Path(target_plugin_path)
             if plugin and plugin.reserved:
                 raise Exception("该插件是 AstrBot 保留插件，无法更新。")
+            if not ignore_version_check:
+                metadata = loader.load_metadata(plugin_path=plugin_path)
+                is_valid, message = validate_astrbot_version_specifier(
+                    metadata.astrbot_version
+                )
+                if not is_valid:
+                    raise PluginVersionUnsupportedError(message)
             if target.exists():
                 if (
                     target.is_symlink()

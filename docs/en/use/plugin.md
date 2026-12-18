@@ -33,12 +33,14 @@ Appearing in that list does not mean the plugin runs on this branch. This fork r
 
 Category filters come from the selected market source. Select a chip above the plugin list to filter; each chip shows its plugin count. When the current market source has no usable categories, the row shows only **All** and the total plugin count. An overflowing row scrolls horizontally or expands with the arrow.
 
-Check `astrbot_version` in the plugin metadata before installing. Plugins that need a Dashboard page must declare both:
+AstrBot checks the `astrbot_version` range in the plugin metadata before installing. If the range excludes the current version, the marketplace disables the install button, and repository URL or ZIP upload installs are rejected and removed without leaving a plugin record. There is no override.
+
+Plugins that need a Dashboard page must declare both:
 
 - `requires.dashboard_extension: 1`
 - an Extension Protocol v1 `assets.v1.json` manifest
 
-If it is incompatible, install from a URL or file, or skip the plugin. Neither this fork nor upstream guarantees third-party plugin safety. The protocol is in [Dashboard extensions](/en/dev/star/plugin-dashboard-extension).
+Neither this fork nor upstream guarantees third-party plugin safety. The protocol is in [Dashboard extensions](/en/dev/star/plugin-dashboard-extension).
 
 ## Per-profile plugin set
 

@@ -851,7 +851,11 @@ class PluginGithubInstallRequest(BaseModel):
     repository: str
     download_url: str | None = None
     proxy: str | None = None
-    ignore_version_check: bool | None = None
+    ignore_version_check: bool | None = Field(
+        default=None,
+        deprecated=True,
+        description="Accepted for compatibility. Installation always checks AstrBot version requirements.",
+    )
     install_method: str | None = None
     registry_url: str | None = None
     market_plugin_id: str | None = None
@@ -863,7 +867,11 @@ class PluginUrlInstallRequest(BaseModel):
     url: str
     download_url: str | None = None
     proxy: str | None = None
-    ignore_version_check: bool | None = None
+    ignore_version_check: bool | None = Field(
+        default=None,
+        deprecated=True,
+        description="Accepted for compatibility. Installation always checks AstrBot version requirements.",
+    )
     install_method: str | None = None
     registry_url: str | None = None
     market_plugin_id: str | None = None

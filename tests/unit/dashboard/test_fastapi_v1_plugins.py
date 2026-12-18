@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 
 from astrbot.core.config.astrbot_config import AstrBotConfig
+from astrbot.core.star.plugin_runtime_common import PluginVersionUnsupportedError
 from tests.unit.dashboard.fastapi_v1_support import *  # noqa: F403
 
 
@@ -87,7 +88,6 @@ async def test_v1_plugin_url_install_accepts_download_url(
         "url": "https://github.com/AstrBotDevs/astrbot-plugin-demo",
         "download_url": "https://cdn.example/plugin.zip",
         "proxy": None,
-        "ignore_version_check": True,
         "install_method": "market",
         "registry_url": "https://example.com/plugins.json",
         "market_plugin_id": "AstrBotDevs/astrbot-plugin-demo",
@@ -158,12 +158,10 @@ async def test_plugin_service_market_install_uses_registry_entry(
     async def fake_install_plugin(
         repo_url,
         proxy="",
-        ignore_version_check=False,
         download_url="",
     ):
         captured["repo_url"] = repo_url
         captured["proxy"] = proxy
-        captured["ignore_version_check"] = ignore_version_check
         captured["download_url"] = download_url
         return {"name": "astrbot_plugin_demo"}
 
@@ -218,7 +216,7 @@ async def test_plugin_service_market_install_uses_registry_entry(
     assert captured["repo_url"] == "https://github.com/AstrBotDevs/astrbot-plugin-demo"
     assert captured["download_url"] == "https://cdn.example/market-plugin.zip"
     assert captured["proxy"] == "https://proxy.example"
-    assert captured["ignore_version_check"] is True
+    assert "ignore_version_check" not in captured
     record = captured["records"]["astrbot_plugin_demo"]
     assert record["install_method"] == "market"
     assert record["repo"] == captured["repo_url"]
@@ -229,6 +227,83 @@ async def test_plugin_service_market_install_uses_registry_entry(
         assert record["category"] == category
     else:
         assert "category" not in record
+
+
+@pytest.mark.asyncio
+async def test_v1_plugin_market_annotates_support_and_blocks_incompatible_install(
+    asgi_app: FastAPI,
+    asgi_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    service = asgi_app.state.services.plugins
+    entry = {
+        "author": "AstrBotDevs",
+        "repo": "https://github.com/AstrBotDevs/astrbot-plugin-demo",
+        "download_url": "https://cdn.example/plugin.zip",
+        "astrbot_version": ">=999.0",
+    }
+    market = {"astrbot-plugin-demo": entry}
+    monkeypatch.setattr(
+        service,
+        "get_online_plugins",
+        AsyncMock(return_value=(market, None)),
+    )
+    install = AsyncMock()
+    monkeypatch.setattr(
+        service.plugin_lifecycle,
+        "install_plugin",
+        install,
+    )
+
+    listing = await asgi_client.get("/api/v1/plugins/market", headers=_jwt_headers())
+    listed_entry = listing.json()["data"]["astrbot-plugin-demo"]
+    assert listed_entry["astrbot_version_supported"] is False
+    assert ">=999.0" in listed_entry["astrbot_support_message"]
+    assert "astrbot_version_supported" not in entry
+
+    response = await asgi_client.post(
+        "/api/v1/plugins/install/url",
+        json={
+            "url": "https://github.com/AstrBotDevs/astrbot-plugin-demo",
+            "install_method": "market",
+            "market_plugin_id": "AstrBotDevs/astrbot-plugin-demo",
+            "ignore_version_check": True,
+        },
+        headers=_jwt_headers(),
+    )
+    assert response.json()["status"] == "error"
+    assert ">=999.0" in response.json()["message"]
+    install.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_v1_plugin_upload_blocks_incompatible_plugin(
+    asgi_app: FastAPI,
+    asgi_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    service = asgi_app.state.services.plugins
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.plugin_service.save_upload_to_path",
+        AsyncMock(return_value=None),
+    )
+    upload = AsyncMock(side_effect=PluginVersionUnsupportedError(">=999.0"))
+    monkeypatch.setattr(
+        service.plugin_lifecycle,
+        "install_plugin_from_file",
+        upload,
+    )
+    persist = AsyncMock()
+    monkeypatch.setattr(service, "persist_plugin_install_source", persist)
+
+    response = await asgi_client.post(
+        "/api/v1/plugins/install/upload",
+        files={"file": ("plugin.zip", b"zip-bytes", "application/zip")},
+        headers=_jwt_headers(),
+    )
+    assert response.json()["status"] == "error"
+    assert ">=999.0" in response.json()["message"]
+    persist.assert_not_awaited()
 
 
 @pytest.mark.asyncio

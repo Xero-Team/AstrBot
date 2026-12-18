@@ -66,7 +66,6 @@ export interface PluginMarketItem {
   market_category?: PluginMarketCategory;
   market_plugin_id?: string;
   support_platforms?: string[];
-  astrbot_support_checked?: boolean;
   astrbot_version_supported?: boolean;
   astrbot_support_message?: string;
   [key: string]: unknown;

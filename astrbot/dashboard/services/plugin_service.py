@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,7 +24,10 @@ from astrbot.core.star.filter.regex import RegexFilter
 from astrbot.core.star.plugin_extension_coordinator import PluginExtensionCoordinator
 from astrbot.core.star.plugin_lifecycle import PluginLifecycle
 from astrbot.core.star.plugin_package_installer import PluginPackageInstaller
-from astrbot.core.star.plugin_runtime_common import PluginVersionUnsupportedError
+from astrbot.core.star.plugin_runtime_common import (
+    PluginVersionUnsupportedError,
+    validate_astrbot_version_specifier,
+)
 from astrbot.core.star.plugin_runtime_loader import PluginRuntimeLoader
 from astrbot.core.star.star import PluginRegistry, StarMetadata
 from astrbot.core.star.star_handler import EventType, HandlerRegistry
@@ -42,6 +46,7 @@ from astrbot.dashboard.upload_utils import save_upload_to_path
 PLUGIN_UPDATE_CONCURRENCY = 3
 PLUGIN_OPERATION_FAILED_MESSAGE = "插件操作失败，请查看服务端日志。"
 PLUGIN_UPDATE_FAILED_MESSAGE = "更新失败，请查看服务端日志。"
+PLUGIN_VERSION_UNSUPPORTED_MESSAGE = "当前 AstrBot 版本不满足插件要求，无法安装。"
 PLUGIN_INSTALL_SOURCES_KEY = "plugin_install_sources"
 PLUGIN_DEFAULT_REGISTRY_NAME = "Default"
 PLUGIN_UPDATE_DISABLED_MESSAGE = "该插件不是通过插件市场安装，无法检测或执行更新。"
@@ -75,19 +80,6 @@ class PluginServiceError(Exception):
     ) -> None:
         super().__init__(message)
         self.public_message = public_message or message
-
-
-class PluginServiceWarning(Exception):
-    def __init__(
-        self,
-        message: str,
-        data: dict[str, Any],
-        *,
-        public_message: str | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.public_message = public_message or message
-        self.data = data
 
 
 class PluginService:
@@ -1000,6 +992,39 @@ class PluginService:
         logger.error("请求插件市场失败: %s", last_error)
         raise PluginServiceError("获取插件列表失败，且没有可用的缓存数据")
 
+    async def get_online_plugins_for_dashboard(
+        self,
+        *,
+        custom_registry: str | None,
+        force_refresh: bool,
+    ) -> tuple[Any, str | None]:
+        """List marketplace entries with AstrBot version support annotations."""
+        market_data, message = await self.get_online_plugins(
+            custom_registry=custom_registry,
+            force_refresh=force_refresh,
+        )
+        if not isinstance(market_data, (dict, list)):
+            return market_data, message
+
+        plugins = market_data.copy()
+        entries = (
+            market_data.items()
+            if isinstance(market_data, dict)
+            else enumerate(market_data)
+        )
+        for key, entry in entries:
+            if key == "$meta" or not isinstance(entry, dict):
+                continue
+            supported, reason = validate_astrbot_version_specifier(
+                entry.get("astrbot_version")
+            )
+            plugins[key] = {
+                **entry,
+                "astrbot_version_supported": supported,
+                "astrbot_support_message": reason,
+            }
+        return plugins, message
+
     @staticmethod
     def build_registry_source(custom_url: str | None) -> RegistrySource:
         data_dir = get_astrbot_data_path()
@@ -1257,6 +1282,12 @@ class PluginService:
                 "插件源中未找到该插件，无法安装。",
                 public_message="插件源中未找到该插件，无法安装。",
             )
+
+        supported, reason = validate_astrbot_version_specifier(
+            market_plugin.get("astrbot_version")
+        )
+        if not supported:
+            raise PluginServiceError(f"{PLUGIN_VERSION_UNSUPPORTED_MESSAGE} {reason}")
 
         repo_url = str(market_plugin.get("repo") or "").strip()
         if not repo_url:
@@ -1580,7 +1611,6 @@ class PluginService:
         payload = data if isinstance(data, dict) else {}
         repo_url = str(payload.get("url") or "").strip()
         download_url = str(payload.get("download_url") or "").strip()
-        ignore_version_check = bool(payload.get("ignore_version_check", False))
         market_install_info = await self.resolve_market_install_info(payload)
         if market_install_info:
             repo_url = market_install_info["repo"]
@@ -1609,7 +1639,6 @@ class PluginService:
             plugin_info = await self.plugin_lifecycle.install_plugin(
                 repo_url,
                 proxy or "",
-                ignore_version_check=ignore_version_check,
                 download_url=download_url,
             )
             await self.persist_plugin_install_source(
@@ -1631,35 +1660,29 @@ class PluginService:
             logger.info(f"安装插件 {repo_url} 成功。")
             return plugin_info or {}, "安装成功。"
         except PluginVersionUnsupportedError as exc:
-            raise PluginServiceWarning(
-                str(exc),
-                {
-                    "warning_type": "astrbot_version_unsupported",
-                    "can_ignore": True,
-                },
-                public_message="当前 AstrBot 版本不满足插件要求",
+            raise PluginServiceError(
+                f"{PLUGIN_VERSION_UNSUPPORTED_MESSAGE} {exc}"
             ) from exc
 
     async def install_plugin_upload(
         self,
         *,
         upload_file: UploadFile,
-        ignore_version_check: bool,
     ) -> tuple[dict, str]:
         self._ensure_not_demo()
         logger.info(f"正在安装用户上传的插件 {upload_file.filename}")
-        filename = str(upload_file.filename or "plugin.zip").replace("\\", "/")
-        temp_root = get_astrbot_temp_path()
-        file_path = os.path.join(
-            temp_root,
-            f"plugin_upload_{os.path.basename(filename) or 'plugin.zip'}",
-        )
-        await save_upload_to_path(upload_file, file_path, root=temp_root)
+        temp_root = Path(get_astrbot_temp_path())
+        temp_root.mkdir(parents=True, exist_ok=True)
         try:
-            plugin_info = await self.plugin_lifecycle.install_plugin_from_file(
-                file_path,
-                ignore_version_check=ignore_version_check,
-            )
+            with tempfile.TemporaryDirectory(
+                dir=temp_root,
+                prefix="plugin-upload-",
+            ) as temp_dir:
+                file_path = str(Path(temp_dir) / "plugin.zip")
+                await save_upload_to_path(upload_file, file_path, root=temp_root)
+                plugin_info = await self.plugin_lifecycle.install_plugin_from_file(
+                    file_path,
+                )
             await self.persist_plugin_install_source(
                 plugin_info,
                 {},
@@ -1670,13 +1693,8 @@ class PluginService:
             logger.info(f"安装插件 {upload_file.filename} 成功")
             return plugin_info or {}, "安装成功。"
         except PluginVersionUnsupportedError as exc:
-            raise PluginServiceWarning(
-                str(exc),
-                {
-                    "warning_type": "astrbot_version_unsupported",
-                    "can_ignore": True,
-                },
-                public_message="当前 AstrBot 版本不满足插件要求",
+            raise PluginServiceError(
+                f"{PLUGIN_VERSION_UNSUPPORTED_MESSAGE} {exc}"
             ) from exc
 
     async def uninstall_plugin(self, data: object) -> tuple[None, str]:
@@ -2007,6 +2025,5 @@ __all__ = [
     "PLUGIN_UPDATE_SOURCE_REQUIRED_MESSAGE",
     "PluginService",
     "PluginServiceError",
-    "PluginServiceWarning",
     "RegistrySource",
 ]

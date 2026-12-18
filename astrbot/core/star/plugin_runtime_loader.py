@@ -16,12 +16,9 @@ from types import ModuleType
 from typing import Any, NotRequired, TypedDict
 
 import yaml
-from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.version import InvalidVersion, Version
 
 from astrbot import logger
 from astrbot.core.config.astrbot_config import AstrBotConfig
-from astrbot.core.config.default import VERSION
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.plugin_scope import plugin_scope
@@ -45,6 +42,7 @@ from .plugin_runtime_common import (
     ImportDependencyRecoveryMode,
     ImportDependencyRecoveryState,
     PluginVersionUnsupportedError,
+    validate_astrbot_version_specifier,
 )
 from .register.star_handler import collect_plugin_module_declarations
 from .star import (
@@ -388,32 +386,10 @@ class PluginRuntimeLoader:
 
     @staticmethod
     def validate_astrbot_version_specifier(
-        version_spec: str | None,
+        version_spec: object,
     ) -> tuple[bool, str | None]:
         """Check an optional PEP 440 plugin version range."""
-        if not version_spec or not version_spec.strip():
-            return True, None
-        normalized_spec = version_spec.strip()
-        try:
-            specifier = SpecifierSet(normalized_spec)
-        except InvalidSpecifier:
-            return (
-                False,
-                "Invalid astrbot_version. Use a PEP 440 range, e.g. >=4.16,<5.",
-            )
-        try:
-            current_version = Version(VERSION)
-        except InvalidVersion:
-            return (
-                False,
-                f"Invalid current AstrBot version: {VERSION}. Cannot check plugin version range.",
-            )
-        if not specifier.contains(current_version, prereleases=True):
-            return (
-                False,
-                f"AstrBot {VERSION} does not satisfy plugin astrbot_version: {normalized_spec}",
-            )
-        return True, None
+        return validate_astrbot_version_specifier(version_spec)
 
     @staticmethod
     def _recovery_state(

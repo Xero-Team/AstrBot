@@ -687,6 +687,11 @@ export type PluginGithubInstallRequest = {
    */
   download_url?: string;
   proxy?: string;
+  /**
+   * Accepted for compatibility. Installation always checks AstrBot version requirements.
+   *
+   * @deprecated
+   */
   ignore_version_check?: boolean;
   install_method?: string;
   registry_url?: string;
@@ -700,6 +705,11 @@ export type PluginUrlInstallRequest = {
    */
   download_url?: string;
   proxy?: string;
+  /**
+   * Accepted for compatibility. Installation always checks AstrBot version requirements.
+   *
+   * @deprecated
+   */
   ignore_version_check?: boolean;
   install_method?: string;
   registry_url?: string;

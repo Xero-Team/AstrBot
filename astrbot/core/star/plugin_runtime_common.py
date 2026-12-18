@@ -14,13 +14,48 @@ import tempfile
 from dataclasses import dataclass
 from enum import Enum, auto
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
+
 from astrbot import logger
+from astrbot.core.config.default import VERSION
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.pip_installer import DependencyConflictError, PipInstaller
 from astrbot.core.utils.requirements_utils import (
     MissingRequirementsPlan,
     plan_missing_requirements_install,
 )
+
+
+def validate_astrbot_version_specifier(
+    version_spec: object,
+) -> tuple[bool, str | None]:
+    """Check an optional PEP 440 plugin AstrBot version range."""
+    if not isinstance(version_spec, str):
+        return True, None
+    normalized_spec = version_spec.strip()
+    if not normalized_spec:
+        return True, None
+    try:
+        specifier = SpecifierSet(normalized_spec)
+    except InvalidSpecifier:
+        return (
+            False,
+            "Invalid astrbot_version. Use a PEP 440 range, e.g. >=4.16,<5.",
+        )
+    try:
+        current_version = Version(VERSION)
+    except InvalidVersion:
+        return (
+            False,
+            f"Invalid current AstrBot version: {VERSION}. Cannot check plugin version range.",
+        )
+    if not specifier.contains(current_version, prereleases=True):
+        return (
+            False,
+            f"AstrBot {VERSION} does not satisfy plugin astrbot_version: {normalized_spec}",
+        )
+    return True, None
 
 
 class PluginVersionUnsupportedError(Exception):

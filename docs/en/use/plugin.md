@@ -8,7 +8,7 @@ Open **Extensions → AstrBot Plugins**. The per-profile plugin set is under **C
 
 The **AstrBot Plugins** tab enables, disables, reloads, and uninstalls plugins, and shows load errors.
 
-Updating a plugin opens a confirmation dialog. When the selected marketplace record provides a `changelog_url`, the dialog shows the target version's changelog before you confirm; if it fails to load, you can still continue the update.
+Updating a plugin opens a confirmation dialog. The confirm button shows progress while the update runs, and **Update All Plugins** keeps any failure listed inside its own dialog. When the selected marketplace record provides a `changelog_url`, the dialog shows the target version's changelog before you confirm; if it fails to load, you can still continue the update. When a plugin has no detected update, the same dialog asks you to confirm a forced update instead.
 
 After load, unload, reload, enable, or disable, AstrBot immediately rebuilds the command catalog and refreshes enabled Telegram / Discord native command surfaces. You do not wait for the next message.
 

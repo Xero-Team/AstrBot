@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import AstrBotConfig from '@/components/shared/AstrBotConfig.vue';
-import ConsoleDisplayer from '@/components/shared/ConsoleDisplayer.vue';
 import ReadmeDialog from '@/components/shared/ReadmeDialog.vue';
 import ProxySelector from '@/components/shared/ProxySelector.vue';
 import UninstallConfirmDialog from '@/components/shared/UninstallConfirmDialog.vue';
@@ -42,14 +41,16 @@ const {
   snack_show,
   snack_success,
   configDialog,
+  configSubmitting,
   extension_config,
   pluginMarketData,
-  loadingDialog,
   curr_namespace,
+  updatingAll,
   readmeDialog,
-  forceUpdateDialog,
   updateConfirmDialog,
+  updateSubmitting,
   updateAllConfirmDialog,
+  updateAllError,
   changelogDialog,
   loading_,
   dangerConfirmDialog,
@@ -74,13 +75,9 @@ const {
   upload_file,
   uploadTab,
   updatableExtensions,
-  resetLoadingDialog,
   handleUninstallConfirm,
-  closeUpdateConfirmDialog,
   confirmUpdatePlugin,
-  confirmUpdateAll,
-  cancelUpdateAll,
-  confirmForceUpdate,
+  updateAllExtensions,
   updateConfig,
   updatePluginLogLevel,
   pluginLogLevelSaving,
@@ -230,9 +227,11 @@ const updateChangelogKey = computed(() =>
 const updateChangelogMissing = ref(false);
 const showUpdateChangelog = computed(
   () =>
+    !updateConfirmDialog.force &&
     Boolean(
       updateDialogTargetVersion.value && updateDialogChangelogUrl.value,
-    ) && !updateChangelogMissing.value,
+    ) &&
+    !updateChangelogMissing.value,
 );
 
 watch([() => updateConfirmDialog.show, updateChangelogKey], () => {
@@ -381,6 +380,7 @@ const updateDialogPluginLogo = computed(() => {
   <!-- 配置对话框 -->
   <v-dialog
     v-model="configDialog"
+    :persistent="configSubmitting"
     max-width="900"
     scrollable
     :aria-label="tm('dialogs.config.title')"
@@ -389,7 +389,10 @@ const updateDialogPluginLogo = computed(() => {
       <v-card-title class="text-headline-medium pa-4 pl-6 pb-0">{{
         tm('dialogs.config.title')
       }}</v-card-title>
-      <v-card-text class="extension-config-dialog__content">
+      <v-card-text
+        class="extension-config-dialog__content"
+        :inert="configSubmitting"
+      >
         <div
           class="d-flex align-center justify-space-between flex-wrap ga-3 mb-4"
         >
@@ -430,71 +433,21 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-text>
       <v-card-actions class="extension-config-dialog__actions">
         <v-spacer></v-spacer>
-        <v-btn color="primary" variant="text" @click="updateConfig">{{
-          tm('buttons.saveAndClose')
-        }}</v-btn>
-        <v-btn color="primary" variant="text" @click="configDialog = false">{{
-          tm('buttons.close')
-        }}</v-btn>
-      </v-card-actions>
-    </v-card>
-  </v-dialog>
-
-  <!-- 加载对话框 -->
-  <v-dialog
-    v-model="loadingDialog.show"
-    width="700"
-    persistent
-    transition="dialog-transition"
-    :aria-label="loadingDialog.title"
-  >
-    <v-card class="app-dialog">
-      <v-card-title class="text-title-medium">{{
-        loadingDialog.title
-      }}</v-card-title>
-      <v-card-text class="extension-loading-dialog__content">
-        <v-progress-linear
-          v-if="loadingDialog.statusCode === 0"
-          indeterminate
+        <v-btn
           color="primary"
-          class="mb-4"
-        ></v-progress-linear>
-
-        <v-fade-transition>
-          <div v-if="loadingDialog.statusCode !== 0" class="py-8 text-center">
-            <v-icon
-              class="mb-6"
-              :color="loadingDialog.statusCode === 1 ? 'success' : 'error'"
-              :icon="
-                loadingDialog.statusCode === 1
-                  ? 'mdi-check-circle-outline'
-                  : 'mdi-alert-circle-outline'
-              "
-              size="128"
-            ></v-icon>
-            <div class="text-title-large font-weight-bold">
-              {{ loadingDialog.result }}
-            </div>
-          </div>
-        </v-fade-transition>
-
-        <div class="extension-loading-dialog__logs">
-          <h3>{{ tm('dialogs.loading.logs') }}</h3>
-          <ConsoleDisplayer
-            history-num="10"
-            class="extension-loading-dialog__console"
-          >
-          </ConsoleDisplayer>
-        </div>
-      </v-card-text>
-
-      <v-divider></v-divider>
-
-      <v-card-actions class="pa-4">
-        <v-spacer></v-spacer>
-        <v-btn color="primary" variant="text" @click="resetLoadingDialog">{{
-          tm('buttons.close')
-        }}</v-btn>
+          variant="text"
+          :loading="configSubmitting"
+          :disabled="configSubmitting"
+          @click="updateConfig"
+          >{{ tm('buttons.saveAndClose') }}</v-btn
+        >
+        <v-btn
+          color="primary"
+          variant="text"
+          :disabled="configSubmitting"
+          @click="configDialog = false"
+          >{{ tm('buttons.close') }}</v-btn
+        >
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -540,7 +493,9 @@ const updateDialogPluginLogo = computed(() => {
   <!-- 更新全部插件确认对话框 -->
   <v-dialog
     v-model="updateAllConfirmDialog.show"
+    :persistent="updatingAll"
     max-width="420"
+    scrollable
     :aria-label="tm('dialogs.updateAllConfirm.title')"
   >
     <v-card class="app-dialog">
@@ -549,7 +504,15 @@ const updateDialogPluginLogo = computed(() => {
         {{ tm('dialogs.updateAllConfirm.title') }}
       </v-card-title>
       <v-card-text>
-        <p class="text-body-1">
+        <v-alert
+          v-if="updateAllError"
+          type="error"
+          variant="tonal"
+          style="white-space: pre-wrap; overflow-wrap: anywhere"
+        >
+          {{ updateAllError }}
+        </v-alert>
+        <p v-else class="text-body-1">
           {{
             tm('dialogs.updateAllConfirm.message', {
               count: updatableExtensions.length,
@@ -559,12 +522,20 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-text>
       <v-card-actions class="pa-4">
         <v-spacer></v-spacer>
-        <v-btn variant="text" @click="cancelUpdateAll">{{
-          tm('buttons.cancel')
-        }}</v-btn>
-        <v-btn color="warning" variant="flat" @click="confirmUpdateAll">{{
-          tm('dialogs.updateAllConfirm.confirm')
-        }}</v-btn>
+        <v-btn
+          variant="text"
+          :disabled="updatingAll"
+          @click="updateAllConfirmDialog.show = false"
+          >{{ tm('buttons.cancel') }}</v-btn
+        >
+        <v-btn
+          color="warning"
+          variant="flat"
+          :loading="updatingAll"
+          :disabled="updatingAll || updatableExtensions.length === 0"
+          @click="updateAllExtensions"
+          >{{ tm('dialogs.updateAllConfirm.confirm') }}</v-btn
+        >
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -1229,12 +1200,27 @@ const updateDialogPluginLogo = computed(() => {
   <v-dialog
     v-model="updateConfirmDialog.show"
     :width="showUpdateChangelog ? 720 : 500"
+    :persistent="updateSubmitting"
     :scrollable="showUpdateChangelog"
     :aria-label="tm('dialogs.update.title')"
   >
     <v-card class="app-dialog">
-      <v-card-title class="text-headline-small pa-4 pb-0 pl-6">
-        {{ tm('dialogs.update.title') }}
+      <v-card-title
+        class="text-headline-small pa-4 pb-0 pl-6 d-flex align-center"
+      >
+        <v-icon
+          v-if="updateConfirmDialog.force"
+          color="info"
+          class="mr-2"
+          icon="mdi-information-outline"
+        />
+        {{
+          tm(
+            updateConfirmDialog.force
+              ? 'dialogs.forceUpdate.title'
+              : 'dialogs.update.title',
+          )
+        }}
       </v-card-title>
       <v-card-text>
         <div class="market-install-confirm">
@@ -1264,6 +1250,10 @@ const updateDialogPluginLogo = computed(() => {
               </div>
             </div>
           </div>
+
+          <p v-if="updateConfirmDialog.force" class="mt-4">
+            {{ tm('dialogs.forceUpdate.message') }}
+          </p>
 
           <template v-if="updateConfirmDialog.show && showUpdateChangelog">
             <v-divider class="my-4" />
@@ -1310,38 +1300,28 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-text>
       <v-card-actions>
         <v-spacer></v-spacer>
-        <v-btn variant="text" @click="closeUpdateConfirmDialog">
+        <v-btn
+          variant="text"
+          :disabled="updateSubmitting"
+          @click="updateConfirmDialog.show = false"
+        >
           {{ tm('buttons.cancel') }}
         </v-btn>
-        <v-btn color="primary" variant="flat" @click="confirmUpdatePlugin">
-          {{ tm('dialogs.update.confirm') }}
+        <v-btn
+          color="primary"
+          variant="flat"
+          :loading="updateSubmitting"
+          :disabled="updateSubmitting || !selectedUpdateExtension"
+          @click="confirmUpdatePlugin"
+        >
+          {{
+            tm(
+              updateConfirmDialog.force
+                ? 'dialogs.forceUpdate.confirm'
+                : 'dialogs.update.confirm',
+            )
+          }}
         </v-btn>
-      </v-card-actions>
-    </v-card>
-  </v-dialog>
-
-  <!-- 强制更新确认对话框 -->
-  <v-dialog
-    v-model="forceUpdateDialog.show"
-    max-width="420"
-    :aria-label="tm('dialogs.forceUpdate.title')"
-  >
-    <v-card class="app-dialog">
-      <v-card-title class="text-title-small d-flex align-center">
-        <v-icon color="info" class="mr-2">mdi-information-outline</v-icon>
-        {{ tm('dialogs.forceUpdate.title') }}
-      </v-card-title>
-      <v-card-text>
-        {{ tm('dialogs.forceUpdate.message') }}
-      </v-card-text>
-      <v-card-actions>
-        <v-spacer></v-spacer>
-        <v-btn variant="text" @click="forceUpdateDialog.show = false">{{
-          tm('buttons.cancel')
-        }}</v-btn>
-        <v-btn color="primary" variant="flat" @click="confirmForceUpdate">{{
-          tm('dialogs.forceUpdate.confirm')
-        }}</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -1474,19 +1454,5 @@ const updateDialogPluginLogo = computed(() => {
 
 .source-manager-dialog__actions {
   flex-shrink: 0;
-}
-
-.extension-loading-dialog__content {
-  max-height: calc(100dvh - 200px);
-  overflow-y: auto;
-}
-
-.extension-loading-dialog__logs {
-  margin-top: var(--astrbot-space-8);
-}
-
-.extension-loading-dialog__console {
-  height: 200px;
-  margin: var(--astrbot-space-4) 0 var(--astrbot-space-6);
 }
 </style>

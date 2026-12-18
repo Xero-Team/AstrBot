@@ -1,11 +1,18 @@
 <script setup>
-import { useRouter, withBase } from 'vitepress';
+import { useData, useRouter, withBase } from 'vitepress';
 
 const router = useRouter();
+const { localeIndex, theme } = useData();
 const notFoundImageSrc = withBase('/404-seio.png');
 
 const goHome = () => {
-  router.go('/');
+  const logoLink =
+    typeof theme.value.logoLink === 'string'
+      ? theme.value.logoLink
+      : theme.value.logoLink?.link;
+  router.go(
+    logoLink || (localeIndex.value === 'root' ? '/' : `/${localeIndex.value}/`),
+  );
 };
 </script>
 

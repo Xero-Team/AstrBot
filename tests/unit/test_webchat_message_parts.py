@@ -1,10 +1,12 @@
+import base64
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import astrbot.core.utils.media_utils as media_utils
 from astrbot.api.event import MessageChain
-from astrbot.api.message_components import File, Json
+from astrbot.api.message_components import File, Json, Record
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
@@ -41,6 +43,30 @@ async def test_webchat_file_send_keeps_original_filename(tmp_path):
     assert display_name == "report.txt"
     assert stored_name != display_name
     assert (attachments_dir / stored_name).exists()
+
+
+@pytest.mark.asyncio
+async def test_webchat_record_payload_uses_detected_audio_suffix(tmp_path, monkeypatch):
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(tmp_path))
+    attachments_dir = tmp_path / "attachments"
+    attachments_dir.mkdir()
+    mp3_bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 32
+    queue_manager = WebChatQueueManager()
+    queue = queue_manager.get_or_create_back_queue("message-record")
+
+    await emit_webchat_response(
+        queue_manager,
+        "message-record",
+        MessageChain([Record.fromBase64(base64.b64encode(mp3_bytes).decode())]),
+        attachments_dir=attachments_dir,
+    )
+
+    payload = await queue.get()
+    filename = payload["data"].removeprefix("[RECORD]")
+
+    assert payload["type"] == "record"
+    assert filename.endswith(".mp3")
+    assert (attachments_dir / filename).read_bytes() == mp3_bytes
 
 
 @pytest.mark.asyncio

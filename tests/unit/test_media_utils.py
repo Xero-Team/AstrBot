@@ -1504,6 +1504,62 @@ def test_audio_magic_type_recognizes_tencent_silk_prefixes(tmp_path, prefix):
     assert media_utils._get_audio_magic_type(str(path)) == "silk"
 
 
+def test_detect_audio_mime_type_sniffs_headers():
+    assert media_utils.detect_audio_mime_type(b"ID3" + b"\x00" * 32) == "audio/mpeg"
+    assert (
+        media_utils.detect_audio_mime_type(b"\x00\x00\x00\x18ftypM4A " + b"\x00" * 16)
+        == "audio/mp4"
+    )
+    assert (
+        media_utils.detect_audio_mime_type(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+        == "audio/wav"
+    )
+    # ADTS AAC and MPEG audio share the 0xFFF sync word.
+    assert media_utils.detect_audio_mime_type(b"\xff\xf1" + b"\x00" * 32) == "audio/aac"
+    assert (
+        media_utils.detect_audio_mime_type(b"\xff\xfb" + b"\x00" * 32) == "audio/mpeg"
+    )
+    assert (
+        media_utils.detect_audio_mime_type(b"not audio", default_mime_type="audio/wav")
+        == "audio/wav"
+    )
+
+
+def test_detect_audio_mime_type_from_base64_handles_short_and_invalid_input():
+    payload = base64.b64encode(b"ID3" + b"\x00" * 32).decode()
+
+    assert media_utils.detect_audio_mime_type_from_base64(payload) == "audio/mpeg"
+    assert (
+        media_utils.detect_audio_mime_type_from_base64(
+            "", default_mime_type="audio/wav"
+        )
+        == "audio/wav"
+    )
+    assert (
+        media_utils.detect_audio_mime_type_from_base64(
+            "not base64!", default_mime_type="audio/wav"
+        )
+        == "audio/wav"
+    )
+
+
+@pytest.mark.asyncio
+async def test_record_convert_to_base64_preserves_mp3_payloads(tmp_path, monkeypatch):
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(tmp_path))
+    mp3_bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 32
+    misnamed_path = tmp_path / "voice.wav"
+    misnamed_path.write_bytes(mp3_bytes)
+
+    async def fail_ensure_wav(*args, **kwargs):
+        raise AssertionError("MP3 payloads must not be converted to WAV")
+
+    monkeypatch.setattr(media_utils, "ensure_wav", fail_ensure_wav)
+
+    expected = base64.b64encode(mp3_bytes).decode()
+    assert await Record.fromFileSystem(misnamed_path).convert_to_base64() == expected
+    assert await Record.fromBase64(expected).convert_to_base64() == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("prefix", [b"\x02", b"\x03"])
 async def test_tencent_silk_to_wav_strips_the_marker(monkeypatch, tmp_path, prefix):

@@ -18,6 +18,7 @@ from astrbot.core.webchat.run_coordinator import WebChatRun, WebChatRunCoordinat
 from astrbot.dashboard.api import open_api as open_api_routes
 from astrbot.dashboard.api.auth import AuthContext as DashboardAuthContext
 from astrbot.dashboard.services.chat_service import (
+    WEBCHAT_AUDIO_MIME_TYPES,
     WEBCHAT_IMAGE_MIME_TYPES,
     ChatRunState,
     ChatService,
@@ -453,6 +454,29 @@ async def test_resolve_attachment_file_rejects_missing_attachment(tmp_path):
 
     with pytest.raises(ChatServiceError, match="Attachment not found"):
         await service.resolve_attachment_file("att-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("suffix", "expected_mime_type"),
+    WEBCHAT_AUDIO_MIME_TYPES.items(),
+)
+async def test_resolve_webchat_file_uses_the_audio_suffix_mime_type(
+    tmp_path,
+    suffix: str,
+    expected_mime_type: str,
+) -> None:
+    service = _service()
+    attachments_dir = tmp_path / "attachments"
+    attachments_dir.mkdir()
+    service.attachments_dir = str(attachments_dir)
+    audio_path = attachments_dir / f"record{suffix}"
+    audio_path.write_bytes(b"audio")
+
+    resolved_path, mime_type = await service.resolve_webchat_file(audio_path.name)
+
+    assert resolved_path == str(audio_path.resolve())
+    assert mime_type == expected_mime_type
 
 
 @pytest.mark.asyncio

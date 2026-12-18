@@ -1585,3 +1585,21 @@ async def test_tencent_silk_to_wav_strips_the_marker(monkeypatch, tmp_path, pref
 
     assert captured["data"] == b"#!SILK_V3payload"
     assert wav_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_image_base64_data_degrades_download_http_error(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(tmp_path))
+    resolve = media_utils.resolve_media_ref_to_base64_data
+    url = "https://example.com/expired.jpg"
+    err = media_utils.DownloadFileHTTPError("HTTP status code: 400")
+    monkeypatch.setattr(media_utils, "download_file", AsyncMock(side_effect=err))
+    assert await resolve(url, media_type="image") is None
+    with pytest.raises(media_utils.DownloadFileHTTPError):
+        await resolve(url, media_type="image", strict=True)
+    boom = RuntimeError("unexpected")
+    monkeypatch.setattr(media_utils, "download_file", AsyncMock(side_effect=boom))
+    with pytest.raises(RuntimeError, match="unexpected"):
+        await resolve(url, media_type="image")

@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import statistics
+import struct
 import subprocess  # noqa: S404  # subprocess is an intentional runtime dependency
 import uuid
 from collections.abc import AsyncIterator, Sequence
@@ -24,12 +25,13 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse, urlsplit
 from urllib.request import url2pathname
 
+from aiohttp import ClientError
 from PIL import Image as PILImage
 from PIL import UnidentifiedImageError
 
 from astrbot import logger
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
-from astrbot.core.utils.io import download_file
+from astrbot.core.utils.io import DownloadFileHTTPError, download_file
 from astrbot.core.utils.tencent_record_helper import (
     tencent_silk_to_wav,
     wav_to_tencent_silk,
@@ -123,6 +125,36 @@ Examples:
     base64:// payload: ``base64://iVBORw0KGgo...``
     Data URI: ``data:image/png;base64,iVBORw0KGgo...``
 """
+
+
+def is_recoverable_image_error(error: Exception) -> bool:
+    """Identify ordinary input, decoder, network and cache failures.
+
+    Args:
+        error: Exception raised while processing an image.
+
+    Returns:
+        Whether the image may be skipped. Resource exhaustion, Pillow's image
+        safety limit and programming errors must propagate to the caller.
+    """
+    if isinstance(error, OSError) and error.errno in {
+        errno.ENOMEM,
+        errno.EMFILE,
+        errno.ENFILE,
+    }:
+        return False
+    return isinstance(
+        error,
+        (
+            OSError,
+            ValueError,
+            SyntaxError,
+            EOFError,
+            struct.error,
+            ClientError,
+            DownloadFileHTTPError,
+        ),
+    )
 
 
 @dataclass(slots=True)
@@ -993,9 +1025,13 @@ class MediaResolver:
             # assembly relies on to skip bad image refs.
             try:
                 resolved = await self._resolve_path(target_format=target_format)
-            except OSError, ValueError:
-                # A missing image file or a non-regular source is skippable.
-                if strict:
+            except Exception as exc:  # noqa: BLE001
+                # Declared-recoverable image errors are not limited to OSError
+                # and ValueError: DownloadFileHTTPError and aiohttp ClientError
+                # are RuntimeError subclasses, and image sniffing can raise
+                # SyntaxError, EOFError or struct.error. Anything outside that
+                # set still propagates, strict or not.
+                if strict or not is_recoverable_image_error(exc):
                     raise
                 return None
             try:

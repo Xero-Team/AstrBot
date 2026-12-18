@@ -274,7 +274,7 @@ class Provider(AbstractProvider):
 
     async def test(self, timeout_seconds: float = 45.0) -> None:
         await asyncio.wait_for(
-            self.text_chat(prompt="REPLY `PONG` ONLY"),
+            self.text_chat(prompt="REPLY `PONG` ONLY", request_max_retries=1),
             timeout=timeout_seconds,
         )
 

@@ -621,6 +621,7 @@ class ProviderManager:
                     )
 
             inst.chat_usage_writer = self.chat_usage_writer
+            inst.astrbot_config_mgr = self.acm
             self.inst_map[provider_config["id"]] = inst
         except Exception as e:
             logger.error(

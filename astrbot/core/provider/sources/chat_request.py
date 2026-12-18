@@ -33,6 +33,30 @@ def _chat_usage_writer(provider: Provider) -> ChatUsageWriter | None:
     return getattr(provider, "chat_usage_writer", None)
 
 
+def _configured_max_attempts(provider: Provider, event: Any) -> int | None:
+    """Resolve ``request_max_retries`` from the effective config for a request."""
+    config_manager = getattr(provider, "astrbot_config_mgr", None)
+    if config_manager is None:
+        return None
+    umo = getattr(event, "unified_msg_origin", None)
+    config = config_manager.get_conf(umo) if umo else config_manager.default_conf
+    if not isinstance(config, dict):
+        return None
+    agent_runner = config.get("agent_runner")
+    if not isinstance(agent_runner, dict):
+        return None
+    runner_config = agent_runner.get("config")
+    if not isinstance(runner_config, dict):
+        return None
+    model_config = runner_config.get("model")
+    if not isinstance(model_config, dict):
+        return None
+    value = model_config.get("request_max_retries")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
 @dataclass
 class ChatAttempt:
     """Usage snapshots collected during one request."""
@@ -80,6 +104,8 @@ async def chat_request[T](
     )
     provider_id = provider.provider_config.get("id") or "default"
     plugin_id = current_plugin_id.get()
+    if max_attempts is None:
+        max_attempts = _configured_max_attempts(provider, event)
 
     @asynccontextmanager
     async def attempt():

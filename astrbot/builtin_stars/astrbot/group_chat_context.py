@@ -309,6 +309,7 @@ class GroupChatContext:
             session_id=uuid.uuid4().hex,
             image_urls=[image_url],
             persist=False,
+            request_max_retries=1,
         )
         # A valid provider response may carry tool calls or an empty completion.
         # Keep the group-context prompt text-only rather than rendering ``None``.

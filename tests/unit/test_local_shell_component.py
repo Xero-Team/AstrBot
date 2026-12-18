@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -979,27 +980,32 @@ async def test_windows_shell_timeout_cleans_children_after_wait_finishes(
     import psutil
 
     async def wait_for_leader(process):
-        for _ in range(500):
+        for _ in range(1500):
             if process.returncode is not None:
                 return process.returncode
             await asyncio.sleep(0.01)
         raise TimeoutError("Shell leader did not exit")
 
+    clock_offset = 0.0
+    real_monotonic = time.monotonic
+    monkeypatch.setattr(
+        local_booter,
+        "time",
+        SimpleNamespace(
+            time=time.time,
+            monotonic=lambda: real_monotonic() + clock_offset,
+        ),
+    )
     monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait_for_leader)
     marker = tmp_path / "timeout-child.pid"
-    child = tmp_path / "timeout_child.py"
-    child.write_text(
-        "import os, pathlib, time\n"
-        f"marker = pathlib.Path({str(marker)!r})\n"
-        "pending = marker.with_suffix('.tmp')\n"
-        "pending.write_text(str(os.getpid()))\n"
-        "pending.replace(marker)\n"
-        "time.sleep(30)\n",
-        encoding="utf-8",
-    )
     launcher = tmp_path / "timeout_launcher.py"
     launcher.write_text(
-        f"import subprocess, sys\nsubprocess.Popen([sys.executable, {str(child)!r}])\n",
+        "import pathlib, subprocess, sys\n"
+        f"marker = pathlib.Path({str(marker)!r})\n"
+        "proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "pending = marker.with_suffix('.tmp')\n"
+        "pending.write_text(str(proc.pid), encoding='utf-8')\n"
+        "pending.replace(marker)\n",
         encoding="utf-8",
     )
     command = "& " + " ".join(
@@ -1015,20 +1021,21 @@ async def test_windows_shell_timeout_cleans_children_after_wait_finishes(
                 allowed_root=str(tmp_path),
                 creator_is_admin=True,
                 permission_check=lambda: True,
-                timeout=3,
+                timeout=30,
                 yield_time_ms=0,
             ),
-            6,
+            15,
         )
         session = shell._sessions[result["session_id"]]
-        for _ in range(200):
-            if marker.exists() and session.wait_task.done():
-                break
-            await asyncio.sleep(0.01)
-        child_process = psutil.Process(int(marker.read_text()))
+        await asyncio.wait_for(asyncio.shield(session.wait_task), 15)
+        child_process = psutil.Process(int(marker.read_text(encoding="utf-8")))
         assert session.wait_task.done()
         assert child_process.is_running()
         assert not session.reader_task.done()
+        assert not session.timed_out
+        # Advance only local_booter's monotonic clock past the 30s deadline so
+        # the timeout fires deterministically without racing process startup.
+        clock_offset = 35.0
         result = await asyncio.wait_for(
             shell.poll_session(
                 owner_id="timeout-test",

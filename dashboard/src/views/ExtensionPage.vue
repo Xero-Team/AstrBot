@@ -508,7 +508,7 @@ const updateDialogPluginLogo = computed(() => {
           v-if="updateAllError"
           type="error"
           variant="tonal"
-          style="white-space: pre-wrap; overflow-wrap: anywhere"
+          class="extension-update-all-error"
         >
           {{ updateAllError }}
         </v-alert>
@@ -1202,7 +1202,13 @@ const updateDialogPluginLogo = computed(() => {
     :width="showUpdateChangelog ? 720 : 500"
     :persistent="updateSubmitting"
     :scrollable="showUpdateChangelog"
-    :aria-label="tm('dialogs.update.title')"
+    :aria-label="
+      tm(
+        updateConfirmDialog.force
+          ? 'dialogs.forceUpdate.title'
+          : 'dialogs.update.title',
+      )
+    "
   >
     <v-card class="app-dialog">
       <v-card-title
@@ -1443,6 +1449,11 @@ const updateDialogPluginLogo = computed(() => {
 
 .extension-config-dialog__actions {
   flex-shrink: 0;
+}
+
+.extension-update-all-error {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .source-manager-dialog__content {

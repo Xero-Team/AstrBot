@@ -710,3 +710,78 @@ async def test_conversation_export_rejects_missing_authorization_service(
 
     assert response.status_code == 503
     assert response.json()["message"] == "Authorization unavailable"
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Authorization": "Bearer token-value"}, "token-value"),
+        ({"Authorization": "bEaReR   token-value "}, "token-value"),
+        ({"Authorization": "ApiKey key-value"}, "key-value"),
+        ({"Authorization": "apikey   key-value "}, "key-value"),
+        ({"Authorization": "Bearer    "}, None),
+        ({"Authorization": "Bearer"}, None),
+        ({"Authorization": "ApiKey "}, None),
+        ({"Authorization": "Basic token-value"}, None),
+        ({"Authorization": ""}, None),
+        ({"X-API-Key": "header-key"}, "header-key"),
+        ({"X-API-Key": "header-key", "Authorization": "Bearer    "}, "header-key"),
+    ],
+)
+def test_open_api_ws_api_key_parses_scheme_case_insensitively(
+    headers: dict[str, str],
+    expected: str | None,
+):
+    from astrbot.dashboard.api.open_api import _extract_ws_api_key
+
+    websocket = SimpleNamespace(query_params={}, headers=headers)
+
+    assert _extract_ws_api_key(websocket) == expected
+
+
+def _request_with_headers(headers: dict[str, str]) -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [
+                (name.lower().encode(), value.encode())
+                for name, value in headers.items()
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "raw_key", "has_credentials"),
+    [
+        ({"Authorization": "Bearer token"}, None, True),
+        ({"Authorization": "bEaReR token"}, None, True),
+        ({"Authorization": "ApiKey key"}, "key", True),
+        ({"Authorization": "apikey   key "}, "key", True),
+        ({"Authorization": "Bearer    "}, None, False),
+        ({"Authorization": "ApiKey    "}, None, False),
+        ({"X-API-Key": "header-key"}, "header-key", True),
+        (
+            {"X-API-Key": "header-key", "Authorization": "Bearer    "},
+            "header-key",
+            True,
+        ),
+        ({}, None, False),
+    ],
+)
+def test_auth_credential_helpers_leave_malformed_schemes_unauthorized(
+    headers: dict[str, str],
+    raw_key: str | None,
+    has_credentials: bool,
+):
+    from astrbot.dashboard.api.auth import (
+        _extract_raw_api_key,
+        _has_auth_credentials,
+    )
+
+    request = _request_with_headers(headers)
+
+    assert _extract_raw_api_key(request) == raw_key
+    assert _has_auth_credentials(request) is has_credentials

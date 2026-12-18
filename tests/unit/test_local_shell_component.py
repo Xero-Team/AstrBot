@@ -1035,7 +1035,11 @@ async def test_windows_shell_timeout_cleans_children_after_wait_finishes(
         assert not session.timed_out
         # Advance only local_booter's monotonic clock past the 30s deadline so
         # the timeout fires deterministically without racing process startup.
+        # poll_session refreshes last_activity in this fork, so let the timeout
+        # task observe the expired inactivity window before polling.
         clock_offset = 35.0
+        assert session.timeout_task is not None
+        await asyncio.wait_for(asyncio.shield(session.timeout_task), 5)
         result = await asyncio.wait_for(
             shell.poll_session(
                 owner_id="timeout-test",

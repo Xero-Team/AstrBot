@@ -10,9 +10,13 @@ const goHome = () => {
     typeof theme.value.logoLink === 'string'
       ? theme.value.logoLink
       : theme.value.logoLink?.link;
-  router.go(
-    logoLink || (localeIndex.value === 'root' ? '/' : `/${localeIndex.value}/`),
-  );
+  if (logoLink) {
+    router.go(logoLink);
+    return;
+  }
+  const localeHome =
+    localeIndex.value === 'root' ? '/' : `/${localeIndex.value}/`;
+  router.go(withBase(localeHome));
 };
 </script>
 

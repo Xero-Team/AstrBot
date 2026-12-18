@@ -663,8 +663,8 @@ export type AppearanceSettingsResponse = {
 };
 
 export type InstalledPlugin = {
-  name: string;
-  root_dir_name: string;
+  name: string | null;
+  root_dir_name: string | null;
   activated: boolean;
   /**
    * Whether the installed plugin failed to load. Disabled plugins can still have failed set to false.

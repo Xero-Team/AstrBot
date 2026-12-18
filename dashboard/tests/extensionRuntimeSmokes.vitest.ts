@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
-import { ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import InstalledPluginsTab from '@/views/extension/InstalledPluginsTab.vue';
 import MarketPluginsTab from '@/views/extension/MarketPluginsTab.vue';
 import ReadmeDialog from '@/components/shared/ReadmeDialog.vue';
@@ -87,6 +87,18 @@ describe('extension runtime smokes', () => {
           updatingAll: ref(false),
           pluginSearch: ref(''),
           filteredPlugins: ref([{ name: 'plugin-alpha', activated: true }]),
+          sourceBindingDialog: reactive({
+            show: false,
+            loading: false,
+            saving: false,
+            extension: null,
+            candidates: [],
+            selectedKey: '',
+            pendingUpdate: null,
+          }),
+          selectedSourceBindingCandidate: computed(() => null),
+          closePluginSourceBindingDialog: vi.fn(),
+          confirmPluginSourceBinding: vi.fn(),
           reloadFailedPlugin: vi.fn(),
           uninstallExtension: vi.fn(),
           updateExtension: vi.fn(),
@@ -129,6 +141,18 @@ describe('extension runtime smokes', () => {
             { name: 'plugin-pinned-a', activated: true },
             { name: 'plugin-ordinary-b', activated: true },
           ]),
+          sourceBindingDialog: reactive({
+            show: false,
+            loading: false,
+            saving: false,
+            extension: null,
+            candidates: [],
+            selectedKey: '',
+            pendingUpdate: null,
+          }),
+          selectedSourceBindingCandidate: computed(() => null),
+          closePluginSourceBindingDialog: vi.fn(),
+          confirmPluginSourceBinding: vi.fn(),
           reloadFailedPlugin: vi.fn(),
           uninstallExtension: vi.fn(),
           updateExtension: vi.fn(),

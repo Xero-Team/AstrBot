@@ -25,6 +25,8 @@ const {
   updatingAll,
   pluginSearch,
   filteredPlugins,
+  sourceBindingDialog,
+  selectedSourceBindingCandidate,
   reloadFailedPlugin,
   uninstallExtension,
   updateExtension,
@@ -37,6 +39,8 @@ const {
   viewReadme,
   viewChangelog,
   openInstallDialog,
+  closePluginSourceBindingDialog,
+  confirmPluginSourceBinding,
 } = props.state;
 
 const openPluginDetail = (extension: InstalledPlugin) => {
@@ -285,6 +289,107 @@ const togglePinnedExtension = (extension: InstalledPlugin) => {
         </v-row>
       </div>
     </v-fade-transition>
+
+    <v-dialog v-model="sourceBindingDialog.show" max-width="680">
+      <v-card>
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6 d-flex align-center">
+          {{
+            sourceBindingDialog.pendingUpdate
+              ? tm('dialogs.sourceBinding.selectTitle')
+              : tm('dialogs.sourceBinding.title')
+          }}
+        </v-card-title>
+        <v-card-text>
+          <div
+            v-if="sourceBindingDialog.extension"
+            class="text-body-2 text-medium-emphasis mb-3"
+          >
+            {{
+              sourceBindingDialog.extension.display_name ||
+              sourceBindingDialog.extension.name
+            }}
+          </div>
+
+          <v-progress-linear
+            v-if="sourceBindingDialog.loading"
+            color="primary"
+            indeterminate
+          />
+
+          <v-alert
+            v-else-if="sourceBindingDialog.candidates.length === 0"
+            type="info"
+            variant="tonal"
+            density="comfortable"
+          >
+            {{ tm('dialogs.sourceBinding.noCandidates') }}
+          </v-alert>
+
+          <v-radio-group
+            v-else
+            v-model="sourceBindingDialog.selectedKey"
+            hide-details
+          >
+            <v-radio
+              v-for="candidate in sourceBindingDialog.candidates"
+              :key="candidate.key"
+              :value="candidate.key"
+              color="primary"
+            >
+              <template #label>
+                <div class="py-2">
+                  <div class="font-weight-medium">
+                    {{ candidate.registry_name }}
+                  </div>
+                  <div class="text-caption text-medium-emphasis">
+                    {{ candidate.repo }}
+                  </div>
+                </div>
+              </template>
+            </v-radio>
+          </v-radio-group>
+          <div
+            v-if="selectedSourceBindingCandidate"
+            class="text-caption text-medium-emphasis mt-2"
+          >
+            <div>
+              {{ tm('dialogs.sourceBinding.installDestination') }}:
+              {{
+                selectedSourceBindingCandidate.download_url ||
+                selectedSourceBindingCandidate.repo
+              }}
+            </div>
+            <div v-if="selectedSourceBindingCandidate.version">
+              {{ tm('table.headers.version') }}:
+              {{ selectedSourceBindingCandidate.version }}
+            </div>
+          </div>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="closePluginSourceBindingDialog">
+            {{ tm('buttons.cancel') }}
+          </v-btn>
+          <v-btn
+            color="primary"
+            variant="tonal"
+            :loading="sourceBindingDialog.saving"
+            :disabled="
+              sourceBindingDialog.loading ||
+              sourceBindingDialog.candidates.length === 0 ||
+              !sourceBindingDialog.selectedKey
+            "
+            @click="confirmPluginSourceBinding"
+          >
+            {{
+              sourceBindingDialog.pendingUpdate
+                ? tm('dialogs.sourceBinding.confirmAndContinue')
+                : tm('dialogs.sourceBinding.confirm')
+            }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
 
     <FloatingActionStack :label="tm('buttons.actions')">
       <v-tooltip :text="tm('market.installPlugin')" location="left">

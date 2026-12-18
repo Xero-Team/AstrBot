@@ -82,6 +82,24 @@ interface InstallResponseData {
   data?: Record<string, unknown>;
 }
 
+interface PendingPluginUpdate {
+  extensionName: string;
+  failedDirName: string | null;
+}
+
+type PluginSourceBindingInstallMethod = 'market' | 'github';
+
+interface PluginSourceBindingCandidate {
+  key: string;
+  install_method: PluginSourceBindingInstallMethod;
+  registry_url: string | null;
+  registry_name: string;
+  market_plugin_id: string;
+  repo: string;
+  download_url: string;
+  version: string;
+}
+
 export const useExtensionPage = () => {
   const commonStore = useCommonStore();
   const { t } = useI18n();
@@ -193,6 +211,16 @@ export const useExtensionPage = () => {
     extensionName: '',
     failedDirName: null as string | null,
     force: false,
+  });
+
+  const sourceBindingDialog = reactive({
+    show: false,
+    loading: false,
+    saving: false,
+    extension: null as InstalledPlugin | null,
+    candidates: [] as PluginSourceBindingCandidate[],
+    selectedKey: '',
+    pendingUpdate: null as PendingPluginUpdate | null,
   });
 
   // 更新全部插件确认对话框
@@ -444,9 +472,25 @@ export const useExtensionPage = () => {
     return sortedPlugins.value.slice(start, end);
   });
 
+  const hasUsableInstallMethod = (value: unknown): boolean => {
+    const method = String(value || '')
+      .trim()
+      .toLowerCase();
+    return method === 'market' || method === 'github';
+  };
+
+  const hasBoundInstallSource = (extension: InstalledPlugin): boolean => {
+    const source = extension.install_source;
+    return (
+      Boolean(source) &&
+      source?.implicit !== true &&
+      hasUsableInstallMethod(source?.install_method)
+    );
+  };
+
   const updatableExtensions = computed(() =>
     filteredExtensions.value.filter(
-      (ext) => ext.has_update && !(ext.failed && ext.install_source?.implicit),
+      (ext) => ext.has_update && (!ext.failed || hasBoundInstallSource(ext)),
     ),
   );
 
@@ -665,9 +709,17 @@ export const useExtensionPage = () => {
     }
   };
 
+  const buildUpdateContext = (ext: InstalledPlugin) => {
+    const source = ext.install_source || null;
+    const repoUrl = normalizeInstallUrl(ext.repo || source?.repo);
+    const needsSourceSelection =
+      Boolean(ext.failed) && !hasBoundInstallSource(ext);
+    return { source, repoUrl, needsSourceSelection };
+  };
+
   const updateExtension = async (
     extensionName: string,
-    options: { failedDirName?: string | null } = {},
+    options: { failedDirName?: string | null; skipSourceCheck?: boolean } = {},
   ) => {
     if (updatingAll.value || updateSubmitting.value) return;
     const ext = getInstalledExtension(
@@ -675,6 +727,21 @@ export const useExtensionPage = () => {
       options.failedDirName ?? null,
     );
     if (!ext) return;
+
+    const { repoUrl, needsSourceSelection } = buildUpdateContext(ext);
+    if (needsSourceSelection && !options.skipSourceCheck) {
+      if (!repoUrl) {
+        toast(tm('messages.updateDisabled'), 'info');
+        return;
+      }
+      await openPluginSourceBindingDialog(ext, {
+        pendingUpdate: {
+          extensionName,
+          failedDirName: ext.failed ? String(ext.root_dir_name || '') : null,
+        },
+      });
+      return;
+    }
 
     updateConfirmDialog.extensionName = extensionName;
     updateConfirmDialog.failedDirName = ext.failed
@@ -1370,6 +1437,228 @@ export const useExtensionPage = () => {
   const normalizeRegistryUrl = (value: unknown): string =>
     normalizeInstallUrl(value);
 
+  const selectedSourceBindingCandidate = computed(
+    () =>
+      sourceBindingDialog.candidates.find(
+        (item) => item.key === sourceBindingDialog.selectedKey,
+      ) || null,
+  );
+
+  const resolvePluginSourceCandidates = async (
+    extension: InstalledPlugin,
+  ): Promise<{
+    candidates: PluginSourceBindingCandidate[];
+    selectedKey: string;
+  }> => {
+    const extensionRepo = normalizeInstallUrl(
+      extension.repo || extension.install_source?.repo,
+    ).toLowerCase();
+    if (!extensionRepo) {
+      return { candidates: [], selectedKey: '' };
+    }
+
+    await loadCustomSources();
+    const sources = [
+      { name: tm('market.defaultSource'), url: null },
+      ...customSources.value.map((source) => ({
+        name: source.name || source.url,
+        url: source.url,
+      })),
+    ];
+    const currentMarketPluginId = String(
+      extension.install_source?.market_plugin_id || '',
+    ).trim();
+    const currentRegistryUrl = normalizeRegistryUrl(
+      extension.install_source?.registry_url,
+    );
+    const currentInstallMethod = String(
+      extension.install_source?.install_method || '',
+    )
+      .trim()
+      .toLowerCase();
+    const seen = new Set<string>();
+    const candidates: PluginSourceBindingCandidate[] = [];
+
+    for (const source of sources) {
+      let marketPlugins: PluginMarketItem[] = [];
+      try {
+        marketPlugins = await commonStore.getPluginCollections(
+          false,
+          source.url || null,
+        );
+      } catch (error) {
+        console.warn('Failed to load plugin source for binding:', error);
+        continue;
+      }
+
+      marketPlugins.forEach((plugin) => {
+        const marketPluginId = getMarketPluginId(plugin);
+        const pluginRepo = normalizeInstallUrl(plugin.repo).toLowerCase();
+        if (!marketPluginId || !pluginRepo || pluginRepo !== extensionRepo) {
+          return;
+        }
+        if (currentMarketPluginId && marketPluginId !== currentMarketPluginId) {
+          return;
+        }
+
+        const registryUrl = normalizeRegistryUrl(source.url);
+        const key = `${registryUrl}|${marketPluginId}|${pluginRepo}`;
+        if (seen.has(key)) {
+          return;
+        }
+        seen.add(key);
+        candidates.push({
+          key,
+          install_method: 'market',
+          registry_url: registryUrl || null,
+          registry_name: source.name,
+          market_plugin_id: marketPluginId,
+          repo: String(plugin.repo || '').trim(),
+          download_url: String(plugin.download_url || '').trim(),
+          version: String(plugin.version || tm('status.unknown')),
+        });
+      });
+    }
+
+    candidates.push({
+      key: `github||${extensionRepo}`,
+      install_method: 'github',
+      registry_url: null,
+      registry_name: tm('dialogs.sourceBinding.repoOption'),
+      market_plugin_id: '',
+      repo: String(
+        extension.repo || extension.install_source?.repo || '',
+      ).trim(),
+      download_url: '',
+      version: '',
+    });
+
+    const currentCandidate =
+      currentInstallMethod === 'github'
+        ? candidates.find(
+            (candidate) =>
+              candidate.install_method === 'github' &&
+              normalizeInstallUrl(candidate.repo).toLowerCase() ===
+                extensionRepo,
+          )
+        : candidates.find((candidate) => {
+            return (
+              candidate.install_method === 'market' &&
+              normalizeRegistryUrl(candidate.registry_url) ===
+                currentRegistryUrl &&
+              (!currentMarketPluginId ||
+                candidate.market_plugin_id === currentMarketPluginId) &&
+              normalizeInstallUrl(candidate.repo).toLowerCase() ===
+                extensionRepo
+            );
+          });
+
+    return {
+      candidates,
+      selectedKey: currentCandidate?.key || candidates[0]?.key || '',
+    };
+  };
+
+  const openPluginSourceBindingDialog = async (
+    extension: InstalledPlugin | null | undefined,
+    options: { pendingUpdate?: PendingPluginUpdate | null } = {},
+  ) => {
+    if (!extension) return;
+    sourceBindingDialog.show = true;
+    sourceBindingDialog.loading = true;
+    sourceBindingDialog.saving = false;
+    sourceBindingDialog.extension = extension;
+    sourceBindingDialog.candidates = [];
+    sourceBindingDialog.selectedKey = '';
+    sourceBindingDialog.pendingUpdate = options.pendingUpdate || null;
+
+    try {
+      const { candidates, selectedKey } =
+        await resolvePluginSourceCandidates(extension);
+      if (sourceBindingDialog.extension !== extension) return;
+      sourceBindingDialog.candidates = candidates;
+      sourceBindingDialog.selectedKey = selectedKey;
+    } catch (error) {
+      toast(
+        resolveErrorMessage(error, tm('messages.sourceResolveFailed')),
+        'error',
+      );
+    } finally {
+      if (sourceBindingDialog.extension === extension) {
+        sourceBindingDialog.loading = false;
+      }
+    }
+  };
+
+  const closePluginSourceBindingDialog = () => {
+    sourceBindingDialog.show = false;
+    sourceBindingDialog.loading = false;
+    sourceBindingDialog.saving = false;
+    sourceBindingDialog.extension = null;
+    sourceBindingDialog.candidates = [];
+    sourceBindingDialog.selectedKey = '';
+    sourceBindingDialog.pendingUpdate = null;
+  };
+
+  const continuePendingUpdateAfterBinding = async (
+    pendingUpdate: PendingPluginUpdate | null,
+  ) => {
+    if (!pendingUpdate) return;
+    await updateExtension(pendingUpdate.extensionName, {
+      skipSourceCheck: true,
+      failedDirName: pendingUpdate.failedDirName,
+    });
+  };
+
+  const confirmPluginSourceBinding = async () => {
+    const extension = sourceBindingDialog.extension;
+    const candidate = sourceBindingDialog.candidates.find(
+      (item) => item.key === sourceBindingDialog.selectedKey,
+    );
+    if (!extension || !candidate || sourceBindingDialog.saving) {
+      return;
+    }
+
+    sourceBindingDialog.saving = true;
+    try {
+      const pendingUpdate = sourceBindingDialog.pendingUpdate;
+      const payload: Parameters<typeof pluginApi.bindSource>[1] =
+        candidate.install_method === 'github'
+          ? { install_method: 'github' }
+          : {
+              install_method: 'market',
+              ...(candidate.registry_url
+                ? { registry_url: candidate.registry_url }
+                : {}),
+              market_plugin_id: candidate.market_plugin_id,
+            };
+      const res = await pluginApi.bindSource(
+        extension.failed
+          ? String(extension.root_dir_name || extension.name || '')
+          : extension.name,
+        payload,
+      );
+      if (res.data.status === 'error') {
+        toast(res.data.message, 'error');
+        return;
+      }
+
+      toast(res.data.message || tm('messages.sourceBindSuccess'), 'success');
+      closePluginSourceBindingDialog();
+      await getExtensions({ withLoading: false });
+      checkAlreadyInstalled();
+      checkUpdate();
+      await continuePendingUpdateAfterBinding(pendingUpdate);
+    } catch (error) {
+      toast(
+        resolveErrorMessage(error, tm('messages.operationFailed')),
+        'error',
+      );
+    } finally {
+      sourceBindingDialog.saving = false;
+    }
+  };
+
   const resolveMarketInstallLink = async (addSource = false) => {
     const request = marketInstallLink.value;
     if (!request || request.loading) return;
@@ -1608,6 +1897,8 @@ export const useExtensionPage = () => {
     updateSubmitting,
     readmeDialog,
     updateConfirmDialog,
+    sourceBindingDialog,
+    selectedSourceBindingCandidate,
     updateAllConfirmDialog,
     updateAllError,
     changelogDialog,
@@ -1696,6 +1987,9 @@ export const useExtensionPage = () => {
     removeCustomSource,
     confirmRemoveSource,
     saveCustomSource,
+    openPluginSourceBindingDialog,
+    closePluginSourceBindingDialog,
+    confirmPluginSourceBinding,
     trimExtensionName,
     checkAlreadyInstalled,
     newExtension,

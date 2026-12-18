@@ -7171,11 +7171,9 @@ components:
       required: [name, root_dir_name, activated, failed]
       properties:
         name:
-          type: string
-          nullable: true
+          type: [string, 'null']
         root_dir_name:
-          type: string
-          nullable: true
+          type: [string, 'null']
         activated:
           type: boolean
         failed:

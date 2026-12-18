@@ -340,6 +340,55 @@ async def test_batch_upload_skills_does_not_retry_internal_type_error(
 
 
 @pytest.mark.asyncio
+async def test_skill_archive_download_removes_temp_archive(
+    app: FastAPI,
+    authenticated_header: dict,
+    monkeypatch,
+    tmp_path,
+):
+    skills_root = tmp_path / "skills"
+    skill_dir = skills_root / "demo_skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: Demo skill\n---\n",
+        encoding="utf-8",
+    )
+    (skill_dir / "notes.txt").write_text("notes", encoding="utf-8")
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.skills_service.get_astrbot_temp_path",
+        lambda: str(temp_dir),
+    )
+    monkeypatch.setattr(
+        app.state.services.skills,
+        "skill_manager",
+        SkillManager(
+            skills_root=str(skills_root),
+            plugins_root=str(tmp_path / "plugins"),
+        ),
+    )
+    test_client = DashboardTestClient(app)
+
+    response = await test_client.get(
+        "/api/v1/skills/demo_skill/archive",
+        headers=authenticated_header,
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert sorted(archive.namelist()) == [
+            "demo_skill/SKILL.md",
+            "demo_skill/notes.txt",
+        ]
+        assert archive.read("demo_skill/notes.txt") == b"notes"
+    exports_dir = temp_dir / "skill_exports"
+    assert exports_dir.is_dir()
+    assert list(exports_dir.glob("*.zip")) == []
+
+
+@pytest.mark.asyncio
 async def test_skill_file_browser_and_editor_security(
     app: FastAPI,
     authenticated_header: dict,

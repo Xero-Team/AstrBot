@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -132,3 +133,34 @@ def test_prepare_skill_archive_rejects_symlinked_skill_dir(tmp_path: Path) -> No
 
     with pytest.raises(SkillsServiceError):
         service.prepare_skill_archive("outside")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs extra privileges")
+def test_prepare_skill_archive_skips_symlinks_and_uses_unique_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager, skills_root, sentinel = _build_manager(tmp_path)
+    skill_dir = skills_root / "demo"
+    (skill_dir / "notes.txt").write_text("inside", encoding="utf-8")
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "secret.txt").write_text("outside", encoding="utf-8")
+    (skill_dir / "secret-link.txt").symlink_to(sentinel)
+    (skill_dir / "dir-link").symlink_to(outside_dir, target_is_directory=True)
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.skills_service.get_astrbot_temp_path",
+        lambda: str(temp_root),
+    )
+    service = _build_service(manager)
+
+    first = service.prepare_skill_archive("demo")
+    second = service.prepare_skill_archive("demo")
+
+    assert first.path != second.path
+    assert first.path.parent == temp_root / "skill_exports"
+    assert first.filename == "demo.zip"
+    with zipfile.ZipFile(first.path) as archive:
+        assert sorted(archive.namelist()) == ["demo/SKILL.md", "demo/notes.txt"]
+        assert archive.read("demo/notes.txt") == b"inside"

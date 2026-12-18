@@ -77,8 +77,12 @@ class ConversationManager:
         self._selection_locks = SessionLockManager(
             acquisition_timeout=DELETION_TIMEOUT_SECONDS
         )
-        self.on_current_conversation_deleted: Callable[[str], object] | None = None
-        self.on_platform_conversations_deleted: Callable[[str], None] | None = None
+        self._on_current_conversation_deleted_callbacks: list[
+            Callable[[str], object]
+        ] = []
+        self._on_platform_conversations_deleted_callbacks: list[
+            Callable[[str], None]
+        ] = []
         self.db = db_helper
         self.preferences = preferences
         self.save_interval = 60  # 每 60 秒保存一次
@@ -101,6 +105,75 @@ class ConversationManager:
 
         """
         self._on_session_deleted_callbacks.append(callback)
+
+    def register_on_current_conversation_deleted(
+        self,
+        callback: Callable[[str], object],
+    ) -> Callable[[], None]:
+        """Register cleanup for deletion of a session's active conversation.
+
+        Args:
+            callback: Receives the session origin whose active conversation
+                was deleted.
+
+        Returns:
+            Callable that unregisters this listener.
+        """
+        callbacks = self._on_current_conversation_deleted_callbacks
+        callbacks.append(callback)
+
+        def unregister() -> None:
+            try:
+                callbacks.remove(callback)
+            except ValueError:
+                pass
+
+        return unregister
+
+    def register_on_platform_conversations_deleted(
+        self,
+        callback: Callable[[str], None],
+    ) -> Callable[[], None]:
+        """Register cleanup after all conversations for an adapter are purged.
+
+        Args:
+            callback: Receives the adapter identifier.
+
+        Returns:
+            Callable that unregisters this listener.
+        """
+        callbacks = self._on_platform_conversations_deleted_callbacks
+        callbacks.append(callback)
+
+        def unregister() -> None:
+            try:
+                callbacks.remove(callback)
+            except ValueError:
+                pass
+
+        return unregister
+
+    def notify_platform_conversations_deleted(self, platform_id: str) -> None:
+        """Notify listeners that an adapter's conversations were purged.
+
+        Args:
+            platform_id: Identifier of the adapter whose conversations were
+                deleted.
+        """
+        for callback in list(self._on_platform_conversations_deleted_callbacks):
+            try:
+                callback(platform_id)
+            except Exception as e:
+                logger.error(f"平台对话清理回调执行失败 (platform: {platform_id}): {e}")
+
+    def _trigger_current_conversation_deleted(self, unified_msg_origin: str) -> None:
+        for callback in list(self._on_current_conversation_deleted_callbacks):
+            try:
+                callback(unified_msg_origin)
+            except Exception as e:
+                logger.error(
+                    f"对话删除回调执行失败 (session: {unified_msg_origin}): {e}"
+                )
 
     async def _trigger_session_deleted(self, unified_msg_origin: str) -> None:
         """触发会话删除回调.
@@ -234,13 +307,16 @@ class ConversationManager:
                 unified_msg_origin, conversation_id, curr_cid == conversation_id
             )
             if curr_cid == conversation_id:
-                if self.on_current_conversation_deleted:
-                    self.on_current_conversation_deleted(unified_msg_origin)
-                self.session_conversations.pop(unified_msg_origin, None)
-                await asyncio.wait_for(
-                    self.preferences.session_remove(unified_msg_origin, "sel_conv_id"),
-                    DELETION_TIMEOUT_SECONDS,
-                )
+                try:
+                    self._trigger_current_conversation_deleted(unified_msg_origin)
+                finally:
+                    self.session_conversations.pop(unified_msg_origin, None)
+                    await asyncio.wait_for(
+                        self.preferences.session_remove(
+                            unified_msg_origin, "sel_conv_id"
+                        ),
+                        DELETION_TIMEOUT_SECONDS,
+                    )
 
     async def delete_conversations_by_user_id(self, unified_msg_origin: str) -> None:
         """删除会话的所有对话
@@ -251,22 +327,23 @@ class ConversationManager:
         """
         async with self._selection_locks.acquire_lock(unified_msg_origin):
             await self._delete_records(unified_msg_origin, None, True)
-            if self.on_current_conversation_deleted:
-                self.on_current_conversation_deleted(unified_msg_origin)
-            self.session_conversations.pop(unified_msg_origin, None)
-            self.session_conversations.pop(
-                _scoped_cache_key(unified_msg_origin, WORK_LOOP_SCOPE), None
-            )
-            await asyncio.wait_for(
-                self.preferences.session_remove(unified_msg_origin, "sel_conv_id"),
-                DELETION_TIMEOUT_SECONDS,
-            )
-            await asyncio.wait_for(
-                self.preferences.session_remove(
-                    unified_msg_origin, _scoped_selection_key(WORK_LOOP_SCOPE)
-                ),
-                DELETION_TIMEOUT_SECONDS,
-            )
+            try:
+                self._trigger_current_conversation_deleted(unified_msg_origin)
+            finally:
+                self.session_conversations.pop(unified_msg_origin, None)
+                self.session_conversations.pop(
+                    _scoped_cache_key(unified_msg_origin, WORK_LOOP_SCOPE), None
+                )
+                await asyncio.wait_for(
+                    self.preferences.session_remove(unified_msg_origin, "sel_conv_id"),
+                    DELETION_TIMEOUT_SECONDS,
+                )
+                await asyncio.wait_for(
+                    self.preferences.session_remove(
+                        unified_msg_origin, _scoped_selection_key(WORK_LOOP_SCOPE)
+                    ),
+                    DELETION_TIMEOUT_SECONDS,
+                )
 
         # 触发会话删除回调（级联清理）
         await self._trigger_session_deleted(unified_msg_origin)
@@ -300,8 +377,8 @@ class ConversationManager:
                 )
             except Exception as recovery_error:
                 # Discard potentially deleted context if storage is unavailable.
-                if clears_current and self.on_current_conversation_deleted:
-                    self.on_current_conversation_deleted(umo)
+                if clears_current:
+                    self._trigger_current_conversation_deleted(umo)
                 raise TimeoutError(
                     "Deletion outcome unknown. Refresh and retry."
                 ) from recovery_error

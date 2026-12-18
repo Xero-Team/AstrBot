@@ -712,22 +712,19 @@ class ConversationCapability:
             Callable that unregisters the hooks it installed.
         """
         manager = self._manager
+        unregister_callbacks: list[Callable[[], None]] = []
         if current is not None:
-            manager.on_current_conversation_deleted = current
+            unregister_callbacks.append(
+                manager.register_on_current_conversation_deleted(current)
+            )
         if platform is not None:
-            manager.on_platform_conversations_deleted = platform
+            unregister_callbacks.append(
+                manager.register_on_platform_conversations_deleted(platform)
+            )
 
         def unregister() -> None:
-            if (
-                current is not None
-                and manager.on_current_conversation_deleted is current
-            ):
-                manager.on_current_conversation_deleted = None
-            if (
-                platform is not None
-                and manager.on_platform_conversations_deleted is platform
-            ):
-                manager.on_platform_conversations_deleted = None
+            for unregister_callback in unregister_callbacks:
+                unregister_callback()
 
         return unregister
 

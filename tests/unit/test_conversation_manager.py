@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -7,6 +8,7 @@ from astrbot.core.conversation_mgr import (
     ConversationManager,
     load_sanitized_history,
 )
+from astrbot.core.star.plugin_context import ConversationCapability
 from astrbot.core.utils.shared_preferences import SharedPreferences
 
 
@@ -183,7 +185,7 @@ async def test_delete_conversation_reports_only_active_deletions(temp_db, tmp_pa
         active = await manager.new_conversation(owner, title="Active")
         foreign = await manager.new_conversation(other, title="Foreign")
         deleted: list[str] = []
-        manager.on_current_conversation_deleted = deleted.append
+        manager.register_on_current_conversation_deleted(deleted.append)
 
         with pytest.raises(ValueError, match="Conversation not found or inaccessible"):
             await manager.delete_conversation(owner, foreign)
@@ -195,5 +197,65 @@ async def test_delete_conversation_reports_only_active_deletions(temp_db, tmp_pa
 
         await manager.delete_conversations_by_user_id(other)
         assert deleted == [owner, other]
+    finally:
+        await preferences.terminate()
+
+
+@pytest.mark.asyncio
+async def test_conversation_deletion_listeners_are_independent_and_isolated(
+    temp_db, tmp_path
+):
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db, tmp_path / "preferences.json")
+    await preferences.initialize()
+    manager = ConversationManager(temp_db, preferences)
+    capability = ConversationCapability(SimpleNamespace(), manager, None)
+    try:
+        umo = "webchat:FriendMessage:alice"
+        calls: list[tuple[str, str]] = []
+
+        def failing_current(session: str) -> None:
+            calls.append(("failing", session))
+            raise RuntimeError("cleanup failed")
+
+        def second_current(session: str) -> None:
+            calls.append(("second", session))
+
+        def first_platform(platform_id: str) -> None:
+            calls.append(("platform-a", platform_id))
+
+        def second_platform(platform_id: str) -> None:
+            calls.append(("platform-b", platform_id))
+
+        unregister_first = capability.on_deleted(
+            current=failing_current,
+            platform=first_platform,
+        )
+        unregister_second = capability.on_deleted(
+            current=second_current,
+            platform=second_platform,
+        )
+
+        cid = await manager.new_conversation(umo, title="Active")
+        await manager.delete_conversation(umo, cid)
+        manager.notify_platform_conversations_deleted("aiocqhttp")
+
+        assert ("failing", umo) in calls
+        assert ("second", umo) in calls
+        assert ("platform-a", "aiocqhttp") in calls
+        assert ("platform-b", "aiocqhttp") in calls
+        assert umo not in manager.session_conversations
+        assert await preferences.session_get(umo, "sel_conv_id", None) is None
+
+        unregister_first()
+        calls.clear()
+        await manager.delete_conversations_by_user_id(umo)
+        manager.notify_platform_conversations_deleted("aiocqhttp")
+
+        assert ("failing", umo) not in calls
+        assert ("second", umo) in calls
+        assert ("platform-a", "aiocqhttp") not in calls
+        assert ("platform-b", "aiocqhttp") in calls
+        unregister_second()
     finally:
         await preferences.terminate()

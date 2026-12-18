@@ -31,6 +31,13 @@ vi.mock('@/api/v1', () => ({
             api_base: 'https://api.anthropic.com',
             enable: true,
           },
+          {
+            id: 'provider-no-model',
+            type: 'openai_chat_completion',
+            provider_source_id: 'openai',
+            api_base: 'https://api.openai.com/v1',
+            enable: true,
+          },
         ],
       },
     })),
@@ -86,6 +93,58 @@ describe('configuration productization controls', () => {
 
     expect(wrapper.find('.provider-trigger-title').text()).toBe(
       'Select provider pool',
+    );
+  });
+
+  it('shows only the model name with the provider ID tooltip in model-only mode', async () => {
+    const wrapper = mountWithVuetify(ProviderSelectMenu, {
+      props: {
+        modelValue: 'openai-gpt',
+        fallbackModel: 'saved-model',
+        variant: 'input',
+        modelOnly: true,
+      },
+    });
+
+    expect(wrapper.find('.provider-trigger-title').text()).toBe('saved-model');
+    expect(wrapper.find('.provider-trigger').attributes('title')).toBe(
+      'openai-gpt',
+    );
+
+    await wrapper.find('.provider-trigger').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.provider-trigger-title').text()).toBe('gpt-4o');
+    expect(wrapper.find('.provider-trigger').attributes('title')).toBe(
+      'openai-gpt',
+    );
+  });
+
+  it('shows the provider ID once loaded when the selected provider has no model name', async () => {
+    const wrapper = mountWithVuetify(ProviderSelectMenu, {
+      props: {
+        modelValue: 'provider-no-model',
+        fallbackModel: 'saved-model',
+        variant: 'input',
+        modelOnly: true,
+      },
+    });
+
+    expect(wrapper.find('.provider-trigger-title').text()).toBe('saved-model');
+
+    await wrapper.find('.provider-trigger').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.provider-trigger-title').text()).toBe(
+      'provider-no-model',
+    );
+    expect(wrapper.find('.provider-trigger').attributes('title')).toBe(
+      'provider-no-model',
+    );
+
+    await wrapper.setProps({ modelValue: 'deleted-provider' });
+    expect(wrapper.find('.provider-trigger-title').text()).toBe(
+      'deleted-provider',
     );
   });
 

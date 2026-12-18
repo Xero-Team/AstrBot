@@ -78,7 +78,6 @@ class RetrievalManager:
                 "top_k_sparse": kb.top_k_sparse or 50,
                 "top_m_final": kb.top_m_final or 5,
                 "vec_db": kb_helper.vec_db,
-                "rerank_provider_id": kb.rerank_provider_id,
             }
             available_kb_ids.append(kb_id)
         return available_kb_ids, kb_options
@@ -115,37 +114,33 @@ class RetrievalManager:
             )
         return retrieval_results
 
-    def _select_rerank_provider(
-        self,
-        kb_ids: list[str],
-        kb_options: dict[str, dict],
-    ) -> RerankProvider | None:
-        for kb_id in kb_ids:
-            vec_db = kb_options[kb_id]["vec_db"]
-            rerank_provider = (
-                getattr(vec_db, "rerank_provider", None) if vec_db else None
-            )
-            rerank_provider_id = kb_options[kb_id]["rerank_provider_id"]
-            if (
-                vec_db
-                and rerank_provider
-                and rerank_provider_id
-                and rerank_provider_id == rerank_provider.meta().id
-            ):
-                return rerank_provider
-        return None
-
     async def _maybe_rerank_results(
         self,
         *,
         query: str,
         kb_ids: list[str],
-        kb_options: dict[str, dict],
+        kb_id_helper_map: dict[str, KBHelper],
         retrieval_results: list[RetrievalResult],
         top_m_final: int,
     ) -> list[RetrievalResult]:
-        rerank_provider = self._select_rerank_provider(kb_ids, kb_options)
-        if rerank_provider is None or not retrieval_results:
+        # Resolve the rerank provider by ID on every retrieval. Vector stores
+        # cache the instance they were built with, so a provider reload would
+        # otherwise keep reranking through the terminated instance and its
+        # pre-reload endpoint, key and model.
+        first_rerank = None
+        for kb_id in kb_ids:
+            try:
+                rerank_provider = await kb_id_helper_map[kb_id].get_rp()
+            except Exception as e:
+                logger.warning(
+                    f"知识库 {kb_id} 解析 Rerank Provider 失败，将跳过该知识库的重排序: {type(e).__name__}: {e}",
+                    exc_info=True,
+                )
+                continue
+            if rerank_provider is not None:
+                first_rerank = rerank_provider
+                break
+        if first_rerank is None or not retrieval_results:
             return retrieval_results
 
         try:
@@ -153,10 +148,13 @@ class RetrievalManager:
                 query=query,
                 results=retrieval_results,
                 top_k=top_m_final,
-                rerank_provider=rerank_provider,
+                rerank_provider=first_rerank,
             )
         except Exception as e:
-            logger.warning(f"Rerank 执行失败，已跳过重排序并使用融合结果: {e}")
+            logger.warning(
+                f"Rerank 执行失败，已跳过重排序并使用融合结果: {type(e).__name__}: {e}",
+                exc_info=True,
+            )
             return retrieval_results
 
     async def retrieve(
@@ -216,7 +214,7 @@ class RetrievalManager:
         retrieval_results = await self._maybe_rerank_results(
             query=query,
             kb_ids=kb_ids,
-            kb_options=kb_options,
+            kb_id_helper_map=kb_id_helper_map,
             retrieval_results=retrieval_results,
             top_m_final=top_m_final,
         )

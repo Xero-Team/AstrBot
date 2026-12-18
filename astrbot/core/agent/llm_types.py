@@ -89,6 +89,8 @@ class ProviderRequest:
     """Function-call results from the previous request."""
     model: str | None = None
     """The model name; use the provider default when unset."""
+    _plugin_id: str | None = field(default=None, init=False, repr=False)
+    """Owning plugin identity stamped by the handler dispatcher."""
     _attachments_prepared: bool = field(default=False, repr=False, compare=False)
     """Runtime-only marker for idempotent event attachment preparation."""
     tool_history_mode: str = "full"

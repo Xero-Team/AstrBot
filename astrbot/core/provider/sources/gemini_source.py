@@ -4,6 +4,7 @@ import json
 import logging
 import random
 from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack, aclosing
 from typing import Any, Literal, cast
 
 import httpx
@@ -31,6 +32,7 @@ from astrbot.core.utils.media_utils import (
 from astrbot.core.utils.network_utils import is_connection_error, log_connection_failure
 
 from ..register import register_provider_adapter
+from .chat_request import chat_request
 from .gemini_api_common import gemini_api_version
 from .request_retry import retry_provider_request
 
@@ -630,9 +632,15 @@ class ProviderGoogleGenAI(Provider):
         prompt_tokens = usage_metadata.prompt_token_count or 0
         cached = usage_metadata.cached_content_token_count or 0
         return TokenUsage(
-            input_other=max(0, prompt_tokens - cached),
+            input_other=max(
+                0,
+                prompt_tokens
+                - cached
+                + (getattr(usage_metadata, "tool_use_prompt_token_count", None) or 0),
+            ),
             input_cached=cached,
-            output=usage_metadata.candidates_token_count or 0,
+            output=(usage_metadata.candidates_token_count or 0)
+            + (getattr(usage_metadata, "thoughts_token_count", None) or 0),
         )
 
     @staticmethod
@@ -811,15 +819,20 @@ class ProviderGoogleGenAI(Provider):
                     conversation_id,
                 )
                 client = self._require_client()
-                result = await retry_provider_request(
+                async with chat_request(
+                    self,
                     "Gemini",
+                    model,
                     lambda client=client, config=config: client.models.generate_content(
                         model=model,
                         contents=cast(types.ContentListUnion, conversation),
                         config=config,
                     ),
+                    conversation_id=conversation_id,
                     max_attempts=request_max_retries,
-                )
+                ) as (result, request):
+                    if result.usage_metadata is not None:
+                        request.usage = self._extract_usage(result.usage_metadata)
                 logger.debug(f"genai result: {result}")
 
                 if not result.candidates:
@@ -896,142 +909,165 @@ class ProviderGoogleGenAI(Provider):
         model = payloads.get("model", self.get_model())
         conversation = await self._prepare_conversation(payloads)
 
-        result = None
-        while True:
-            try:
-                config = await self._prepare_query_config(
-                    payloads,
-                    tools,
-                    payloads.get("tool_choice", "auto"),
-                    system_instruction,
-                    conversation_id=conversation_id,
-                )
-                client = self._require_client()
-                result = await retry_provider_request(
-                    "Gemini",
-                    lambda client=client, config=config: (
-                        client.models.generate_content_stream(
-                            model=model,
-                            contents=cast(types.ContentListUnion, conversation),
-                            config=config,
-                        )
-                    ),
-                    max_attempts=request_max_retries,
-                )
-                break
-            except APIError as e:
-                if e.message is None:
-                    e.message = ""
-                if "Developer instruction is not enabled" in e.message:
-                    logger.warning(
-                        f"{model} does not support system prompts; removing it automatically. This may affect prompt settings.",
-                    )
-                    system_instruction = None
-                elif "Function calling is not enabled" in e.message:
-                    logger.warning(
-                        f"{model} does not support function calling; removing tools automatically."
-                    )
-                    tools = None
-                else:
-                    raise
-                continue
-
         # Accumulate the complete response text for the final response
         accumulated_text = ""
         accumulated_reasoning = ""
         final_response = None
+        tool_response = None
+        finished = False
         # Buffer server-side tool parts until a custom tool call is emitted.
         pending_server_side_parts: list[dict] = []
 
-        async for chunk in result:
-            llm_response = LLMResponse("assistant", is_chunk=True)
-
-            if not chunk.candidates:
-                logger.warning(f"Gemini stream chunk has empty candidates: {chunk}")
-                continue
-            if not chunk.candidates[0].content:
-                logger.warning(f"Gemini stream chunk has empty content: {chunk}")
-                continue
-
-            chunk_parts = chunk.candidates[0].content.parts or []
-
-            if chunk_parts and any(part.function_call for part in chunk_parts):
-                llm_response = LLMResponse("assistant", is_chunk=False)
-                llm_response.raw_completion = chunk
-                llm_response.result_chain = self._process_content_parts(
-                    chunk.candidates[0],
-                    llm_response,
-                    validate_output=False,
-                )
-                # Prepend earlier server-side parts so replay keeps response order.
-                if pending_server_side_parts and llm_response.tools_call_ids:
-                    google_extra = llm_response.tools_call_extra_content.setdefault(
-                        llm_response.tools_call_ids[0], {}
-                    ).setdefault("google", {})
-                    google_extra["server_parts"] = [
-                        *pending_server_side_parts,
-                        *(google_extra.get("server_parts") or []),
-                    ]
-                # This response replaces the whole turn in conversation
-                # history, so keep the narration and reasoning that were
-                # already streamed before the tool call. Dropping them made
-                # the user-visible text missing from history.
-                if accumulated_text or accumulated_reasoning:
-                    parts = list(llm_response.result_chain.chain or [])
-                    if accumulated_text:
-                        parts.insert(0, Comp.Plain(accumulated_text))
-                        llm_response.result_chain = MessageChain(chain=parts)
-                    if accumulated_reasoning:
-                        # _process_content_parts already stored the reasoning
-                        # that came with the tool-call chunk itself, so append
-                        # to it instead of overwriting that part.
-                        llm_response.reasoning_content = accumulated_reasoning + (
-                            llm_response.reasoning_content or ""
+        async with AsyncExitStack() as request_stack:
+            while True:
+                try:
+                    config = await self._prepare_query_config(
+                        payloads,
+                        tools,
+                        payloads.get("tool_choice", "auto"),
+                        system_instruction,
+                        conversation_id=conversation_id,
+                    )
+                    client = self._require_client()
+                    result, request = await request_stack.enter_async_context(
+                        chat_request(
+                            self,
+                            "Gemini",
+                            model,
+                            lambda client=client, config=config: (
+                                client.models.generate_content_stream(
+                                    model=model,
+                                    contents=cast(types.ContentListUnion, conversation),
+                                    config=config,
+                                )
+                            ),
+                            conversation_id=conversation_id,
+                            max_attempts=request_max_retries,
+                            streaming=True,
                         )
-                llm_response.id = chunk.response_id
-                if chunk.usage_metadata:
-                    llm_response.usage = self._extract_usage(chunk.usage_metadata)
-                yield llm_response
-                return
+                    )
+                    break
+                except APIError as e:
+                    if e.message is None:
+                        e.message = ""
+                    if "Developer instruction is not enabled" in e.message:
+                        logger.warning(
+                            f"{model} does not support system prompts; removing it automatically. This may affect prompt settings.",
+                        )
+                        system_instruction = None
+                    elif "Function calling is not enabled" in e.message:
+                        logger.warning(
+                            f"{model} does not support function calling; removing tools automatically."
+                        )
+                        tools = None
+                    else:
+                        raise
+                    continue
 
-            pending_server_side_parts.extend(
-                part.model_dump(exclude_none=True, mode="json")
-                for part in chunk_parts
-                if any(getattr(part, attr, None) for attr in _SERVER_SIDE_PART_ATTRS)
-            )
-            _f = False
+            async for chunk in result:
+                if chunk.usage_metadata is not None:
+                    request.usage = self._extract_usage(chunk.usage_metadata)
+                # Some endpoints send their final usage in a metadata-only frame.
+                if finished:
+                    continue
+                llm_response = LLMResponse("assistant", is_chunk=True)
 
-            # 提取 reasoning content
-            reasoning = self._extract_reasoning_content(chunk.candidates[0])
-            if reasoning:
-                _f = True
-                accumulated_reasoning += reasoning
-                llm_response.reasoning_content = reasoning
-            if chunk.text:
-                _f = True
-                accumulated_text += chunk.text
-                llm_response.result_chain = MessageChain(chain=[Comp.Plain(chunk.text)])
-            if _f:
-                yield llm_response
+                if not chunk.candidates:
+                    logger.warning(f"Gemini stream chunk has empty candidates: {chunk}")
+                    continue
+                if not chunk.candidates[0].content:
+                    logger.warning(f"Gemini stream chunk has empty content: {chunk}")
+                    continue
 
-            if chunk.candidates[0].finish_reason:
-                # Process the final chunk for potential tool calls or other content
-                if chunk.candidates[0].content.parts:
-                    final_response = LLMResponse("assistant", is_chunk=False)
-                    final_response.raw_completion = chunk
-                    final_response.result_chain = self._process_content_parts(
+                chunk_parts = chunk.candidates[0].content.parts or []
+
+                if chunk_parts and any(part.function_call for part in chunk_parts):
+                    llm_response = LLMResponse("assistant", is_chunk=False)
+                    llm_response.raw_completion = chunk
+                    llm_response.result_chain = self._process_content_parts(
                         chunk.candidates[0],
-                        final_response,
+                        llm_response,
                         validate_output=False,
                     )
-                    final_response.id = chunk.response_id
-                    if chunk.usage_metadata:
-                        final_response.usage = self._extract_usage(chunk.usage_metadata)
-                break
+                    # Prepend earlier server-side parts so replay keeps response order.
+                    if pending_server_side_parts and llm_response.tools_call_ids:
+                        google_extra = llm_response.tools_call_extra_content.setdefault(
+                            llm_response.tools_call_ids[0], {}
+                        ).setdefault("google", {})
+                        google_extra["server_parts"] = [
+                            *pending_server_side_parts,
+                            *(google_extra.get("server_parts") or []),
+                        ]
+                    # This response replaces the whole turn in conversation
+                    # history, so keep the narration and reasoning that were
+                    # already streamed before the tool call. Dropping them made
+                    # the user-visible text missing from history.
+                    if accumulated_text or accumulated_reasoning:
+                        parts = list(llm_response.result_chain.chain or [])
+                        if accumulated_text:
+                            parts.insert(0, Comp.Plain(accumulated_text))
+                            llm_response.result_chain = MessageChain(chain=parts)
+                        if accumulated_reasoning:
+                            # _process_content_parts already stored the reasoning
+                            # that came with the tool-call chunk itself, so append
+                            # to it instead of overwriting that part.
+                            llm_response.reasoning_content = accumulated_reasoning + (
+                                llm_response.reasoning_content or ""
+                            )
+                    llm_response.id = chunk.response_id
+                    request.mark_first_token()
+                    tool_response = llm_response
+                    finished = True
+                    continue
+
+                pending_server_side_parts.extend(
+                    part.model_dump(exclude_none=True, mode="json")
+                    for part in chunk_parts
+                    if any(
+                        getattr(part, attr, None) for attr in _SERVER_SIDE_PART_ATTRS
+                    )
+                )
+                _f = False
+
+                # 提取 reasoning content
+                reasoning = self._extract_reasoning_content(chunk.candidates[0])
+                if reasoning:
+                    _f = True
+                    accumulated_reasoning += reasoning
+                    llm_response.reasoning_content = reasoning
+                if chunk.text:
+                    _f = True
+                    accumulated_text += chunk.text
+                    llm_response.result_chain = MessageChain(
+                        chain=[Comp.Plain(chunk.text)]
+                    )
+                if _f:
+                    request.mark_first_token()
+                    yield llm_response
+
+                if chunk.candidates[0].finish_reason:
+                    # Process the final chunk for potential tool calls or other content
+                    if chunk.candidates[0].content.parts:
+                        final_response = LLMResponse("assistant", is_chunk=False)
+                        final_response.raw_completion = chunk
+                        final_response.result_chain = self._process_content_parts(
+                            chunk.candidates[0],
+                            final_response,
+                            validate_output=False,
+                        )
+                        final_response.id = chunk.response_id
+                    finished = True
+
+        if tool_response is not None:
+            tool_response.usage = request.usage
+            yield tool_response
+            return
 
         # Yield final complete response with accumulated text
         if not final_response:
             final_response = LLMResponse("assistant", is_chunk=False)
+
+        final_response.usage = request.usage
 
         # Set the complete accumulated reasoning in the final response
         if accumulated_reasoning:
@@ -1177,14 +1213,17 @@ class ProviderGoogleGenAI(Provider):
         yielded = False
         for _ in range(retry):
             try:
-                async for response in self._query_stream(
-                    payloads,
-                    func_tool,
-                    request_max_retries=request_max_retries,
-                    conversation_id=conversation_id,
-                ):
-                    yielded = True
-                    yield response
+                async with aclosing(
+                    self._query_stream(
+                        payloads,
+                        func_tool,
+                        request_max_retries=request_max_retries,
+                        conversation_id=conversation_id,
+                    )
+                ) as responses:
+                    async for response in responses:
+                        yielded = True
+                        yield response
                 break
             except APIError as e:
                 if yielded:

@@ -668,6 +668,7 @@ export interface ProviderTokenStatsData {
   range_avg_duration_ms: number;
   range_avg_tpm: number;
   range_success_rate: number;
+  range_cache_hit_rate: number | null;
   range_by_provider: ProviderRankingItemData[];
   range_by_umo: UmoRankingItemData[];
   today_total_tokens: number;

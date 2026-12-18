@@ -8,6 +8,7 @@ from sqlmodel import SQLModel
 from astrbot.core.db.po import (
     ApiKey,
     Attachment,
+    ChatRequestStat,
     ChatUIProject,
     CommandConfig,
     CommandConflict,
@@ -50,6 +51,7 @@ from astrbot.core.utils.astrbot_path import (
 MAIN_DB_MODELS: dict[str, type[SQLModel]] = {
     "platform_stats": PlatformStat,
     "provider_stats": ProviderStat,
+    "chat_request_stats": ChatRequestStat,
     "conversations": ConversationV2,
     "cron_jobs": CronJob,
     "prompt_folders": PromptFolder,

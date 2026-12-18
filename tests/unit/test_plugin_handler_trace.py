@@ -36,7 +36,9 @@ async def test_message_handler_trace_category(monkeypatch, event_filter, categor
     stage.ctx = SimpleNamespace(
         plugins=SimpleNamespace(
             get_by_module=lambda _path: SimpleNamespace(
-                name="test_plugin", display_name="Test Plugin"
+                name="test_plugin",
+                display_name="Test Plugin",
+                plugin_id="author/test_plugin",
             )
         )
     )
@@ -82,7 +84,9 @@ async def test_event_hook_trace_category(monkeypatch, hook_type, category, fails
     )
     plugin_registry = SimpleNamespace(
         get_by_module=lambda _path: SimpleNamespace(
-            name="test_plugin", display_name="Test Plugin"
+            name="test_plugin",
+            display_name="Test Plugin",
+            plugin_id="author/test_plugin",
         )
     )
     extras = {}

@@ -15,6 +15,7 @@ from typing import Any
 from astrbot import logger
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.utils.io import remove_dir
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.shared_preferences import SharedPreferences
 from astrbot.core.utils.task_utils import cancel_tracked_tasks, create_tracked_task
 
@@ -1039,7 +1040,8 @@ class PluginLifecycle:
 
             future.add_done_callback(log_del_exception)
         elif "terminate" in metadata.star_cls_type.__dict__:
-            await metadata.star_cls.terminate()
+            with plugin_scope(metadata.plugin_id):
+                await metadata.star_cls.terminate()
 
         for (
             handler
@@ -1055,7 +1057,8 @@ class PluginLifecycle:
                     source_plugin.name if source_plugin else "unknown",
                     handler.handler_name,
                 )
-                await handler.handler(metadata)
+                with plugin_scope(source_plugin.plugin_id if source_plugin else None):
+                    await handler.handler(metadata)
             except asyncio.CancelledError:
                 raise
             except Exception:

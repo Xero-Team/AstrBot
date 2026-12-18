@@ -4,7 +4,7 @@ import importlib
 import os
 import traceback
 from collections.abc import Callable
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from astrbot import logger
 from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
@@ -26,6 +26,9 @@ from .provider import (
 )
 from .provider_modules import PROVIDER_MODULES
 
+if TYPE_CHECKING:
+    from astrbot.core.db.chat_usage_writer import ChatUsageWriter
+
 
 @runtime_checkable
 class HasInitialize(Protocol):
@@ -40,6 +43,7 @@ class ProviderManager:
         preferences: SharedPreferences,
         catalog: ProviderCatalog,
         tools: FunctionToolManager,
+        chat_usage_writer: ChatUsageWriter | None = None,
     ) -> None:
         self.reload_lock = asyncio.Lock()
         self.resource_lock = asyncio.Lock()
@@ -81,6 +85,7 @@ class ProviderManager:
         """Provider 实例映射. key: provider_id, value: Provider 实例"""
         self.tool_manager = tools
         self.tool_manager.bind_preferences(preferences)
+        self.chat_usage_writer = chat_usage_writer
 
         self.preferences = preferences
         self._provider_change_hooks: list[
@@ -615,6 +620,7 @@ class ProviderManager:
                         f"未知的提供商类型：{provider_metadata.provider_type}"
                     )
 
+            inst.chat_usage_writer = self.chat_usage_writer
             self.inst_map[provider_config["id"]] = inst
         except Exception as e:
             logger.error(

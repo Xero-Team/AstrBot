@@ -24,6 +24,7 @@ from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.config.default import VERSION
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.requirements_utils import plan_missing_requirements_install
 from astrbot.core.utils.shared_preferences import SharedPreferences
 
@@ -624,23 +625,24 @@ class PluginRuntimeLoader:
         del plugin_name, plugin_author
         if metadata.star_cls_type is None:
             return
-        if plugin_config:
-            metadata.star_cls = metadata.star_cls_type(
-                context=self._plugin_context.for_plugin(
-                    metadata.plugin_id,
-                    metadata.authorization_actions,
-                    allow_core_actions=metadata.reserved,
-                ),
-                config=plugin_config,
-            )
-        else:
-            metadata.star_cls = metadata.star_cls_type(
-                context=self._plugin_context.for_plugin(
-                    metadata.plugin_id,
-                    metadata.authorization_actions,
-                    allow_core_actions=metadata.reserved,
+        with plugin_scope(plugin_id):
+            if plugin_config:
+                metadata.star_cls = metadata.star_cls_type(
+                    context=self._plugin_context.for_plugin(
+                        metadata.plugin_id,
+                        metadata.authorization_actions,
+                        allow_core_actions=metadata.reserved,
+                    ),
+                    config=plugin_config,
                 )
-            )
+            else:
+                metadata.star_cls = metadata.star_cls_type(
+                    context=self._plugin_context.for_plugin(
+                        metadata.plugin_id,
+                        metadata.authorization_actions,
+                        allow_core_actions=metadata.reserved,
+                    )
+                )
         if metadata.star_cls:
             setattr(metadata.star_cls, "plugin_id", plugin_id)
 
@@ -788,7 +790,8 @@ class PluginRuntimeLoader:
                     handler.handler_name,
                     extra={"plugin_name": handler_plugin_name},
                 )
-                await handler.handler(metadata)
+                with plugin_scope(source_plugin.plugin_id if source_plugin else None):
+                    await handler.handler(metadata)
             except Exception:
                 logger.error(
                     traceback.format_exc(),

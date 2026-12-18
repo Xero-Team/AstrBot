@@ -218,7 +218,7 @@ def test_gemini_extract_usage_defaults_missing_counts_to_zero():
     assert usage.total == 0
 
 
-def test_gemini_extract_usage_excludes_cached_tokens_from_input_other():
+def test_gemini_extract_usage_counts_thoughts_and_tool_input_without_double_counting_cache():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
 
     usage = provider._extract_usage(
@@ -226,13 +226,15 @@ def test_gemini_extract_usage_excludes_cached_tokens_from_input_other():
             prompt_token_count=100,
             cached_content_token_count=30,
             candidates_token_count=50,
+            thoughts_token_count=8,
+            tool_use_prompt_token_count=2,
         )
     )
 
-    assert usage.input_other == 70
+    assert usage.input_other == 72
     assert usage.input_cached == 30
-    assert usage.input == 100
-    assert usage.output == 50
+    assert usage.input == 102
+    assert usage.output == 58
 
 
 def test_gemini_extract_usage_without_cache_keeps_full_prompt_tokens():
@@ -2454,8 +2456,12 @@ async def _drain_gemini_stream(provider, monkeypatch, chunks):
         for chunk in chunks:
             yield chunk
 
-    async def fake_retry(provider_name, request_factory, max_attempts=None):
+    async def generate_content_stream(**kwargs):
         return fake_stream()
+
+    monkeypatch.setattr(
+        provider.client.models, "generate_content_stream", generate_content_stream
+    )
 
     async def fake_prepare_conversation(_payloads):
         return []
@@ -2463,7 +2469,6 @@ async def _drain_gemini_stream(provider, monkeypatch, chunks):
     async def fake_prepare_query_config(*_args, **_kwargs):
         return {}
 
-    monkeypatch.setattr(gemini_source_module, "retry_provider_request", fake_retry)
     monkeypatch.setattr(provider, "_prepare_conversation", fake_prepare_conversation)
     monkeypatch.setattr(provider, "_prepare_query_config", fake_prepare_query_config)
     monkeypatch.setattr(provider, "_require_client", lambda: provider.client)
@@ -2576,8 +2581,12 @@ async def test_gemini_stream_sends_conversation_header_per_request(monkeypatch):
     async def fake_stream():
         yield _gemini_stream_chunk(text="ok")
 
-    async def fake_retry(provider_name, request_factory, max_attempts=None):
+    async def generate_content_stream(**kwargs):
         return fake_stream()
+
+    monkeypatch.setattr(
+        provider.client.models, "generate_content_stream", generate_content_stream
+    )
 
     async def fake_prepare_conversation(_payloads):
         return []
@@ -2586,7 +2595,6 @@ async def test_gemini_stream_sends_conversation_header_per_request(monkeypatch):
         configs.append((args, kwargs))
         return {}
 
-    monkeypatch.setattr(gemini_source_module, "retry_provider_request", fake_retry)
     monkeypatch.setattr(provider, "_prepare_conversation", fake_prepare_conversation)
     monkeypatch.setattr(provider, "_prepare_query_config", fake_prepare_query_config)
     monkeypatch.setattr(provider, "_require_client", lambda: provider.client)

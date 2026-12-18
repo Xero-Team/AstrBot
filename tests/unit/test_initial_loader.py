@@ -180,9 +180,12 @@ async def test_real_lifecycle_event_bus_failure_cancels_dashboard(monkeypatch):
     config = MagicMock()
     config.get = MagicMock(return_value="")
     webchat_queue_manager = WebChatQueueManager()
+    db = MagicMock()
+    db.chat_usage_writer = MagicMock()
+    db.chat_usage_writer.close = AsyncMock()
     services = SimpleNamespace(
         config=config,
-        db=MagicMock(),
+        db=db,
         preferences=MagicMock(),
         html_renderer=MagicMock(),
         file_token_service=MagicMock(),
@@ -209,7 +212,7 @@ async def test_real_lifecycle_event_bus_failure_cancels_dashboard(monkeypatch):
             dashboard_shutdown_event=lifecycle.dashboard_shutdown_event,
         )
         lifecycle.event_bus = MagicMock()
-        lifecycle.event_bus.shutdown = AsyncMock()
+        lifecycle.event_bus.close = AsyncMock()
 
         async def fail_dispatch() -> None:
             raise RuntimeError("event bus failed")
@@ -300,9 +303,12 @@ async def test_restart_flushes_dashboard_then_stops_then_reboots(monkeypatch):
 
     config = MagicMock()
     config.get = MagicMock(return_value="")
+    db = MagicMock()
+    db.chat_usage_writer = MagicMock()
+    db.chat_usage_writer.close = AsyncMock()
     lifecycle = AstrBotCoreLifecycle(
         MagicMock(),
-        SimpleNamespace(config=config, db=MagicMock()),
+        SimpleNamespace(config=config, db=db),
     )
 
     async def initialize() -> None:

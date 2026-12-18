@@ -747,30 +747,24 @@ class ConversationCapability:
         The SQL session remains internal to this capability.  Plugins receive
         only the aggregate values needed for display or accounting.
         """
-        from sqlalchemy import case, func, select
-        from sqlmodel import col
+        from sqlalchemy import func, select
 
-        from astrbot.core.db.po import ProviderStat
+        from astrbot.core.db.chat_usage import chat_usage
 
         async with self._statistics_store.get_db() as session:
             result = await session.execute(
                 select(
-                    func.count(case((col(ProviderStat.id).is_not(None), 1))).label(
-                        "record_count",
-                    ),
-                    func.coalesce(func.sum(ProviderStat.token_input_other), 0).label(
+                    func.count().label("record_count"),
+                    func.coalesce(func.sum(chat_usage.c.token_input_other), 0).label(
                         "total_input_other",
                     ),
-                    func.coalesce(func.sum(ProviderStat.token_input_cached), 0).label(
+                    func.coalesce(func.sum(chat_usage.c.token_input_cached), 0).label(
                         "total_input_cached",
                     ),
-                    func.coalesce(func.sum(ProviderStat.token_output), 0).label(
+                    func.coalesce(func.sum(chat_usage.c.token_output), 0).label(
                         "total_output",
                     ),
-                ).where(
-                    col(ProviderStat.agent_type) == "internal",
-                    col(ProviderStat.conversation_id) == conversation_id,
-                )
+                ).where(chat_usage.c.conversation_id == conversation_id)
             )
             stats = result.one()
         return ConversationTokenUsage(

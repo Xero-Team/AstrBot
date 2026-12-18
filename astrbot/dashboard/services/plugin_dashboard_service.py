@@ -36,6 +36,7 @@ from astrbot.core.star.dashboard_extension import (
     DashboardUploadAction,
 )
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.dashboard.responses import ApiError
 from astrbot.dashboard.services.auth_service import DashboardSessionPrincipal
 from astrbot.dashboard.services.plugin_file_ticket_service import (
@@ -548,10 +549,11 @@ class PluginDashboardService:
                 ) from exc
             try:
                 handler = cast(Callable[..., Awaitable[Any]], action.handler)
-                result = await asyncio.wait_for(
-                    handler(*arguments, context),
-                    timeout=action.spec.timeout_seconds,
-                )
+                with plugin_scope(getattr(action.owner, "plugin_id", None)):
+                    result = await asyncio.wait_for(
+                        handler(*arguments, context),
+                        timeout=action.spec.timeout_seconds,
+                    )
                 outcome = "ok"
                 return result
             except TimeoutError as exc:

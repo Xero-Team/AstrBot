@@ -107,7 +107,9 @@ class StatisticsStore(Protocol):
         status: str = "completed",
         stats: dict | None = None,
         agent_type: str = "internal",
-    ) -> ProviderStat: ...
+    ) -> ProviderStat:
+        """Insert a legacy provider statistic for an Agent turn."""
+        ...
 
 
 @runtime_checkable

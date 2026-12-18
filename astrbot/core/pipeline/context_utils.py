@@ -10,6 +10,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.star.star import PluginRegistry
 from astrbot.core.star.star_handler import EventType, HandlerRegistry
 from astrbot.core.utils.error_redaction import redact_sensitive_text
+from astrbot.core.utils.plugin_scope import plugin_id_for_callback, plugin_scope
 
 
 async def call_handler(
@@ -119,7 +120,17 @@ async def call_event_hook(
             logger.debug(
                 f"hook({hook_type.name}) -> {plugin_name} - {handler.handler_name}",
             )
-            await handler.handler(event, *args, **kwargs)
+            plugin_id = (
+                plugin.plugin_id
+                if plugin
+                else plugin_id_for_callback(
+                    handler.handler,
+                    handler.handler_module_path,
+                    plugin_registry,
+                )
+            )
+            with plugin_scope(plugin_id):
+                await handler.handler(event, *args, **kwargs)
         except asyncio.CancelledError:
             raise
         except KeyboardInterrupt, SystemExit:

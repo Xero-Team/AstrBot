@@ -22,6 +22,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.star.session_llm_manager import SessionServiceManager
 from astrbot.core.star.star_handler import EventType
+from astrbot.core.utils.plugin_scope import plugin_scope
 
 from ..context import PipelineContext
 from ..stage import Stage
@@ -201,7 +202,8 @@ class ResultDecorateStage(Stage):
                     logger.warning(
                         "启用流式输出时，依赖发送消息前事件钩子的插件可能无法正常工作"
                     )
-                await handler.handler(event)
+                with plugin_scope(plugin.plugin_id if plugin else None):
+                    await handler.handler(event)
                 if (result := event.get_result()) is None or not result.chain:
                     logger.debug(
                         "hook(on_decorating_result) -> %s - %s 将消息结果清空。",

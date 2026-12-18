@@ -58,6 +58,7 @@ from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.history_saver import persist_agent_history
 from astrbot.core.utils.image_ref_utils import is_supported_image_ref
+from astrbot.core.utils.plugin_scope import plugin_id_for_callback, plugin_scope
 from astrbot.core.utils.string_utils import (
     interpolate_placeholders,
     normalize_and_dedupe_strings,
@@ -918,13 +919,27 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             method_name=method_name,
             **tool_args,
         )
+        plugin_id = plugin_id_for_callback(
+            awaitable,
+            tool.handler_module_path,
+            getattr(
+                getattr(
+                    getattr(run_context.context, "context", None),
+                    "catalogs",
+                    None,
+                ),
+                "plugins",
+                None,
+            ),
+        )
         async with aclosing(wrapper):
             while True:
                 try:
-                    resp = await asyncio.wait_for(
-                        anext(wrapper),
-                        timeout=effective_timeout,
-                    )
+                    with plugin_scope(plugin_id):
+                        resp = await asyncio.wait_for(
+                            anext(wrapper),
+                            timeout=effective_timeout,
+                        )
                     if resp is not None:
                         if isinstance(resp, mcp.types.CallToolResult):
                             yield resp

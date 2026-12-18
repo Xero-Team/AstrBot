@@ -256,6 +256,116 @@ async def test_parse_to_qqofficial_preserves_at_component_order():
     assert parsed[0] == '<qqbot-at-user id="member-1" /> hello'
 
 
+@pytest.mark.asyncio
+async def test_parse_to_qqofficial_emits_at_everyone_only_when_allowed():
+    chain = MessageChain(chain=[Plain("hello"), MentionAll()])
+
+    allowed = await QQOfficialMessageEvent._parse_to_qqofficial(
+        chain,
+        allow_at_everyone=True,
+    )
+    default = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
+
+    assert allowed[0] == "hello<qqbot-at-everyone />"
+    assert default[0] == "hello"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scene", "expected"),
+    [
+        ("group", "hello<qqbot-at-everyone />"),
+        ("guild", "hello<qqbot-at-everyone />"),
+        ("c2c", "hello"),
+        ("direct", "hello"),
+    ],
+)
+async def test_post_send_one_scopes_at_everyone_to_supported_destinations(
+    scene: str,
+    expected: str,
+):
+    api = SimpleNamespace(
+        post_group_message=AsyncMock(return_value={"id": "sent-group"}),
+        post_message=AsyncMock(return_value={"id": "sent-guild"}),
+        post_dms=AsyncMock(return_value={"id": "sent-direct"}),
+    )
+    if scene == "group":
+        source = botpy.message.GroupMessage(
+            None,
+            "evt-group",
+            {
+                "id": "msg-group",
+                "group_openid": "group-1",
+                "author": {"member_openid": "member-1"},
+            },
+        )
+    elif scene == "guild":
+        source = botpy.message.Message(
+            None,
+            "evt-guild",
+            {
+                "id": "msg-guild",
+                "channel_id": "channel-1",
+                "author": {"id": "user-1", "username": "User"},
+                "content": "hello",
+            },
+        )
+    elif scene == "c2c":
+        source = botpy.message.C2CMessage(
+            None,
+            "evt-c2c",
+            {
+                "id": "msg-c2c",
+                "author": {"user_openid": "user-1"},
+                "content": "hello",
+            },
+        )
+    else:
+        source = botpy.message.DirectMessage(
+            None,
+            "evt-direct",
+            {
+                "id": "msg-direct",
+                "guild_id": "guild-1",
+                "channel_id": "dm-channel-1",
+                "author": {"id": "user-1", "username": "User"},
+                "content": "hello",
+            },
+        )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event._bot = SimpleNamespace(api=api)
+    event.message_obj = SimpleNamespace(
+        raw_message=source,
+        message_id="msg-1",
+        message_str="hello",
+    )
+    event.send_buffer = MessageChain(
+        [Plain("hello"), MentionAll()], use_markdown_=False
+    )
+    event.track_temporary_local_file = MagicMock()
+    event._send_c2c_payload = AsyncMock()
+
+    async def send_with_markdown_fallback(
+        *, send_func, payload, plain_text, stream=None
+    ):
+        return await send_func(payload)
+
+    event._send_with_markdown_fallback = send_with_markdown_fallback
+
+    with patch.object(AstrMessageEvent, "send", AsyncMock(return_value=None)):
+        await event._post_send_one(event.send_buffer)
+
+    if scene == "group":
+        kwargs = api.post_group_message.await_args.kwargs
+    elif scene == "guild":
+        kwargs = api.post_message.await_args.kwargs
+    elif scene == "c2c":
+        kwargs = event._send_c2c_payload.await_args.args[1]
+    else:
+        kwargs = api.post_dms.await_args.kwargs
+    assert kwargs["content"] == expected
+
+
 @pytest.mark.parametrize("target", [None, ""])
 @pytest.mark.asyncio
 async def test_parse_to_qqofficial_ignores_empty_at_component(target: str | None):
@@ -561,7 +671,9 @@ async def test_ws_group_send_by_session_with_at_uses_text_chain_markup():
         post_message=AsyncMock(),
     )
     adapter._session_scene["group-1"] = "group"
-    chain = MessageChain(chain=[Mention(target="member-1"), Plain(" hello")])
+    chain = MessageChain(
+        chain=[Mention(target="member-1"), Plain(" hello"), MentionAll()]
+    )
     chain.use_markdown(False)
 
     await adapter.send_by_session(
@@ -570,7 +682,10 @@ async def test_ws_group_send_by_session_with_at_uses_text_chain_markup():
     )
 
     kwargs = adapter.client.api.post_group_message.await_args.kwargs
-    assert kwargs["content"] == '<qqbot-at-user id="member-1" /> hello'
+    assert (
+        kwargs["content"]
+        == '<qqbot-at-user id="member-1" /> hello<qqbot-at-everyone />'
+    )
     assert "markdown" not in kwargs
 
 
@@ -890,7 +1005,7 @@ async def test_post_send_one_c2c_stream_downgrades_rich_media_to_non_stream(
     event.upload_group_and_c2c_media = AsyncMock()
     event.post_c2c_message = AsyncMock(return_value={"id": "sent-1"})
 
-    async def fake_parse(_message):
+    async def fake_parse(_message, **_kwargs):
         return ("hello", "base64://img", None, None, None, None, None)
 
     monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
@@ -1080,7 +1195,7 @@ async def test_post_send_one_group_media_uses_group_target_and_last_media_wins(
         side_effect=["record-media", "video-media", "file-media"]
     )
 
-    async def fake_parse(_message):
+    async def fake_parse(_message, **_kwargs):
         return (
             "caption",
             "base64://image",
@@ -2019,7 +2134,7 @@ async def test_ws_group_send_by_session_with_media_uses_msg_type_7(monkeypatch):
     )
     adapter._session_scene["group-1"] = "group"
 
-    async def fake_parse(message_chain):
+    async def fake_parse(message_chain, **_kwargs):
         return ("caption", "fake-base64", None, None, None, None, None)
 
     async def fake_upload_image(self_, image_base64, file_type, **kwargs):

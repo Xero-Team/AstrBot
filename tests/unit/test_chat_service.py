@@ -864,6 +864,58 @@ async def test_build_chat_stream_preserves_error_part_and_partial_output(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_consume_chat_run_keeps_preprocessing_failure_status_and_skips_duplicate_save():
+    service = _service()
+    service.save_bot_message = AsyncMock(
+        return_value=_history_record(9, {"type": "bot", "message": []})
+    )
+    webchat_run = _create_webchat_run(
+        service,
+        session_id="session-1",
+        username="alice",
+        request_id="run-preprocess-error",
+    )
+    run = ChatRunState(
+        run=webchat_run,
+        llm_checkpoint_id="ck-error",
+        platform_history_id="webchat",
+    )
+    service.chat_run_states["run-preprocess-error"] = run
+    error = {
+        "code": "ffmpegNotFound",
+        "message": (
+            "Audio processing failed: FFmpeg was not found in the AstrBot "
+            "runtime environment."
+        ),
+    }
+    await webchat_run.back_queue.put(
+        {
+            "type": "error",
+            "data": error,
+            "streaming": False,
+            "message_id": "run-preprocess-error",
+        }
+    )
+    await webchat_run.back_queue.put(
+        {
+            "type": "end",
+            "data": "",
+            "streaming": False,
+            "message_id": "run-preprocess-error",
+        }
+    )
+
+    await service._consume_chat_run(run)
+
+    expected = [{**error, "type": "error"}]
+    assert webchat_run.status == "failed"
+    assert run.message_parts == expected
+    assert service.save_bot_message.await_count == 2
+    assert service.save_bot_message.await_args.args[1] == expected
+    assert service.chat_run_states.get("run-preprocess-error") is None
+
+
+@pytest.mark.asyncio
 async def test_consume_chat_run_persists_error_part_on_unexpected_failure():
     service = _service()
     service.save_bot_message = AsyncMock(

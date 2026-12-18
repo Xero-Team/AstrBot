@@ -149,6 +149,23 @@ describe('ChatErrorCard', () => {
     expect(wrapper.emitted('configureModels')).toHaveLength(1);
   });
 
+  it('renders ffmpeg guidance for preprocessing failures', async () => {
+    const wrapper = mountWithVuetify(ChatErrorCard, {
+      props: {
+        code: 'ffmpegNotFound',
+        message:
+          'Audio processing failed: FFmpeg was not found in the AstrBot runtime environment.',
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.find('.error-title').text()).toBe('FFmpeg is not available');
+    expect(wrapper.find('.error-description').text()).toContain(
+      'Install FFmpeg',
+    );
+    expect(wrapper.find('.configure-button').exists()).toBe(false);
+  });
+
   it('renders a generic failure without a configuration action', async () => {
     const wrapper = mountWithVuetify(ChatErrorCard, {
       props: { code: 'agent_error', message: 'Provider request failed' },

@@ -1188,6 +1188,7 @@ class ChatService:
         """
         reply = BotMessageAccumulator()
         native_refs: dict = {}
+        finalized = False
         cancellation: asyncio.CancelledError | None = None
         end_frame = {
             "type": "end",
@@ -1261,7 +1262,9 @@ class ChatService:
                 if msg_type == "end":
                     end_frame = result
                     await save_reply(final=True)
-                    run.run.status = "completed"
+                    finalized = True
+                    if run.run.status != "failed":
+                        run.run.status = "completed"
                     break
 
                 if chain_type == "agent_stats":
@@ -1295,6 +1298,7 @@ class ChatService:
                 elif msg_type == "break":
                     reply.end_plain_segment()
                 elif msg_type == "error":
+                    run.run.status = "failed"
                     error = (
                         result_text
                         if isinstance(result_text, dict)
@@ -1371,7 +1375,7 @@ class ChatService:
 
             async def finalize_run() -> None:
                 try:
-                    if run.run.status != "completed":
+                    if not finalized:
                         await save_reply(final=True)
                 except Exception as exc:
                     logger.error(

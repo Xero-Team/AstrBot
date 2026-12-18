@@ -97,6 +97,30 @@ async def test_result_observation_preserves_request_scoped_protocol_state() -> N
 
 
 @pytest.mark.asyncio
+async def test_result_observation_keeps_failed_status_after_end() -> None:
+    coordinator = WebChatRunCoordinator(WebChatQueueManager())
+    run = coordinator.create_run(
+        session_id="session-1",
+        username="alice",
+        request_id="request-1",
+    )
+    await run.back_queue.put(
+        {
+            "type": "error",
+            "data": {"code": "ffmpegNotFound", "message": "missing"},
+            "message_id": "request-1",
+        }
+    )
+    await run.back_queue.put({"type": "end", "data": "", "message_id": "request-1"})
+
+    assert (await coordinator.next_result(run))["type"] == "error"
+    assert run.status == "failed"
+    assert (await coordinator.next_result(run))["type"] == "end"
+    assert run.completion_seen is True
+    assert run.status == "failed"
+
+
+@pytest.mark.asyncio
 async def test_same_session_runs_keep_distinct_message_ids_when_one_finishes() -> None:
     coordinator = WebChatRunCoordinator(WebChatQueueManager())
     first = coordinator.create_run(

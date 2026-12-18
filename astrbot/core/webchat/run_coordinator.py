@@ -270,7 +270,8 @@ class WebChatRunCoordinator:
             run.completion_seen = True
         elif result_type == "end":
             run.completion_seen = True
-            run.status = "completed"
+            if run.status != "failed":
+                run.status = "completed"
         elif result_type == "error":
             run.status = "failed"
 

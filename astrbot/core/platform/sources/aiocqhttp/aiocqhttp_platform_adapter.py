@@ -541,6 +541,12 @@ class AiocqhttpAdapter(Platform):
                                 summary=summary,
                             )
                         )
+            elif t == "inline_keyboard":
+                logger.debug(
+                    f"Ignoring unsupported aiocqhttp message segment type: {t}, "
+                    f"count={sum(1 for _ in m_group)}"
+                )
+                continue
             elif t == "markdown":
                 for m in m_group:
                     text = m["data"].get("markdown") or m["data"].get("content", "")

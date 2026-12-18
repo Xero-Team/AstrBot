@@ -1,4 +1,5 @@
 import base64
+import errno
 import math
 import os
 import struct
@@ -1603,3 +1604,25 @@ async def test_image_base64_data_degrades_download_http_error(tmp_path, monkeypa
     monkeypatch.setattr(media_utils, "download_file", AsyncMock(side_effect=boom))
     with pytest.raises(RuntimeError, match="unexpected"):
         await resolve(url, media_type="image")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("errno_value", [errno.EMFILE, errno.ENFILE, errno.ENOMEM])
+async def test_image_base64_data_propagates_resource_exhaustion(
+    tmp_path, monkeypatch, errno_value
+):
+    def fail_read(_self) -> bytes:
+        raise OSError(errno_value, "resource exhausted")
+
+    monkeypatch.setattr(media_utils.ResolvedMediaFile, "read_bytes", fail_read)
+    image_path = tmp_path / "image.png"
+    image_path.write_bytes(b"not-needed-before-read")
+    with pytest.raises(OSError) as non_strict_error:
+        await media_utils.resolve_media_ref_to_base64_data(
+            str(image_path), media_type="image"
+        )
+    assert non_strict_error.value.errno == errno_value
+    with pytest.raises(OSError):
+        await media_utils.resolve_media_ref_to_base64_data(
+            str(image_path), media_type="image", strict=True
+        )

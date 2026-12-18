@@ -1037,8 +1037,8 @@ class MediaResolver:
             try:
                 try:
                     media_bytes = resolved.read_bytes()
-                except OSError:
-                    if strict:
+                except OSError as exc:
+                    if strict or not is_recoverable_image_error(exc):
                         raise
                     return None
 

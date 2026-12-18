@@ -678,6 +678,7 @@ async def test_conversation_workspace_filters_and_options(
             "sort_by": "updated_at",
             "sort_order": "asc",
             "group_by_session": "true",
+            "group_webchat": "true",
             "include_history": "false",
         },
         headers=_jwt_headers(),
@@ -688,6 +689,7 @@ async def test_conversation_workspace_filters_and_options(
     assert manager.last_umo_query == "session-1"
     assert manager.last_sort == ("updated_at", "asc")
     assert manager.last_group_by_session is True
+    assert manager.last_group_webchat is True
     assert manager.last_include_history is False
 
 

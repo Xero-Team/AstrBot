@@ -2,7 +2,7 @@ import json
 import typing as T
 from datetime import datetime
 
-from sqlalchemy import Text, case, cast, not_
+from sqlalchemy import Text, case, cast, literal, not_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlmodel import col, delete, desc, func, or_, select, update
@@ -175,11 +175,18 @@ class ConversationStoreMixin(DatabaseStoreMixin):
                 base_query = base_query.where(*conditions)
 
             group_by_session = bool(kwargs.get("group_by_session", False))
-            count_query = select(
-                func.count(func.distinct(col(ConversationV2.user_id)))
+            session_key = col(ConversationV2.user_id)
+            if group_by_session and kwargs.get("group_webchat"):
+                session_key = case(
+                    (col(ConversationV2.platform_id) == "webchat", "webchat"),
+                    else_=literal("umo:").concat(session_key),
+                )
+            count_target = (
+                func.distinct(session_key)
                 if group_by_session
-                else func.count(col(ConversationV2.id))
+                else col(ConversationV2.id)
             )
+            count_query = select(func.count(count_target))
             if conditions:
                 count_query = count_query.where(*conditions)
             total = (await session.execute(count_query)).scalar_one()
@@ -204,7 +211,7 @@ class ConversationStoreMixin(DatabaseStoreMixin):
                     ConversationV2.id,
                 ).label("session_tie_breaker")
                 session_query = select(
-                    ConversationV2.user_id,
+                    session_key,
                     session_sort,
                     session_tie_breaker,
                 )
@@ -219,22 +226,22 @@ class ConversationStoreMixin(DatabaseStoreMixin):
                     else session_tie_breaker.desc
                 )
                 session_rows = await session.execute(
-                    session_query.group_by(ConversationV2.user_id)
+                    session_query.group_by(session_key)
                     .order_by(session_order())
                     .order_by(session_tie_order())
                     .offset(offset)
                     .limit(page_size),
                 )
-                session_ids = [row[0] for row in session_rows.all()]
-                if not session_ids:
+                session_keys = [row[0] for row in session_rows.all()]
+                if not session_keys:
                     return [], total
                 session_rank = case(
-                    {session_id: index for index, session_id in enumerate(session_ids)},
-                    value=ConversationV2.user_id,
-                    else_=len(session_ids),
+                    {key: index for index, key in enumerate(session_keys)},
+                    value=session_key,
+                    else_=len(session_keys),
                 )
                 result_query = (
-                    base_query.where(col(ConversationV2.user_id).in_(session_ids))
+                    base_query.where(session_key.in_(session_keys))
                     .order_by(session_rank)
                     .order_by(order())
                     .order_by(tie_breaker())

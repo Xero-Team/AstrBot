@@ -152,7 +152,7 @@ The same page includes a local text-to-image section. It shows the in-process Ch
 The Conversations tab searches and manages saved conversation history:
 
 - Filter by keyword, bot ID, private/group type, and UMO, and sort by created or updated time.
-- The list paginates 30 rows at a time. Group-by-session paginates by UMO and expands to every conversation in that session. Full messages load only after you select a conversation.
+- The list shows 30 records per page by default. With **Group by session** enabled, each group counts as one entry. Matching WebChat conversations share a single group, and other platforms group by UMO. Expand a group to see its conversations, then select one to load its full message history in the preview on the right.
 - You can edit titles and bulk-export or bulk-delete. Export requires step-up reauthentication.
 - The `{}` control in the preview opens a read-only Monaco editor for the wrapped raw `history` JSON.
 

@@ -394,6 +394,7 @@ class FakeConversationManager:
         self.last_umo_query = ""
         self.last_sort = ("created_at", "desc")
         self.last_group_by_session = False
+        self.last_group_webchat = False
         self.last_include_history = True
         self.conversations: dict[tuple[str, str], FakeConversation] = {
             (user_id, "conversation/with/slash"): FakeConversation(
@@ -417,6 +418,7 @@ class FakeConversationManager:
         sort_by: str = "created_at",
         sort_order: str = "desc",
         group_by_session: bool = False,
+        group_webchat: bool = False,
         include_history: bool = True,
         **_kwargs,
     ):
@@ -424,6 +426,7 @@ class FakeConversationManager:
         self.last_umo_query = umo_query
         self.last_sort = (sort_by, sort_order)
         self.last_group_by_session = group_by_session
+        self.last_group_webchat = group_webchat
         self.last_include_history = include_history
         conversations = list(self.conversations.values())
         if platforms:

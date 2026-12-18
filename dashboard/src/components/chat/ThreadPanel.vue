@@ -1,6 +1,6 @@
 <template>
-  <transition name="slide-left">
-    <aside v-if="modelValue && thread" class="thread-panel">
+  <transition name="chat-panel">
+    <aside v-if="modelValue && thread" class="thread-panel chat-side-panel">
       <div class="thread-panel-header">
         <div class="thread-panel-title">{{ tm('thread.title') }}</div>
         <div class="thread-panel-actions">
@@ -63,6 +63,7 @@
 </template>
 
 <script setup lang="ts">
+import '@/components/chat/chatPanelTransition.css';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { chatApi } from '@/api/v1';
 import { fetchWithAuth } from '@/api/http';
@@ -505,13 +506,13 @@ function scrollToBottom() {
   flex-shrink: 0;
 }
 
-.slide-left-enter-active,
-.slide-left-leave-active {
+.chat-panel-enter-active,
+.chat-panel-leave-active {
   transition: all 0.2s ease;
 }
 
-.slide-left-enter-from,
-.slide-left-leave-to {
+.chat-panel-enter-from,
+.chat-panel-leave-to {
   transform: translateX(100%);
   opacity: 0;
 }

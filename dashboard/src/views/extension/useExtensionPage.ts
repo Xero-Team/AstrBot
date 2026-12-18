@@ -833,12 +833,6 @@ export const useExtensionPage = () => {
         try {
           await getExtensions();
           toast(tm('messages.refreshSuccess'), 'success');
-
-          // 更新完成后弹出更新日志
-          viewChangelog({
-            name: extensionName,
-            repo: ext?.repo || null,
-          });
         } catch (error) {
           const errorMsg = resolveErrorMessage(
             error,

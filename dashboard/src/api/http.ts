@@ -138,6 +138,11 @@ function installAxiosInterceptors(instance: AxiosInstance) {
 
 export function fetchWithAuth(input: RequestInfo | URL, init?: RequestInit) {
   const fetchImpl = originalFetch ?? window.fetch.bind(window);
+  const credentials =
+    init?.credentials ??
+    (input instanceof Request ? input.credentials : undefined);
+  if (credentials === 'omit') return fetchImpl(input, init);
+
   try {
     const requestUrl = new URL(
       input instanceof Request ? input.url : input,

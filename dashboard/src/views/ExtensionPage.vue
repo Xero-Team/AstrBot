@@ -11,8 +11,9 @@ import ComponentPanel from '@/components/extension/componentPanel/index.vue';
 import InstalledPluginsTab from './extension/InstalledPluginsTab.vue';
 import MarketPluginsTab from './extension/MarketPluginsTab.vue';
 import PluginDetailPage from './extension/PluginDetailPage.vue';
+import PluginUpdateChangelog from './extension/PluginUpdateChangelog.vue';
 import { useExtensionPage } from './extension/useExtensionPage';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
 import { docsHref } from '@/utils/docsHref';
 import {
@@ -213,6 +214,24 @@ const updateDialogCurrentVersion = computed(() =>
 const updateDialogTargetVersion = computed(() =>
   String(selectedUpdateMarketPlugin.value?.version || '').trim(),
 );
+
+const updateDialogChangelogUrl = computed(() => {
+  const url = selectedUpdateMarketPlugin.value?.changelog_url;
+  return typeof url === 'string' ? url.trim() : '';
+});
+
+const updateChangelogKey = computed(() =>
+  JSON.stringify([
+    updateConfirmDialog.extensionName,
+    updateDialogTargetVersion.value,
+    updateDialogChangelogUrl.value,
+  ]),
+);
+const updateChangelogExpanded = ref(false);
+
+watch([() => updateConfirmDialog.show, updateChangelogKey], () => {
+  updateChangelogExpanded.value = false;
+});
 
 const updateDialogPluginLogo = computed(() => {
   const logo =
@@ -1203,7 +1222,8 @@ const updateDialogPluginLogo = computed(() => {
   <!-- Update plugin confirmation dialog -->
   <v-dialog
     v-model="updateConfirmDialog.show"
-    width="500"
+    :width="updateChangelogExpanded ? 720 : 500"
+    :scrollable="updateChangelogExpanded"
     :aria-label="tm('dialogs.update.title')"
   >
     <v-card class="app-dialog">
@@ -1238,6 +1258,18 @@ const updateDialogPluginLogo = computed(() => {
               </div>
             </div>
           </div>
+
+          <PluginUpdateChangelog
+            v-if="
+              updateConfirmDialog.show &&
+              updateDialogTargetVersion &&
+              updateDialogChangelogUrl
+            "
+            :key="updateChangelogKey"
+            v-model:expanded="updateChangelogExpanded"
+            :url="updateDialogChangelogUrl"
+            :version="updateDialogTargetVersion"
+          />
 
           <v-divider class="my-4" />
 

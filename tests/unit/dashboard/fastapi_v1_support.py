@@ -29,6 +29,7 @@ from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.star.dashboard_extension import DashboardExtensionRegistry
 from astrbot.core.star.plugin_catalog import PluginCatalog
 from astrbot.core.star.plugin_extension_coordinator import PluginExtensionCoordinator
+from astrbot.core.star.star import StarMetadata
 from astrbot.core.utils.active_event_registry import ActiveEventRegistry
 from astrbot.core.utils.llm_metadata import LLMMetadataCatalog
 from astrbot.core.utils.totp import TotpRuntimeState
@@ -801,25 +802,15 @@ def fake_core_lifecycle(fake_db: FakeDb):
     async def terminate_platform(platform_id: str) -> None:
         terminated_platform_ids.append(platform_id)
 
-    demo_plugin = SimpleNamespace(
+    demo_plugin = StarMetadata(
         name="astrbot_plugin_demo",
         module_path="tests.fastapi.dashboard.demo_plugin",
-        repo=None,
         author="demo",
         desc="Demo plugin",
         version="1.0.0",
-        reserved=False,
-        activated=True,
         display_name="AstrBot Plugin Demo",
-        logo=None,
-        logo_path=None,
-        support_platforms=[],
         astrbot_version="",
-        i18n={},
         config=None,
-        root_dir_name=None,
-        star_handler_full_names=[],
-        skills=[],
     )
 
     async def turn_off_plugin(plugin_name: str) -> None:

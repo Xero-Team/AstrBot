@@ -83,7 +83,8 @@
     "providerConfig": "模型配置",
     "toolsUsed": "已使用工具",
     "toolCallUsed": "已使用 {name} 工具",
-    "pythonCodeAnalysis": "已使用 Python 代码分析"
+    "pythonCodeAnalysis": "已使用 Python 代码分析",
+    "resizeSidebar": "调整侧边栏宽度"
   },
   "ipython": {
     "output": "输出"

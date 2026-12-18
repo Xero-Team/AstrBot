@@ -83,7 +83,8 @@
     "providerConfig": "Model Configuration",
     "toolsUsed": "Tool Used",
     "toolCallUsed": "Used {name} tool",
-    "pythonCodeAnalysis": "Python Code Analysis Used"
+    "pythonCodeAnalysis": "Python Code Analysis Used",
+    "resizeSidebar": "Resize sidebar"
   },
   "ipython": {
     "output": "Output"

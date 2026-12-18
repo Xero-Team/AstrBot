@@ -244,6 +244,24 @@ async def test_result_decorate_preserves_punctuation_only_reply(reply: str):
 
 
 @pytest.mark.asyncio
+async def test_result_decorate_custom_cleanup_rule_can_empty_reply():
+    from astrbot.core.config.default import DEFAULT_CONFIG
+
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    stage.enable_segmented_reply = True
+    stage.split_mode = "regex"
+    stage.regex = str(DEFAULT_CONFIG["platform_settings"]["segmented_reply"]["regex"])
+    stage.content_cleanup_rule = r"^secret$"
+    stage.words_count_threshold = 100
+    stage.ctx.astrbot_config["t2i"] = {"enable": False}
+    result = MessageEventResult(chain=[Plain("secret")])
+
+    await _consume(stage, _make_event(result))
+
+    assert result.chain == []
+
+
+@pytest.mark.asyncio
 async def test_result_decorate_file_service_failure_falls_back_to_local_image(tmp_path):
     stage = _make_stage(use_file_service=True, callback_api_base="https://example.com")
     image_path = tmp_path / "rendered.png"

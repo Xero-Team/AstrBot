@@ -284,24 +284,32 @@ class ResultDecorateStage(Stage):
             if not parts:
                 chain.append(component)
                 continue
+            cleanup_rule = self.content_cleanup_rule
             cleaned_parts = []
             for part in parts:
                 if isinstance(part, tuple):
                     part = str(next((item for item in part if item), ""))
-                if self.content_cleanup_rule:
+                if cleanup_rule:
                     try:
-                        part = re.sub(self.content_cleanup_rule, "", part)
+                        part = re.sub(cleanup_rule, "", part)
                     except re.error:
                         logger.error(
                             "分段回复过滤表达式失败，无法成功过滤：%s",
                             traceback.format_exc(),
                         )
                         self.content_cleanup_rule = None
+                        cleanup_rule = None
                 if part := part.strip():
                     cleaned_parts.append(Plain(part))
             if cleaned_parts:
                 chain.extend(cleaned_parts)
-            elif component.text.strip():
+            elif (
+                cleanup_rule
+                == DEFAULT_CONFIG["platform_settings"]["segmented_reply"][
+                    "content_cleanup_rule"
+                ]
+                and component.text.strip()
+            ):
                 chain.append(component)
         result.chain = chain
 

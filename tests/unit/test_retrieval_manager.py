@@ -249,3 +249,124 @@ async def test_retrieval_manager_skips_rerank_when_get_rp_fails():
     assert [result.doc_id for result in results] == ["doc-1"]
     kb_helper.get_rp.assert_awaited_once()
     kb_helper2.get_rp.assert_awaited_once()
+
+
+def _single_fused_result():
+    return [
+        FusedResult(
+            chunk_id="chunk-1",
+            chunk_index=0,
+            doc_id="doc-1",
+            kb_id="kb-1",
+            content="first result",
+            score=0.5,
+        )
+    ]
+
+
+def _make_retrieval_manager(*, retrieval_results=None):
+    sparse_retriever = AsyncMock()
+    sparse_retriever.retrieve.return_value = retrieval_results or []
+    rank_fusion = AsyncMock()
+    rank_fusion.fuse.return_value = _single_fused_result()
+    kb_db = AsyncMock()
+    kb_db.get_documents_with_metadata_batch.return_value = _make_metadata_map(
+        "doc-1", "Doc 1", "Knowledge Base 1"
+    )
+    manager = RetrievalManager(
+        sparse_retriever=sparse_retriever,
+        rank_fusion=rank_fusion,
+        kb_db=kb_db,
+    )
+    manager._dense_retrieve = AsyncMock(return_value=[])
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_retrieval_manager_cooldown_skips_repeated_auth_failures():
+    rerank_provider = MagicMock()
+    rerank_provider.meta.return_value = SimpleNamespace(id="rerank-1")
+    error = RuntimeError("HTTP 403")
+    error.response = SimpleNamespace(status_code=403)
+    rerank_provider.rerank = AsyncMock(side_effect=error)
+    manager = _make_retrieval_manager()
+    kb_helper = _make_kb_helper(
+        kb_id="kb-1", kb_name="Knowledge Base 1", rerank_provider=rerank_provider
+    )
+
+    for _ in range(2):
+        results = await manager.retrieve(
+            query="test query",
+            kb_ids=["kb-1"],
+            kb_id_helper_map={"kb-1": kb_helper},
+            top_m_final=2,
+        )
+        assert [result.doc_id for result in results] == ["doc-1"]
+
+    rerank_provider.rerank.assert_awaited_once()
+    state = manager._rerank_cooldowns["rerank-1"]
+    assert state.status_code == 403
+    assert state.cooldown_seconds == 300.0
+
+    replacement = MagicMock()
+    replacement.meta.return_value = SimpleNamespace(id="rerank-1")
+    replacement.rerank = AsyncMock(
+        return_value=[SimpleNamespace(index=0, relevance_score=0.9)]
+    )
+    kb_helper.get_rp.return_value = replacement
+
+    results = await manager.retrieve(
+        query="test query",
+        kb_ids=["kb-1"],
+        kb_id_helper_map={"kb-1": kb_helper},
+        top_m_final=2,
+    )
+
+    assert [result.doc_id for result in results] == ["doc-1"]
+    assert results[0].score == 0.9
+    replacement.rerank.assert_awaited_once()
+    assert "rerank-1" not in manager._rerank_cooldowns
+
+
+@pytest.mark.asyncio
+async def test_retrieval_manager_does_not_cooldown_non_auth_errors():
+    rerank_provider = MagicMock()
+    rerank_provider.meta.return_value = SimpleNamespace(id="rerank-1")
+    rerank_provider.rerank = AsyncMock(side_effect=RuntimeError("HTTP 500"))
+    manager = _make_retrieval_manager()
+    kb_helper = _make_kb_helper(
+        kb_id="kb-1", kb_name="Knowledge Base 1", rerank_provider=rerank_provider
+    )
+
+    for _ in range(2):
+        results = await manager.retrieve(
+            query="test query",
+            kb_ids=["kb-1"],
+            kb_id_helper_map={"kb-1": kb_helper},
+            top_m_final=2,
+        )
+        assert [result.doc_id for result in results] == ["doc-1"]
+
+    assert rerank_provider.rerank.await_count == 2
+    assert manager._rerank_cooldowns == {}
+
+
+def test_retrieval_manager_extracts_nested_http_status_and_redacts_summary():
+    from astrbot.core.knowledge_base.retrieval.manager import (
+        _extract_http_status,
+        _sanitize_error_summary,
+    )
+
+    cause = RuntimeError("status code: 401")
+    try:
+        raise RuntimeError("wrapped") from cause
+    except RuntimeError as exc:
+        assert _extract_http_status(exc) == 401
+    summary = _sanitize_error_summary(
+        RuntimeError(
+            "https://user:x@example.com/path?api_key=sk-secret "
+            "Authorization: Bearer abc.def"
+        )
+    )
+    assert "secret" not in summary
+    assert "abc.def" not in summary

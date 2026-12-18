@@ -3,7 +3,9 @@
 协调稠密检索、稀疏检索和 Rerank,提供统一的检索接口
 """
 
+import re
 import time
+import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -13,11 +15,122 @@ from astrbot.core.knowledge_base.kb_db_sqlite import KBSQLiteDatabase
 from astrbot.core.knowledge_base.retrieval.rank_fusion import RankFusion
 from astrbot.core.knowledge_base.retrieval.sparse_retriever import SparseRetriever
 from astrbot.core.provider.provider import RerankProvider
+from astrbot.core.utils.error_redaction import redact_sensitive_text
 
 if TYPE_CHECKING:
     from astrbot.core.db.vec_db.faiss import FaissVecDB
 
     from ..kb_helper import KBHelper
+
+RERANK_AUTH_BILLING_STATUS_CODES = frozenset({401, 402, 403})
+DEFAULT_RERANK_AUTH_COOLDOWN_SECONDS = 300.0
+DEFAULT_RERANK_AUTH_MAX_COOLDOWN_SECONDS = 1800.0
+
+_HTTP_STATUS_TEXT_RE = re.compile(
+    r"\b(?:HTTP\s*|status[_\s]*code[:=\s]*)(401|402|403)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class _RerankCooldownState:
+    open_until: float
+    cooldown_seconds: float
+    status_code: int
+    provider_ref: weakref.ReferenceType[object] | None
+    provider_ref_id: int
+
+    def matches_provider(self, provider: object) -> bool:
+        """Check whether this cooldown state belongs to the given provider instance.
+
+        Args:
+            provider: Rerank provider instance to compare against.
+
+        Returns:
+            True if the cooldown state tracks the same provider instance.
+        """
+        if self.provider_ref is not None:
+            return self.provider_ref() is provider
+        return self.provider_ref_id == id(provider)
+
+
+def _extract_http_status(exc: BaseException) -> int | None:
+    """Extract an HTTP status code from an exception or its cause/context chain.
+
+    Args:
+        exc: Exception raised by a rerank provider call.
+
+    Returns:
+        The extracted HTTP status code (100-599), or None if unavailable.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        for attr in ("status", "status_code"):
+            raw = getattr(current, attr, None)
+            if isinstance(raw, int) and not isinstance(raw, bool) and 100 <= raw <= 599:
+                return raw
+        response = getattr(current, "response", None)
+        if response is not None:
+            for attr in ("status_code", "status"):
+                raw = getattr(response, attr, None)
+                if (
+                    isinstance(raw, int)
+                    and not isinstance(raw, bool)
+                    and 100 <= raw <= 599
+                ):
+                    return raw
+        match = _HTTP_STATUS_TEXT_RE.search(str(current))
+        if match:
+            return int(match.group(1))
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _sanitize_error_summary(exc: BaseException, *, max_len: int = 200) -> str:
+    """Produce a concise, single-line, credential-free summary for logs.
+
+    Args:
+        exc: Exception to summarize.
+        max_len: Maximum summary length before truncation.
+
+    Returns:
+        Sanitized single-line error description.
+    """
+    text = " ".join(redact_sensitive_text(str(exc)).split())
+    if len(text) > max_len:
+        text = text[:max_len].rstrip() + "..."
+    return text or type(exc).__name__
+
+
+def _resolve_rerank_provider_id(
+    rerank_provider: RerankProvider, explicit_id: str | None = None
+) -> str:
+    """Resolve a stable identifier for a rerank provider instance.
+
+    Args:
+        rerank_provider: Rerank provider instance.
+        explicit_id: Optional configured provider ID from the knowledge base.
+
+    Returns:
+        A string identifier used as the cooldown key.
+    """
+    if explicit_id:
+        return str(explicit_id)
+    meta_fn = getattr(rerank_provider, "meta", None)
+    if callable(meta_fn):
+        try:
+            meta = meta_fn()
+            meta_id = getattr(meta, "id", None)
+            if meta_id:
+                return str(meta_id)
+        except Exception:
+            pass
+    provider_config = getattr(rerank_provider, "provider_config", None)
+    if isinstance(provider_config, dict) and provider_config.get("id"):
+        return str(provider_config["id"])
+    return f"{type(rerank_provider).__name__}@{id(rerank_provider)}"
 
 
 @dataclass
@@ -47,6 +160,9 @@ class RetrievalManager:
         sparse_retriever: SparseRetriever,
         rank_fusion: RankFusion,
         kb_db: KBSQLiteDatabase,
+        *,
+        rerank_auth_cooldown_seconds: float = DEFAULT_RERANK_AUTH_COOLDOWN_SECONDS,
+        rerank_auth_max_cooldown_seconds: float = DEFAULT_RERANK_AUTH_MAX_COOLDOWN_SECONDS,
     ) -> None:
         """初始化检索管理器
 
@@ -54,11 +170,99 @@ class RetrievalManager:
             sparse_retriever: 稀疏检索器
             rank_fusion: 结果融合器
             kb_db: 知识库数据库实例
+            rerank_auth_cooldown_seconds: Initial cooldown in seconds when rerank returns HTTP 401/402/403.
+            rerank_auth_max_cooldown_seconds: Maximum cooldown in seconds for consecutive auth/billing failures.
 
         """
         self.sparse_retriever = sparse_retriever
         self.rank_fusion = rank_fusion
         self.kb_db = kb_db
+        self._rerank_auth_cooldown_seconds = max(
+            1.0, float(rerank_auth_cooldown_seconds)
+        )
+        self._rerank_auth_max_cooldown_seconds = max(
+            self._rerank_auth_cooldown_seconds,
+            float(rerank_auth_max_cooldown_seconds),
+        )
+        self._rerank_cooldowns: dict[str, _RerankCooldownState] = {}
+
+    def _is_rerank_in_cooldown(
+        self, provider_id: str, rerank_provider: RerankProvider, now: float
+    ) -> float:
+        """Return remaining cooldown seconds (>0) if the provider circuit is open.
+
+        Args:
+            provider_id: Resolved rerank provider identifier.
+            rerank_provider: Active rerank provider instance.
+            now: Current monotonic timestamp in seconds.
+
+        Returns:
+            Remaining cooldown seconds, or 0.0 if the provider is not in cooldown.
+        """
+        state = self._rerank_cooldowns.get(provider_id)
+        if state is None:
+            return 0.0
+        # If the provider instance was reloaded (e.g., API key updated in WebUI),
+        # reset the circuit immediately so fixed credentials take effect right away.
+        if not state.matches_provider(rerank_provider):
+            self._rerank_cooldowns.pop(provider_id, None)
+            return 0.0
+        remaining = state.open_until - now
+        if remaining > 0:
+            return remaining
+        return 0.0
+
+    def _record_rerank_auth_failure(
+        self,
+        provider_id: str,
+        rerank_provider: RerankProvider,
+        status_code: int,
+        now: float,
+    ) -> float:
+        """Open or extend the recoverable cooldown circuit for auth/billing HTTP errors.
+
+        Args:
+            provider_id: Resolved rerank provider identifier.
+            rerank_provider: Failing rerank provider instance.
+            status_code: HTTP 401, 402, or 403 status code returned by the provider.
+            now: Current monotonic timestamp in seconds.
+
+        Returns:
+            The applied cooldown duration in seconds.
+        """
+        prev = self._rerank_cooldowns.get(provider_id)
+        if prev is not None and prev.matches_provider(rerank_provider):
+            cooldown = min(
+                self._rerank_auth_max_cooldown_seconds,
+                prev.cooldown_seconds * 2.0,
+            )
+        else:
+            cooldown = self._rerank_auth_cooldown_seconds
+        try:
+            provider_ref: weakref.ReferenceType[object] | None = weakref.ref(
+                rerank_provider
+            )
+        except TypeError:
+            provider_ref = None
+        self._rerank_cooldowns[provider_id] = _RerankCooldownState(
+            open_until=now + cooldown,
+            cooldown_seconds=cooldown,
+            status_code=status_code,
+            provider_ref=provider_ref,
+            provider_ref_id=id(rerank_provider),
+        )
+        return cooldown
+
+    def _record_rerank_success(self, provider_id: str) -> None:
+        """Clear cooldown state when a rerank provider succeeds again.
+
+        Args:
+            provider_id: Resolved rerank provider identifier.
+        """
+        if self._rerank_cooldowns.pop(provider_id, None) is not None:
+            logger.info(
+                f"Rerank provider '{provider_id}' recovered after cooldown probe; re-enabling rerank."
+            )
 
     def _build_kb_options(
         self,
@@ -128,6 +332,7 @@ class RetrievalManager:
         # otherwise keep reranking through the terminated instance and its
         # pre-reload endpoint, key and model.
         first_rerank = None
+        first_rerank_provider_id = None
         for kb_id in kb_ids:
             try:
                 rerank_provider = await kb_id_helper_map[kb_id].get_rp()
@@ -139,22 +344,50 @@ class RetrievalManager:
                 continue
             if rerank_provider is not None:
                 first_rerank = rerank_provider
+                first_rerank_provider_id = getattr(
+                    kb_id_helper_map[kb_id].kb, "rerank_provider_id", None
+                )
                 break
         if first_rerank is None or not retrieval_results:
             return retrieval_results
 
+        provider_id = _resolve_rerank_provider_id(
+            first_rerank, first_rerank_provider_id
+        )
+        now = time.monotonic()
+        remaining = self._is_rerank_in_cooldown(provider_id, first_rerank, now)
+        if remaining > 0:
+            logger.debug(
+                f"Rerank provider '{provider_id}' is in auth/billing cooldown "
+                f"(~{int(remaining)}s remaining); skipping rerank and using fused results."
+            )
+            return retrieval_results
         try:
-            return await self._rerank(
+            reranked = await self._rerank(
                 query=query,
                 results=retrieval_results,
                 top_k=top_m_final,
                 rerank_provider=first_rerank,
             )
+            self._record_rerank_success(provider_id)
+            return reranked
         except Exception as e:
-            logger.warning(
-                f"Rerank 执行失败，已跳过重排序并使用融合结果: {type(e).__name__}: {e}",
-                exc_info=True,
-            )
+            status_code = _extract_http_status(e)
+            summary = _sanitize_error_summary(e)
+            if status_code in RERANK_AUTH_BILLING_STATUS_CODES:
+                cooldown = self._record_rerank_auth_failure(
+                    provider_id, first_rerank, status_code, time.monotonic()
+                )
+                logger.warning(
+                    f"Rerank provider '{provider_id}' returned HTTP {status_code} "
+                    f"(auth/billing error); entering {int(cooldown)}s cooldown "
+                    f"and falling back to fused results: {summary}"
+                )
+            else:
+                logger.warning(
+                    f"Rerank 执行失败，已跳过重排序并使用融合结果: {type(e).__name__}: {summary}",
+                    exc_info=True,
+                )
             return retrieval_results
 
     async def retrieve(

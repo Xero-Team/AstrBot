@@ -1667,17 +1667,16 @@ async def test_steering_appends_user_messages_after_all_tool_results(
             tools_call_ids=[f"call_{index}" for index in range(tool_count)],
         )
     )
-    ticket1 = runner.follow_up(
-        message_text="follow up 1",
-    )
-    ticket2 = runner.follow_up(
-        message_text="follow up 2",
-    )
+    tickets = []
+    async for event in runner.step():
+        if event.type == "tool_call" and not tickets:
+            tickets = [
+                runner.follow_up(message_text="follow up 1"),
+                runner.follow_up(message_text="follow up 2"),
+            ]
+    ticket1, ticket2 = tickets
     assert ticket1 is not None
     assert ticket2 is not None
-
-    async for _ in runner.step():
-        pass
 
     assert provider_request.tool_calls_result is not None
     assert isinstance(provider_request.tool_calls_result, list)
@@ -1690,10 +1689,16 @@ async def test_steering_appends_user_messages_after_all_tool_results(
         *(["tool"] * tool_count),
         "user",
     ]
-    assert tail[-1].content == [
+    first, second, reminder = tail[-1].content
+    assert [first, second] == [
         TextPart(text="follow up 1"),
         TextPart(text="\nfollow up 2"),
     ]
+    assert reminder._no_save
+    assert "<system_reminder>" in reminder.text
+    assert "user-visible text" in reminder.text
+    assert tail[-1]._turn_continuation is True
+    assert runner._steering_signal.is_set() is False
     assert ticket1.resolved.is_set() is True
     assert ticket2.resolved.is_set() is True
     assert ticket1.consumed is True
@@ -1701,20 +1706,19 @@ async def test_steering_appends_user_messages_after_all_tool_results(
 
 
 @pytest.mark.asyncio
-async def test_follow_up_consumed_after_plain_reply(
-    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_queued_steering_is_included_in_the_first_model_request(
+    runner, provider_request, mock_tool_executor, mock_hooks, streaming
 ):
-    mock_provider.should_call_tools = False
-    mock_event = MockEvent("test:FriendMessage:follow_up_no_tool", "u1")
-    run_context = ContextWrapper(context=MockAgentContext(mock_event))
+    provider = CapturingProvider(modalities=[])
 
     await runner.reset(
-        provider=mock_provider,
+        provider=provider,
         request=provider_request,
-        run_context=run_context,
+        run_context=ContextWrapper(context=None),
         tool_executor=mock_tool_executor,
         agent_hooks=mock_hooks,
-        streaming=False,
+        streaming=streaming,
     )
 
     ticket = runner.follow_up(message_text="follow up without tool")
@@ -1725,10 +1729,12 @@ async def test_follow_up_consumed_after_plain_reply(
 
     assert ticket.resolved.is_set() is True
     assert ticket.consumed is True
-    assert runner.run_context.messages[-2].role == "assistant"
-    assert runner.run_context.messages[-1].content == [
-        TextPart(text="follow up without tool")
-    ]
+    assert provider.call_count == 1
+    original, reminder = provider.received_contexts[0][-2].content
+    assert original == TextPart(text="follow up without tool")
+    assert reminder._no_save
+    assert "a steer for the current turn" in reminder.text
+    assert runner.run_context.messages[-2]._turn_continuation is True
 
 
 @pytest.mark.asyncio
@@ -1749,44 +1755,6 @@ async def test_follow_up_preserves_whitespace_and_rejects_blank(
     ticket = runner.follow_up(message_text="  keep leading and trailing  ")
     assert ticket is not None
     assert ticket.text == "  keep leading and trailing  "
-
-
-@pytest.mark.asyncio
-async def test_follow_up_after_plain_reply_continues_agent(
-    runner, mock_tool_executor, mock_hooks, provider_request
-):
-    provider = CapturingProvider(modalities=[])
-    mock_event = MockEvent("test:FriendMessage:follow_up_resume", "u1")
-    run_context = ContextWrapper(context=MockAgentContext(mock_event))
-    await runner.reset(
-        provider=provider,
-        request=provider_request,
-        run_context=run_context,
-        tool_executor=mock_tool_executor,
-        agent_hooks=mock_hooks,
-        streaming=False,
-    )
-
-    ticket = runner.follow_up(message_text="steer after reply")
-    assert ticket is not None
-
-    async for _ in runner.step_until_done(3):
-        pass
-
-    assert provider.call_count == 2
-    assert ticket.consumed is True
-    assert ticket.resolved.is_set() is True
-    assert runner.done() is True
-    assert [message.role for message in runner.run_context.messages[-3:]] == [
-        "assistant",
-        "user",
-        "assistant",
-    ]
-    assert any(
-        message.role == "user"
-        and message.content == [TextPart(text="steer after reply")]
-        for message in provider.received_contexts[1]
-    )
 
 
 @pytest.mark.asyncio
@@ -1812,21 +1780,24 @@ async def test_follow_up_temp_reminder_is_provider_visible_but_not_saved(
     async for _ in runner.step_until_done(3):
         pass
 
-    assert provider.call_count == 2
+    assert provider.call_count == 1
     assert ticket.consumed is True
     user_message = runner.run_context.messages[-2]
     assert user_message.role == "user"
-    assert [part.text for part in user_message.content] == ["@Bot hello", reminder]
-    assert [part.is_temp for part in user_message.content] == [False, True]
+    assert [part.text for part in user_message.content[:2]] == ["@Bot hello", reminder]
+    assert [part.is_temp for part in user_message.content] == [False, True, True]
+    steering_reminder = user_message.content[2].text
+    assert "<system_reminder>" in steering_reminder
     assert any(
         message.role == "user"
-        and [part.text for part in message.content] == ["@Bot hello", reminder]
-        for message in provider.received_contexts[1]
+        and [part.text for part in message.content[:2]] == ["@Bot hello", reminder]
+        for message in provider.received_contexts[0]
     )
     assert dump_messages_with_checkpoints([user_message]) == [
         {
             "role": "user",
             "content": [{"type": "text", "text": "@Bot hello"}],
+            "_turn_continuation": True,
         }
     ]
 
@@ -1835,7 +1806,7 @@ async def test_follow_up_temp_reminder_is_provider_visible_but_not_saved(
 async def test_follow_up_on_last_regular_step_continues_to_forced_final(
     runner, mock_tool_executor, mock_hooks, provider_request
 ):
-    provider = CapturingProvider(modalities=[])
+    provider = CapturingToolLoopProvider("test_tool")
     mock_event = MockEvent("test:FriendMessage:follow_up_budget", "u1")
     run_context = ContextWrapper(context=MockAgentContext(mock_event))
     await runner.reset(
@@ -1847,12 +1818,12 @@ async def test_follow_up_on_last_regular_step_continues_to_forced_final(
         streaming=False,
     )
 
-    ticket = runner.follow_up(message_text="steer before forced final")
+    ticket = None
+    async for event in runner.step_until_done(1):
+        if event.type == "tool_call" and ticket is None:
+            ticket = runner.follow_up(message_text="steer before forced final")
+
     assert ticket is not None
-
-    async for _ in runner.step_until_done(1):
-        pass
-
     assert provider.call_count == 2
     assert ticket.resolved.is_set() is True
     assert ticket.consumed is True
@@ -1860,7 +1831,9 @@ async def test_follow_up_on_last_regular_step_continues_to_forced_final(
     final_context = provider.received_contexts[1]
     assert any(
         message.role == "user"
-        and message.content == [TextPart(text="steer before forced final")]
+        and message.content[0] == TextPart(text="steer before forced final")
+        and message.content[1].is_temp
+        and "a steer for the current turn" in message.content[1].text
         for message in final_context
     )
     assert any(
@@ -1873,30 +1846,7 @@ async def test_follow_up_on_last_regular_step_continues_to_forced_final(
 async def test_follow_up_during_forced_final_step_left_unconsumed(
     runner, provider_request, mock_tool_executor, mock_hooks
 ):
-    class ForcedFinalSteeringProvider(MockProvider):
-        def __init__(self) -> None:
-            super().__init__()
-            self.ticket = None
-
-        async def text_chat(self, **kwargs) -> LLMResponse:
-            self.call_count += 1
-            if self.call_count == 1:
-                return LLMResponse(
-                    role="assistant",
-                    completion_text="",
-                    tools_call_name=["test_tool"],
-                    tools_call_args=[{"query": "test"}],
-                    tools_call_ids=["call_1"],
-                    usage=TokenUsage(input_other=10, output=5),
-                )
-            self.ticket = runner.follow_up(message_text="arrived during forced final")
-            return LLMResponse(
-                role="assistant",
-                completion_text="forced final",
-                usage=TokenUsage(input_other=10, output=5),
-            )
-
-    provider = ForcedFinalSteeringProvider()
+    provider = SingleToolThenFinalProvider("test_tool")
     mock_event = MockEvent("test:FriendMessage:follow_up_forced_final", "u1")
     run_context = ContextWrapper(context=MockAgentContext(mock_event))
     await runner.reset(
@@ -1908,18 +1858,199 @@ async def test_follow_up_during_forced_final_step_left_unconsumed(
         streaming=False,
     )
 
-    async for _ in runner.step_until_done(1):
-        pass
+    ticket = None
+    async for event in runner.step_until_done(1):
+        if event.type == "agent_stats" and provider.call_count == 2:
+            ticket = runner.follow_up(message_text="arrived during forced final")
 
+    assert ticket is not None
     assert provider.call_count == 2
-    assert provider.ticket is not None
-    assert provider.ticket.resolved.is_set() is True
-    assert provider.ticket.consumed is False
+    assert ticket.resolved.is_set() is True
+    assert ticket.consumed is False
     assert runner.done() is True
+    assert runner._steering_signal.is_set() is False
     assert all(
         message.content != [TextPart(text="arrived during forced final")]
         for message in runner.run_context.messages
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["non_streaming", "streaming", "tool_requery"])
+async def test_steering_restarts_model_generation_in_the_same_step(
+    runner, provider_request, mock_tool_executor, phase
+):
+    """Steering supersedes incomplete generation while retaining the original input."""
+    requests = []
+    started, closed = asyncio.Event(), asyncio.Event()
+    provider = MockProvider()
+    fallback = MockProvider()
+    fallback.provider_config["id"] = "fallback"
+    hooks = AsyncMock(spec=BaseAgentRunHooks)
+    requery = phase == "tool_requery"
+
+    async def chat(**kwargs):
+        requests.append(list(kwargs["contexts"]))
+        if len(requests) == 1 and requery:
+            return LLMResponse(
+                role="assistant",
+                tools_call_name=["test_tool"],
+                tools_call_args=[{}],
+                tools_call_ids=["obsolete"],
+            )
+        if len(requests) == (2 if requery else 1):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                closed.set()
+        return LLMResponse(role="assistant", completion_text="updated reply")
+
+    async def stream(**kwargs):
+        if not requests:
+            yield LLMResponse(
+                role="assistant", completion_text="partial reply", is_chunk=True
+            )
+        yield await chat(**kwargs)
+
+    provider.text_chat = chat
+    provider.text_chat_stream = stream
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=hooks,
+        streaming=phase == "streaming",
+        tool_schema_mode="skills_like" if requery else "full",
+        enforce_max_turns=1,
+        fallback_providers=[fallback],
+    )
+
+    async def collect_events(stream):
+        return [event async for event in stream]
+
+    turn = asyncio.create_task(collect_events(runner.step_until_done(1)))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        ticket = runner.follow_up(message_text="change direction")
+        events = await asyncio.wait_for(turn, 2)
+    finally:
+        if not turn.done():
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+
+    assert closed.is_set()
+    assert ticket is not None and ticket.consumed and ticket.resolved.is_set()
+    assert len(requests) == (3 if requery else 2)
+    assert requests[-1][0].content == runner.run_context.messages[0].content
+    original, reminder = requests[-1][-1].content
+    assert original == TextPart(text="change direction")
+    assert "user-visible text" in reminder.text
+    assert [message.role for message in runner.run_context.messages] == [
+        "user",
+        "user",
+        "assistant",
+    ]
+    hooks.on_tool_start.assert_not_awaited()
+    hooks.on_agent_done.assert_awaited_once()
+    assert fallback.call_count == 0
+    assert runner._step_budget_used == 1
+    assert runner.done()
+    assert runner.get_final_llm_resp().completion_text == "updated reply"
+    if phase == "streaming":
+        partial_deltas = [
+            event
+            for event in events
+            if event.type == "streaming_delta" and "partial reply" in str(event.data)
+        ]
+        assert len(partial_deltas) == 1
+
+
+@pytest.mark.asyncio
+async def test_running_tool_returns_its_real_result_before_steering(
+    runner, provider_request, mock_hooks
+):
+    """A pending steer waits for a tool that has already started."""
+    from mcp.types import CallToolResult, TextContent
+
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+    requests = []
+
+    class SlowExecutor:
+        @classmethod
+        async def execute(cls, tool, run_context, **arguments):
+            calls.append(tool.name)
+            started.set()
+            await release.wait()
+            yield CallToolResult(
+                content=[TextContent(type="text", text="finished once")]
+            )
+
+    class SteeringToolProvider(MockProvider):
+        async def text_chat(self, **kwargs) -> LLMResponse:
+            requests.append(list(kwargs["contexts"]))
+            self.call_count += 1
+            func_tool = kwargs.get("func_tool")
+            if func_tool is None or self.call_count > 1:
+                return LLMResponse(
+                    role="assistant",
+                    completion_text="最终回复",
+                    usage=TokenUsage(input_other=10, output=5),
+                )
+            return LLMResponse(
+                role="assistant",
+                tools_call_name=["test_tool"],
+                tools_call_args=[{"query": "test"}],
+                tools_call_ids=["call_slow"],
+                usage=TokenUsage(input_other=10, output=5),
+            )
+
+    provider = SteeringToolProvider()
+    event = MockEvent("test:GroupMessage:steering", "u1")
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=MockAgentContext(event)),
+        tool_executor=SlowExecutor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        enforce_max_turns=1,
+    )
+
+    async def collect_events(stream):
+        return [event async for event in stream]
+
+    turn = asyncio.create_task(collect_events(runner.step_until_done(3)))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        ticket = runner.follow_up(message_text="also consider this")
+        assert ticket is not None
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(ticket.resolved.wait(), 0.05)
+        assert not turn.done() and len(requests) == 1
+        release.set()
+        await asyncio.wait_for(turn, 2)
+    finally:
+        release.set()
+        if not turn.done():
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+
+    assert calls == ["test_tool"]
+    assert ticket.consumed and ticket.resolved.is_set()
+    assert len(requests) == 2
+    assert [message.role for message in requests[1]] == [
+        "user",
+        "assistant",
+        "tool",
+        "user",
+    ]
+    assert requests[1][-2].content == "finished once"
+    original, reminder = requests[1][-1].content
+    assert original == TextPart(text="also consider this")
+    assert "a steer for the current turn" in reminder.text
 
 
 @pytest.mark.asyncio

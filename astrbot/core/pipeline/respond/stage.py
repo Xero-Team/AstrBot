@@ -28,6 +28,10 @@ DEFAULT_LOG_BASE = 2.6
 
 def _resolve_log_base(value: float | str | None) -> float:
     """Return a log base that math.log accepts, or the documented default."""
+    if value is None:
+        logger.error("The segmented-reply log base is missing. Using default.")
+        return DEFAULT_LOG_BASE
+
     try:
         log_base = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError) as e:

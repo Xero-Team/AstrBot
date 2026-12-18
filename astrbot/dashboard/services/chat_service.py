@@ -493,6 +493,7 @@ class ChatRunState:
     branch: dict | None = None
     user_message_created_at: datetime | None = None
     subscribers: set[asyncio.Queue] = field(default_factory=set)
+    subscribers_closed: bool = False
     message_parts: list[dict] = field(default_factory=list)
     agent_stats: dict = field(default_factory=dict)
     refs: dict = field(default_factory=dict)
@@ -1123,9 +1124,13 @@ class ChatService:
                         yield f"data: {json.dumps(user_saved_info, ensure_ascii=False)}\n\n"
 
                 while True:
+                    if run.subscribers_closed and subscriber.empty():
+                        break
                     try:
                         item = await asyncio.wait_for(subscriber.get(), timeout=1)
                     except TimeoutError:
+                        if run.subscribers_closed and subscriber.empty():
+                            break
                         yield SSE_HEARTBEAT
                         continue
                     if item is None:
@@ -1361,7 +1366,13 @@ class ChatService:
                     )
                 finally:
                     self._publish_chat_run(run, end_frame)
+                    # A full queue cannot take a sentinel; subscribers notice
+                    # the closed flag once they drain the queued end frame.
+                    run.subscribers_closed = True
                     self.chat_run_states.pop(run.run.request_id, None)
+                    # Close the request-scoped queue before signalling the
+                    # final SSE subscriber item. The coordinator's own task
+                    # wrapper will invoke close_run again; it is idempotent.
                     await self.webchat_run_coordinator.close_run(run.run)
                     for subscriber in list(run.subscribers):
                         # Preserve final output; a full queue closes after it
@@ -1369,9 +1380,6 @@ class ChatService:
                         if not subscriber.full():
                             subscriber.put_nowait(None)
                     run.subscribers.clear()
-                    # The coordinator's own task wrapper will invoke close_run
-                    # again; it is idempotent.
-                    await self.webchat_run_coordinator.close_run(run.run)
 
             cleanup_task = asyncio.create_task(
                 finalize_run(),

@@ -524,3 +524,104 @@ async def test_sigterm_during_initialize_closes_db(monkeypatch):
 
     setup.lifecycle.stop.assert_awaited_once()
     setup.db.close.assert_awaited_once()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal handling only")
+@pytest.mark.asyncio
+async def test_sigterm_during_dashboard_create_returns_normally(monkeypatch):
+    setup = _sigterm_setup(monkeypatch)
+    creating = asyncio.Event()
+
+    class BlockingDashboardFactory:
+        @classmethod
+        async def create(cls, *_args, **_kwargs):
+            creating.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(
+        initial_loader,
+        "AstrBotDashboard",
+        BlockingDashboardFactory,
+    )
+    previous_handler = signal.getsignal(signal.SIGTERM)
+    start_task = asyncio.create_task(setup.start())
+    await asyncio.wait_for(creating.wait(), 1)
+    os.kill(os.getpid(), signal.SIGTERM)
+    await asyncio.wait_for(start_task, 1)
+
+    assert not start_task.cancelled()
+    setup.lifecycle.stop.assert_awaited_once()
+    setup.db.close.assert_awaited_once()
+    assert signal.getsignal(signal.SIGTERM) == previous_handler
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal handling only")
+@pytest.mark.asyncio
+async def test_stuck_runtime_task_does_not_block_shutdown(monkeypatch):
+    monkeypatch.setattr(initial_loader, "DASHBOARD_SHUTDOWN_TIMEOUT", 0.05)
+    setup = _sigterm_setup(monkeypatch)
+    finished = asyncio.Event()
+
+    async def stubborn_core() -> None:
+        setup.running.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)
+        finally:
+            finished.set()
+
+    setup.lifecycle.start = MagicMock(side_effect=stubborn_core)
+    previous_handler = signal.getsignal(signal.SIGTERM)
+    await _sigterm_while_running(setup.start, setup.running)
+
+    setup.db.close.assert_awaited_once()
+    assert signal.getsignal(signal.SIGTERM) == previous_handler
+    await asyncio.wait_for(finished.wait(), 1)
+
+
+@pytest.mark.asyncio
+async def test_db_closed_when_stop_is_cancelled(monkeypatch):
+    setup = _sigterm_setup(monkeypatch)
+    setup.lifecycle.start = AsyncMock()
+    setup.lifecycle.stop = AsyncMock(side_effect=asyncio.CancelledError)
+    previous_handler = signal.getsignal(signal.SIGTERM)
+
+    with pytest.raises(asyncio.CancelledError):
+        await setup.start()
+
+    setup.db.close.assert_awaited_once()
+    assert signal.getsignal(signal.SIGTERM) == previous_handler
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal handling only")
+@pytest.mark.asyncio
+async def test_sigterm_handler_restored_when_db_close_fails(monkeypatch):
+    setup = _sigterm_setup(monkeypatch)
+    setup.lifecycle.start = AsyncMock()
+    setup.db.close = AsyncMock(side_effect=RuntimeError("close failed"))
+    previous_handler = signal.getsignal(signal.SIGTERM)
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        await setup.start()
+
+    setup.lifecycle.stop.assert_awaited_once()
+    assert signal.getsignal(signal.SIGTERM) == previous_handler
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal handling only")
+@pytest.mark.asyncio
+async def test_sigterm_handler_restored_when_reboot_fails(monkeypatch):
+    setup = _sigterm_setup(monkeypatch)
+    setup.lifecycle.start = AsyncMock()
+    setup.lifecycle.reboot_requested = True
+    setup.lifecycle.process_rebooter = SimpleNamespace(
+        reboot=MagicMock(side_effect=RuntimeError("reboot failed"))
+    )
+    previous_handler = signal.getsignal(signal.SIGTERM)
+
+    with pytest.raises(RuntimeError, match="reboot failed"):
+        await setup.start()
+
+    setup.db.close.assert_awaited_once()
+    assert signal.getsignal(signal.SIGTERM) == previous_handler

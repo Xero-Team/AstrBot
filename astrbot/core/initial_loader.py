@@ -95,12 +95,26 @@ class InitialLoader:
         if not tasks:
             return
         done, pending = await asyncio.wait(tasks, timeout=DASHBOARD_SHUTDOWN_TIMEOUT)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        for task in done:
+        finished = set(done)
+        if pending:
+            for task in pending:
+                task.cancel()
+            settled, stuck = await asyncio.wait(
+                pending,
+                timeout=DASHBOARD_SHUTDOWN_TIMEOUT,
+            )
+            finished.update(settled)
+            for task in stuck:
+                logger.error(
+                    "AstrBot runtime task %s ignored cancellation during shutdown.",
+                    task.get_name(),
+                )
+        for task in finished:
             if not task.cancelled() and (exc := task.exception()) is not None:
-                logger.error("AstrBot runtime task failed during shutdown: %s", exc)
+                logger.error(
+                    "AstrBot runtime task failed during shutdown: %s",
+                    safe_error("", exc),
+                )
 
     async def _close_database(self) -> None:
         """Dispose the database after supervision, even if stop stalled."""
@@ -146,28 +160,28 @@ class InitialLoader:
                 logger.critical("😭 初始化 AstrBot 失败：%s !!!", safe_error("", exc))
                 raise
             else:
-                runtime = lifecycle.runtime
-                self.dashboard_server = await AstrBotDashboard.create(
-                    runtime,
-                    lifecycle,
-                    self.services.db,
-                    runtime.dashboard_shutdown_event,
-                    self.webui_dir,
-                )
-                core_task = asyncio.create_task(
-                    lifecycle.start(),
-                    name="astrbot-core",
-                )
-                tasks.append(core_task)
-                dashboard_coro: Awaitable[None] | None = self.dashboard_server.run()
-                if dashboard_coro is not None:
-                    tasks.append(
-                        asyncio.create_task(
-                            dashboard_coro,
-                            name="astrbot-dashboard",
-                        )
-                    )
                 try:
+                    runtime = lifecycle.runtime
+                    self.dashboard_server = await AstrBotDashboard.create(
+                        runtime,
+                        lifecycle,
+                        self.services.db,
+                        runtime.dashboard_shutdown_event,
+                        self.webui_dir,
+                    )
+                    core_task = asyncio.create_task(
+                        lifecycle.start(),
+                        name="astrbot-core",
+                    )
+                    tasks.append(core_task)
+                    dashboard_coro: Awaitable[None] | None = self.dashboard_server.run()
+                    if dashboard_coro is not None:
+                        tasks.append(
+                            asyncio.create_task(
+                                dashboard_coro,
+                                name="astrbot-dashboard",
+                            )
+                        )
                     await self._wait_for_runtime_tasks(tasks)
                 except asyncio.CancelledError:
                     if not sigterm_received:
@@ -179,26 +193,32 @@ class InitialLoader:
                 loop.add_signal_handler(signal.SIGTERM, lambda: None)
             lifecycle_stopped = shutdown_for_sigterm
             try:
-                if shutdown_for_sigterm:
-                    await self._stop_lifecycle_with_timeout(lifecycle)
-                    shutdown_event = self._dashboard_shutdown_event(lifecycle)
-                    if shutdown_event is not None:
-                        shutdown_event.set()
-                    await self._settle_runtime_tasks(tasks)
-                else:
-                    await self._cancel_and_join(tasks)
-            finally:
-                if not lifecycle_stopped:
-                    await self._stop_lifecycle(lifecycle)
-                await self._close_database()
-                if lifecycle.reboot_requested:
-                    process_rebooter = lifecycle.process_rebooter
-                    if process_rebooter is None:
-                        logger.error(
-                            "Restart was requested without a process rebooter; "
-                            "skipping process replace"
-                        )
+                try:
+                    if shutdown_for_sigterm:
+                        await self._stop_lifecycle_with_timeout(lifecycle)
+                        shutdown_event = self._dashboard_shutdown_event(lifecycle)
+                        if shutdown_event is not None:
+                            shutdown_event.set()
+                        await self._settle_runtime_tasks(tasks)
                     else:
-                        process_rebooter.reboot(delay=0)
-                if sigterm_installed:
-                    loop.remove_signal_handler(signal.SIGTERM)
+                        await self._cancel_and_join(tasks)
+                finally:
+                    if not lifecycle_stopped:
+                        await self._stop_lifecycle(lifecycle)
+            finally:
+                try:
+                    await self._close_database()
+                finally:
+                    try:
+                        if lifecycle.reboot_requested:
+                            process_rebooter = lifecycle.process_rebooter
+                            if process_rebooter is None:
+                                logger.error(
+                                    "Restart was requested without a process "
+                                    "rebooter; skipping process replace"
+                                )
+                            else:
+                                process_rebooter.reboot(delay=0)
+                    finally:
+                        if sigterm_installed:
+                            loop.remove_signal_handler(signal.SIGTERM)

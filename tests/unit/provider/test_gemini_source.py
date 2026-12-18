@@ -11,8 +11,13 @@ from google.genai.errors import APIError
 import astrbot.core.message.components as Comp
 import astrbot.core.provider.sources.gemini_source as gemini_source_module
 import astrbot.core.provider.sources.request_retry as request_retry
-from astrbot.core.agent.llm_types import LLMResponse
+from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.llm_types import LLMResponse, ProviderRequest
 from astrbot.core.agent.message import AudioURLPart, ImageURLPart, TextPart
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.agent.tool_image_cache import ToolImageCache
+from astrbot.core.conversation_models import Conversation
 from astrbot.core.exceptions import EmptyModelOutputError
 from astrbot.core.provider.sources.gemini_source import ProviderGoogleGenAI
 
@@ -2784,3 +2789,81 @@ async def test_gemini_handle_api_error_tolerates_key_outside_key_list(monkeypatc
 
     assert should_retry is True
     assert provider.chosen_api_key == "good-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_gemini_thinking_usage_preserves_context_estimate(streaming, tmp_path):
+    provider = _gemini_stream_provider()
+    provider.provider_config = {"id": "test", "max_context_tokens": 100_000}
+    provider.model_name = "gemini-2.5-flash"
+    provider.api_keys = ["unused"]
+    response = google_types.GenerateContentResponse(
+        candidates=[
+            google_types.Candidate(
+                content=google_types.ModelContent(
+                    parts=[google_types.Part(text="Answer")]
+                ),
+                finish_reason="STOP",
+            )
+        ],
+        usage_metadata=google_types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=78_000,
+            candidates_token_count=2_000,
+            thoughts_token_count=12_000,
+        ),
+    )
+
+    async def stream():
+        yield response.model_copy(update={"usage_metadata": None})
+        yield google_types.GenerateContentResponse(
+            usage_metadata=response.usage_metadata
+        )
+
+    query = AsyncMock(return_value=response)
+    stream_query = AsyncMock(side_effect=lambda **kwargs: stream())
+    provider.client.models.generate_content = query
+    provider.client.models.generate_content_stream = stream_query
+    provider._prepare_query_config = AsyncMock(return_value=None)
+    conversation = Conversation(platform_id="test", user_id="test", cid="test")
+    contexts = [
+        {"role": "user", "content": "Previous question"},
+        {"role": "assistant", "content": "Previous answer"},
+    ]
+    request = ProviderRequest(
+        prompt="Question",
+        contexts=contexts,
+        conversation=conversation,
+    )
+    runner = ToolLoopAgentRunner(ToolImageCache(tmp_path / "tool_images"))
+    options = {
+        "provider": provider,
+        "run_context": ContextWrapper(context=None),
+        "tool_executor": SimpleNamespace(),
+        "agent_hooks": BaseAgentRunHooks(),
+        "streaming": streaming,
+    }
+    await runner.reset(request=request, **options)
+    async for _ in runner.step_until_done(3):
+        pass
+
+    assert runner.stats.token_usage.total == 92_000
+    assert conversation.token_usage == 80_000
+
+    await runner.reset(
+        request=ProviderRequest(
+            prompt="Continue",
+            contexts=contexts,
+            conversation=conversation,
+        ),
+        **options,
+    )
+    async for _ in runner.step_until_done(3):
+        pass
+    last_call = (stream_query if streaming else query).call_args
+    sent_contents = last_call.kwargs["contents"]
+    assert any(
+        part.text == "Previous question"
+        for content in sent_contents
+        for part in content.parts
+    )

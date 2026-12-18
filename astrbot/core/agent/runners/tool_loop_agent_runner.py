@@ -1123,7 +1123,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self.stats.token_usage += response.usage
             self.stats.current_context_tokens = response.usage.input
             if self.req.conversation:
-                self.req.conversation.token_usage = response.usage.total
+                self.req.conversation.token_usage = (
+                    response.context_token_usage
+                    if response.context_token_usage is not None
+                    else response.usage.total
+                )
 
     def _final_response_events(self, response: LLMResponse) -> list[AgentResponse]:
         """Build source, reasoning, and final-content events for one response."""

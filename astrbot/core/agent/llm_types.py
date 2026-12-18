@@ -303,6 +303,8 @@ class LLMResponse:
     """The response or chunk ID."""
     usage: TokenUsage | None = None
     """The completion's token usage."""
+    context_token_usage: int | None = None
+    """Provider estimate of tokens retained in the conversation after this response."""
     provider_state: ProviderMessageState | None = None
     finish_reason: str | None = None
     incomplete_details: dict[str, Any] | None = None
@@ -333,6 +335,7 @@ class LLMResponse:
         refusal: str | None = None,
         citations: list[LLMCitation] | None = None,
         sources: list[LLMSource] | None = None,
+        context_token_usage: int | None = None,
     ) -> None:
         """Initialize a provider-neutral LLM completion."""
         if tools_call_args is None:
@@ -366,6 +369,7 @@ class LLMResponse:
             self.id = id
         if usage is not None:
             self.usage = usage
+        self.context_token_usage = context_token_usage
         self.provider_state = provider_state
         self.finish_reason = finish_reason
         self.incomplete_details = incomplete_details

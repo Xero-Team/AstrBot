@@ -13,6 +13,14 @@ from ..register import register_provider_adapter
 _REQUEST_ERROR = "VLLM rerank request failed"
 
 
+class _RerankHTTPError(RuntimeError):
+    """Sanitized rerank failure that preserves the HTTP status code."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(_REQUEST_ERROR)
+        self.status_code = status_code
+
+
 @register_provider_adapter(
     "vllm_rerank",
     "VLLM Rerank 适配器",
@@ -106,11 +114,13 @@ class VLLMRerankProvider(RerankProvider):
                     logger.error(
                         "VLLM rerank HTTP request failed with status %d", status
                     )
-                    raise RuntimeError(_REQUEST_ERROR)
+                    raise _RerankHTTPError(status)
 
                 response_data = await response.json()
                 return self._parse_results(response_data)
         except asyncio.CancelledError:
+            raise
+        except _RerankHTTPError:
             raise
         except aiohttp.ClientError as exc:
             logger.error("VLLM rerank network failure: %s", safe_error("", exc))

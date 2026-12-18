@@ -385,8 +385,7 @@ class RetrievalManager:
                 )
             else:
                 logger.warning(
-                    f"Rerank 执行失败，已跳过重排序并使用融合结果: {type(e).__name__}: {summary}",
-                    exc_info=True,
+                    f"Rerank 执行失败，已跳过重排序并使用融合结果: {type(e).__name__}: {summary}"
                 )
             return retrieval_results
 

@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,7 +10,9 @@ from astrbot.core.knowledge_base.retrieval.rank_fusion import FusedResult
 from astrbot.core.knowledge_base.retrieval.sparse_retriever import SparseResult
 
 
-def _make_kb_helper(*, kb_id: str, kb_name: str, rerank_provider=None):
+def _make_kb_helper(
+    *, kb_id: str, kb_name: str, rerank_provider=None, rerank_provider_id=None
+):
     kb = SimpleNamespace(
         kb_id=kb_id,
         kb_name=kb_name,
@@ -17,7 +20,8 @@ def _make_kb_helper(*, kb_id: str, kb_name: str, rerank_provider=None):
         top_k_sparse=2,
         top_m_final=2,
         rerank_provider_id=(
-            rerank_provider.meta().id if rerank_provider is not None else None
+            rerank_provider_id
+            or (rerank_provider.meta().id if rerank_provider is not None else None)
         ),
     )
     vec_db = SimpleNamespace(rerank_provider=rerank_provider)
@@ -370,3 +374,127 @@ def test_retrieval_manager_extracts_nested_http_status_and_redacts_summary():
     )
     assert "secret" not in summary
     assert "abc.def" not in summary
+
+
+class _AdapterResponse:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    async def json(self) -> dict:
+        return {"detail": "api_key=adapter-secret Bearer adapter-token"}
+
+
+class _AdapterRequest:
+    def __init__(self, response: _AdapterResponse) -> None:
+        self.response = response
+
+    async def __aenter__(self) -> _AdapterResponse:
+        return self.response
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+
+class _AdapterClient:
+    def __init__(self, status: int) -> None:
+        self.status = status
+        self.closed = False
+        self.posts = 0
+
+    def post(self, _url: str, *, json: dict) -> _AdapterRequest:
+        self.posts += 1
+        return _AdapterRequest(_AdapterResponse(self.status))
+
+
+def _make_nvidia_provider(client: _AdapterClient):
+    from astrbot.core.provider.sources.nvidia_rerank_source import (
+        NvidiaRerankProvider,
+    )
+
+    provider = NvidiaRerankProvider.__new__(NvidiaRerankProvider)
+    provider.client = client
+    provider.base_url = "https://rerank.example.test"
+    provider.model = "nvidia/test-reranker"
+    provider.model_endpoint = "/reranking"
+    provider.truncate = ""
+    return provider
+
+
+def _make_vllm_provider(client: _AdapterClient):
+    from astrbot.core.provider.sources.vllm_rerank_source import (
+        VLLMRerankProvider,
+    )
+
+    provider = VLLMRerankProvider.__new__(VLLMRerankProvider)
+    provider.client = client
+    provider.base_url = "https://rerank.example.test"
+    provider.api_suffix = "/v1/rerank"
+    provider.model = "test-reranker"
+    return provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 402, 403])
+@pytest.mark.parametrize("adapter", ["nvidia", "vllm"])
+async def test_builtin_rerank_adapters_preserve_auth_status_for_cooldown(
+    adapter, status, caplog
+):
+    client = _AdapterClient(status)
+    provider = (
+        _make_nvidia_provider(client)
+        if adapter == "nvidia"
+        else _make_vllm_provider(client)
+    )
+    manager = _make_retrieval_manager()
+    kb_helper = _make_kb_helper(
+        kb_id="kb-1",
+        kb_name="Knowledge Base 1",
+        rerank_provider=provider,
+        rerank_provider_id=f"{adapter}-rerank",
+    )
+
+    with caplog.at_level(logging.ERROR, logger="astrbot"):
+        for _ in range(2):
+            results = await manager.retrieve(
+                query="test query",
+                kb_ids=["kb-1"],
+                kb_id_helper_map={"kb-1": kb_helper},
+                top_m_final=2,
+            )
+            assert [result.doc_id for result in results] == ["doc-1"]
+
+    assert client.posts == 1
+    assert manager._rerank_cooldowns[f"{adapter}-rerank"].status_code == status
+    assert "adapter-secret" not in caplog.text
+    assert "adapter-token" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_retrieval_manager_non_auth_failure_redacts_caplog(caplog):
+    rerank_provider = MagicMock()
+    rerank_provider.meta.return_value = SimpleNamespace(id="rerank-1")
+    rerank_provider.rerank = AsyncMock(
+        side_effect=RuntimeError(
+            "https://user:x@example.com/path?api_key=sk-TOP-SECRET "
+            "Authorization: Bearer secret-token"
+        )
+    )
+    manager = _make_retrieval_manager()
+    kb_helper = _make_kb_helper(
+        kb_id="kb-1",
+        kb_name="Knowledge Base 1",
+        rerank_provider=rerank_provider,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="astrbot"):
+        results = await manager.retrieve(
+            query="test query",
+            kb_ids=["kb-1"],
+            kb_id_helper_map={"kb-1": kb_helper},
+            top_m_final=2,
+        )
+
+    assert [result.doc_id for result in results] == ["doc-1"]
+    assert "sk-TOP-SECRET" not in caplog.text
+    assert "secret-token" not in caplog.text
+    assert "example.com/path" not in caplog.text

@@ -436,14 +436,128 @@ class ProviderOpenAIResponses(Provider):
             model,
         )
 
+    @staticmethod
+    def _sanitize_history(
+        messages: list[dict],
+    ) -> tuple[list[dict], dict[int, int]]:
+        """Sanitize a copy of chat history and map original message indexes.
+
+        Args:
+            messages: Chat-format messages to sanitize.
+
+        Returns:
+            A tuple of sanitized messages and a mapping from each surviving
+            message's original index to its index in the sanitized list.
+        """
+        sanitized_messages: list[dict] = []
+        original_index_by_id: dict[int, int] = {}
+        for index, message in enumerate(messages):
+            copied = copy.deepcopy(message)
+            original_index_by_id[id(copied)] = index
+            sanitized_messages.append(copied)
+        payload: dict[str, Any] = {"messages": sanitized_messages}
+        ProviderOpenAIChatCompletions._sanitize_assistant_messages(payload)
+        sanitized: list[dict] = payload["messages"]
+        sanitized_index_by_original: dict[int, int] = {}
+        for sanitized_index, message in enumerate(sanitized):
+            original_index = original_index_by_id.get(id(message))
+            if original_index is not None:
+                sanitized_index_by_original[original_index] = sanitized_index
+        return sanitized, sanitized_index_by_original
+
+    @staticmethod
+    def _state_output_items(
+        output_items: list[dict],
+        tool_calls: list[Any],
+    ) -> list[dict]:
+        """Align replayed state function calls with sanitized assistant calls.
+
+        Args:
+            output_items: Converted items stored in provider state.
+            tool_calls: Sanitized assistant tool calls for the same message.
+
+        Returns:
+            Output items whose function_call entries match the sanitized calls.
+        """
+        normalized_calls: list[dict[str, Any]] = []
+        for call in tool_calls:
+            if hasattr(call, "model_dump"):
+                call = call.model_dump()
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            if not isinstance(function, dict):
+                function = {}
+            normalized_calls.append(
+                {
+                    "call_id": call.get("id"),
+                    "name": function.get("name"),
+                    "arguments": function.get("arguments", "{}"),
+                }
+            )
+        original_call_indexes = [
+            index
+            for index, item in enumerate(output_items)
+            if item.get("type") == "function_call"
+        ]
+        used_indexes: set[int] = set()
+        reconciled_calls: list[dict[str, Any]] = []
+        for call in normalized_calls:
+            matched_index: int | None = None
+            for index in original_call_indexes:
+                if index in used_indexes:
+                    continue
+                if (
+                    call["call_id"]
+                    and output_items[index].get("call_id") == call["call_id"]
+                ):
+                    matched_index = index
+                    break
+            if matched_index is None:
+                for index in original_call_indexes:
+                    if index in used_indexes:
+                        continue
+                    item = output_items[index]
+                    if item.get("name") == call["name"] and (
+                        item.get("arguments") or "{}"
+                    ) == (call["arguments"] or "{}"):
+                        matched_index = index
+                        break
+            if matched_index is None:
+                reconciled_calls.append(
+                    {
+                        "type": "function_call",
+                        "call_id": call["call_id"],
+                        "name": call["name"],
+                        "arguments": call["arguments"] or "{}",
+                    }
+                )
+                continue
+            used_indexes.add(matched_index)
+            matched_item = copy.deepcopy(output_items[matched_index])
+            matched_item["call_id"] = call["call_id"]
+            reconciled_calls.append(matched_item)
+        result: list[dict] = []
+        call_cursor = 0
+        for item in output_items:
+            if item.get("type") != "function_call":
+                result.append(item)
+                continue
+            if call_cursor < len(reconciled_calls):
+                result.append(reconciled_calls[call_cursor])
+                call_cursor += 1
+        result.extend(reconciled_calls[call_cursor:])
+        return result
+
     async def _input_items_from_history(
         self,
         messages: list[dict],
         model: str,
+        *,
+        sanitize: bool = True,
     ) -> tuple[list[dict], str]:
-        sanitized_payload: dict[str, Any] = {"messages": copy.deepcopy(messages)}
-        ProviderOpenAIChatCompletions._sanitize_assistant_messages(sanitized_payload)
-        messages = sanitized_payload["messages"]
+        if sanitize:
+            messages, _ = self._sanitize_history(messages)
         instructions: list[str] = []
         items: list[dict] = []
         for message in messages:
@@ -463,7 +577,15 @@ class ProviderOpenAIResponses(Provider):
             ):
                 output = state.data.get("output_items")
                 if isinstance(output, list):
-                    items.extend(self._output_item_for_input(item) for item in output)
+                    replayed_items = [
+                        self._output_item_for_input(item) for item in output
+                    ]
+                    items.extend(
+                        self._state_output_items(
+                            replayed_items,
+                            message.get("tool_calls") or [],
+                        )
+                    )
                     continue
             if role == "tool":
                 items.append(
@@ -872,11 +994,15 @@ class ProviderOpenAIResponses(Provider):
         history: list[dict],
         model: str,
         options: dict,
+        *,
+        sanitized_history: list[dict] | None = None,
+        sanitized_index_map: dict[int, int] | None = None,
     ) -> None:
         """Attach valid stored Responses state and limit input to new history."""
         mode = self.provider_config.get("responses_state_mode", "stateless")
         use_incremental_input = False
         matching_index: int | None = None
+        matching_sanitized_index: int | None = None
         matching_state: ProviderMessageState | None = None
         for index in range(len(history) - 1, -1, -1):
             state = self._matching_state(history[index], model)
@@ -884,12 +1010,19 @@ class ProviderOpenAIResponses(Provider):
                 matching_index = index
                 matching_state = state
                 break
+        if sanitized_history is None or sanitized_index_map is None:
+            sanitized_history, sanitized_index_map = self._sanitize_history(history)
         if matching_state is not None and matching_index is not None:
             if matching_state.data.get("context_fingerprint") != self._fingerprint(
                 history[:matching_index]
             ):
                 matching_state = None
                 matching_index = None
+            else:
+                matching_sanitized_index = sanitized_index_map.get(matching_index)
+                if matching_sanitized_index is None:
+                    matching_state = None
+                    matching_index = None
 
         if mode == "previous_response_id" and matching_state is not None:
             response_id = matching_state.data.get("response_id")
@@ -910,10 +1043,11 @@ class ProviderOpenAIResponses(Provider):
             options["store"] = True
             use_incremental_input = matching_state is not None
 
-        if use_incremental_input and matching_index is not None:
+        if use_incremental_input and matching_sanitized_index is not None:
             options["input"], _ = await self._input_items_from_history(
-                history[matching_index + 1 :],
+                sanitized_history[matching_sanitized_index + 1 :],
                 model,
+                sanitize=False,
             )
 
     @staticmethod
@@ -1009,7 +1143,12 @@ class ProviderOpenAIResponses(Provider):
             tool_calls_result,
             extra_user_content_parts,
         )
-        items, instructions = await self._input_items_from_history(history, model)
+        sanitized_history, sanitized_index_map = self._sanitize_history(history)
+        items, instructions = await self._input_items_from_history(
+            sanitized_history,
+            model,
+            sanitize=False,
+        )
         if system_prompt:
             instructions = "\n\n".join(filter(None, [system_prompt, instructions]))
         options = self._request_options(
@@ -1023,7 +1162,14 @@ class ProviderOpenAIResponses(Provider):
         key = random.choice(self.api_keys or [self.chosen_api_key])  # noqa: S311  # non-cryptographic jitter/identifier selection
         client = self._client_for(key)
         mode = self.provider_config.get("responses_state_mode", "stateless")
-        await self._prepare_state_continuation(client, history, model, options)
+        await self._prepare_state_continuation(
+            client,
+            history,
+            model,
+            options,
+            sanitized_history=sanitized_history,
+            sanitized_index_map=sanitized_index_map,
+        )
         async with self._create(
             client,
             options,
@@ -1165,7 +1311,12 @@ class ProviderOpenAIResponses(Provider):
             kwargs.get("tool_calls_result"),
             kwargs.get("extra_user_content_parts"),
         )
-        items, instructions = await self._input_items_from_history(history, model)
+        sanitized_history, sanitized_index_map = self._sanitize_history(history)
+        items, instructions = await self._input_items_from_history(
+            sanitized_history,
+            model,
+            sanitize=False,
+        )
         if kwargs.get("system_prompt"):
             instructions = "\n\n".join(
                 filter(None, [kwargs["system_prompt"], instructions])
@@ -1181,7 +1332,14 @@ class ProviderOpenAIResponses(Provider):
         options["stream"] = True
         client = self._client_for(random.choice(self.api_keys or [self.chosen_api_key]))  # noqa: S311  # non-cryptographic jitter/identifier selection
         mode = self.provider_config.get("responses_state_mode", "stateless")
-        await self._prepare_state_continuation(client, history, model, options)
+        await self._prepare_state_continuation(
+            client,
+            history,
+            model,
+            options,
+            sanitized_history=sanitized_history,
+            sanitized_index_map=sanitized_index_map,
+        )
         async with self._create(
             client,
             options,

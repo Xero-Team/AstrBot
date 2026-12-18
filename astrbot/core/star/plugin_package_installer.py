@@ -52,6 +52,8 @@ class PluginLoaderPort(Protocol):
         self, dir_name: str, record: dict[str, Any] | None
     ) -> None: ...
 
+    def remove_failed_plugin(self, dir_name: str) -> None: ...
+
 
 LoadPlugin = Callable[..., Awaitable[tuple[bool, str | None]]]
 ReloadPlugin = Callable[[str | None], Awaitable[tuple[bool, str | None]]]

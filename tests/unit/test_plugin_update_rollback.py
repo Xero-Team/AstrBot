@@ -63,10 +63,12 @@ async def test_reload_failure_restores_the_previous_plugin_tree(tmp_path: Path):
     )
 
     plugin = SimpleNamespace(name="demo", root_dir_name="demo", reserved=False)
+    removed_failed_dirs: list[str] = []
     loader = SimpleNamespace(
         plugin_dir_name_from_metadata=lambda _path: "demo",
         load_metadata=lambda **_kwargs: None,
         record_failed_install=lambda **_kwargs: None,
+        remove_failed_plugin=lambda dir_name: removed_failed_dirs.append(dir_name),
     )
     reload_calls = 0
 
@@ -103,12 +105,16 @@ async def test_reload_failure_restores_the_previous_plugin_tree(tmp_path: Path):
     assert (target / "old.txt").read_text(encoding="utf-8") == "old"
     assert not (target / "new.txt").exists()
     assert reload_calls == 2
+    assert removed_failed_dirs == ["demo"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("new_load_fails", [False, True])
+@pytest.mark.parametrize(
+    "load_result",
+    ["load_failed", "no_entry_point", "repaired"],
+)
 async def test_failed_plugin_update_repairs_in_place_and_restores_on_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, new_load_fails: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_result: str
 ):
     store = tmp_path / "plugins"
     target = store / "legacy_dir"
@@ -188,8 +194,10 @@ async def test_failed_plugin_update_repairs_in_place_and_restores_on_failure(
     monkeypatch.setattr(updater, "validate_plugin_archive", lambda _path: None)
 
     async def load_plugin(**_kwargs):
-        if new_load_fails:
+        if load_result == "load_failed":
             return False, "new import failed"
+        if load_result == "no_entry_point":
+            return True, None
         loaded_plugins.append(
             SimpleNamespace(
                 name="renamed_demo",
@@ -213,8 +221,13 @@ async def test_failed_plugin_update_repairs_in_place_and_restores_on_failure(
     installer._catalogs = catalog
     installer.ensure_requirements = AsyncMock()
 
-    if new_load_fails:
-        with pytest.raises(Exception, match="new import failed"):
+    if load_result != "repaired":
+        error_pattern = (
+            "new import failed"
+            if load_result == "load_failed"
+            else "更新插件 legacy_dir 失败"
+        )
+        with pytest.raises(Exception, match=error_pattern):
             await installer.update(
                 "renamed_demo",
                 download_url="https://cdn.example/renamed.zip",

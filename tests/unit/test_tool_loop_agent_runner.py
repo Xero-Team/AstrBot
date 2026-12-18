@@ -1965,6 +1965,263 @@ async def test_steering_restarts_model_generation_in_the_same_step(
             if event.type == "streaming_delta" and "partial reply" in str(event.data)
         ]
         assert len(partial_deltas) == 1
+        partial_index = next(
+            index
+            for index, event in enumerate(events)
+            if event.type == "streaming_delta" and "partial reply" in str(event.data)
+        )
+        break_index = next(
+            index
+            for index, event in enumerate(events)
+            if event.type == "streaming_delta" and event.data["chain"].type == "break"
+        )
+        result_index = next(
+            index for index, event in enumerate(events) if event.type == "llm_result"
+        )
+        assert partial_index < break_index < result_index
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+async def test_streaming_steering_emits_segment_break_for_run_agent(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    """Steering between stream chunks closes the abandoned segment for consumers."""
+    import astrbot.core.astr_agent_runtime.runner as run_util
+
+    attempts = []
+    closed = asyncio.Event()
+
+    class StreamingProvider(MockProvider):
+        async def text_chat_stream(self, **kwargs):
+            attempts.append(list(kwargs["contexts"]))
+            if len(attempts) == 1:
+                try:
+                    yield LLMResponse(
+                        role="assistant",
+                        completion_text="OBSOLETE-",
+                        is_chunk=True,
+                    )
+                    await asyncio.Future()
+                finally:
+                    closed.set()
+            yield LLMResponse(
+                role="assistant", completion_text="UPDATED", is_chunk=True
+            )
+            yield LLMResponse(role="assistant", completion_text="UPDATED")
+
+    class StreamEvent:
+        unified_msg_origin = "test:GroupMessage:stream"
+
+        def __init__(self):
+            self._extras = {}
+            self.trace = SimpleNamespace(record=lambda *args, **kwargs: None)
+
+        def get_platform_name(self) -> str:
+            return "webchat"
+
+        def get_extra(self, key: str, default=None):
+            return self._extras.get(key, default)
+
+        def set_extra(self, key: str, value) -> None:
+            self._extras[key] = value
+
+        def is_stopped(self) -> bool:
+            return False
+
+        def set_result(self, result) -> None:
+            return None
+
+        def clear_result(self) -> None:
+            return None
+
+        async def send(self, message) -> None:
+            return None
+
+    provider = StreamingProvider()
+    event = StreamEvent()
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=MockAgentContext(event)),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=True,
+        enforce_max_turns=1,
+    )
+
+    segments = [""]
+    ticket = None
+
+    async def consume():
+        nonlocal ticket
+        async for chain in run_util.run_agent(runner, max_step=1):
+            if chain is None:
+                continue
+            if chain.type == "break":
+                segments.append("")
+                continue
+            text = chain.get_plain_text()
+            segments[-1] += text
+            if text and ticket is None:
+                ticket = runner.follow_up(message_text="change direction")
+
+    await asyncio.wait_for(consume(), 2)
+
+    assert ticket is not None and ticket.consumed
+    assert closed.is_set()
+    assert len(attempts) == 2
+    assert segments == ["OBSOLETE-", "UPDATED"]
+
+
+@pytest.mark.asyncio
+async def test_streaming_steering_during_skills_like_requery_emits_break(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    """A steering restart after streamed output closes the abandoned segment."""
+    requery_started, requery_closed = asyncio.Event(), asyncio.Event()
+    requery_contexts = []
+
+    class SkillsLikeStreamingProvider(MockProvider):
+        async def text_chat(self, **kwargs):
+            requery_contexts.append(list(kwargs["contexts"]))
+            requery_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                requery_closed.set()
+
+        async def text_chat_stream(self, **kwargs):
+            if not requery_started.is_set():
+                yield LLMResponse(
+                    role="assistant", completion_text="OBSOLETE-", is_chunk=True
+                )
+                yield LLMResponse(
+                    role="assistant",
+                    completion_text="obsolete tool choice",
+                    tools_call_name=["test_tool"],
+                    tools_call_args=[{"query": "test"}],
+                    tools_call_ids=["obsolete"],
+                )
+                return
+            yield LLMResponse(
+                role="assistant", completion_text="UPDATED", is_chunk=True
+            )
+            yield LLMResponse(role="assistant", completion_text="UPDATED")
+
+    provider = SkillsLikeStreamingProvider()
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=True,
+        tool_schema_mode="skills_like",
+        enforce_max_turns=1,
+    )
+
+    async def collect_events():
+        return [event async for event in runner.step_until_done(1)]
+
+    turn = asyncio.create_task(collect_events())
+    try:
+        await asyncio.wait_for(requery_started.wait(), 2)
+        ticket = runner.follow_up(message_text="change direction")
+        events = await asyncio.wait_for(turn, 2)
+    finally:
+        if not turn.done():
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+
+    assert ticket is not None and ticket.consumed
+    assert requery_closed.is_set()
+    assert len(requery_contexts) == 1
+    assert requery_contexts[0][-1]["role"] == "user"
+    partial_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == "streaming_delta" and "OBSOLETE-" in str(event.data)
+    )
+    break_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == "streaming_delta" and event.data["chain"].type == "break"
+    )
+    updated_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == "streaming_delta" and "UPDATED" in str(event.data)
+    )
+    result_index = max(
+        index for index, event in enumerate(events) if event.type == "llm_result"
+    )
+    assert partial_index < break_index < updated_index < result_index
+    assert runner._step_budget_used == 1
+    assert runner.done()
+    assert runner.get_final_llm_resp().completion_text == "UPDATED"
+
+
+@pytest.mark.asyncio
+async def test_steering_restores_primary_provider_after_fallback_attempt(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    """A steering restart retries the primary provider after fallback was entered."""
+    primary = MockProvider()
+    fallback = MockProvider()
+    fallback.provider_config["id"] = "fallback"
+    fallback_started = asyncio.Event()
+    fallback_closed = asyncio.Event()
+    attempts = []
+
+    async def primary_chat(**kwargs):
+        attempts.append(("primary", list(kwargs["contexts"])))
+        if len(attempts) == 1:
+            return LLMResponse(role="err", completion_text="primary failed")
+        return LLMResponse(role="assistant", completion_text="primary reply")
+
+    async def fallback_chat(**kwargs):
+        attempts.append(("fallback", list(kwargs["contexts"])))
+        fallback_started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            fallback_closed.set()
+
+    primary.text_chat = primary_chat
+    fallback.text_chat = fallback_chat
+    await runner.reset(
+        provider=primary,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        enforce_max_turns=1,
+        fallback_providers=[fallback],
+    )
+
+    async def collect_events():
+        return [event async for event in runner.step_until_done(1)]
+
+    turn = asyncio.create_task(collect_events())
+    try:
+        await asyncio.wait_for(fallback_started.wait(), 2)
+        ticket = runner.follow_up(message_text="steer now")
+        events = await asyncio.wait_for(turn, 2)
+    finally:
+        if not turn.done():
+            turn.cancel()
+            await asyncio.gather(turn, return_exceptions=True)
+
+    assert ticket is not None and ticket.consumed
+    assert [kind for kind, _ in attempts] == ["primary", "fallback", "primary"]
+    assert fallback_closed.is_set()
+    assert runner.provider is primary
+    assert runner._step_budget_used == 1
+    assert runner.done()
+    assert runner.get_final_llm_resp().completion_text == "primary reply"
+    assert any(event.type == "llm_result" for event in events)
 
 
 @pytest.mark.asyncio

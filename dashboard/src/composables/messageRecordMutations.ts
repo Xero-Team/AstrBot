@@ -1,6 +1,13 @@
 import type { ChatRecord, ToolCall } from '@/domain/chat';
 import { extractReasoningText } from './messageContent';
 
+const closedPlainParts = new WeakSet<object>();
+
+export function endPlainSegment(record: ChatRecord) {
+  const last = record.content.message[record.content.message.length - 1];
+  if (last?.type === 'plain') closedPlainParts.add(last);
+}
+
 export function appendPlain(
   record: ChatRecord,
   text: string,
@@ -10,7 +17,7 @@ export function appendPlain(
   if (!text) return;
   const content = record.content;
   const last = content.message[content.message.length - 1];
-  if (last?.type !== 'plain') {
+  if (last?.type !== 'plain' || closedPlainParts.has(last)) {
     content.message.push({ type: 'plain', text });
     return;
   }

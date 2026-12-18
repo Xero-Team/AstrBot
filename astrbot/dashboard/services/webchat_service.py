@@ -804,6 +804,8 @@ class WebChatService:
                     )
                     if outgoing_text != result_text:
                         result = {**result, "data": outgoing_text}
+                elif result_type == "break":
+                    message_accumulator.end_plain_segment()
                 elif result_type == "error":
                     error = (
                         result_text

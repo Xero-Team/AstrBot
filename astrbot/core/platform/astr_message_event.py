@@ -659,24 +659,36 @@ class AstrMessageEvent(abc.ABC):
         :meth:`send_non_streaming_response`: that method may flush media before
         later text when ``use_fallback`` is enabled.
         """
+        attempts: list[DeliveryAttempt] = []
         message_buffer: MessageChain | None = None
+
+        async def flush_buffer() -> None:
+            nonlocal message_buffer
+            if message_buffer is None:
+                return
+            message_buffer.squash_plain()
+            attempts.append(await self._send_streaming_fragment(message_buffer))
+            message_buffer = None
+
         async for chain in generator:
+            if chain.type == "break":
+                await flush_buffer()
+                continue
             if message_buffer is None:
                 message_buffer = chain
             else:
                 message_buffer.chain.extend(chain.chain)
+        await flush_buffer()
 
-        if message_buffer is None:
+        if not attempts:
             if record_empty:
                 return await AstrMessageEvent.send_streaming(
                     self, generator, use_fallback
                 )
             return None
 
-        message_buffer.squash_plain()
-        attempt = await self._send_streaming_fragment(message_buffer)
         return await self._streaming_result_from_attempts(
-            [attempt],
+            attempts,
             generator,
             use_fallback,
         )
@@ -724,6 +736,9 @@ class AstrMessageEvent(abc.ABC):
 
         async for chain in generator:
             if not isinstance(chain, MessageChain):
+                continue
+            if chain.type == "break":
+                await flush_text()
                 continue
             for component in chain.chain:
                 if isinstance(component, Plain):

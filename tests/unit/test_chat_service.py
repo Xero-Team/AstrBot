@@ -331,6 +331,20 @@ def test_bot_message_accumulator_add_part_flushes_pending_text():
     ]
 
 
+def test_bot_message_accumulator_starts_new_plain_part_after_break():
+    accumulator = BotMessageAccumulator()
+
+    accumulator.add_plain("OBSOLETE-", chain_type=None, streaming=True)
+    accumulator.end_plain_segment()
+    accumulator.add_plain("UPDATED", chain_type=None, streaming=True)
+    accumulator.add_plain("!", chain_type=None, streaming=True)
+
+    assert accumulator.build_message_parts() == [
+        {"type": "plain", "text": "OBSOLETE-"},
+        {"type": "plain", "text": "UPDATED!"},
+    ]
+
+
 def test_extract_web_search_refs_filters_supported_results_and_adds_favicon():
     preferences = SimpleNamespace(
         temporary_cache={"_ws_favicon": {"https://example.com": "favicon.ico"}}

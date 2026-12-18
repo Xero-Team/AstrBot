@@ -1112,6 +1112,31 @@ class TestSendStreaming:
         record_send.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_buffered_streaming_response_sends_segments_separately(
+        self, astr_message_event
+    ):
+        """A break boundary flushes the buffered segment before the next one."""
+
+        async def generator():
+            yield MessageChain([Plain("obsolete")])
+            yield MessageChain(chain=[], type="break")
+            yield MessageChain([Plain("updated")])
+
+        astr_message_event.send = AsyncMock()
+        with patch.object(
+            AstrMessageEvent,
+            "send_streaming",
+            AsyncMock(return_value="recorded"),
+        ):
+            await astr_message_event._send_buffered_streaming_response(generator())
+
+        sent = [
+            call.args[0].chain[0].text
+            for call in astr_message_event.send.await_args_list
+        ]
+        assert sent == ["obsolete", "updated"]
+
+    @pytest.mark.asyncio
     async def test_buffered_streaming_response_skips_empty_stream(
         self, astr_message_event
     ):
@@ -1220,6 +1245,36 @@ class TestSendStreaming:
             for call in astr_message_event.send.await_args_list
         ]
         assert sent == ["First~", "Second last。", "tail"]
+
+    @pytest.mark.asyncio
+    async def test_send_non_streaming_response_flushes_text_on_break(
+        self, astr_message_event
+    ):
+        """Fallback streaming ends the pending text fragment at a break."""
+
+        async def generator():
+            yield MessageChain([Plain("obsolete")])
+            yield MessageChain(chain=[], type="break")
+            yield MessageChain([Plain("updated")])
+
+        astr_message_event.send = AsyncMock()
+        with patch.object(
+            AstrMessageEvent,
+            "send_streaming",
+            AsyncMock(return_value="recorded"),
+        ):
+            await astr_message_event.send_non_streaming_response(
+                generator(),
+                use_fallback=True,
+                sentence_delimiter_pattern=re.compile(r"[。？！~…]+"),
+                sleep=AsyncMock(),
+            )
+
+        sent = [
+            call.args[0].chain[0].text
+            for call in astr_message_event.send.await_args_list
+        ]
+        assert sent == ["obsolete", "updated"]
 
     @pytest.mark.asyncio
     async def test_send_non_streaming_response_keeps_leading_punctuation_tail(

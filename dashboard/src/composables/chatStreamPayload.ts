@@ -10,6 +10,7 @@ import {
   appendError,
   appendPlain,
   appendReasoningPart,
+  endPlainSegment,
   finishToolCall,
   isRecord,
   markMessageStarted,
@@ -276,6 +277,7 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
         payloadText(data),
         msgType === 'complete',
       );
+      if (msgType === 'break') endPlainSegment(botRecord);
       return true;
     }
     if (msgType === 'end') {

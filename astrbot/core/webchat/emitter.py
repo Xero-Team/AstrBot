@@ -55,6 +55,19 @@ async def emit_webchat_response(
         )
         return None
 
+    if message.type == "break":
+        accepted = await queue_manager.put_back_queue(
+            request_id,
+            {
+                "type": "break",
+                "data": "",
+                "streaming": streaming,
+                "chain_type": message.type,
+                "message_id": message_id,
+            },
+        )
+        return "" if accepted else None
+
     target_dir = Path(attachments_dir)
     await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
     data = ""

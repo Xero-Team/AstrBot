@@ -1,15 +1,21 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from astrbot.api.event import MessageChain
 from astrbot.api.message_components import File, Json
+from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
 from astrbot.core.webchat.emitter import emit_webchat_response
 from astrbot.core.webchat.message_parts import (
     build_webchat_message_parts,
     create_attachment_part_from_existing_file,
 )
 from astrbot.core.webchat.queue_manager import WebChatQueueManager
+from astrbot.core.webchat.result_reducer import BotMessageAccumulator
 
 
 @pytest.mark.asyncio
@@ -319,3 +325,79 @@ async def test_webchat_chatui_error_emits_error_payload(tmp_path):
         "chain_type": "chatui_error",
         "message_id": "message-error",
     }
+
+
+@pytest.mark.asyncio
+async def test_webchat_break_emits_segment_boundary_payload(tmp_path):
+    queue_manager = WebChatQueueManager()
+    queue = queue_manager.get_or_create_back_queue("message-break")
+
+    await emit_webchat_response(
+        queue_manager,
+        "message-break",
+        MessageChain(chain=[], type="break"),
+        attachments_dir=tmp_path,
+        streaming=True,
+    )
+
+    assert await queue.get() == {
+        "type": "break",
+        "data": "",
+        "streaming": True,
+        "chain_type": "break",
+        "message_id": "message-break",
+    }
+
+
+@pytest.mark.asyncio
+async def test_webchat_streaming_break_separates_steered_segments(tmp_path):
+    queue_manager = WebChatQueueManager()
+    queue = queue_manager.get_or_create_back_queue("message-steer")
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.self_id = "webchat"
+    message.session_id = "session-1"
+    message.message_id = "message-steer"
+    message.sender = MessageMember("alice", "Alice")
+    message.message = []
+    message.message_str = "hello"
+    event = WebChatMessageEvent(
+        "hello",
+        message,
+        PlatformMetadata(name="webchat", description="webchat", id="webchat"),
+        "webchat!alice!session-1",
+        queue_manager,
+        Path("unused-attachments"),
+    )
+
+    async def chunks():
+        yield MessageChain().message("obsolete")
+        yield MessageChain(chain=[], type="break")
+        yield MessageChain().message("updated")
+
+    await event.send_streaming(chunks())
+
+    payloads = []
+    while not queue.empty():
+        payloads.append(queue.get_nowait())
+    assert [payload["type"] for payload in payloads] == [
+        "plain",
+        "break",
+        "plain",
+        "complete",
+    ]
+
+    accumulator = BotMessageAccumulator()
+    for payload in payloads:
+        if payload["type"] == "plain":
+            accumulator.add_plain(
+                payload["data"],
+                chain_type=payload.get("chain_type"),
+                streaming=payload.get("streaming", False),
+            )
+        elif payload["type"] == "break":
+            accumulator.end_plain_segment()
+    assert accumulator.build_message_parts() == [
+        {"type": "plain", "text": "obsolete"},
+        {"type": "plain", "text": "updated"},
+    ]

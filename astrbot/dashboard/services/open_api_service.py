@@ -615,6 +615,8 @@ class OpenApiService:
                         )
                         if outgoing_text != result_text:
                             result = {**result, "data": outgoing_text}
+                    elif msg_type == "break":
+                        message_accumulator.end_plain_segment()
                     elif msg_type == "error":
                         error = (
                             result_text

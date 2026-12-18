@@ -222,6 +222,19 @@ describe('useMessages follow-up streams', () => {
       { type: 'plain', text: 'interrupted' },
     ]);
 
+    socket.emit({
+      ct: 'chat',
+      type: 'plain',
+      message_id: 'break-request',
+      data: 'resumed',
+      streaming: true,
+    });
+
+    expect(messages.messageParts(interrupted.botRecord)).toEqual([
+      { type: 'plain', text: 'interrupted' },
+      { type: 'plain', text: 'resumed' },
+    ]);
+
     const breakFallback = messages.createLocalExchange({
       sessionId,
       messageId: 'break-fallback-request',

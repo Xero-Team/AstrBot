@@ -71,6 +71,7 @@ import {
   appendError,
   appendPlain,
   appendReasoningPart,
+  endPlainSegment,
   extractReasoningText,
   finishToolCall,
   markMessageStarted,
@@ -373,6 +374,7 @@ function applyCompleteMessage(
 ) {
   markMessageStarted(botRecord);
   appendCompletePlainSuffix(botRecord, payloadText(data), isComplete);
+  if (!isComplete) endPlainSegment(botRecord);
 }
 
 function applyPlainPayload(

@@ -87,11 +87,18 @@ class BotMessageAccumulator:
         self.parts: list[dict] = []
         self.pending_text = ""
         self._plain_streaming = True
+        self._start_new_plain_part = False
+        self._pending_plain_new_part = False
         self.pending_tool_calls: dict[str, dict] = {}
         self.record = None
 
     def has_content(self) -> bool:
         return bool(self.parts or self.pending_text or self.pending_tool_calls)
+
+    def end_plain_segment(self) -> None:
+        """Finish the current plain segment so later text starts a new part."""
+        self._flush_pending_text()
+        self._start_new_plain_part = True
 
     def add_plain(
         self, result_text: str, *, chain_type: str | None, streaming: bool
@@ -125,7 +132,12 @@ class BotMessageAccumulator:
         if not result_text:
             return result_text
         separator = ""
-        if not streaming or not self._plain_streaming:
+        if self._start_new_plain_part:
+            self._start_new_plain_part = False
+            self._pending_plain_new_part = True
+        if not self._pending_plain_new_part and (
+            not streaming or not self._plain_streaming
+        ):
             self._flush_pending_text()
             if self.parts and self.parts[-1].get("type") == "plain":
                 separator = "\n\n"
@@ -172,13 +184,18 @@ class BotMessageAccumulator:
     def _flush_pending_text(self) -> None:
         if not self.pending_text:
             return
-        if self.parts and self.parts[-1].get("type") == "plain":
+        if (
+            self.parts
+            and self.parts[-1].get("type") == "plain"
+            and not self._pending_plain_new_part
+        ):
             self.parts[-1]["text"] = (
                 f"{self.parts[-1].get('text') or ''}{self.pending_text}"
             )
         else:
             self.parts.append({"type": "plain", "text": self.pending_text})
         self.pending_text = ""
+        self._pending_plain_new_part = False
 
     def _append_think_part(self, text: str) -> None:
         if not text:

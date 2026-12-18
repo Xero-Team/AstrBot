@@ -59,6 +59,7 @@ from ..hooks import BaseAgentRunHooks
 from ..llm_types import LLMResponse, ProviderRequest, ToolCallsResult
 from ..message import (
     AssistantMessageSegment,
+    ContentPart,
     Message,
     ToolCallMessageSegment,
     bind_checkpoint_messages,
@@ -695,6 +696,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             stream = self.provider.text_chat_stream(**payload)
             try:
                 while True:
+                    if self._is_stop_requested():
+                        raise AgentStopRequested(
+                            "Agent stop requested before reading model stream."
+                        )
+                    if self._steering_signal.is_set():
+                        raise _ModelInterruptedBySteering
                     try:
                         response = await self._await_stop_interruptibly(
                             anext(stream),
@@ -956,7 +963,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if not self._pending_follow_ups:
             return
         follow_ups = list(self._pending_follow_ups)
-        content: list[TextPart] = []
+        content: list[ContentPart] = []
         for index, ticket in enumerate(follow_ups):
             content.append(TextPart(text=("\n" if index else "") + ticket.text))
             if ticket.temp_text:
@@ -1099,6 +1106,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 )
             )
         return events
+
+    def _streaming_segment_break(self) -> AgentResponse:
+        """Emit a segment boundary so consumers separate abandoned output."""
+        return AgentResponse(
+            type="streaming_delta",
+            data=AgentResponseData(chain=MessageChain(chain=[], type="break")),
+        )
 
     def _record_final_response_usage(self, response: LLMResponse) -> None:
         """Update cumulative and current request usage from a final response."""
@@ -1322,6 +1336,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 return
 
             llm_resp_result = None
+            streamed_output = False
             try:
                 async with aclosing(
                     self._iter_llm_responses_with_fallback()
@@ -1336,6 +1351,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             for response_event in self._streaming_response_events(
                                 llm_response
                             ):
+                                streamed_output = True
                                 yield response_event
                             if self._is_stop_requested():
                                 break
@@ -1358,8 +1374,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         )
                         break  # got final response
             except _ModelInterruptedBySteering:
-                # Steering preempted model generation; restart this step with
-                # the newly queued input.
+                # Steering preempted model generation; close the abandoned
+                # stream segment and restart this step with the queued input.
+                if streamed_output:
+                    yield self._streaming_segment_break()
                 continue
             except AgentStopRequested:
                 yield await self._finalize_aborted_step()
@@ -1416,6 +1434,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     yield await self._finalize_aborted_step()
                     return
                 except _ModelInterruptedBySteering:
+                    if streamed_output:
+                        yield self._streaming_segment_break()
                     continue
                 if not should_execute_tools:
                     logger.warning(

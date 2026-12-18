@@ -47,7 +47,12 @@ from .plugin_runtime_common import (
     PluginVersionUnsupportedError,
 )
 from .register.star_handler import collect_plugin_module_declarations
-from .star import StarMetadata, collect_star_declaration
+from .star import (
+    PluginContributor,
+    PluginFunding,
+    StarMetadata,
+    collect_star_declaration,
+)
 from .star_handler import EventType
 
 import_module = __import__
@@ -211,6 +216,8 @@ class PluginRuntimeLoader:
         plugin_root = Path(plugin_path).resolve(strict=True)
         dashboard = validate_dashboard_manifest(metadata, plugin_root)
         authorization_actions = cls._load_authorization_actions(metadata)
+        contributors = cls._load_contributors(metadata)
+        links = cls._load_links(metadata)
         return StarMetadata(
             name=metadata["name"],
             author=metadata["author"],
@@ -241,7 +248,78 @@ class PluginRuntimeLoader:
             dashboard_root=plugin_root,
             i18n=cls.load_i18n(plugin_path),
             authorization_actions=authorization_actions,
+            contributors=contributors,
+            links=links,
         )
+
+    @staticmethod
+    def _load_contributors(metadata: dict) -> list[PluginContributor]:
+        contributors: list[PluginContributor] = []
+        raw_contributors = metadata.get("contributors")
+        if not isinstance(raw_contributors, list):
+            return contributors
+        for item in raw_contributors:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            contributor: PluginContributor = {"name": name.strip()}
+            raw_contact = item.get("contact")
+            if isinstance(raw_contact, dict):
+                contact = {
+                    key: value.strip()
+                    for key, value in raw_contact.items()
+                    if key in ("email", "homepage")
+                    and isinstance(value, str)
+                    and value.strip()
+                }
+                if contact:
+                    contributor["contact"] = contact
+            contributors.append(contributor)
+        return contributors
+
+    @staticmethod
+    def _load_links(metadata: dict) -> dict[str, str | PluginFunding]:
+        raw_links = metadata.get("links")
+        if not isinstance(raw_links, dict):
+            return {}
+        links: dict[str, str | PluginFunding] = {
+            key: url.strip()
+            for key, url in raw_links.items()
+            if isinstance(key, str)
+            and key != "funding"
+            and isinstance(url, str)
+            and url.strip()
+        }
+        raw_funding = raw_links.get("funding")
+        if not isinstance(raw_funding, dict):
+            return links
+        platforms = (
+            "github",
+            "afdian",
+            "open_collective",
+            "buy_me_a_coffee",
+            "patreon",
+            "ko_fi",
+        )
+        funding: PluginFunding = {
+            key: url.strip()
+            for key, url in raw_funding.items()
+            if key in platforms and isinstance(url, str) and url.strip()
+        }
+        raw_custom = raw_funding.get("custom")
+        if isinstance(raw_custom, list):
+            custom = [
+                url.strip()
+                for url in raw_custom
+                if isinstance(url, str) and url.strip()
+            ]
+            if custom:
+                funding["custom"] = custom
+        if funding:
+            links["funding"] = funding
+        return links
 
     @staticmethod
     def _load_authorization_actions(metadata: dict) -> frozenset[str]:
@@ -597,6 +675,8 @@ class PluginRuntimeLoader:
         metadata.dashboard_root = metadata_yaml.dashboard_root
         metadata.i18n = metadata_yaml.i18n
         metadata.authorization_actions = metadata_yaml.authorization_actions
+        metadata.contributors = metadata_yaml.contributors
+        metadata.links = metadata_yaml.links
         if not ignore_version_check:
             is_valid, error_message = self.validate_astrbot_version_specifier(
                 metadata.astrbot_version,

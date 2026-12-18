@@ -62,6 +62,37 @@ repo: https://github.com/your-org/astrbot_plugin_example
 `astrbot/plugin/weather` 不合法。缺少任何必填字段或使用非法 `name` 时，插件会
 被拒绝加载。
 
+### 贡献者与项目链接（可选）
+
+`metadata.yaml` 还可以列出贡献者并声明项目链接：
+
+```yaml
+# 详情页优先按顺序显示 contributors。省略 contributors 或没有有效条目时，显示 author。
+contributors: # （可选）可列出插件作者和其他贡献者
+  - name: Alice # 每项必填
+    contact: # （可选）公开邮箱和 HTTPS 主页均可省略
+      email: plugins@example.org
+      homepage: https://alice.example.org
+  - name: Bob
+links: # （可选）项目链接，使用 HTTPS
+  homepage: https://example.org/plugin
+  issues: https://github.com/your-name/repo/issues
+  documentation: https://example.org/docs
+  community: https://example.org/community
+  funding: # （可选）赞助链接，每个平台一个地址
+    github: https://github.com/sponsors/your-name
+    afdian: https://afdian.com/a/your-name
+    open_collective: https://opencollective.com/your-project
+    buy_me_a_coffee: https://buymeacoffee.com/your-name
+    patreon: https://www.patreon.com/your-name
+    ko_fi: https://ko-fi.com/your-name
+    custom: # 其他赞助链接列表
+      - https://example.org/support
+```
+
+缺少非空 `name` 的贡献者条目会被忽略。仅展示 `contact` 下的 `email` 和
+`homepage`、上面列出的项目链接字段，以及所支持的赞助平台。
+
 ### 展示信息（可选）
 
 `display_name` 是插件在 WebUI 和插件市场中显示的易读名称；`short_desc` 是卡片

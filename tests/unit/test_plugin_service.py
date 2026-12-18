@@ -212,6 +212,8 @@ def test_serialize_plugin_base_uses_online_version_without_install_source() -> N
         support_platforms=[],
         astrbot_version=None,
         i18n={},
+        contributors=[],
+        links={},
         root_dir_name="astrbot_plugin_demo",
     )
 
@@ -226,6 +228,8 @@ def test_serialize_plugin_base_uses_online_version_without_install_source() -> N
     assert payload["online_version"] == ""
     assert payload["updates_enabled"] is True
     assert payload["update_disabled_reason"] == ""
+    assert payload["contributors"] == []
+    assert payload["links"] == {}
 
 
 def test_serialize_plugin_base_disables_updates_without_identity() -> None:
@@ -241,6 +245,8 @@ def test_serialize_plugin_base_disables_updates_without_identity() -> None:
         support_platforms=[],
         astrbot_version=None,
         i18n={},
+        contributors=[],
+        links={},
         root_dir_name="astrbot_plugin_demo",
     )
 

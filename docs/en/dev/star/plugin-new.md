@@ -69,6 +69,38 @@ For example, `astrbot_plugin_weather` is valid, while
 `astrbot-plugin-weather` and `astrbot/plugin/weather` are not. AstrBot rejects
 a plugin that omits a required field or has an invalid `name`.
 
+### Contributors and Project Links (Optional)
+
+`metadata.yaml` can also credit contributors and declare project links:
+
+```yaml
+# The detail page shows contributors in order and falls back to author if there are no valid entries.
+contributors: # (Optional) May include the plugin author and other contributors
+  - name: Alice # Required for each entry
+    contact: # Public email and HTTPS homepage are both optional
+      email: plugins@example.org
+      homepage: https://alice.example.org
+  - name: Bob
+links: # (Optional) HTTPS project links
+  homepage: https://example.org/plugin
+  issues: https://github.com/your-name/repo/issues
+  documentation: https://example.org/docs
+  community: https://example.org/community
+  funding: # (Optional) One funding URL per platform
+    github: https://github.com/sponsors/your-name
+    afdian: https://afdian.com/a/your-name
+    open_collective: https://opencollective.com/your-project
+    buy_me_a_coffee: https://buymeacoffee.com/your-name
+    patreon: https://www.patreon.com/your-name
+    ko_fi: https://ko-fi.com/your-name
+    custom: # List of additional funding URLs
+      - https://example.org/support
+```
+
+Entries without a non-empty `name` are ignored. Only `email` and `homepage`
+under `contact`, the project link keys shown above, and the listed funding
+platforms are displayed.
+
 ### Display Information (Optional)
 
 `display_name` is the readable name shown in the WebUI and plugin marketplace.

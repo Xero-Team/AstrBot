@@ -16,6 +16,8 @@ After load, unload, reload, enable, or disable, AstrBot immediately rebuilds the
 
 A failed load shows the error and **Try one-click reload**. Fix the environment or code, then reload without restarting the process.
 
+In the detail page's **Info** section, **Contributors** shows the people credited on the plugin and any public email addresses or homepages they provide. If no contributors are listed, **Author** shows the publisher. The section also shows links to the plugin homepage, issue tracker, documentation, community, and funding pages when available.
+
 The bottom-right **+** installs from a repository URL or a local file. Quote URLs that contain `&` or `#`. The same quoting applies to the command installer.
 
 Enable and disable require `extension.manage`. URL installs require `extension.plugin_install` and a Dashboard step-up. See [Authorization](./authorization).

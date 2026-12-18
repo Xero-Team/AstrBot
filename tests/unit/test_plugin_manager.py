@@ -318,6 +318,59 @@ def test_load_plugin_metadata_includes_i18n(tmp_path: Path):
     assert metadata.i18n == {"zh-CN": {"metadata": {"display_name": "你好世界"}}}
 
 
+def test_load_plugin_metadata_parses_contributors_and_links(tmp_path: Path):
+    plugin_path = tmp_path / "helloworld"
+    _write_local_test_plugin(plugin_path, TEST_PLUGIN_REPO)
+    metadata_path = plugin_path / "metadata.yaml"
+    data = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+    data["contributors"] = [
+        {
+            "name": " Alice ",
+            "contact": {
+                "email": " alice@example.org ",
+                "homepage": "https://alice.example.org",
+            },
+        },
+        {"name": "Bob", "contact": {"email": "", "other": "ignored"}},
+        {"name": " ", "contact": {"email": "empty@example.org"}},
+        "invalid",
+    ]
+    data["links"] = {
+        "homepage": " https://example.org/plugin ",
+        "issues": "https://github.com/example/repo/issues",
+        "ignored": "https://example.org/ignored",
+        "funding": {
+            "github": "https://github.com/sponsors/example",
+            "afdian": "",
+            "ignored": "https://example.org/ignored",
+            "custom": ["https://example.org/support", " ", 1],
+        },
+    }
+    metadata_path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+
+    metadata = PluginRuntimeLoader.load_metadata(str(plugin_path))
+
+    assert metadata.contributors == [
+        {
+            "name": "Alice",
+            "contact": {
+                "email": "alice@example.org",
+                "homepage": "https://alice.example.org",
+            },
+        },
+        {"name": "Bob"},
+    ]
+    assert metadata.links == {
+        "homepage": "https://example.org/plugin",
+        "issues": "https://github.com/example/repo/issues",
+        "ignored": "https://example.org/ignored",
+        "funding": {
+            "github": "https://github.com/sponsors/example",
+            "custom": ["https://example.org/support"],
+        },
+    }
+
+
 def test_load_plugin_metadata_rejects_top_level_pages(tmp_path: Path):
     plugin_path = tmp_path / "helloworld"
     _write_local_test_plugin(plugin_path, TEST_PLUGIN_REPO)

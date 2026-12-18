@@ -284,6 +284,7 @@ class ResultDecorateStage(Stage):
             if not parts:
                 chain.append(component)
                 continue
+            cleaned_parts = []
             for part in parts:
                 if isinstance(part, tuple):
                     part = str(next((item for item in part if item), ""))
@@ -297,7 +298,11 @@ class ResultDecorateStage(Stage):
                         )
                         self.content_cleanup_rule = None
                 if part := part.strip():
-                    chain.append(Plain(part))
+                    cleaned_parts.append(Plain(part))
+            if cleaned_parts:
+                chain.extend(cleaned_parts)
+            elif component.text.strip():
+                chain.append(component)
         result.chain = chain
 
     async def _register_generated_file(self, event, file_path: str) -> str:

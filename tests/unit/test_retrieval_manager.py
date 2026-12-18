@@ -150,6 +150,53 @@ async def test_retrieval_manager_reranks_results_when_provider_matches():
 
 
 @pytest.mark.asyncio
+async def test_retrieval_manager_falls_back_when_rerank_fails():
+    rerank_provider = MagicMock()
+    rerank_provider.rerank = AsyncMock(
+        side_effect=RuntimeError("Rerank provider session is terminated")
+    )
+    sparse_retriever = AsyncMock()
+    sparse_retriever.retrieve.return_value = []
+    rank_fusion = AsyncMock()
+    rank_fusion.fuse.return_value = [
+        FusedResult(
+            chunk_id="chunk-1",
+            chunk_index=0,
+            doc_id="doc-1",
+            kb_id="kb-1",
+            content="first result",
+            score=0.5,
+        )
+    ]
+    kb_db = AsyncMock()
+    kb_db.get_documents_with_metadata_batch.return_value = _make_metadata_map(
+        "doc-1", "Doc 1", "Knowledge Base 1"
+    )
+    manager = RetrievalManager(
+        sparse_retriever=sparse_retriever,
+        rank_fusion=rank_fusion,
+        kb_db=kb_db,
+    )
+    manager._dense_retrieve = AsyncMock(return_value=[])
+    kb_helper = _make_kb_helper(
+        kb_id="kb-1",
+        kb_name="Knowledge Base 1",
+        rerank_provider=rerank_provider,
+    )
+
+    results = await manager.retrieve(
+        query="test query",
+        kb_ids=["kb-1"],
+        kb_id_helper_map={"kb-1": kb_helper},
+        top_m_final=2,
+    )
+
+    assert [result.doc_id for result in results] == ["doc-1"]
+    assert results[0].score == 0.5
+    rerank_provider.rerank.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_retrieval_manager_skips_rerank_when_get_rp_fails():
     rerank_provider = MagicMock()
     sparse_retriever = AsyncMock()

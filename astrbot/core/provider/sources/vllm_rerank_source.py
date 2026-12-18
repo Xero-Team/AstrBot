@@ -85,10 +85,12 @@ class VLLMRerankProvider(RerankProvider):
         }
         if top_n is not None:
             payload["top_n"] = top_n
+        # Do not silently turn a terminated session into an empty rerank:
+        # returning [] would discard the fused results during a reload race.
         client = self.client
         if client is None or getattr(client, "closed", False):
             logger.error("VLLM rerank client is not available")
-            return []
+            raise RuntimeError(_REQUEST_ERROR)
 
         rerank_url = f"{self.base_url}{self.api_suffix}"
         try:

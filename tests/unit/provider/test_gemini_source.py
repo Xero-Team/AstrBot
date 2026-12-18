@@ -19,6 +19,7 @@ from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunne
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.conversation_models import Conversation
 from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.platform.astr_message_event import current_message_event
 from astrbot.core.provider.sources.gemini_source import ProviderGoogleGenAI
 
 
@@ -2996,3 +2997,58 @@ async def test_gemini_prepare_conversation_skips_undownloadable_images(monkeypat
         await provider._prepare_conversation(
             {"messages": [{"role": "user", "content": [img]}]}
         )
+
+
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [("zh-CN", "这是图片"), ("en-US", "Here is the image.")],
+)
+def test_gemini_image_fallback_uses_configured_locale(locale, expected):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.astrbot_config_mgr = SimpleNamespace(
+        default_conf={"platform_settings": {"locale": locale}},
+        get_conf=lambda _umo: {"platform_settings": {"locale": locale}},
+    )
+    candidate = SimpleNamespace(
+        content=SimpleNamespace(
+            parts=[google_types.Part.from_bytes(data=b"img", mime_type="image/png")]
+        ),
+        finish_reason=google_types.FinishReason.STOP,
+    )
+
+    chain = provider._process_content_parts(
+        candidate,
+        LLMResponse(role="assistant"),
+    )
+
+    assert chain.chain[0].text == expected
+
+
+def test_gemini_image_fallback_uses_active_session_locale():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.astrbot_config_mgr = SimpleNamespace(
+        default_conf={"platform_settings": {"locale": "zh-CN"}},
+        get_conf=lambda umo: {
+            "platform_settings": {"locale": "en-US" if umo else "zh-CN"}
+        },
+    )
+    candidate = SimpleNamespace(
+        content=SimpleNamespace(
+            parts=[google_types.Part.from_bytes(data=b"img", mime_type="image/png")]
+        ),
+        finish_reason=google_types.FinishReason.STOP,
+    )
+    event = SimpleNamespace(
+        _execution_active=True,
+        unified_msg_origin="napcat:FriendMessage:1",
+    )
+    token = current_message_event.set(event)
+    try:
+        chain = provider._process_content_parts(
+            candidate,
+            LLMResponse(role="assistant"),
+        )
+    finally:
+        current_message_event.reset(token)
+
+    assert chain.chain[0].text == "Here is the image."

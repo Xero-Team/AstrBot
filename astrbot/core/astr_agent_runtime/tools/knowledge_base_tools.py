@@ -92,6 +92,7 @@ async def retrieve_knowledge_base(
         kb_names=kb_names,
         top_k_fusion=top_k_fusion,
         top_m_final=top_k,
+        locale=await context.get_locale(umo),
     )
     if not kb_context:
         return None

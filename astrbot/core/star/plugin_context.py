@@ -62,7 +62,6 @@ if TYPE_CHECKING:
     from astrbot.core.db.protocols import CommandStore, UmoAliasStore
     from astrbot.core.execution_context import CoreExecutionContext
     from astrbot.core.file_token_service import FileTokenService
-    from astrbot.core.knowledge_base.kb_mgr import KnowledgeBaseManager
     from astrbot.core.prompt_mgr import PromptManager
     from astrbot.core.provider.manager import ProviderManager
     from astrbot.core.runtime_catalogs import RuntimeCatalogs
@@ -966,10 +965,11 @@ class CronCapability:
 class KnowledgeCapability:
     """Knowledge-base operations exposed as a constrained facade."""
 
-    __slots__ = ("_manager",)
+    __slots__ = ("_execution", "_manager")
 
-    def __init__(self, manager: KnowledgeBaseManager) -> None:
-        self._manager = manager
+    def __init__(self, execution: CoreExecutionContext) -> None:
+        self._execution = execution
+        self._manager = execution.kb_manager
 
     async def list(self) -> list[Any]:
         """List available knowledge bases."""
@@ -989,6 +989,7 @@ class KnowledgeCapability:
             knowledge_base_names,
             top_k_fusion=top_k_fusion,
             top_m_final=top_m_final,
+            locale=await self._execution.get_locale(),
         )
 
 
@@ -1701,7 +1702,7 @@ class PluginContext:
             ),
             prompts=PromptCapability(execution.prompt_manager),
             cron=CronCapability(execution.cron_manager),
-            knowledge=KnowledgeCapability(execution.kb_manager),
+            knowledge=KnowledgeCapability(execution),
             platform_actions=PlatformActionsCapability(execution),
             onebot=OneBotCapability(execution),
             telegram=TelegramCapability(execution),

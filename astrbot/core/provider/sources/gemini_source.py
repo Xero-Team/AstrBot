@@ -4,7 +4,7 @@ import json
 import logging
 import random
 import re
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, aclosing
 from typing import Any, Literal, cast
 
@@ -19,7 +19,9 @@ from astrbot.core.agent.llm_types import LLMResponse, TokenUsage
 from astrbot.core.agent.message import AudioURLPart, ContentPart, ImageURLPart, TextPart
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.astr_message_event import current_message_event
 from astrbot.core.provider.headers import (
     DEFAULT_USER_AGENT,
     build_conversation_headers,
@@ -772,6 +774,18 @@ class ProviderGoogleGenAI(Provider):
             f"response_id={response_id}, finish_reason={finish_reason}"
         )
 
+    def _reply_locale(self) -> str:
+        """Resolve the bot reply language from the active or default profile."""
+        config_manager = getattr(self, "astrbot_config_mgr", None)
+        if config_manager is None:
+            return "zh-CN"
+        event = current_message_event.get()
+        umo = getattr(event, "unified_msg_origin", None)
+        config = config_manager.get_conf(umo) if umo else config_manager.default_conf
+        if not isinstance(config, Mapping):
+            return "zh-CN"
+        return get_config_locale(config)
+
     def _process_content_parts(
         self,
         candidate: types.Candidate,
@@ -833,7 +847,14 @@ class ProviderGoogleGenAI(Provider):
             and part.inline_data.mime_type.startswith("image/")
             for part in result_parts
         ):
-            chain.append(Comp.Plain("这是图片"))
+            chain.append(
+                Comp.Plain(
+                    translate(
+                        "gemini_image_fallback",
+                        locale=self._reply_locale(),
+                    )
+                )
+            )
         server_side_parts: list[dict] = []
         for part in result_parts:
             # Skip thinking parts — their text is already captured via

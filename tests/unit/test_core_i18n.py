@@ -50,6 +50,26 @@ def test_translate_formats_localized_core_messages():
         "🤔 Thinking: step\n\n────\n"
     )
     assert translate("command_failed", "unknown") == "指令处理失败，请稍后重试。"
+    assert translate("kb_context_header", "en-US") == (
+        "Here is the relevant knowledge base content. Please refer to this "
+        "information when answering the user's question:\n"
+    )
+    assert (
+        translate(
+            "kb_context_item",
+            "zh-CN",
+            index=1,
+            kb_name="KB",
+            doc_name="doc.md",
+            content="body",
+            score=0.5,
+        )
+        == "【知识 1】\n来源: KB / doc.md\n内容: body\n相关度: 0.50\n"
+    )
+    assert translate("dify_image_default_prompt", "en-US") == (
+        "Please describe this image."
+    )
+    assert translate("gemini_image_fallback", "en-US") == "Here is the image."
     assert set(CORE_MESSAGES["en-US"]) == set(CORE_MESSAGES["zh-CN"])
 
 
@@ -254,4 +274,11 @@ def test_builtin_astrbot_messages_are_bilingual():
     )
     assert ASTRBOT_MESSAGES["en-US"]["error"].format(detail="boom") == (
         "An error occurred. Please contact an administrator: boom"
+    )
+    assert "指令前缀" in ASTRBOT_MESSAGES["zh-CN"]["empty_mention_prompt"]
+    assert ASTRBOT_MESSAGES["en-US"]["empty_mention_prompt"].startswith(
+        "Note: You are chatting with a user on social media."
+    )
+    assert ASTRBOT_MESSAGES["en-US"]["empty_mention_prompt"].endswith(
+        "Output only your reply to the user and nothing else."
     )

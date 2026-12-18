@@ -110,6 +110,7 @@ class KBHelper:
         self.extraction_config = extraction_config or {}
         self.vector_store = vector_store
         self.init_error = None
+        self._vec_db_lock = asyncio.Lock()
 
         self.kb_dir = Path(self.kb_root_dir) / self.kb.kb_id
         self.kb_medias_dir = Path(self.kb_dir) / "medias" / self.kb.kb_id
@@ -174,56 +175,68 @@ class KBHelper:
         )
         from astrbot.core.db.vec_db.base import VectorStore
 
-        existing = getattr(self, "vec_db", None)
-        if isinstance(existing, VectorStore):
-            return existing
-        if existing is not None:
-            raise TypeError("knowledge base vector store does not satisfy VectorStore")
-        if not self.kb.embedding_provider_id:
-            raise ValueError(f"知识库 {self.kb.kb_name} 未配置 Embedding Provider")
+        async with self._vec_db_lock:
+            if not self.kb.embedding_provider_id:
+                raise ValueError(f"知识库 {self.kb.kb_name} 未配置 Embedding Provider")
 
-        ep = await self.get_ep()
-        rp: RerankProvider | None = None
-        try:
-            rp = await self.get_rp()
-        except Exception as e:
-            logger.warning(
-                f"知识库 {self.kb.kb_name}({self.kb.kb_id}) 初始化重排序能力失败，将跳过重排序: {e}",
+            ep = await self.get_ep()
+            rp: RerankProvider | None = None
+            try:
+                rp = await self.get_rp()
+            except Exception as e:
+                logger.warning(
+                    f"知识库 {self.kb.kb_name}({self.kb.kb_id}) 初始化重排序能力失败，将跳过重排序: {e}",
+                )
+
+            current = getattr(self, "vec_db", None)
+            if current is not None:
+                if not isinstance(current, VectorStore):
+                    raise TypeError(
+                        "knowledge base vector store does not satisfy VectorStore"
+                    )
+                if current.embedding_provider is ep and current.rerank_provider is rp:
+                    self.init_error = None
+                    return current
+
+            vector_store = getattr(self, "vector_store", "faiss")
+            if (
+                normalize_vector_store(vector_store) == "faiss"
+                and importlib.util.find_spec("faiss") is None
+            ):
+                if (self.kb_dir / "index.faiss").is_file() and not (
+                    self.kb_dir / "index.npz"
+                ).is_file():
+                    logger.warning(
+                        "FAISS is not installed; the existing FAISS index for knowledge "
+                        "base %s cannot be read. Using a new exact NumPy index instead; "
+                        "re-index the documents to restore vector search.",
+                        self.kb.kb_name,
+                    )
+                else:
+                    logger.warning(
+                        "FAISS is not installed; using the exact NumPy vector backend for "
+                        "knowledge base %s.",
+                        self.kb.kb_name,
+                    )
+                vector_store = "exact"
+            vec_db = create_vector_store(
+                vector_store,
+                doc_store_path=str(self.kb_dir / "doc.db"),
+                index_store_path=str(self.kb_dir / vector_index_filename(vector_store)),
+                embedding_provider=ep,
+                rerank_provider=rp,
             )
-
-        vector_store = getattr(self, "vector_store", "faiss")
-        if (
-            normalize_vector_store(vector_store) == "faiss"
-            and importlib.util.find_spec("faiss") is None
-        ):
-            if (self.kb_dir / "index.faiss").is_file() and not (
-                self.kb_dir / "index.npz"
-            ).is_file():
-                logger.warning(
-                    "FAISS is not installed; the existing FAISS index for knowledge "
-                    "base %s cannot be read. Using a new exact NumPy index instead; "
-                    "re-index the documents to restore vector search.",
-                    self.kb.kb_name,
-                )
-            else:
-                logger.warning(
-                    "FAISS is not installed; using the exact NumPy vector backend for "
-                    "knowledge base %s.",
-                    self.kb.kb_name,
-                )
-            vector_store = "exact"
-        vec_db = create_vector_store(
-            vector_store,
-            doc_store_path=str(self.kb_dir / "doc.db"),
-            index_store_path=str(self.kb_dir / vector_index_filename(vector_store)),
-            embedding_provider=ep,
-            rerank_provider=rp,
-        )
-        await vec_db.initialize()
-        self.vec_db = vec_db
-        # Clear stale init_error once initialization succeeds.
-        self.init_error = None
-        return vec_db
+            try:
+                await vec_db.initialize()
+            except BaseException:
+                await vec_db.close()
+                raise
+            self.vec_db = vec_db
+            # Clear stale init_error once initialization succeeds.
+            self.init_error = None
+            if current is not None:
+                await asyncio.shield(current.close())
+            return vec_db
 
     async def delete_vec_db(self) -> None:
         """删除知识库的向量数据库和所有相关文件"""
@@ -267,11 +280,12 @@ class KBHelper:
             )
 
     async def terminate(self) -> None:
-        if hasattr(self, "vec_db") and self.vec_db:
-            await self.vec_db.close()
-            # Drop the closed store so a later _ensure_vec_db() re-opens the
-            # directory instead of returning the unusable instance.
-            del self.vec_db
+        async with self._vec_db_lock:
+            if hasattr(self, "vec_db") and self.vec_db:
+                await self.vec_db.close()
+                # Drop the closed store so a later _ensure_vec_db() re-opens the
+                # directory instead of returning the unusable instance.
+                del self.vec_db
 
     async def _report_upload_progress(
         self,

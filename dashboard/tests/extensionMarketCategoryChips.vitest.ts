@@ -60,6 +60,13 @@ vi.mock('vue-router', async () => {
 
 import { useExtensionPage } from '@/views/extension/useExtensionPage';
 
+const Harness = defineComponent({
+  setup() {
+    return { page: useExtensionPage() };
+  },
+  template: '<div />',
+});
+
 function mountMarketTab(state: Record<string, unknown>) {
   return mountWithVuetify(MarketPluginsTab, {
     props: {
@@ -137,12 +144,6 @@ describe('extension market category chips', () => {
   });
 
   it('keeps the All chip when market data has no usable categories', async () => {
-    const Harness = defineComponent({
-      setup() {
-        return { page: useExtensionPage() };
-      },
-      template: '<div />',
-    });
     const wrapper = mountWithVuetify(Harness);
     await flushPromises();
 
@@ -155,6 +156,85 @@ describe('extension market category chips', () => {
       count: 2,
     });
 
+    wrapper.unmount();
+  });
+
+  it('updates category counts from the searched marketplace results', async () => {
+    api.pluginApi.market.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: {
+          $meta: {
+            categories: [
+              { id: 'utility', display_name: 'Utilities' },
+              { id: 'ai', display_name: 'AI' },
+            ],
+          },
+          plugin_alpha_weather: {
+            name: 'alpha_weather',
+            author: 'alice',
+            repo: 'https://github.com/alice/alpha_weather',
+            version: '1.0.0',
+            category: 'utility',
+            desc: 'Weather forecasts',
+          },
+          plugin_beta_chat: {
+            name: 'beta_chat',
+            author: 'bob',
+            repo: 'https://github.com/bob/beta_chat',
+            version: '1.0.0',
+            category: 'ai',
+            desc: 'Chat helper',
+          },
+          plugin_alpha_ai: {
+            name: 'alpha_ai',
+            author: 'carol',
+            repo: 'https://github.com/carol/alpha_ai',
+            version: '1.0.0',
+            category: 'ai',
+            desc: 'Alpha assistant',
+          },
+          plugin_gamma_uncategorized: {
+            name: 'gamma_uncategorized',
+            author: 'dave',
+            repo: 'https://github.com/dave/gamma_uncategorized',
+            version: '1.0.0',
+            desc: 'No category',
+          },
+        },
+      },
+    });
+
+    const wrapper = mountWithVuetify(Harness);
+    await flushPromises();
+
+    const page = (
+      wrapper.vm as unknown as { page: ReturnType<typeof useExtensionPage> }
+    ).page;
+    expect(page.marketCategoryItems.value).toEqual([
+      expect.objectContaining({ value: '', count: 4 }),
+      expect.objectContaining({ value: 'utility', count: 1 }),
+      expect.objectContaining({ value: 'ai', count: 2 }),
+    ]);
+
+    page.debouncedMarketSearch.value = 'alpha';
+    await flushPromises();
+
+    expect(page.marketCategoryItems.value).toEqual([
+      expect.objectContaining({ value: '', count: 2 }),
+      expect.objectContaining({ value: 'utility', count: 1 }),
+      expect.objectContaining({ value: 'ai', count: 1 }),
+    ]);
+    expect(
+      page.filteredMarketPlugins.value.map((plugin) => plugin.name),
+    ).toEqual(['alpha_weather', 'alpha_ai']);
+
+    page.marketCategoryFilter.value = 'ai';
+    await flushPromises();
+
+    expect(
+      page.filteredMarketPlugins.value.map((plugin) => plugin.name),
+    ).toEqual(['alpha_ai']);
     wrapper.unmount();
   });
 

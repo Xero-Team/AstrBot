@@ -268,6 +268,15 @@ export const useExtensionPage = () => {
   const randomPluginNames = ref<string[]>([]);
   const marketCategoryFilter = ref('');
 
+  const searchedMarketPlugins = computed(() => {
+    const query = buildSearchQuery(debouncedMarketSearch.value);
+    if (!query) return pluginMarketData.value;
+
+    return pluginMarketData.value.filter((plugin) =>
+      matchesPluginSearch(plugin, query),
+    );
+  });
+
   const marketCategoryItems = computed(() => {
     const categories = new Map<
       string,
@@ -277,24 +286,27 @@ export const useExtensionPage = () => {
     for (const plugin of pluginMarketData.value) {
       const category = plugin.market_category;
       if (!category) continue;
-      const item = categories.get(category.id);
-      if (item) {
-        item.count += 1;
-      } else {
+      if (!categories.has(category.id)) {
         categories.set(category.id, {
           value: category.id,
           label: categoryName(category),
           order: category.order,
-          count: 1,
+          count: 0,
         });
       }
+    }
+
+    for (const plugin of searchedMarketPlugins.value) {
+      const category = plugin.market_category;
+      const item = category && categories.get(category.id);
+      if (item) item.count += 1;
     }
 
     return [
       {
         value: '',
         label: tm('market.categories.all'),
-        count: pluginMarketData.value.length,
+        count: searchedMarketPlugins.value.length,
       },
       ...[...categories.values()].sort(
         (left, right) => left.order - right.order,
@@ -359,14 +371,11 @@ export const useExtensionPage = () => {
 
   // 过滤后的插件市场数据（带搜索）
   const filteredMarketPlugins = computed(() => {
-    const query = buildSearchQuery(debouncedMarketSearch.value);
     const targetCategory = marketCategoryFilter.value;
-    if (!query && !targetCategory) return pluginMarketData.value;
+    if (!targetCategory) return searchedMarketPlugins.value;
 
-    return pluginMarketData.value.filter(
-      (plugin) =>
-        (!targetCategory || plugin.market_category?.id === targetCategory) &&
-        (!query || matchesPluginSearch(plugin, query)),
+    return searchedMarketPlugins.value.filter(
+      (plugin) => plugin.market_category?.id === targetCategory,
     );
   });
 

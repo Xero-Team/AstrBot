@@ -111,6 +111,57 @@ describe('extension runtime smokes', () => {
     expectNoExtensionWarnings(warnSpy.mock.calls);
   });
 
+  it('lists plugins with available updates before pinned and ordinary plugins', async () => {
+    localStorage.setItem(
+      'astrbot.pinnedExtensions',
+      JSON.stringify(['plugin-pinned-b', 'plugin-pinned-a']),
+    );
+    const wrapper = mountWithVuetify(InstalledPluginsTab, {
+      props: {
+        state: {
+          tm: (key: string) => key,
+          router: { push: vi.fn() },
+          activeTab: ref('installed'),
+          updatingAll: ref(false),
+          pluginSearch: ref(''),
+          filteredPlugins: ref([
+            { name: 'plugin-ordinary-a', activated: true },
+            { name: 'plugin-pinned-b', activated: true },
+            { name: 'plugin-update', activated: true, has_update: true },
+            { name: 'plugin-pinned-a', activated: true },
+            { name: 'plugin-ordinary-b', activated: true },
+          ]),
+          failedPluginItems: ref([]),
+          reloadFailedPlugin: vi.fn(),
+          uninstallExtension: vi.fn(),
+          requestUninstallFailedPlugin: vi.fn(),
+          updateExtension: vi.fn(),
+          showUpdateAllConfirm: vi.fn(),
+          pluginOn: vi.fn(),
+          pluginOff: vi.fn(),
+          openExtensionConfig: vi.fn(),
+          showPluginInfo: vi.fn(),
+          reloadPlugin: vi.fn(),
+          viewReadme: vi.fn(),
+          viewChangelog: vi.fn(),
+          openInstallDialog: vi.fn(),
+        },
+      },
+    });
+
+    await flushPromises();
+
+    expect(
+      wrapper.findAll('.extension-card-stub').map((card) => card.text()),
+    ).toEqual([
+      'plugin-update|false',
+      'plugin-pinned-b|true',
+      'plugin-pinned-a|true',
+      'plugin-ordinary-a|false',
+      'plugin-ordinary-b|false',
+    ]);
+  });
+
   it('renders MarketPluginsTab without deprecated dense or v-tab-item warnings', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 

@@ -58,6 +58,9 @@ text = response.completion_text
 
 直接调用不会自动把本次输入输出保存进当前会话历史。插件如果需要用户可见的连续会话，应优先使用标准 pipeline，而不是直接操作 `conversation_manager` 内部对象。
 
+> [!WARNING]
+> 以 `unified_msg_origin` 作为会话历史存储键的代码会受**隔离对话**（`platform_settings.unique_session`）影响：开启后群消息的 `unified_msg_origin` 会变化（仅限支持隔离的渠道），同一个群在不同开关状态下会解析到不同的会话。需要按群定位时请使用 `event.get_group_id()`，详见[处理消息事件](./listen-message-event)。
+
 ## 注册工具
 
 ### 装饰器方式

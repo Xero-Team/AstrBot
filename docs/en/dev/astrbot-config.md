@@ -85,6 +85,8 @@ Unlisted sessions are controlled by top-level `admission.unlisted_sessions`, def
 | `path_mapping`                            | `[]`                                   | Map paths from a platform container into paths AstrBot can read, using `source:target`. This is still used by the receive/respond pipeline.            |
 | `ignore_bot_self_message`                 | `false`                                | Ignore the bot's own messages. `ignore_at_all` is still persisted, but it is not an LLM gate.                                                          |
 
+When `unique_session` is enabled, the setting also rewrites the session identifier of group messages, but **only on supported platforms** (unsupported ones are left unchanged): `session_id` becomes a platform-specific composite ID (on QQ, `sender ID_group ID`; on DingTalk, the `sender ID` alone), and `unified_msg_origin` changes along with it. Plugins that store or query data per group should use `event.get_group_id()` to get the raw group ID; see [Handling Message Events](./star/guides/listen-message-event).
+
 Example path mapping:
 
 ```json

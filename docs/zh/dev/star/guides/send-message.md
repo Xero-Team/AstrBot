@@ -51,6 +51,10 @@ async def remember_me(self, event: AstrMessageEvent):
 `unified_msg_origin` 是 AstrBot 的统一会话标识，包含定位平台实例和会话所需的信息。
 持久化它时应按用户数据处理，不要把它公开到日志或不受信任的客户端。
 
+> [!WARNING]
+> unified_msg_origin 中包含了 `session_id`，而群消息的 `session_id` 会随**隔离对话**（`platform_settings.unique_session`）的开启而改变格式。长期存储 unified_msg_origin 前，请确认插件是否依赖它跨隔离对话开关保持稳定；需要以群为单位定位时，改用 `event.get_group_id()`。详细格式见[处理消息事件](./listen-message-event)。上述改写仅对支持隔离的渠道生效。
+> `event.get_group_id()` 仅用于识别群，**不能**作为 `Context.send_message` 的发送目标；该参数必须是 `unified_msg_origin` 或 `MessageSession` 对象，传入裸群号会抛出 `ValueError`。
+
 ## 跨会话监听与发送
 
 向**另一个**会话转发或投递时，不要自己保存观察者，也不要绕过授权去调用

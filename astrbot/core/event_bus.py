@@ -95,6 +95,7 @@ class EventBus:
                 conf_info = self.astrbot_config_mgr.get_conf_info(routing_umo)
                 conf_id = conf_info["id"]
                 conf_name = conf_info.get("name") or conf_id
+                event.trace.record("config_routed", config_name=conf_name)
                 with event.trace.context():
                     self._print_event(event, conf_name)
                 scheduler = self.pipeline_scheduler_mapping.get(conf_id)

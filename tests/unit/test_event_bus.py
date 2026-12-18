@@ -204,6 +204,9 @@ class TestEventBusDispatch:
         mock_config_manager.get_conf_info.assert_called_once_with(
             "test-platform:group:123"
         )
+        mock_event.trace.record.assert_called_once_with(
+            "config_routed", config_name="Test Config"
+        )
 
     @pytest.mark.asyncio
     async def test_dispatch_routes_webchat_thread_by_trusted_parent_session(
@@ -382,6 +385,7 @@ class _FakeSessionEvent:
         self.trace = SimpleNamespace(
             umo=self.unified_msg_origin,
             context=lambda: nullcontext(),
+            record=MagicMock(),
         )
 
     @property

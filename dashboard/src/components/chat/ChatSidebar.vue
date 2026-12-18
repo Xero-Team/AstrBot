@@ -654,8 +654,11 @@ function sessionTitle(session: Session) {
 .chat-sidebar.resizing .chat-sidebar-resize-handle::after {
   opacity: 0.35;
 }
-/* Follow the pointer without the drawer width animation. */
+/* Follow the pointer without the drawer width or VMain padding animation. */
 .chat-sidebar.resizing {
+  transition: none !important;
+}
+:global(.v-application:has(.chat-sidebar.resizing) .v-main) {
   transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {

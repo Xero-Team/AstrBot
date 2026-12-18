@@ -66,6 +66,7 @@
     "system": "System",
     "loading": "Loading...",
     "installed": "Installed",
+    "loadFailed": "Failed to load",
     "unknown": "Unknown",
     "unsupported": "Incompatible version"
   },

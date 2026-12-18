@@ -1328,3 +1328,166 @@ async def test_v1_plugin_config_save_reports_reload_failure(
     assert json.loads(config_path.read_text(encoding="utf-8-sig")) == {
         "endpoint": "old"
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [False, True])
+async def test_v1_failed_plugin_can_bind_a_source_and_update(
+    asgi_app: FastAPI,
+    asgi_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    batch: bool,
+):
+    service = asgi_app.state.services.plugins
+    dir_name = "legacy_plugin_directory"
+    name = "AstrBotPluginDemo"
+    repo = "https://github.com/AstrBotDevs/astrbot-plugin-demo"
+    failed = {"name": name, "repo": repo, "version": "1.0.0", "error": "import failed"}
+    failed_records: dict[str, dict] = {dir_name: failed}
+    sources: dict[str, dict] = {}
+    monkeypatch.setattr(
+        service.plugin_loader,
+        "failed_plugins",
+        lambda: {key: dict(value) for key, value in failed_records.items()},
+    )
+    monkeypatch.setattr(
+        service.plugin_loader,
+        "failed_plugin",
+        lambda key: dict(failed_records[key]) if key in failed_records else None,
+    )
+    monkeypatch.setattr(
+        service,
+        "get_plugin_install_sources",
+        AsyncMock(side_effect=lambda: sources.copy()),
+    )
+    monkeypatch.setattr(
+        service,
+        "save_plugin_install_sources",
+        AsyncMock(side_effect=sources.update),
+    )
+    monkeypatch.setattr(service, "get_plugin_installed_at", lambda _plugin: None)
+
+    update_calls: list[dict[str, object]] = []
+
+    async def repair_plugin(
+        plugin_name: str,
+        proxy: str = "",
+        *,
+        download_url: str = "",
+        repo_url: str = "",
+        failed_dir_name: str | None = None,
+    ) -> None:
+        update_calls.append(
+            {
+                "name": plugin_name,
+                "proxy": proxy,
+                "download_url": download_url,
+                "repo_url": repo_url,
+                "failed_dir_name": failed_dir_name,
+            }
+        )
+        assert plugin_name == dir_name == failed_dir_name
+        assert download_url == ""
+        assert repo_url == repo
+        assert failed_records.pop(dir_name) == failed
+        service.plugin_catalog.publish(
+            StarMetadata(
+                name=name,
+                root_dir_name=dir_name,
+                module_path="data.plugins.legacy_plugin_directory.main",
+                version="2.0.0",
+                reserved=False,
+                activated=True,
+            )
+        )
+
+    monkeypatch.setattr(
+        service.plugin_lifecycle,
+        "update_plugin",
+        repair_plugin,
+    )
+    headers = _jwt_headers()
+
+    response = await asgi_client.get("/api/v1/plugins", headers=headers)
+    assert response.json()["status"] == "ok"
+    listed = {plugin["name"]: plugin for plugin in response.json()["data"]}
+    assert listed["astrbot_plugin_demo"]["failed"] is False
+    card = listed[name]
+    assert card["root_dir_name"] == dir_name
+    assert card["failed"] is True
+    assert card["error"] == "import failed"
+
+    response = await asgi_client.post(
+        f"/api/v1/plugins/{dir_name}/source",
+        json={"install_method": "github"},
+        headers=headers,
+    )
+    assert response.json()["status"] == "ok"
+    assert sources[dir_name]["repo"] == repo
+
+    if batch:
+        response = await asgi_client.post(
+            "/api/v1/plugins/update",
+            json={"names": [dir_name]},
+            headers=headers,
+        )
+        assert response.json()["status"] == "ok"
+        assert response.json()["data"]["results"][0]["status"] == "ok"
+    else:
+        response = await asgi_client.post(
+            f"/api/v1/plugins/{dir_name}/update",
+            json={},
+            headers=headers,
+        )
+        assert response.json()["status"] == "ok"
+
+    assert update_calls == [
+        {
+            "name": dir_name,
+            "proxy": "",
+            "download_url": "",
+            "repo_url": repo,
+            "failed_dir_name": dir_name,
+        }
+    ]
+    assert sources[dir_name]["updated_at"]
+
+    response = await asgi_client.get("/api/v1/plugins", headers=headers)
+    cards = [plugin for plugin in response.json()["data"] if plugin["name"] == name]
+    assert len(cards) == 1
+    assert cards[0]["failed"] is False
+    assert cards[0]["version"] == "2.0.0"
+    response = await asgi_client.get("/api/v1/plugins/failed", headers=headers)
+    assert response.json()["data"] == {}
+
+
+@pytest.mark.asyncio
+async def test_v1_plugin_update_rejects_ambiguous_installation_id(
+    asgi_app: FastAPI,
+    asgi_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    service = asgi_app.state.services.plugins
+    loaded = StarMetadata(
+        name="shared_id",
+        root_dir_name="loaded_dir",
+        module_path="data.plugins.loaded_dir.main",
+    )
+    service.plugin_catalog.publish(loaded)
+    monkeypatch.setattr(
+        service.plugin_loader,
+        "failed_plugin",
+        lambda key: {"name": "failed_plugin"} if key == "shared_id" else None,
+    )
+    update = AsyncMock()
+    monkeypatch.setattr(service.plugin_lifecycle, "update_plugin", update)
+
+    response = await asgi_client.post(
+        "/api/v1/plugins/shared_id/update",
+        json={},
+        headers=_jwt_headers(),
+    )
+
+    assert response.json()["status"] == "error"
+    assert "匹配多个安装" in response.json()["message"]
+    update.assert_not_awaited()

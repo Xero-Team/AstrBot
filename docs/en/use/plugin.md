@@ -14,7 +14,7 @@ Updating a plugin opens a confirmation dialog. The confirm button shows progress
 
 After load, unload, reload, enable, or disable, AstrBot immediately rebuilds the command catalog and refreshes enabled Telegram / Discord native command surfaces. You do not wait for the next message.
 
-A failed load shows the error and **Try one-click reload**. Fix the environment or code, then reload without restarting the process.
+Failed plugins also appear as cards under **Installed** marked **Failed to load**, with the error on the card and a **Failed to Load Plugins** panel at the top of the tab. You can update a failed plugin to a newer version from the card or panel; if the new version fails to load, the previous files are restored. Fix the environment or code, then reload without restarting the process.
 
 In the detail page's **Info** section, **Contributors** shows the people credited on the plugin and any public email addresses or homepages they provide. If no contributors are listed, **Author** shows the publisher. The section also shows links to the plugin homepage, issue tracker, documentation, community, and funding pages when available.
 

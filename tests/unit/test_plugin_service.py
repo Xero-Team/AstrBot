@@ -265,6 +265,7 @@ async def test_resolve_market_update_info_matches_default_market_without_source(
     monkeypatch,
 ) -> None:
     service = PluginService.__new__(PluginService)
+    service.plugin_loader = SimpleNamespace(failed_plugin=lambda _name: None)
     plugin = SimpleNamespace(
         name="astrbot_plugin_demo",
         root_dir_name="astrbot_plugin_demo",
@@ -320,6 +321,7 @@ async def test_resolve_market_update_info_without_source_or_market_match_errors(
     )
 
     service = PluginService.__new__(PluginService)
+    service.plugin_loader = SimpleNamespace(failed_plugin=lambda _name: None)
     plugin = SimpleNamespace(
         name="astrbot_plugin_demo",
         root_dir_name="astrbot_plugin_demo",
@@ -377,6 +379,7 @@ async def test_resolve_default_market_update_matches_name_with_repo_only_entry(
     monkeypatch,
 ) -> None:
     service = PluginService.__new__(PluginService)
+    service.plugin_loader = SimpleNamespace(failed_plugin=lambda _name: None)
     plugin = _repo_only_market_plugin()
     saved: list[object] = []
 
@@ -422,8 +425,9 @@ async def test_update_plugin_passes_default_market_repo_to_lifecycle(
     monkeypatch,
 ) -> None:
     service = PluginService.__new__(PluginService)
+    service.plugin_loader = SimpleNamespace(failed_plugin=lambda _name: None)
     plugin = _repo_only_market_plugin()
-    update_calls: list[dict[str, str]] = []
+    update_calls: list[dict[str, object]] = []
     reload_calls: list[str] = []
     refresh_calls: list[tuple[str, dict[str, object]]] = []
     update_info = _repo_only_update_info()
@@ -433,6 +437,8 @@ async def test_update_plugin_passes_default_market_repo_to_lifecycle(
         proxy: str = "",
         download_url: str = "",
         repo_url: str = "",
+        *,
+        failed_dir_name: str | None = None,
     ) -> None:
         update_calls.append(
             {
@@ -440,11 +446,9 @@ async def test_update_plugin_passes_default_market_repo_to_lifecycle(
                 "proxy": proxy,
                 "download_url": download_url,
                 "repo_url": repo_url,
+                "failed_dir_name": failed_dir_name,
             }
         )
-
-    async def fake_reload(plugin_name: str) -> None:
-        reload_calls.append(plugin_name)
 
     async def fake_refresh(plugin_name: str, info: dict[str, object]) -> None:
         refresh_calls.append((plugin_name, info))
@@ -456,7 +460,6 @@ async def test_update_plugin_passes_default_market_repo_to_lifecycle(
     monkeypatch.setattr(service, "resolve_market_update_info", fake_resolve)
     service.plugin_lifecycle = SimpleNamespace(
         update_plugin=fake_update_plugin,
-        reload=fake_reload,
     )
     monkeypatch.setattr(
         service,
@@ -472,9 +475,10 @@ async def test_update_plugin_passes_default_market_repo_to_lifecycle(
             "proxy": "",
             "download_url": "",
             "repo_url": _DEFAULT_MARKET_REPO,
+            "failed_dir_name": None,
         }
     ]
-    assert reload_calls == [plugin.name]
+    assert reload_calls == []
     assert refresh_calls == [(plugin.name, update_info)]
 
 
@@ -483,14 +487,17 @@ async def test_update_all_plugins_passes_default_market_repo_to_lifecycle(
     monkeypatch,
 ) -> None:
     service = PluginService.__new__(PluginService)
+    service.plugin_loader = SimpleNamespace(failed_plugin=lambda _name: None)
     plugin = _repo_only_market_plugin()
-    update_calls: list[dict[str, str]] = []
+    update_calls: list[dict[str, object]] = []
 
     async def fake_update_plugin(
         plugin_name: str,
         proxy: str = "",
         download_url: str = "",
         repo_url: str = "",
+        *,
+        failed_dir_name: str | None = None,
     ) -> None:
         update_calls.append(
             {
@@ -498,11 +505,9 @@ async def test_update_all_plugins_passes_default_market_repo_to_lifecycle(
                 "proxy": proxy,
                 "download_url": download_url,
                 "repo_url": repo_url,
+                "failed_dir_name": failed_dir_name,
             }
         )
-
-    async def fake_reload(_plugin_name: str) -> None:
-        raise AssertionError("update_all_plugins should not reload here")
 
     async def fake_refresh(_plugin_name: str, _info: dict[str, object]) -> None:
         return None
@@ -514,7 +519,6 @@ async def test_update_all_plugins_passes_default_market_repo_to_lifecycle(
     monkeypatch.setattr(service, "resolve_market_update_info", fake_resolve)
     service.plugin_lifecycle = SimpleNamespace(
         update_plugin=fake_update_plugin,
-        reload=fake_reload,
     )
     monkeypatch.setattr(
         service,
@@ -534,6 +538,7 @@ async def test_update_all_plugins_passes_default_market_repo_to_lifecycle(
             "proxy": "",
             "download_url": "",
             "repo_url": _DEFAULT_MARKET_REPO,
+            "failed_dir_name": None,
         }
     ]
 
@@ -543,6 +548,7 @@ async def test_default_market_update_refresh_does_not_persist_when_record_is_non
     monkeypatch,
 ) -> None:
     service = PluginService.__new__(PluginService)
+    service.plugin_loader = SimpleNamespace(failed_plugin=lambda _name: None)
     plugin = _repo_only_market_plugin()
     saved: list[object] = []
 

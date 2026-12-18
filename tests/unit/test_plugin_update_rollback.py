@@ -103,3 +103,141 @@ async def test_reload_failure_restores_the_previous_plugin_tree(tmp_path: Path):
     assert (target / "old.txt").read_text(encoding="utf-8") == "old"
     assert not (target / "new.txt").exists()
     assert reload_calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_load_fails", [False, True])
+async def test_failed_plugin_update_repairs_in_place_and_restores_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, new_load_fails: bool
+):
+    store = tmp_path / "plugins"
+    target = store / "legacy_dir"
+    target.mkdir(parents=True)
+    (target / "old.txt").write_text("old", encoding="utf-8")
+
+    staging_root = tmp_path / "staging"
+    staging_root.mkdir()
+    monkeypatch.setattr(
+        "astrbot.core.star.updator.get_astrbot_system_tmp_path",
+        lambda: str(staging_root),
+    )
+    staged = staging_root / "plugin"
+    staged.mkdir(parents=True)
+    (staged / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "renamed_demo",
+                "desc": "demo",
+                "version": "2.0.0",
+                "author": "test",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (staged / "new.txt").write_text("new", encoding="utf-8")
+
+    old_record = {"name": "renamed_demo", "error": "old import failed"}
+    failed_records: dict[str, dict] = {"legacy_dir": old_record}
+    loaded_plugins: list[SimpleNamespace] = []
+
+    class FakeLoader:
+        def plugin_dir_name_from_metadata(self, _path: str) -> str:
+            return "renamed_demo"
+
+        def load_metadata(self, **_kwargs):
+            return None
+
+        def failed_plugin(self, dir_name: str):
+            record = failed_records.get(dir_name)
+            return dict(record) if record is not None else None
+
+        def restore_failed_plugin_record(self, dir_name: str, record):
+            if record is None:
+                failed_records.pop(dir_name, None)
+            else:
+                failed_records[dir_name] = dict(record)
+
+        def remove_failed_plugin(self, dir_name: str):
+            failed_records.pop(dir_name, None)
+
+    loader = FakeLoader()
+    catalog = SimpleNamespace(
+        plugins=SimpleNamespace(
+            get_by_name=lambda name: (
+                None
+                if not loaded_plugins
+                else (loaded_plugins[0] if loaded_plugins[0].name == name else None)
+            ),
+            all=lambda: list(loaded_plugins),
+        )
+    )
+
+    async def fake_download(_url: str, _path: str, **_kwargs):
+        return None
+
+    def fake_unzip(_zip_path: str, target_dir: str):
+        staged_files = Path(target_dir)
+        staged_files.mkdir(parents=True, exist_ok=True)
+        for item in staged.iterdir():
+            (staged_files / item.name).write_bytes(item.read_bytes())
+
+    updater = PluginUpdator.__new__(PluginUpdator)
+    updater.plugin_store_path = str(store)
+    monkeypatch.setattr(updater, "_download_file", fake_download)
+    monkeypatch.setattr(updater, "unzip_file", fake_unzip)
+    monkeypatch.setattr(updater, "validate_plugin_archive", lambda _path: None)
+
+    async def load_plugin(**_kwargs):
+        if new_load_fails:
+            return False, "new import failed"
+        loaded_plugins.append(
+            SimpleNamespace(
+                name="renamed_demo",
+                root_dir_name="legacy_dir",
+                reserved=False,
+                repo="https://github.com/example/renamed_demo",
+            )
+        )
+        failed_records.pop("legacy_dir", None)
+        return True, None
+
+    async def unexpected_reload(_name: str):
+        raise AssertionError("failed plugin update should load by directory")
+
+    installer = PluginPackageInstaller.__new__(PluginPackageInstaller)
+    installer._plugin_store_path = str(store)
+    installer._staging_root = lambda: staging_root
+    installer._plugin_config_path = str(tmp_path / "config")
+    installer._background_tasks = set()
+    installer._updator = updater
+    installer._catalogs = catalog
+    installer.ensure_requirements = AsyncMock()
+
+    if new_load_fails:
+        with pytest.raises(Exception, match="new import failed"):
+            await installer.update(
+                "renamed_demo",
+                download_url="https://cdn.example/renamed.zip",
+                loader=loader,
+                load_plugin=load_plugin,
+                reload_plugin=unexpected_reload,
+                failed_dir_name="legacy_dir",
+            )
+        assert (target / "old.txt").read_text(encoding="utf-8") == "old"
+        assert not (target / "new.txt").exists()
+        assert failed_records["legacy_dir"]["error"] == "old import failed"
+        assert loaded_plugins == []
+    else:
+        await installer.update(
+            "renamed_demo",
+            download_url="https://cdn.example/renamed.zip",
+            loader=loader,
+            load_plugin=load_plugin,
+            reload_plugin=unexpected_reload,
+            failed_dir_name="legacy_dir",
+        )
+        assert (target / "new.txt").read_text(encoding="utf-8") == "new"
+        assert not (target / "old.txt").exists()
+        assert not failed_records
+        assert [plugin.root_dir_name for plugin in loaded_plugins] == ["legacy_dir"]
+    assert list(store.iterdir()) == [target]

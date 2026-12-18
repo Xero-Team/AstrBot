@@ -662,6 +662,21 @@ export type AppearanceSettingsResponse = {
   data: AppearanceSettings;
 };
 
+export type InstalledPlugin = {
+  name: string;
+  root_dir_name: string;
+  activated: boolean;
+  /**
+   * Whether the installed plugin failed to load. Disabled plugins can still have failed set to false.
+   */
+  failed: boolean;
+  /**
+   * The load error for a failed plugin.
+   */
+  error?: string;
+  [key: string]: unknown;
+};
+
 export type PluginUpdateRequest = {
   proxy?: string;
 };
@@ -4362,9 +4377,13 @@ export type ListPluginsData = {
 
 export type ListPluginsResponses = {
   /**
-   * Standard AstrBot success response
+   * Installed plugins, including plugins that failed to load.
    */
-  200: SuccessEnvelope;
+  200: {
+    status: 'ok';
+    message?: string;
+    data: Array<InstalledPlugin>;
+  };
 };
 
 export type ListPluginsResponse =

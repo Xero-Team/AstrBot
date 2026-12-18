@@ -836,6 +836,8 @@ class PluginLifecycle:
         proxy: str = "",
         download_url: str = "",
         repo_url: str = "",
+        *,
+        failed_dir_name: str | None = None,
     ) -> None:
         """Update one non-bundled plugin under the lifecycle lock."""
         async with self._lock:
@@ -848,6 +850,7 @@ class PluginLifecycle:
                 load_plugin=self._load_unlocked,
                 reload_plugin=self._reload_unlocked,
                 terminate_plugin=self.terminate_plugin,
+                failed_dir_name=failed_dir_name,
             )
 
     async def uninstall_plugin(

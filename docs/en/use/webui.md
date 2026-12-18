@@ -344,7 +344,7 @@ You can also click the + button in the bottom right corner to manually install p
 
 ### Handling Plugin Load Failures
 
-If a plugin fails to load, the admin panel will display the error message and provide a **"Try one-click reload fix"** button. This allows you to quickly reload the plugin after fixing the environment (e.g., installing missing dependencies) or modifying the code, without having to restart the entire application.
+The **Failed to Load Plugins** panel at the top of **Installed** lists failed plugins and their errors with **Reload** and **Uninstall**. Failed plugins also appear as cards marked **Failed to load**; when an update is available, the panel row and card offer **Update**, and a failed update restores the previous files. Reload after fixing the environment or code without restarting the application.
 
 ## Prompts
 

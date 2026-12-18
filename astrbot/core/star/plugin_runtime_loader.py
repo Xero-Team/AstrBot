@@ -1044,6 +1044,12 @@ class PluginRuntimeLoader:
                 if self._after_module_materialized is not None:
                     self._after_module_materialized()
                 await self._initialize_plugin_and_run_hooks(metadata)
+                failed_record = self._failed_plugins.get(root_dir_name)
+                if (
+                    isinstance(failed_record, dict)
+                    and failed_record.get("reserved", False) == reserved
+                ):
+                    self._failed_plugins.pop(root_dir_name, None)
             except Exception as exc:
                 plugin_logger.error("----- 插件 %s 载入失败 -----", root_dir_name)
                 errors = traceback.format_exc()
@@ -1099,4 +1105,14 @@ class PluginRuntimeLoader:
     def remove_failed_plugin(self, dir_name: str) -> None:
         """Forget a failure record after successful reload or uninstall."""
         self._failed_plugins.pop(dir_name, None)
+        self._rebuild_failed_plugin_info()
+
+    def restore_failed_plugin_record(
+        self, dir_name: str, record: dict[str, Any] | None
+    ) -> None:
+        """Restore or clear a failure record after a failed repair attempt."""
+        if record is None:
+            self._failed_plugins.pop(dir_name, None)
+        else:
+            self._failed_plugins[dir_name] = dict(record)
         self._rebuild_failed_plugin_info()

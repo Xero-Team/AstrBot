@@ -875,6 +875,8 @@ def fake_core_lifecycle(fake_db: FakeDb):
         bundled_store_path="",
         failure_info=None,
         failed_plugins=lambda: {},
+        failed_plugin=lambda _dir_name: None,
+        restore_failed_plugin_record=lambda _dir_name, _record: None,
     )
     plugin_packages = SimpleNamespace(store_path="")
 

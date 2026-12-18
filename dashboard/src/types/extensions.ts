@@ -29,6 +29,15 @@ export interface InstalledPlugin extends PluginData {
   display_name?: string;
   desc?: string;
   short_desc?: string;
+  root_dir_name?: string;
+  failed?: boolean;
+  error?: string;
+  install_source?: {
+    implicit?: boolean;
+    repo?: string;
+    install_method?: string;
+    [key: string]: unknown;
+  } | null;
   logo?: string;
   i18n?: Record<string, unknown>;
   components?: PluginComponent[] | Record<string, PluginComponent[]>;
@@ -68,16 +77,6 @@ export interface PluginMarketItem {
   support_platforms?: string[];
   astrbot_version_supported?: boolean;
   astrbot_support_message?: string;
-  [key: string]: unknown;
-}
-
-export interface FailedPluginDetail {
-  dir_name: string;
-  name: string;
-  display_name: string;
-  error: string;
-  traceback: string;
-  reserved: boolean;
   [key: string]: unknown;
 }
 

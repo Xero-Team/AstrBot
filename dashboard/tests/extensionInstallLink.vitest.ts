@@ -118,9 +118,6 @@ describe('extension install links', () => {
     api.pluginApi.list.mockResolvedValue({
       data: { status: 'ok', message: 'ok', data: [] },
     });
-    api.pluginApi.failed.mockResolvedValue({
-      data: { status: 'ok', data: {} },
-    });
     api.pluginApi.market.mockResolvedValue({
       data: { status: 'ok', data: marketPayload },
     });

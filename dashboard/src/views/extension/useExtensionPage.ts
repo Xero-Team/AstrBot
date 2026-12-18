@@ -2,11 +2,7 @@ import { commandApi, pluginApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import type { ToastColor } from '@/stores/toast';
 import { useCommonStore } from '@/stores/common';
-import type {
-  FailedPluginDetail,
-  InstalledPlugin,
-  PluginMarketItem,
-} from '@/types/extensions';
+import type { InstalledPlugin, PluginMarketItem } from '@/types/extensions';
 import { usePluginSources } from './usePluginSources';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import { getValidHashTab, replaceTabRoute } from '@/utils/hashRouteTabs';
@@ -48,10 +44,6 @@ const PLUGIN_LOG_LEVELS: readonly PluginLogLevel[] = [
   'CRITICAL',
 ];
 
-interface FailedPluginRecord extends Partial<FailedPluginDetail> {
-  [key: string]: unknown;
-}
-
 interface UninstallTarget {
   kind: 'normal' | 'failed';
   id: string;
@@ -89,30 +81,6 @@ interface InstallResponseData {
   message?: string | null;
   data?: Record<string, unknown>;
 }
-
-const buildFailedPluginItems = (
-  raw: Record<string, FailedPluginRecord>,
-): FailedPluginDetail[] => {
-  return Object.entries(raw || {}).map(([dirName, info]) => {
-    const detail = info && typeof info === 'object' ? info : {};
-    let displayName = dirName;
-    if (typeof detail.display_name === 'string') {
-      displayName = detail.display_name;
-    } else if (typeof detail.name === 'string') {
-      displayName = detail.name;
-    }
-
-    return {
-      ...detail,
-      dir_name: dirName,
-      name: typeof detail.name === 'string' ? detail.name : dirName,
-      display_name: displayName,
-      error: typeof detail.error === 'string' ? detail.error : '',
-      traceback: typeof detail.traceback === 'string' ? detail.traceback : '',
-      reserved: Boolean(detail.reserved),
-    };
-  });
-};
 
 export const useExtensionPage = () => {
   const commonStore = useCommonStore();
@@ -223,6 +191,7 @@ export const useExtensionPage = () => {
   const updateConfirmDialog = reactive({
     show: false,
     extensionName: '',
+    failedDirName: null as string | null,
     force: false,
   });
 
@@ -475,10 +444,11 @@ export const useExtensionPage = () => {
     return sortedPlugins.value.slice(start, end);
   });
 
-  const updatableExtensions = computed(() => {
-    const data = Array.isArray(extension_data?.data) ? extension_data.data : [];
-    return data.filter((ext) => ext.has_update);
-  });
+  const updatableExtensions = computed(() =>
+    filteredExtensions.value.filter(
+      (ext) => ext.has_update && !(ext.failed && ext.install_source?.implicit),
+    ),
+  );
 
   // 方法
   const toast = (message: unknown, success: ToastColor, _duration?: number) => {
@@ -490,11 +460,6 @@ export const useExtensionPage = () => {
     snack_success.value = success;
   };
 
-  const failedPluginsDict = ref<Record<string, FailedPluginRecord>>({});
-  const failedPluginItems = computed(() =>
-    buildFailedPluginItems(failedPluginsDict.value),
-  );
-
   const getExtensions = async ({ withLoading = true } = {}) => {
     if (withLoading) {
       loading_.value = true;
@@ -503,43 +468,16 @@ export const useExtensionPage = () => {
       const res = await pluginApi.list();
       Object.assign(extension_data, res.data);
 
-      const failRes = await pluginApi.failed();
-      failedPluginsDict.value = failRes.data.data || {};
-
-      // checkUpdate() is called after pluginMarketData is loaded in onMounted
+      if (pluginMarketData.value.length > 0) {
+        checkAlreadyInstalled();
+        checkUpdate();
+      }
     } catch (err) {
       toast(err, 'error');
     } finally {
       if (withLoading) {
         loading_.value = false;
       }
-    }
-  };
-
-  const handleReloadAllFailed = async () => {
-    const dirNames = Object.keys(failedPluginsDict.value);
-    if (dirNames.length === 0) {
-      toast('没有需要重载的失败插件', 'info');
-      return;
-    }
-
-    loading_.value = true;
-    try {
-      const promises = dirNames.map((dir) => pluginApi.reloadFailed(dir));
-      await Promise.all(promises);
-
-      toast('已尝试重载所有失败插件', 'success');
-
-      // 清空 message 关闭对话框
-      extension_data.message = '';
-
-      // 刷新列表
-      await getExtensions();
-    } catch (error) {
-      console.error('重载失败:', error);
-      toast('批量重载过程中出现错误', 'error');
-    } finally {
-      loading_.value = false;
     }
   };
 
@@ -550,6 +488,7 @@ export const useExtensionPage = () => {
       const res = await pluginApi.reloadFailed(dirName);
       if (res.data.status === 'error') {
         toast(res.data.message || tm('messages.reloadFailed'), 'error');
+        await getExtensions({ withLoading: false });
         return;
       }
       toast(res.data.message || tm('messages.reloadSuccess'), 'success');
@@ -611,11 +550,6 @@ export const useExtensionPage = () => {
     void uninstall({ kind: 'normal', id: name }, { skipConfirm: false });
   };
 
-  const requestUninstallFailedPlugin = (dirName: string) => {
-    if (!dirName) return;
-    void uninstall({ kind: 'failed', id: dirName }, { skipConfirm: false });
-  };
-
   const normalizeInstallUrl = (value: unknown): string =>
     stripTrailingSlashes(String(value || '').trim());
 
@@ -624,12 +558,15 @@ export const useExtensionPage = () => {
       normalizeInstallUrl(value),
     );
 
-  const getInstalledExtensionByName = (
+  const getInstalledExtension = (
     extensionName: string,
-  ): InstalledPlugin | null => {
-    const data = Array.isArray(extension_data?.data) ? extension_data.data : [];
-    return data.find((extension) => extension.name === extensionName) || null;
-  };
+    failedDirName: string | null = null,
+  ): InstalledPlugin | null =>
+    filteredExtensions.value.find((extension) =>
+      failedDirName
+        ? extension.failed && extension.root_dir_name === failedDirName
+        : !extension.failed && extension.name === extensionName,
+    ) || null;
 
   const findMarketPluginForExtension = (
     extension: InstalledPlugin | null | undefined,
@@ -669,7 +606,7 @@ export const useExtensionPage = () => {
       onlinePluginsNameMap.set(normalizedName, plugin);
     });
 
-    const data = Array.isArray(extension_data?.data) ? extension_data.data : [];
+    const data = filteredExtensions.value;
 
     data.forEach((extension) => {
       const repoKey = extension.repo
@@ -700,19 +637,18 @@ export const useExtensionPage = () => {
   const uninstallExtension = async (
     extensionName: string,
     optionsOrSkipConfirm: boolean | UninstallOptions = false,
+    failedDirName: string | null = null,
   ) => {
     if (!extensionName) return;
 
-    if (typeof optionsOrSkipConfirm === 'boolean') {
-      return uninstall(
-        { kind: 'normal', id: extensionName },
-        { skipConfirm: optionsOrSkipConfirm },
-      );
-    }
-
     return uninstall(
-      { kind: 'normal', id: extensionName },
-      { ...(optionsOrSkipConfirm ?? {}), skipConfirm: true },
+      {
+        kind: failedDirName ? 'failed' : 'normal',
+        id: failedDirName || extensionName,
+      },
+      typeof optionsOrSkipConfirm === 'boolean'
+        ? { skipConfirm: optionsOrSkipConfirm }
+        : { ...(optionsOrSkipConfirm ?? {}), skipConfirm: true },
     );
   };
 
@@ -729,12 +665,21 @@ export const useExtensionPage = () => {
     }
   };
 
-  const updateExtension = async (extensionName: string) => {
+  const updateExtension = async (
+    extensionName: string,
+    options: { failedDirName?: string | null } = {},
+  ) => {
     if (updatingAll.value || updateSubmitting.value) return;
-    const ext = getInstalledExtensionByName(extensionName);
+    const ext = getInstalledExtension(
+      extensionName,
+      options.failedDirName ?? null,
+    );
     if (!ext) return;
 
     updateConfirmDialog.extensionName = extensionName;
+    updateConfirmDialog.failedDirName = ext.failed
+      ? String(ext.root_dir_name || '')
+      : null;
     updateConfirmDialog.force = !ext.has_update;
     updateConfirmDialog.show = true;
   };
@@ -753,10 +698,15 @@ export const useExtensionPage = () => {
     updateSubmitting.value = true;
     try {
       const stepUp = await requestPluginInstallStepUp();
-      const res = await pluginApi.update(ext.name, {}, stepUp);
+      const res = await pluginApi.update(
+        ext.failed ? String(ext.root_dir_name || '') : ext.name,
+        {},
+        stepUp,
+      );
 
       if (res.data.status === 'error') {
         toast(res.data.message || tm('messages.operationFailed'), 'error');
+        await getExtensions({ withLoading: false });
         return;
       }
 
@@ -788,7 +738,9 @@ export const useExtensionPage = () => {
     ) {
       return;
     }
-    const targets = updatableExtensions.value.map((ext) => ext.name);
+    const targets = updatableExtensions.value.map((ext) =>
+      ext.failed ? String(ext.root_dir_name || '') : ext.name,
+    );
     if (targets.length === 0) return;
 
     updatingAll.value = true;
@@ -853,6 +805,7 @@ export const useExtensionPage = () => {
       if (res.data.status === 'error') {
         extension.activated = previousActivated;
         toast(res.data.message, 'error');
+        await getExtensions({ withLoading: false });
         return;
       }
       toast(res.data.message, 'success');
@@ -873,6 +826,7 @@ export const useExtensionPage = () => {
       if (res.data.status === 'error') {
         extension.activated = previousActivated;
         toast(res.data.message, 'error');
+        await getExtensions({ withLoading: false });
         return;
       }
       toast(res.data.message, 'success');
@@ -1004,6 +958,7 @@ export const useExtensionPage = () => {
       const res = await pluginApi.reload(plugin_name);
       if (res.data.status === 'error') {
         toast(res.data.message || tm('messages.reloadFailed'), 'error');
+        await getExtensions({ withLoading: false });
         return;
       }
       toast(tm('messages.reloadSuccess'), 'success');
@@ -1138,7 +1093,7 @@ export const useExtensionPage = () => {
   };
 
   const checkAlreadyInstalled = () => {
-    const data = Array.isArray(extension_data?.data) ? extension_data.data : [];
+    const data = filteredExtensions.value;
     // 使用 marketplace_name 进行市场匹配（后端已统一为减号格式）
     // 创建映射用于查询已安装插件的详细信息
     const installedByRepo = new Map(
@@ -1327,7 +1282,10 @@ export const useExtensionPage = () => {
   const selectedInstallPlugin = computed(() => resolveSelectedInstallPlugin());
 
   const selectedUpdateExtension = computed(() =>
-    getInstalledExtensionByName(updateConfirmDialog.extensionName),
+    getInstalledExtension(
+      updateConfirmDialog.extensionName,
+      updateConfirmDialog.failedDirName,
+    ),
   );
 
   const selectedUpdateMarketPlugin = computed(() =>
@@ -1341,7 +1299,11 @@ export const useExtensionPage = () => {
   const selectedUpdateSourceUrl = computed(
     () =>
       selectedUpdateDownloadUrl.value ||
-      String(selectedUpdateExtension.value?.repo || '').trim(),
+      String(
+        selectedUpdateExtension.value?.repo ||
+          selectedUpdateExtension.value?.install_source?.repo ||
+          '',
+      ).trim(),
   );
 
   const updateUsesGithubSource = computed(
@@ -1699,15 +1661,11 @@ export const useExtensionPage = () => {
     paginatedPlugins,
     updatableExtensions,
     toast,
-    failedPluginsDict,
-    failedPluginItems,
     getExtensions,
-    handleReloadAllFailed,
     reloadFailedPlugin,
     checkUpdate,
     uninstallExtension,
     requestUninstallPlugin,
-    requestUninstallFailedPlugin,
     handleUninstallConfirm,
     updateExtension,
     confirmUpdatePlugin,

@@ -271,8 +271,9 @@ handler signatures, and Telegram/Discord native-command constraints.
 ## Debug the Plugin
 
 After changing plugin code, open the plugin menu in the WebUI and select
-**Reload Plugin**. If loading fails, inspect the startup log or the error shown
-on the management page, fix the code, and use the one-click reload action.
+**Reload Plugin**. If loading fails, the plugin card stays under **Installed**
+marked **Failed to load** with the error on the card; fix the code, then click
+the card's reload action.
 
 The first two handler parameters must be `self` and `event`. Business logic may
 live in other modules in the plugin package, but event handlers themselves must

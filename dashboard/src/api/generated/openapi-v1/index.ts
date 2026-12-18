@@ -875,6 +875,7 @@ export type {
   InitFileUploadData,
   InitFileUploadResponse,
   InitFileUploadResponses,
+  InstalledPlugin,
   InstallPipPackageData,
   InstallPipPackageResponse,
   InstallPipPackageResponses,

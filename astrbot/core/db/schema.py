@@ -12,9 +12,11 @@ _SQLITE_RUNTIME_PRAGMAS = (
     "PRAGMA journal_mode=WAL",
     "PRAGMA busy_timeout=30000",
     "PRAGMA synchronous=NORMAL",
-    "PRAGMA cache_size=20000",
+    # Negative cache_size sets KiB (~8 MiB); positive values count 4 KiB pages.
+    "PRAGMA cache_size=-8000",
     "PRAGMA temp_store=MEMORY",
-    "PRAGMA mmap_size=134217728",
+    # Leave file caching to the OS page cache so memory stays reclaimable.
+    "PRAGMA mmap_size=0",
 )
 
 

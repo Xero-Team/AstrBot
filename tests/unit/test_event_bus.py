@@ -806,7 +806,7 @@ class TestEventFiltering:
         # Create Telegram event
         mock_event = MagicMock()
         mock_event.unified_msg_origin = "telegram:private:123"
-        mock_event.get_platform_id.return_value = "telegram"
+        mock_event.get_platform_id.return_value = "telegram-instance"
         mock_event.get_platform_name.return_value = "Telegram"
         mock_event.get_sender_name.return_value = "TGUser"
         mock_event.get_sender_id.return_value = "tg123"
@@ -817,7 +817,8 @@ class TestEventFiltering:
             await event_bus.dispatch()
         await asyncio.gather(*event_bus._pending_tasks)
 
-        # Only telegram scheduler should be called
+        # Only telegram scheduler should be called, resolved from the origin
+        config_mgr.get_conf_info.assert_called_once_with(mock_event.unified_msg_origin)
         scheduler1.execute.assert_awaited_once_with(mock_event)
         scheduler2.execute.assert_not_called()
 

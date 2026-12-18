@@ -695,6 +695,43 @@ class ConversationCapability:
         """Delete a conversation from a session."""
         await self._manager.delete_conversation(umo, conversation_id)
 
+    def on_deleted(
+        self,
+        *,
+        current: Callable[[str], object] | None = None,
+        platform: Callable[[str], None] | None = None,
+    ) -> Callable[[], None]:
+        """Register cleanup hooks for deleted conversations.
+
+        Args:
+            current: Called with the session origin when its active conversation
+                is deleted.
+            platform: Called with an adapter ID after all of its conversations
+                are purged.
+
+        Returns:
+            Callable that unregisters the hooks it installed.
+        """
+        manager = self._manager
+        if current is not None:
+            manager.on_current_conversation_deleted = current
+        if platform is not None:
+            manager.on_platform_conversations_deleted = platform
+
+        def unregister() -> None:
+            if (
+                current is not None
+                and manager.on_current_conversation_deleted is current
+            ):
+                manager.on_current_conversation_deleted = None
+            if (
+                platform is not None
+                and manager.on_platform_conversations_deleted is platform
+            ):
+                manager.on_platform_conversations_deleted = None
+
+        return unregister
+
     def stop_active_events(
         self,
         umo: str,

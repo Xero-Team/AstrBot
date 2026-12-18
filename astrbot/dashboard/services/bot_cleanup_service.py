@@ -202,6 +202,12 @@ async def delete_bot_data(
                         )
                     )
 
+    # The history transaction has committed and the adapter is still stopped.
+    if "conversations" in targets:
+        manager = core.conversation_manager
+        if manager is not None and manager.on_platform_conversations_deleted:
+            manager.on_platform_conversations_deleted(bot_id)
+
     if "traces" in targets:
         await asyncio.to_thread(
             get_trace_store(core.astrbot_config).clear_history, platform_id=bot_id

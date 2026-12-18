@@ -168,3 +168,32 @@ async def test_switch_conversation_rejects_unowned_or_missing_conversations(
         assert await manager.get_curr_conversation_id(owner) == cid
     finally:
         await preferences.terminate()
+
+
+@pytest.mark.asyncio
+async def test_delete_conversation_reports_only_active_deletions(temp_db, tmp_path):
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db, tmp_path / "preferences.json")
+    await preferences.initialize()
+    manager = ConversationManager(temp_db, preferences)
+    try:
+        owner = "webchat:FriendMessage:alice"
+        other = "webchat:FriendMessage:bob"
+        previous = await manager.new_conversation(owner, title="Previous")
+        active = await manager.new_conversation(owner, title="Active")
+        foreign = await manager.new_conversation(other, title="Foreign")
+        deleted: list[str] = []
+        manager.on_current_conversation_deleted = deleted.append
+
+        with pytest.raises(ValueError, match="Conversation not found or inaccessible"):
+            await manager.delete_conversation(owner, foreign)
+        await manager.delete_conversation(owner, previous)
+        assert deleted == []
+
+        await manager.delete_conversation(owner, active)
+        assert deleted == [owner]
+
+        await manager.delete_conversations_by_user_id(other)
+        assert deleted == [owner, other]
+    finally:
+        await preferences.terminate()

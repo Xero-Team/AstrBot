@@ -36,10 +36,19 @@ class ConversationStoreMixin(DatabaseStoreMixin):
 
             return list(result.scalars().all())
 
-    async def get_conversation_by_id(self, cid: str) -> ConversationV2 | None:
+    async def get_conversation_by_id(
+        self,
+        cid: str,
+        *,
+        include_history: bool = True,
+    ) -> ConversationV2 | None:
         async with store_session(self) as session:
             session: AsyncSession
             query = select(ConversationV2).where(ConversationV2.conversation_id == cid)
+            if not include_history:
+                query = query.options(
+                    defer(ConversationV2.content)  # type: ignore[arg-type]
+                )
             result = await session.execute(query)
             return result.scalar_one_or_none()
 
@@ -335,6 +344,31 @@ class ConversationStoreMixin(DatabaseStoreMixin):
                 query = query.values(**values)
                 await session.execute(query)
         return await self.get_conversation_by_id(cid)
+
+    async def has_records(
+        self,
+        *,
+        user_id: str,
+        cid: str | None = None,
+    ) -> bool:
+        """Check whether a deletion target still exists without loading history.
+
+        Args:
+            user_id: Exact owner of the target records.
+            cid: Optional single conversation ID within this origin.
+
+        Returns:
+            Whether at least one matching row remains.
+        """
+        query = (
+            select(ConversationV2.id)
+            .where(col(ConversationV2.user_id) == user_id)
+            .limit(1)
+        )
+        if cid is not None:
+            query = query.where(col(ConversationV2.conversation_id) == cid)
+        async with store_session(self) as session:
+            return await session.scalar(query) is not None
 
     async def delete_conversation(self, cid: str) -> None:
         async with store_session(self) as session:

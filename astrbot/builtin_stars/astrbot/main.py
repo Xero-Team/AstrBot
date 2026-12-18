@@ -23,10 +23,24 @@ class Main(star.Star):
     def __init__(self, context: star.PluginContext) -> None:
         super().__init__(context)
         self.group_chat_context = None
+        self._unregister_conversation_cleanup = None
         try:
             self.group_chat_context = GroupChatContext(self.context)
+            if self.group_chat_context:
+                self._unregister_conversation_cleanup = (
+                    self.context.conversations.on_deleted(
+                        current=self.group_chat_context.clear_session,
+                        platform=self.group_chat_context.clear_platform,
+                    )
+                )
         except Exception as e:
             logger.error(f"group chat context init failed: {e}")
+
+    async def terminate(self) -> None:
+        unregister = self._unregister_conversation_cleanup
+        if unregister is not None:
+            unregister()
+            self._unregister_conversation_cleanup = None
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=maxsize - 1)
     async def handle_empty_mention(self, event: AstrMessageEvent):

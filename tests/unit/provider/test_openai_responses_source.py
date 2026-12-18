@@ -817,3 +817,66 @@ async def test_stream_requires_completed_event_and_preserves_cancellation():
                 prompt="hello", abort_signal=signal
             )
         ]
+
+
+@pytest.mark.asyncio
+async def test_input_items_sanitize_legacy_tool_call_history():
+    provider = _provider()
+    contexts = [
+        {"role": "user", "content": "turn 1"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "search",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": '{"q":"a"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "search", "content": "first"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                "malformed",
+                {
+                    "id": "unanswered",
+                    "type": "function",
+                    "function": {"name": "skip", "arguments": "{}"},
+                },
+                {
+                    "id": "search",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": '{"q":"b"}'},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "search", "content": "second"},
+        {"role": "tool", "tool_call_id": "orphan_call", "content": "stale"},
+    ]
+
+    items, _ = await provider._input_items(
+        contexts=contexts,
+        prompt="follow up",
+        image_urls=None,
+        tool_calls_result=None,
+        model="gpt-test",
+    )
+
+    function_calls = [item for item in items if item.get("type") == "function_call"]
+    function_outputs = [
+        item for item in items if item.get("type") == "function_call_output"
+    ]
+    assert len(function_calls) == 2
+    assert len(function_outputs) == 2
+    assert function_calls[0]["call_id"] == "search"
+    assert function_calls[1]["call_id"] != "search"
+    assert [item["call_id"] for item in function_outputs] == [
+        function_calls[0]["call_id"],
+        function_calls[1]["call_id"],
+    ]
+    assert [item["output"] for item in function_outputs] == ["first", "second"]
+    # Caller-owned context list must remain untouched.
+    assert contexts[3]["tool_calls"][2]["id"] == "search"

@@ -36,6 +36,7 @@ from astrbot.core.utils.network_utils import create_proxy_client
 
 from ..register import register_provider_adapter
 from .chat_request import ChatAttempt, chat_request
+from .openai_chat_completions_source import ProviderOpenAIChatCompletions
 from .request_extra_headers import extra_headers_kwargs
 from .request_retry import retry_provider_request
 
@@ -440,6 +441,9 @@ class ProviderOpenAIResponses(Provider):
         messages: list[dict],
         model: str,
     ) -> tuple[list[dict], str]:
+        sanitized_payload: dict[str, Any] = {"messages": copy.deepcopy(messages)}
+        ProviderOpenAIChatCompletions._sanitize_assistant_messages(sanitized_payload)
+        messages = sanitized_payload["messages"]
         instructions: list[str] = []
         items: list[dict] = []
         for message in messages:

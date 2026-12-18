@@ -199,14 +199,16 @@ class ProviderGoogleGenAI(Provider):
             and threshold_str in self.THRESHOLD_MAPPING
         ]
 
-    async def _handle_api_error(self, e: APIError, keys: list[str]) -> bool:
+    async def _handle_api_error(
+        self, e: APIError, keys: list[str], failed_key: str
+    ) -> bool:
         """处理API错误，返回是否需要重试"""
         if e.message is None:
             e.message = ""
 
         if e.code == 429 or "API key not valid" in e.message:
-            if self.chosen_api_key in keys:
-                keys.remove(self.chosen_api_key)
+            if failed_key in keys:
+                keys.remove(failed_key)
             if len(keys) > 0:
                 self.set_key(random.choice(keys))  # noqa: S311  # non-cryptographic jitter/identifier selection
                 logger.warning(
@@ -872,8 +874,10 @@ class ProviderGoogleGenAI(Provider):
         *,
         request_max_retries: int | None = None,
         conversation_id: str | None = None,
+        client=None,
     ) -> LLMResponse:
         """非流式请求 Gemini API"""
+        client = client if client is not None else self._require_client()
         system_instruction = next(
             (msg["content"] for msg in payloads["messages"] if msg["role"] == "system"),
             None,
@@ -899,12 +903,11 @@ class ProviderGoogleGenAI(Provider):
                     modalities,
                     conversation_id,
                 )
-                client = self._require_client()
                 async with chat_request(
                     self,
                     "Gemini",
                     model,
-                    lambda client=client, config=config: client.models.generate_content(
+                    lambda config=config: client.models.generate_content(
                         model=model,
                         contents=cast(types.ContentListUnion, conversation),
                         config=config,
@@ -985,8 +988,10 @@ class ProviderGoogleGenAI(Provider):
         *,
         request_max_retries: int | None = None,
         conversation_id: str | None = None,
+        client=None,
     ) -> AsyncGenerator[LLMResponse]:
         """流式请求 Gemini API"""
+        client = client if client is not None else self._require_client()
         system_instruction = next(
             (msg["content"] for msg in payloads["messages"] if msg["role"] == "system"),
             None,
@@ -1014,18 +1019,15 @@ class ProviderGoogleGenAI(Provider):
                         system_instruction,
                         conversation_id=conversation_id,
                     )
-                    client = self._require_client()
                     result, request = await request_stack.enter_async_context(
                         chat_request(
                             self,
                             "Gemini",
                             model,
-                            lambda client=client, config=config: (
-                                client.models.generate_content_stream(
-                                    model=model,
-                                    contents=cast(types.ContentListUnion, conversation),
-                                    config=config,
-                                )
+                            lambda config=config: client.models.generate_content_stream(
+                                model=model,
+                                contents=cast(types.ContentListUnion, conversation),
+                                config=config,
                             ),
                             conversation_id=conversation_id,
                             max_attempts=request_max_retries,
@@ -1233,15 +1235,20 @@ class ProviderGoogleGenAI(Provider):
         keys = self.api_keys.copy()
 
         for _ in range(retry):
+            # Keep the credential and SDK client paired if another request
+            # rotates the provider while this attempt is in flight.
+            request_key = self.chosen_api_key
+            request_client = self.client
             try:
                 return await self._query(
                     payloads,
                     func_tool,
                     request_max_retries=request_max_retries,
                     conversation_id=conversation_id,
+                    client=request_client,
                 )
             except APIError as e:
-                if await self._handle_api_error(e, keys):
+                if await self._handle_api_error(e, keys, request_key):
                     continue
                 break
 
@@ -1303,6 +1310,8 @@ class ProviderGoogleGenAI(Provider):
 
         yielded = False
         for _ in range(retry):
+            request_key = self.chosen_api_key
+            request_client = self.client
             try:
                 async with aclosing(
                     self._query_stream(
@@ -1310,6 +1319,7 @@ class ProviderGoogleGenAI(Provider):
                         func_tool,
                         request_max_retries=request_max_retries,
                         conversation_id=conversation_id,
+                        client=request_client,
                     )
                 ) as responses:
                     async for response in responses:
@@ -1319,7 +1329,7 @@ class ProviderGoogleGenAI(Provider):
             except APIError as e:
                 if yielded:
                     raise
-                if await self._handle_api_error(e, keys):
+                if await self._handle_api_error(e, keys, request_key):
                     continue
                 break
 

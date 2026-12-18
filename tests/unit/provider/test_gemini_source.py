@@ -891,6 +891,7 @@ async def test_gemini_handle_api_error_rotates_key_and_retries(monkeypatch):
     should_retry = await provider._handle_api_error(
         APIError(429, {"message": "API key not valid"}),
         ["bad-key", "good-key"],
+        "bad-key",
     )
 
     assert should_retry is True
@@ -1034,6 +1035,7 @@ async def test_gemini_handle_api_error_raises_when_no_keys_remain():
         await provider._handle_api_error(
             APIError(429, {"message": "API key not valid"}),
             ["last-key"],
+            "last-key",
         )
 
 
@@ -1057,6 +1059,7 @@ async def test_gemini_handle_api_error_logs_connection_failure(monkeypatch):
         await provider._handle_api_error(
             APIError(500, {"message": "upstream reset"}),
             ["key-a", "key-b"],
+            "key-a",
         )
 
     assert len(connection_log) == 1
@@ -1077,10 +1080,60 @@ async def test_gemini_handle_api_error_normalizes_none_message_before_reraising(
     monkeypatch.setattr(gemini_source_module, "is_connection_error", lambda e: False)
 
     with pytest.raises(APIError) as exc_info:
-        await provider._handle_api_error(error, ["key-a", "key-b"])
+        await provider._handle_api_error(error, ["key-a", "key-b"], "key-a")
 
     assert exc_info.value is error
     assert error.message == ""
+
+
+@pytest.mark.asyncio
+async def test_gemini_handle_api_error_removes_only_the_failed_key(monkeypatch):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.chosen_api_key = "rotated-key"
+    provider.provider_config = {}
+    provider.set_key = lambda key: setattr(provider, "chosen_api_key", key)
+
+    monkeypatch.setattr(gemini_source_module.random, "choice", lambda keys: keys[0])
+    monkeypatch.setattr(gemini_source_module.asyncio, "sleep", AsyncMock())
+
+    should_retry = await provider._handle_api_error(
+        APIError(429, {"message": "API key not valid"}),
+        ["failed-key", "rotated-key"],
+        "failed-key",
+    )
+
+    assert should_retry is True
+    assert provider.chosen_api_key == "rotated-key"
+
+
+@pytest.mark.asyncio
+async def test_gemini_text_chat_pins_attempt_key_and_client(monkeypatch):
+    provider = _gemini_stream_provider()
+    provider.api_keys = ["key-a", "key-b"]
+    provider.chosen_api_key = "key-a"
+    provider.client = SimpleNamespace(api_key="key-a")
+    provider.set_key = lambda key: setattr(
+        provider,
+        "client",
+        SimpleNamespace(api_key=key),
+    )
+    expected = LLMResponse(role="assistant")
+    seen: list[tuple[str, object]] = []
+
+    async def fake_query(payloads, tools, **kwargs):
+        seen.append((kwargs.get("client").api_key, kwargs.get("client")))
+        if len(seen) == 1:
+            raise APIError(429, {"message": "API key not valid"})
+        return expected
+
+    provider._query = fake_query
+    monkeypatch.setattr(gemini_source_module.random, "choice", lambda keys: keys[-1])
+    monkeypatch.setattr(gemini_source_module.asyncio, "sleep", AsyncMock())
+
+    result = await provider.text_chat(prompt="hello")
+
+    assert result is expected
+    assert [entry[0] for entry in seen] == ["key-a", "key-b"]
 
 
 def test_gemini_require_client_raises_when_not_initialized():
@@ -1131,6 +1184,8 @@ async def test_gemini_get_models_wraps_api_errors():
 async def test_gemini_text_chat_retries_after_api_error_and_strips_no_save_flag():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.api_keys = ["key-a", "key-b"]
+    provider.chosen_api_key = provider.api_keys[0]
+    provider.client = SimpleNamespace()
     provider.get_model = lambda: "gemini-test"
     provider.assemble_context = AsyncMock(
         return_value={"role": "user", "content": "prompt"}
@@ -1141,7 +1196,12 @@ async def test_gemini_text_chat_retries_after_api_error_and_strips_no_save_flag(
     query_calls: list[tuple[dict, object]] = []
 
     async def fake_query(
-        payloads, func_tool, *, request_max_retries=None, conversation_id=None
+        payloads,
+        func_tool,
+        *,
+        request_max_retries=None,
+        conversation_id=None,
+        client=None,
     ):
         query_calls.append((payloads, func_tool))
         if len(query_calls) == 1:
@@ -1166,12 +1226,15 @@ async def test_gemini_text_chat_retries_after_api_error_and_strips_no_save_flag(
     ]
     provider._handle_api_error.assert_awaited_once()
     assert provider._handle_api_error.await_args.args[1] == ["key-a", "key-b"]
+    assert provider._handle_api_error.await_args.args[2] == "key-a"
 
 
 @pytest.mark.asyncio
 async def test_gemini_text_chat_raises_when_error_handler_declines_retry():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.api_keys = ["key-a"]
+    provider.chosen_api_key = provider.api_keys[0]
+    provider.client = SimpleNamespace()
     provider.get_model = lambda: "gemini-test"
     provider.assemble_context = AsyncMock(
         return_value={"role": "user", "content": "prompt"}
@@ -1180,7 +1243,12 @@ async def test_gemini_text_chat_raises_when_error_handler_declines_retry():
     provider._handle_api_error = AsyncMock(return_value=False)
 
     async def fake_query(
-        payloads, func_tool, *, request_max_retries=None, conversation_id=None
+        payloads,
+        func_tool,
+        *,
+        request_max_retries=None,
+        conversation_id=None,
+        client=None,
     ):
         raise APIError(500, {"message": "fatal"})
 
@@ -1200,6 +1268,8 @@ async def test_gemini_text_chat_raises_when_error_handler_declines_retry():
 async def test_gemini_text_chat_expands_tool_call_result_lists():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.api_keys = ["key-a"]
+    provider.chosen_api_key = provider.api_keys[0]
+    provider.client = SimpleNamespace()
     provider.get_model = lambda: "gemini-test"
     provider.assemble_context = AsyncMock(
         return_value={"role": "user", "content": "prompt"}
@@ -1217,7 +1287,12 @@ async def test_gemini_text_chat_expands_tool_call_result_lists():
             return [{"role": "tool", "content": f"result-{self.name}"}]
 
     async def fake_query(
-        payloads, func_tool, *, request_max_retries=None, conversation_id=None
+        payloads,
+        func_tool,
+        *,
+        request_max_retries=None,
+        conversation_id=None,
+        client=None,
     ):
         payloads_seen.append(payloads)
         return expected
@@ -1248,6 +1323,8 @@ async def test_gemini_text_chat_expands_tool_call_result_lists():
 async def test_gemini_text_chat_stream_retries_after_api_error():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.api_keys = ["key-a", "key-b"]
+    provider.chosen_api_key = provider.api_keys[0]
+    provider.client = SimpleNamespace()
     provider.get_model = lambda: "gemini-test"
     provider.assemble_context = AsyncMock(
         return_value={"role": "user", "content": "prompt"}
@@ -1261,7 +1338,12 @@ async def test_gemini_text_chat_stream_retries_after_api_error():
     stream_calls: list[dict] = []
 
     async def fake_query_stream(
-        payloads, func_tool, *, request_max_retries=None, conversation_id=None
+        payloads,
+        func_tool,
+        *,
+        request_max_retries=None,
+        conversation_id=None,
+        client=None,
     ):
         stream_calls.append(payloads)
         if len(stream_calls) == 1:
@@ -1289,12 +1371,15 @@ async def test_gemini_text_chat_stream_retries_after_api_error():
     ]
     provider._handle_api_error.assert_awaited_once()
     assert provider._handle_api_error.await_args.args[1] == ["key-a", "key-b"]
+    assert provider._handle_api_error.await_args.args[2] == "key-a"
 
 
 @pytest.mark.asyncio
 async def test_gemini_text_chat_stream_retries_with_tool_results_and_strips_no_save_flag():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.api_keys = ["key-a", "key-b"]
+    provider.chosen_api_key = provider.api_keys[0]
+    provider.client = SimpleNamespace()
     provider.get_model = lambda: "gemini-test"
     provider.assemble_context = AsyncMock(
         return_value={"role": "user", "content": "prompt"}
@@ -1312,7 +1397,12 @@ async def test_gemini_text_chat_stream_retries_with_tool_results_and_strips_no_s
             return [{"role": "tool", "content": f"result-{self.name}"}]
 
     async def fake_query_stream(
-        payloads, func_tool, *, request_max_retries=None, conversation_id=None
+        payloads,
+        func_tool,
+        *,
+        request_max_retries=None,
+        conversation_id=None,
+        client=None,
     ):
         stream_calls.append(payloads)
         if len(stream_calls) == 1:
@@ -2462,6 +2552,8 @@ async def test_gemini_query_stream_reraises_unrecognized_api_error(monkeypatch):
 async def test_gemini_text_chat_stream_stops_when_error_handler_declines_retry():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.api_keys = ["key-a", "key-b"]
+    provider.chosen_api_key = provider.api_keys[0]
+    provider.client = SimpleNamespace()
     provider.get_model = lambda: "gemini-test"
     provider.assemble_context = AsyncMock(
         return_value={"role": "user", "content": "prompt"}
@@ -2471,7 +2563,12 @@ async def test_gemini_text_chat_stream_stops_when_error_handler_declines_retry()
     stream_calls: list[dict] = []
 
     async def fake_query_stream(
-        payloads, func_tool, *, request_max_retries=None, conversation_id=None
+        payloads,
+        func_tool,
+        *,
+        request_max_retries=None,
+        conversation_id=None,
+        client=None,
     ):
         stream_calls.append(payloads)
         raise APIError(500, {"message": "fatal"})
@@ -2502,6 +2599,7 @@ async def test_gemini_text_chat_stream_stops_when_error_handler_declines_retry()
     ]
     provider._handle_api_error.assert_awaited_once()
     assert provider._handle_api_error.await_args.args[1] == ["key-a", "key-b"]
+    assert provider._handle_api_error.await_args.args[2] == "key-a"
 
 
 @pytest.mark.asyncio
@@ -2601,6 +2699,7 @@ def _gemini_stream_provider():
     provider.provider_settings = {}
     provider.model_name = "gemini-3.7-flash"
     provider.safety_settings = []
+    provider.chosen_api_key = "unused"
     provider.client = SimpleNamespace(
         models=SimpleNamespace(generate_content_stream=lambda **kwargs: None)
     )
@@ -2785,6 +2884,7 @@ async def test_gemini_handle_api_error_tolerates_key_outside_key_list(monkeypatc
     should_retry = await provider._handle_api_error(
         APIError(429, {"message": "API key not valid"}),
         ["good-key"],
+        "rotated-elsewhere",
     )
 
     assert should_retry is True
@@ -2798,6 +2898,7 @@ async def test_gemini_thinking_usage_preserves_context_estimate(streaming, tmp_p
     provider.provider_config = {"id": "test", "max_context_tokens": 100_000}
     provider.model_name = "gemini-2.5-flash"
     provider.api_keys = ["unused"]
+    provider.chosen_api_key = provider.api_keys[0]
     response = google_types.GenerateContentResponse(
         candidates=[
             google_types.Candidate(

@@ -12,27 +12,18 @@ function markdownResponse(body: string, contentType = 'text/markdown') {
   });
 }
 
+function mountChangelog(url = CHANGELOG_URL) {
+  return mountWithVuetify(PluginUpdateChangelog, {
+    props: { url },
+  });
+}
+
 describe('PluginUpdateChangelog', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('renders nothing for a URL that is not anonymous https', () => {
-    for (const url of [
-      '',
-      'http://market.example/changelog.md',
-      'https://user:pw@market.example/changelog.md',
-    ]) {
-      const wrapper = mountWithVuetify(PluginUpdateChangelog, {
-        props: { url, version: '1.2.0', expanded: false },
-      });
-      expect(wrapper.find('.update-changelog').exists()).toBe(false);
-      expect(wrapper.text()).toBe('');
-      wrapper.unmount();
-    }
-  });
-
-  it('requests the changelog anonymously when expanded and renders safe markdown', async () => {
+  it('requests the changelog anonymously on mount and renders safe markdown', async () => {
     const fetchMock = vi.fn(async () =>
       markdownResponse(
         '# Changes\n\n[site](https://example.com/a) [bad](http://insecure.example) ![logo](https://cdn.example/logo.png) <script>alert(1)</script>',
@@ -40,17 +31,7 @@ describe('PluginUpdateChangelog', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const wrapper = mountWithVuetify(PluginUpdateChangelog, {
-      props: { url: CHANGELOG_URL, version: '1.2.0', expanded: false },
-    });
-
-    expect(wrapper.get('button').text()).toContain('View 1.2.0 changelog');
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    await wrapper.get('button').trigger('click');
-    expect(wrapper.emitted('update:expanded')?.[0]).toEqual([true]);
-
-    await wrapper.setProps({ expanded: true });
+    const wrapper = mountChangelog();
     await flushPromises();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -76,16 +57,41 @@ describe('PluginUpdateChangelog', () => {
     wrapper.unmount();
   });
 
+  it.each([204, 404, 410])(
+    'reports a missing changelog for HTTP %i',
+    async (status) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(status === 204 ? null : '', { status })),
+      );
+      const wrapper = mountChangelog();
+      await flushPromises();
+
+      expect(wrapper.emitted('missing')).toEqual([[]]);
+      wrapper.unmount();
+    },
+  );
+
+  it('reports a missing changelog when the markdown renders empty', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => markdownResponse('   ')),
+    );
+    const wrapper = mountChangelog();
+    await flushPromises();
+
+    expect(wrapper.emitted('missing')).toEqual([[]]);
+    wrapper.unmount();
+  });
+
   it('reports load failures and retries the request', async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(new Response('nope', { status: 404 }))
+      .mockResolvedValueOnce(new Response('nope', { status: 500 }))
       .mockResolvedValueOnce(markdownResponse('Recovered'));
     vi.stubGlobal('fetch', fetchMock);
 
-    const wrapper = mountWithVuetify(PluginUpdateChangelog, {
-      props: { url: CHANGELOG_URL, version: '2.0.0', expanded: true },
-    });
+    const wrapper = mountChangelog();
     await flushPromises();
 
     expect(wrapper.text()).toContain('Could not load the changelog.');
@@ -102,25 +108,17 @@ describe('PluginUpdateChangelog', () => {
     wrapper.unmount();
   });
 
-  it('rejects unexpected content types and shows the empty state', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(markdownResponse('<html></html>', 'text/html'))
-      .mockResolvedValueOnce(markdownResponse('   '));
-    vi.stubGlobal('fetch', fetchMock);
+  it('rejects unexpected content types', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => markdownResponse('<html></html>', 'text/html')),
+    );
 
-    const htmlWrapper = mountWithVuetify(PluginUpdateChangelog, {
-      props: { url: CHANGELOG_URL, version: '3.0.0', expanded: true },
-    });
+    const wrapper = mountChangelog();
     await flushPromises();
-    expect(htmlWrapper.text()).toContain('Could not load the changelog.');
-    htmlWrapper.unmount();
 
-    const emptyWrapper = mountWithVuetify(PluginUpdateChangelog, {
-      props: { url: CHANGELOG_URL, version: '3.0.0', expanded: true },
-    });
-    await flushPromises();
-    expect(emptyWrapper.text()).toContain('No changelog');
-    emptyWrapper.unmount();
+    expect(wrapper.text()).toContain('Could not load the changelog.');
+    expect(wrapper.emitted('missing')).toBeUndefined();
+    wrapper.unmount();
   });
 });

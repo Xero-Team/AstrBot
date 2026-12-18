@@ -1,17 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { ref, watch } from 'vue';
 import DOMPurify from 'dompurify';
 import MarkdownIt from 'markdown-it';
 import { useModuleI18n } from '@/i18n/composables';
 
 const props = defineProps<{
-  url?: string;
-  version: string;
-  expanded?: boolean;
+  url: string;
 }>();
 
 const emit = defineEmits<{
-  (e: 'update:expanded', value: boolean): void;
+  (e: 'missing'): void;
 }>();
 
 const { tm } = useModuleI18n('features/extension');
@@ -52,27 +50,13 @@ const MARKDOWN_SANITIZE_OPTIONS = {
   ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'target', 'rel', 'align'],
 };
 
-const documentUrl = computed(() => {
-  try {
-    const url = new URL(props.url || '');
-    if (url.protocol === 'https:' && !url.username && !url.password) {
-      return url.href;
-    }
-  } catch {
-    return '';
-  }
-  return '';
-});
-
 const attempt = ref(0);
 const status = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
 const content = ref('');
 
 watch(
-  [() => props.expanded, attempt],
-  async ([isExpanded], _, onCleanup) => {
-    if (!isExpanded || !documentUrl.value || status.value === 'ready') return;
-
+  attempt,
+  async (_, __, onCleanup) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => {
       controller.abort();
@@ -86,10 +70,15 @@ watch(
     status.value = 'loading';
 
     try {
-      const response = await fetch(documentUrl.value, {
+      const response = await fetch(props.url, {
         credentials: 'omit',
         signal: controller.signal,
       });
+      if (!active) return;
+      if ([204, 404, 410].includes(response.status)) {
+        emit('missing');
+        return;
+      }
       const type = response.headers
         .get('content-type')
         ?.split(';')[0]
@@ -116,7 +105,7 @@ watch(
         try {
           url = new URL(
             element.getAttribute(attribute) || '',
-            response.url || documentUrl.value,
+            response.url || props.url,
           );
         } catch {
           element.removeAttribute(attribute);
@@ -133,6 +122,10 @@ watch(
         }
       }
       content.value = container.innerHTML;
+      if (!content.value.trim()) {
+        emit('missing');
+        return;
+      }
       status.value = 'ready';
     } catch {
       if (active) status.value = 'error';
@@ -145,48 +138,26 @@ watch(
 </script>
 
 <template>
-  <div v-if="documentUrl">
-    <v-btn
-      variant="text"
-      size="small"
-      color="primary"
-      class="mt-2"
-      :aria-expanded="expanded"
-      @click="emit('update:expanded', !expanded)"
+  <div class="update-changelog" aria-live="polite">
+    <v-progress-linear v-if="status === 'loading'" indeterminate />
+    <v-alert
+      v-else-if="status === 'error'"
+      type="warning"
+      variant="tonal"
+      density="compact"
     >
-      {{
-        tm(
-          expanded
-            ? 'dialogs.update.hideChangelog'
-            : 'dialogs.update.viewChangelog',
-          { version },
-        )
-      }}
-    </v-btn>
-    <div v-if="expanded" class="update-changelog mt-2" aria-live="polite">
-      <v-progress-linear v-if="status === 'loading'" indeterminate />
-      <v-alert
-        v-else-if="status === 'error'"
-        type="warning"
-        variant="tonal"
-        density="compact"
-      >
-        {{ tm('dialogs.update.changelogUnavailable') }}
-        <v-btn variant="text" size="small" @click="attempt++">
-          {{ tm('dialogs.update.retryChangelog') }}
-        </v-btn>
-      </v-alert>
-      <!-- eslint-disable vue/no-v-html -- rendered content is sanitized by DOMPurify. -->
-      <div
-        v-else-if="content"
-        class="update-changelog__body"
-        v-html="content"
-      ></div>
-      <!-- eslint-enable vue/no-v-html -->
-      <div v-else-if="status === 'ready'" class="text-medium-emphasis">
-        {{ tm('detail.changelogEmpty') }}
-      </div>
-    </div>
+      {{ tm('dialogs.update.changelogUnavailable') }}
+      <v-btn variant="text" size="small" @click="attempt++">
+        {{ tm('dialogs.update.retryChangelog') }}
+      </v-btn>
+    </v-alert>
+    <!-- eslint-disable vue/no-v-html -- rendered content is sanitized by DOMPurify. -->
+    <div
+      v-else-if="status === 'ready'"
+      class="update-changelog__body"
+      v-html="content"
+    ></div>
+    <!-- eslint-enable vue/no-v-html -->
   </div>
 </template>
 

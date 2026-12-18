@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { safeHttpUrl } from '@/utils/safeUrl';
+import { safeHttpUrl, safeHttpsUrl } from '@/utils/safeUrl';
 
 describe('safeHttpUrl', () => {
   it('returns normalized http and https URLs', () => {
@@ -25,6 +25,35 @@ describe('safeHttpUrl', () => {
       {},
     ]) {
       expect(safeHttpUrl(value)).toBeNull();
+    }
+  });
+});
+
+describe('safeHttpsUrl', () => {
+  it('returns normalized https URLs without credentials', () => {
+    expect(safeHttpsUrl('https://example.com/changelog.md')).toBe(
+      'https://example.com/changelog.md',
+    );
+    expect(safeHttpsUrl(' https://example.com/path ')).toBe(
+      'https://example.com/path',
+    );
+  });
+
+  it('rejects http, credentials, and malformed values', () => {
+    for (const value of [
+      'http://example.com/changelog.md',
+      'https://user:pw@example.com/changelog.md',
+      'https://user@example.com/changelog.md',
+      'javascript:alert(1)',
+      'data:text/markdown,hi',
+      '/relative/path',
+      '',
+      null,
+      undefined,
+      42,
+      {},
+    ]) {
+      expect(safeHttpsUrl(value)).toBeNull();
     }
   });
 });

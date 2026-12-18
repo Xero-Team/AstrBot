@@ -59,8 +59,8 @@ stored value as user data; do not expose it in public logs or to untrusted
 clients.
 
 > [!WARNING]
-> `unified_msg_origin` embeds the `session_id`, and the `session_id` of group messages changes format when **Isolate Conversation** (`platform_settings.unique_session`) is enabled. Before storing a `unified_msg_origin` long-term, check whether your plugin needs it to stay stable across that setting; use `event.get_group_id()` when you need to target a group. See [Handling Message Events](./listen-message-event) for the exact formats. The rewrite only applies on platforms that support isolation.
-> `event.get_group_id()` is for group identification only and is **not** a valid `Context.send_message` target; that argument must be a `unified_msg_origin` or a `MessageSession`, and a raw group ID raises `ValueError`.
+> `unified_msg_origin` embeds the `session_id`, and the `session_id` of group messages changes format when **Isolate Conversation** (`platform_settings.unique_session`) is enabled. Before storing a `unified_msg_origin` long-term, check whether your plugin needs it to stay stable across that setting; use `event.get_group_id()` to identify or key group data when the raw group ID is what you need. See [Handling Message Events](./listen-message-event) for the exact formats. The rewrite only applies on platforms that support isolation.
+> `event.get_group_id()` is for group identification only and is **not** a valid `PluginContext.messages.send()` session target; that argument must be a `unified_msg_origin` or a `MessageSession`, and a raw group ID raises `ValueError`.
 
 ## Cross-session watches and sending
 

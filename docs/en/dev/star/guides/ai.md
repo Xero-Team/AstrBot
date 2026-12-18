@@ -59,7 +59,7 @@ text = response.completion_text
 A direct call does not automatically save its input and output into the current conversation history. Prefer the standard pipeline for user-visible continuous conversations instead of manipulating internal `conversation_manager` objects.
 
 > [!WARNING]
-> Code that keys conversation history by `unified_msg_origin` is affected when **Isolate Conversation** (`platform_settings.unique_session`) is enabled: the `unified_msg_origin` of group messages changes (only on platforms that support isolation), so the same group resolves to a different conversation depending on the setting. Use `event.get_group_id()` when you need to target a group; see [Handling Message Events](./listen-message-event).
+> Code that keys conversation history by `unified_msg_origin` is affected when **Isolate Conversation** (`platform_settings.unique_session`) is enabled: the `unified_msg_origin` of group messages changes (only on platforms that support isolation), so the same group resolves to a different conversation depending on the setting. Use `event.get_group_id()` to identify or key group data; see [Handling Message Events](./listen-message-event).
 
 ## Register tools
 

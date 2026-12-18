@@ -50,7 +50,7 @@ class AstrBotMessage:
 > [!WARNING]
 > 当用户开启**隔离对话**（`platform_settings.unique_session`，即 WebUI「平台与消息」中的开关）时，群消息的 `session_id` 会被改写为平台相关的复合 ID，`unified_msg_origin` 也随之变化。以 QQ（`aiocqhttp`）为例，`default:GroupMessage:987654321` 会变成 `default:GroupMessage:123456789_987654321`（`发送者ID_群ID`）。各平台的格式并不统一，例如飞书（`lark`）使用 `发送者ID%群ID`。
 > 如果插件需要以群为单位存储或查询数据，请使用 `event.get_group_id()` 获取原始群号，而不要直接使用 `session_id` 或解析 `unified_msg_origin`，否则同一会话在隔离对话开启前后的标识会不一致，导致查询不到数据。
-> 改写只发生在已注册隔离 ID 构造器的平台上，其余平台（如 Telegram、Discord）的 `session_id` 保持不变。各平台的构造结果并不统一：QQ、Slack、Matrix 为 `发送者ID_群ID`，飞书（`lark`）为 `发送者ID%群ID`，Misskey 为 `会话ID_发送者ID`，而**钉钉（`dingtalk`）只返回 `发送者ID`、不含群号**。请不要假定所有平台的 `session_id` 都包含群号。
+> 改写只发生在已注册隔离 ID 构造器的平台上，其余平台（如 Telegram、Discord）的 `session_id` 保持不变。各平台的构造结果并不统一：内置构造器中，QQ（`aiocqhttp`、`napcat`、`qq_official`、`qq_official_webhook`）、Slack、钉钉（`dingtalk`）与 Matrix 使用 `发送者ID_群ID`（Matrix 在没有群号时回退为会话 ID），飞书（`lark`）使用 `发送者ID%群ID`，Misskey 使用 `会话ID_发送者ID`。请不要假定所有受支持平台都使用同一格式；如需按群识别，请使用 `event.get_group_id()`。
 
 `AstrBotMessage.group` 是入站时附带的 `Group`。常见字段：
 

@@ -643,7 +643,7 @@ def test_conditional_runtime_acl_is_preserved(tmp_path, monkeypatch):
         sddl + "(XA;OICI;GRGX;;;WD;(Exists WIN://SYSAPPID))", 1
     )
     sid = win32security.ConvertStringSidToSid("S-1-5-21-1-2-3-12345")
-    monkeypatch.setattr(windows_state, "_attempted", False)
+    monkeypatch.setattr(setup, "_attempted", False)
     monkeypatch.setattr(windows_state, "_ready", False)
     monkeypatch.setattr(windows_state, "_error", "not prepared")
     monkeypatch.setattr(windows_state, "runtime_paths", lambda: (tmp_path,))
@@ -678,7 +678,7 @@ def test_conditional_runtime_acl_is_preserved(tmp_path, monkeypatch):
         grant.assert_called_once_with(tmp_path, sid, windows._READ)
 
         # A later startup must reuse the persisted grant without elevation.
-        monkeypatch.setattr(windows_state, "_attempted", False)
+        monkeypatch.setattr(setup, "_attempted", False)
         setup.initialize_windows_sandbox()
         assert grant.call_count == 1
         assert probe.call_count == 2
@@ -715,7 +715,7 @@ def test_uac_cancellation_is_not_retried(tmp_path, monkeypatch):
         windows_state,
     )
 
-    monkeypatch.setattr(windows_state, "_attempted", False)
+    monkeypatch.setattr(windows_setup, "_attempted", False)
     monkeypatch.setattr(windows_state, "_ready", False)
     monkeypatch.setattr(windows_state, "_error", "not prepared")
     monkeypatch.setattr(windows_state, "runtime_paths", lambda: (tmp_path,))

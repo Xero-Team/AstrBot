@@ -10,7 +10,6 @@ import win32api
 
 from astrbot.core.utils.runtime_env import resolve_windows_shell
 
-_attempted = False
 _ready = False
 _error = (
     "Windows sandbox initialization has not run. Restart AstrBot with Local enabled."

@@ -21,6 +21,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from . import windows_state
 
 _startup_lock = threading.Lock()
+_attempted = False
 
 
 def _prepare_runtime_acl_elevated(paths: list[Path], sid) -> None:
@@ -88,6 +89,7 @@ def initialize_windows_sandbox(*, allow_elevation: bool = True) -> None:
         RuntimeError: If authorization fails or the user cancels. No tool call
             retries the request; a subsequent startup is required.
     """
+    global _attempted
     from .base import SandboxSpec
     from .windows import (
         _READ,
@@ -98,10 +100,10 @@ def initialize_windows_sandbox(*, allow_elevation: bool = True) -> None:
     from .windows_state import require_windows_sandbox_ready, runtime_paths
 
     with _startup_lock:
-        if windows_state._attempted:
+        if _attempted:
             require_windows_sandbox_ready()
             return
-        windows_state._attempted = True
+        _attempted = True
         try:
             sid = runtime_capability()
             missing = []

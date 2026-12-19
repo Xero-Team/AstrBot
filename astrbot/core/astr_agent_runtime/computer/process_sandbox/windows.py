@@ -16,6 +16,7 @@ from asyncio import windows_utils
 from contextlib import ExitStack, contextmanager
 from ctypes import wintypes as wt
 from pathlib import Path
+from typing import Any
 
 import pywintypes
 import win32api
@@ -29,10 +30,10 @@ from astrbot import logger
 
 from .base import ProcessSandbox, SandboxRunResult, SandboxSpec, SandboxTimeoutError
 
-_kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-_userenv = ctypes.WinDLL("userenv", use_last_error=True)
-_base = ctypes.WinDLL("kernelbase", use_last_error=True)
-_advapi = ctypes.WinDLL("advapi32")
+_kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+_userenv = ctypes.WinDLL("userenv", use_last_error=True)  # type: ignore[attr-defined]
+_base = ctypes.WinDLL("kernelbase", use_last_error=True)  # type: ignore[attr-defined]
+_advapi = ctypes.WinDLL("advapi32")  # type: ignore[attr-defined]
 _advapi.FreeSid.argtypes = [wt.LPVOID]
 _ACL_LOCK = threading.RLock()
 _READ = 0x1200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
@@ -136,6 +137,11 @@ _base.DeriveCapabilitySidsFromName.argtypes = [
 ]
 
 
+def _sid_bytes(sid: Any) -> bytes:
+    """Serialize a SID to its binary form; the stubs omit PySID.__bytes__."""
+    return bytes(sid)  # type: ignore[arg-type]
+
+
 def runtime_capability():
     """Return the installation-specific read-only runtime capability SID.
 
@@ -154,11 +160,12 @@ def runtime_capability():
         ctypes.byref(capabilities),
         ctypes.byref(capability_count),
     ):
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
     try:
         # A SID contains an 8-byte header followed by DWORD subauthorities.
         count = ctypes.c_ubyte.from_address(capabilities[0] + 1).value
-        return win32security.SID(ctypes.string_at(capabilities[0], 8 + 4 * count))
+        sid_bytes = ctypes.string_at(capabilities[0], 8 + 4 * count)
+        return win32security.SID(sid_bytes)  # type: ignore[call-arg]
     finally:
         for array, count in (
             (groups, group_count.value),
@@ -197,7 +204,7 @@ def set_directory_access(path: Path, sid, rights: int | None) -> None:
         if rights is not None:
             # SetEntriesInAcl puts the new grant before inherited ACEs.
             acl.SetEntriesInAcl(
-                [
+                (
                     {
                         "AccessPermissions": rights,
                         "AccessMode": win32security.DENY_ACCESS
@@ -209,8 +216,8 @@ def set_directory_access(path: Path, sid, rights: int | None) -> None:
                             "TrusteeType": win32security.TRUSTEE_IS_UNKNOWN,
                             "Identifier": sid,
                         },
-                    }
-                ]
+                    },
+                )
             )
         win32security.SetNamedSecurityInfo(
             str(path),
@@ -251,9 +258,14 @@ def _appcontainer_access(roots: dict[Path, int], runtimes: tuple[Path, ...]):
     if result < 0:
         raise OSError(f"CreateAppContainerProfile failed: 0x{result & 0xFFFFFFFF:08x}")
     authorized = []
+    sid = None
     try:
-        sid_count = ctypes.c_ubyte.from_address(native_sid.value + 1).value
-        sid = win32security.SID(ctypes.string_at(native_sid, 8 + 4 * sid_count))
+        sid_buffer = native_sid.value
+        if sid_buffer is None:
+            raise OSError("CreateAppContainerProfile returned no SID.")
+        sid_count = ctypes.c_ubyte.from_address(sid_buffer + 1).value
+        sid_bytes = ctypes.string_at(sid_buffer, 8 + 4 * sid_count)
+        sid = win32security.SID(sid_bytes)  # type: ignore[call-arg]
         for root, rights in roots.items():
             try:
                 set_directory_access(root, sid, rights)
@@ -273,11 +285,12 @@ def _appcontainer_access(roots: dict[Path, int], runtimes: tuple[Path, ...]):
                 authorized.append(protected)
         yield sid
     finally:
-        for root in reversed(authorized):
-            try:
-                set_directory_access(root, sid, None)
-            except Exception as exc:
-                logger.warning(f"Unable to remove sandbox ACL from {root}: {exc}")
+        if sid is not None:
+            for root in reversed(authorized):
+                try:
+                    set_directory_access(root, sid, None)
+                except Exception as exc:
+                    logger.warning(f"Unable to remove sandbox ACL from {root}: {exc}")
         _advapi.FreeSid(native_sid)
         _userenv.DeleteAppContainerProfile(profile)
 
@@ -285,7 +298,7 @@ def _appcontainer_access(roots: dict[Path, int], runtimes: tuple[Path, ...]):
 class _Pipe:
     """Keep synchronous files or expose overlapped pipes through the IOCP loop."""
 
-    def __init__(self, file, proactor=None) -> None:
+    def __init__(self, file, proactor: Any = None) -> None:
         self.file = file
         self.proactor = proactor
         self.pending = bytearray()
@@ -347,19 +360,25 @@ class WindowsSandboxProcess:
         """
         with self._handle_lock:
             if self._closed:
+                if self._returncode is None:
+                    raise RuntimeError("Closed sandbox process has no exit code.")
                 return self._returncode
             if self._waiter is None:
                 # Keep the registered handle alive even if a caller cancels its
                 # wait and closes the process before IOCP delivers completion.
                 current = win32api.GetCurrentProcess()
-                handle = win32api.DuplicateHandle(
+                handle: Any = win32api.DuplicateHandle(
                     current, self.process, current, 0, False, 2
                 )
+                proactor = getattr(asyncio.get_running_loop(), "_proactor", None)
+                if proactor is None:
+                    handle.Close()
+                    raise RuntimeError(
+                        "Windows sandbox processes require a ProactorEventLoop."
+                    )
                 try:
                     # The same IOCP primitive backs asyncio's Windows subprocesses.
-                    self._waiter = asyncio.get_running_loop()._proactor.wait_for_handle(
-                        int(handle)
-                    )
+                    self._waiter = proactor.wait_for_handle(int(handle))
                 except BaseException:
                     handle.Close()
                     raise
@@ -368,6 +387,8 @@ class WindowsSandboxProcess:
         result = self.returncode
         # Detached descendants must not retain the pipes or outlive their leader.
         self.kill()
+        if result is None:
+            raise RuntimeError("Sandbox process exited without an exit code.")
         return result
 
     def interrupt(self) -> None:
@@ -453,7 +474,8 @@ class AppContainerProcessSandbox(ProcessSandbox):
         # to the process adapter only after the process is assigned to its job.
         with ExitStack() as resources, ExitStack() as launch:
             sid = resources.enter_context(_appcontainer_access(roots, runtimes))
-            job = win32job.CreateJobObject(None, "")
+            # pywin32 returns a PyHANDLE even though the stubs declare None.
+            job: Any = win32job.CreateJobObject(None, "")
             resources.callback(job.Close)
             limits = win32job.QueryInformationJobObject(
                 job, win32job.JobObjectExtendedLimitInformation
@@ -484,11 +506,11 @@ class AppContainerProcessSandbox(ProcessSandbox):
                     file = os.fdopen(
                         parent_fd, "wb" if index == 0 else "rb", buffering=0
                     )
-                    child_handle = msvcrt.get_osfhandle(child_fd)
+                    child_handle = msvcrt.get_osfhandle(child_fd)  # type: ignore[attr-defined]
                 else:
                     # Only the parent end uses overlapped I/O. PowerShell and
                     # Python inherit ordinary synchronous standard handles.
-                    read_handle, write_handle = windows_utils.pipe(
+                    read_handle, write_handle = windows_utils.pipe(  # type: ignore[attr-defined]
                         overlapped=(index != 0, index == 0), duplex=index == 0
                     )
                     parent_handle, child_handle = (
@@ -497,7 +519,7 @@ class AppContainerProcessSandbox(ProcessSandbox):
                         else (read_handle, write_handle)
                     )
                     launch.callback(win32api.CloseHandle, child_handle)
-                    file = windows_utils.PipeHandle(parent_handle)
+                    file = windows_utils.PipeHandle(parent_handle)  # type: ignore[attr-defined]
                 pipe = _Pipe(file, proactor)
                 resources.callback(pipe.file.close)
                 pipes.append(pipe)
@@ -505,18 +527,18 @@ class AppContainerProcessSandbox(ProcessSandbox):
             stdin, stdout = pipes[:2]
             stderr = None if merge_output else pipes[2]
             for handle in inherited:
-                os.set_handle_inheritable(handle, True)
+                os.set_handle_inheritable(handle, True)  # type: ignore[attr-defined]
             handle_array = (wt.HANDLE * len(inherited))(*inherited)
             sid_buffers = [
-                ctypes.create_string_buffer(bytes(sid)),
-                ctypes.create_string_buffer(bytes(runtime_capability())),
+                ctypes.create_string_buffer(_sid_bytes(sid)),
+                ctypes.create_string_buffer(_sid_bytes(runtime_capability())),
             ]
             if spec.allow_network:
                 # internetClient and privateNetworkClientServer.
                 for capability in ("S-1-15-3-1", "S-1-15-3-3"):
                     sid_buffers.append(
                         ctypes.create_string_buffer(
-                            bytes(win32security.ConvertStringSidToSid(capability))
+                            _sid_bytes(win32security.ConvertStringSidToSid(capability))
                         )
                     )
             caps_array = (_SidAttributes * (len(sid_buffers) - 1))(
@@ -534,7 +556,7 @@ class AppContainerProcessSandbox(ProcessSandbox):
             if not _kernel.InitializeProcThreadAttributeList(
                 attributes, 2, 0, ctypes.byref(size)
             ):
-                raise ctypes.WinError(ctypes.get_last_error())
+                raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
             launch.callback(_kernel.DeleteProcThreadAttributeList, attributes)
             for key, value in ((0x20009, caps), (0x20002, handle_array)):
                 if not _kernel.UpdateProcThreadAttribute(
@@ -546,7 +568,7 @@ class AppContainerProcessSandbox(ProcessSandbox):
                     None,
                     None,
                 ):
-                    raise ctypes.WinError(ctypes.get_last_error())
+                    raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
             startup = _StartupInfo()
             startup.cb = ctypes.sizeof(startup)
             startup.flags = 0x100  # STARTF_USESTDHANDLES
@@ -561,7 +583,7 @@ class AppContainerProcessSandbox(ProcessSandbox):
                     # Windows uses this to locate the AppContainer profile while
                     # creating the process; omitting it causes WinError 203.
                     "LOCALAPPDATA": shell.SHGetFolderPath(
-                        0, shellcon.CSIDL_LOCAL_APPDATA, None, 0
+                        0, shellcon.CSIDL_LOCAL_APPDATA, 0, 0
                     ),
                     "APPDATA": str(workspace),
                     "PATH": os.pathsep.join(
@@ -599,10 +621,10 @@ class AppContainerProcessSandbox(ProcessSandbox):
                 ctypes.byref(startup),
                 ctypes.byref(info),
             ):
-                raise ctypes.WinError(ctypes.get_last_error())
+                raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
             process, thread = (
-                pywintypes.HANDLE(info.process),
-                pywintypes.HANDLE(info.thread),
+                pywintypes.HANDLE(info.process),  # type: ignore[call-arg]
+                pywintypes.HANDLE(info.thread),  # type: ignore[call-arg]
             )
             resources.callback(process.Close)
             launch.callback(thread.Close)
@@ -681,6 +703,8 @@ class AppContainerProcessSandbox(ProcessSandbox):
                     f"Sandbox command timed out after {timeout} seconds."
                 )
             returncode = process.returncode
+            if returncode is None:
+                raise RuntimeError("Sandbox process did not report an exit code.")
         finally:
             process.kill()
             for reader in readers:
@@ -711,7 +735,8 @@ class AppContainerProcessSandbox(ProcessSandbox):
         from .windows_setup import shell_path
 
         loop = asyncio.get_running_loop()
-        if not isinstance(loop, asyncio.ProactorEventLoop):
+        proactor_event_loop = getattr(asyncio, "ProactorEventLoop", None)
+        if proactor_event_loop is None or not isinstance(loop, proactor_event_loop):
             raise RuntimeError("Windows sandbox sessions require a ProactorEventLoop.")
 
         # PowerShell's normal Set-Location walks unauthorized ancestors. A
@@ -744,7 +769,7 @@ class AppContainerProcessSandbox(ProcessSandbox):
                 spec,
                 env,
                 merge_output=True,
-                proactor=loop._proactor,
+                proactor=getattr(loop, "_proactor"),
             )
         )
         try:

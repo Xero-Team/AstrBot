@@ -34,13 +34,12 @@ def shell_path() -> Path:
     Returns:
         PowerShell 7 when available, otherwise Windows PowerShell.
     """
-    return Path(
-        shutil.which("pwsh.exe")
-        if resolve_windows_shell() == "pwsh.exe"
-        else (
-            Path(win32api.GetSystemDirectory())
-            / "WindowsPowerShell/v1.0/powershell.exe"
-        )
+    if resolve_windows_shell() == "pwsh.exe":
+        pwsh = shutil.which("pwsh.exe")
+        if pwsh is not None:
+            return Path(pwsh).resolve()
+    return (
+        Path(win32api.GetSystemDirectory()) / "WindowsPowerShell/v1.0/powershell.exe"
     ).resolve()
 
 

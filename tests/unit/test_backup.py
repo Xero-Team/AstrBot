@@ -1952,16 +1952,14 @@ async def test_export_directories_skips_rebuildable_cache_dirs(tmp_path, monkeyp
     (plugin_data_dir / "cache").mkdir(parents=True)
     (plugin_data_dir / ".cache").mkdir()
 
-    (plugins_dir / "demo" / "main.py").write_text("print('x')\n", encoding="utf-8")
+    (plugins_dir / "demo" / "main.py").write_bytes(b"print('x')\n")
     (plugins_dir / "demo" / "cached.pyc").write_bytes(b"pyc")
     (plugins_dir / "demo" / "cached.pyo").write_bytes(b"pyo")
     (plugins_dir / "__pycache__" / "main.pyc").write_bytes(b"pyc")
     (plugins_dir / ".pytest_cache" / "state").write_text("state", encoding="utf-8")
     (plugins_dir / "cache" / "temp.bin").write_bytes(b"temp")
     (plugins_dir / "pkg" / "cache" / "__init__.py").write_text("", encoding="utf-8")
-    (plugins_dir / "pkg" / "cache" / "keep.py").write_text(
-        "print('keep')\n", encoding="utf-8"
-    )
+    (plugins_dir / "pkg" / "cache" / "keep.py").write_bytes(b"print('keep')\n")
     (plugin_data_dir / "cache" / "temp.bin").write_bytes(b"temp")
     (plugin_data_dir / ".cache" / "temp.bin").write_bytes(b"temp")
     (plugin_data_dir / "state.json").write_text("{}", encoding="utf-8")

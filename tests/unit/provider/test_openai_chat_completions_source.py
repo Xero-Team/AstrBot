@@ -3168,6 +3168,93 @@ async def test_transform_content_part_keeps_jpeg_detail(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_query_unwraps_double_wrapped_extra_body_on_wire(monkeypatch, streaming):
+    captured: list[dict] = []
+
+    async def fake_create(**kwargs):
+        captured.append(copy.deepcopy(kwargs))
+        if streaming:
+
+            async def fake_stream():
+                yield ChatCompletionChunk.model_validate(
+                    {
+                        "id": "chatcmpl-stream",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "gemini-3-pro-preview",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"content": "ok"},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                    }
+                )
+
+            return fake_stream()
+        return _completion_ok("gemini-3-pro-preview")
+
+    raw_custom = {
+        "temperature": 0.4,
+        "extra_body": {
+            "temperature": 0.9,
+            "google": {"thinking_config": {"thinking_level": "low"}},
+        },
+    }
+    original_custom = copy.deepcopy(raw_custom)
+    provider = _make_provider(
+        {
+            "provider": "google",
+            "model": "gemini-3-pro-preview",
+            "custom_extra_body": raw_custom,
+        }
+    )
+    monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+    try:
+        payloads = {
+            "model": "gemini-3-pro-preview",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        if streaming:
+            chunks = [c async for c in provider._query_stream(payloads, None)]
+            assert chunks[-1].completion_text == "ok"
+        else:
+            resp = await provider._query(payloads, None)
+            assert resp.completion_text == "ok"
+
+        assert len(captured) == 1
+        extra_body = captured[0]["extra_body"]
+        assert "extra_body" not in extra_body
+        assert extra_body["google"] == {"thinking_config": {"thinking_level": "low"}}
+        assert extra_body["temperature"] == 0.4
+        assert provider.provider_config["custom_extra_body"] == original_custom
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_unwrap_nested_extra_body_handles_multi_level_and_non_dict():
+    provider = _make_provider({"provider": "google"})
+    try:
+        nested = {
+            "extra_body": {
+                "a": 1,
+                "extra_body": {"a": 2, "b": 3},
+            }
+        }
+        provider._apply_provider_specific_request_overrides({}, nested)
+        assert nested == {"a": 1, "b": 3}
+
+        non_dict = {"extra_body": "literal"}
+        provider._apply_provider_specific_request_overrides({}, non_dict)
+        assert non_dict == {"extra_body": "literal"}
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
 async def test_transform_content_part_failure_log_redacts_url(caplog, monkeypatch):
     provider = _make_provider()
     try:

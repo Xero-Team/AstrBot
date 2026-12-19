@@ -555,11 +555,49 @@ class ProviderOpenAIChatCompletions(Provider):
         key = _request_api_key.get()
         return self.client.with_options(api_key=key) if key is not None else self.client
 
+    def _unwrap_nested_extra_body(self, extra_body: dict[str, Any]) -> None:
+        """Unwrap accidental ``extra_body`` double-wrapping from ``custom_extra_body``.
+
+        OpenAI SDK examples (such as Google's Gemini OpenAI-compatible docs) pass
+        ``extra_body={"google": ...}`` as a keyword argument. When users copy that
+        outer key verbatim into AstrBot's ``custom_extra_body`` (which is already
+        forwarded as ``extra_body``), the wire JSON becomes
+        ``{"extra_body": {"google": ...}}`` and upstream endpoints ignore or reject
+        it. Promote nested keys to top-level ``extra_body`` without overwriting
+        explicit sibling keys.
+        """
+        unwrapped = False
+        for _ in range(4):
+            nested = extra_body.get("extra_body")
+            if not isinstance(nested, dict):
+                break
+            extra_body.pop("extra_body", None)
+            for key, value in nested.items():
+                if key == "extra_body" and isinstance(value, dict):
+                    extra_body["extra_body"] = value
+                else:
+                    extra_body.setdefault(key, value)
+            unwrapped = True
+
+        if unwrapped and not getattr(self, "_warned_nested_extra_body", False):
+            self._warned_nested_extra_body = True
+            provider_id = getattr(self, "provider_config", {}).get("id") or getattr(
+                self, "model_name", "unknown"
+            )
+            logger.warning(
+                "Detected nested 'extra_body' in custom_extra_body for provider %s; "
+                "unwrapping it into top-level request parameters. Place those keys "
+                "directly in custom_extra_body instead.",
+                provider_id,
+            )
+
     def _apply_provider_specific_request_overrides(
         self,
         payloads: dict[str, Any],
         extra_body: dict[str, Any],
     ) -> None:
+        self._unwrap_nested_extra_body(extra_body)
+
         provider = self.provider_config.get("provider")
         model = str(payloads.get("model", "")).lower()
 

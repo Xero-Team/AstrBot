@@ -1872,7 +1872,7 @@
       },
       "custom_extra_body": {
         "description": "Custom request body parameters",
-        "hint": "Add extra parameters to requests, such as temperature, top_p, max_tokens, etc.",
+        "hint": "Add extra parameters to requests, such as temperature, top_p, max_tokens, etc. Keys are sent directly as top-level request body fields (the SDK extra_body content); do not wrap them inside another extra_body object. Note: OpenAI-compatible endpoints (including Gemini_OpenAI_API) do not support native Gemini safety settings; use the native Google Gemini provider for full thinking and safety controls.",
         "template_schema": {
           "temperature": {
             "description": "Temperature",

@@ -157,9 +157,7 @@ async function loadThread(threadId: string) {
     const response = await chatApi.getThread(threadId);
     if (props.thread?.thread_id !== threadId) return;
     const history = response.data?.data?.history || [];
-    messages.value = history.map((record) =>
-      normalizeRecord(record as HistoryRecord),
-    );
+    messages.value = history.map((record) => normalizeRecord(record));
     scrollToBottom();
   } catch (error) {
     if (props.thread?.thread_id !== threadId) return;

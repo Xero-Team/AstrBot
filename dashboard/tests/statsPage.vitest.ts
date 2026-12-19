@@ -7,10 +7,14 @@ const api = vi.hoisted(() => ({
   get: vi.fn(),
   providerTokens: vi.fn(),
   t2iRuntime: vi.fn(),
+  types: vi.fn(),
+  tokenUrl: vi.fn((token: string) => `/api/v1/files/tokens/${token}`),
 }));
 
 vi.mock('@/api/v1', () => ({
   statsApi: api,
+  botApi: { types: api.types },
+  fileApi: { tokenUrl: api.tokenUrl },
 }));
 
 vi.mock('vue3-apexcharts', () => ({
@@ -71,6 +75,9 @@ describe('StatsPage', () => {
     api.get.mockResolvedValue({ data: { data: baseStats } });
     api.providerTokens.mockResolvedValue({ data: { data: providerStats } });
     api.t2iRuntime.mockResolvedValue({ data: { data: t2iRuntime } });
+    api.types.mockResolvedValue({
+      data: { status: 'ok', data: { bot_types: [] } },
+    });
   });
 
   afterEach(() => {
@@ -116,5 +123,59 @@ describe('StatsPage', () => {
     wrapper.unmount();
 
     expect(clearIntervalSpy).toHaveBeenCalled();
+  });
+
+  it('aggregates platform rankings by adapter type while preserving legacy rows', async () => {
+    api.get.mockResolvedValueOnce({
+      data: {
+        data: {
+          ...baseStats,
+          platform: [
+            {
+              name: 'minecraft-bot',
+              platform_type: 'minecraft',
+              count: 3,
+              timestamp: 1,
+            },
+            {
+              name: 'minecraft-backup',
+              platform_type: 'minecraft',
+              count: 2,
+              timestamp: 2,
+            },
+            {
+              name: 'legacy',
+              platform_type: 'unknown',
+              count: 4,
+              timestamp: 3,
+            },
+            {
+              name: 'telegram-main',
+              platform_type: 'telegram',
+              count: 1,
+              timestamp: 4,
+            },
+          ],
+        },
+      },
+    });
+    const wrapper = mountWithVuetify(StatsPage);
+    await flushPromises();
+
+    const rows = wrapper
+      .findAll('.provider-list-card')[0]!
+      .findAll('.provider-row');
+    expect(
+      rows.map((row) => ({
+        name: row.find('.provider-name').text(),
+        count: row.find('strong').text(),
+      })),
+    ).toEqual([
+      { name: 'minecraft', count: '5' },
+      { name: 'legacy', count: '4' },
+      { name: 'telegram', count: '1' },
+    ]);
+
+    wrapper.unmount();
   });
 });

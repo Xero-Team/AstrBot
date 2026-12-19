@@ -121,9 +121,11 @@ interface PlatformTemplate {
 }
 
 const PLATFORM_LOGO_CACHE_TTL_MS = 30 * 60 * 1000;
+export const PLATFORM_LOGO_CHECK_INTERVAL_MS = 60_000;
 const dynamicPlatformLogos = reactive<Record<string, string>>({});
 let platformLogosLoadedAt = 0;
 let platformLogosLoading: Promise<void> | null = null;
+let nextPlatformLogoRetryAt = 0;
 
 export function setPlatformLogoTokens(
   logoTokens: Record<string, string> | null | undefined,
@@ -179,6 +181,24 @@ export async function ensurePlatformLogosLoaded(force = false): Promise<void> {
     }
   })();
   return platformLogosLoading;
+}
+
+export function refreshPlatformLogosOnError(event: Event): void {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement)) {
+    return;
+  }
+  const src = image.getAttribute('src');
+  if (!src || !Object.values(dynamicPlatformLogos).includes(src)) {
+    return;
+  }
+
+  platformLogosLoadedAt = 0;
+  const now = Date.now();
+  if (now >= nextPlatformLogoRetryAt) {
+    nextPlatformLogoRetryAt = now + PLATFORM_LOGO_CHECK_INTERVAL_MS;
+    void ensurePlatformLogosLoaded();
+  }
 }
 
 export function getPlatformIcon(name: string): string | undefined {

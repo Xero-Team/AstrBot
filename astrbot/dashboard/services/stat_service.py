@@ -453,7 +453,7 @@ class StatService:
                         grouped_timestamps.get(item.platform_id, 0),
                         timestamp,
                     )
-                    # Rows are sorted by timestamp, so the last type is the most recent.
+                    # The last row for an instance supplies its most recent type.
                     grouped_platform_types[item.platform_id] = (
                         getattr(item, "platform_type", "") or ""
                     )

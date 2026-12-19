@@ -1081,7 +1081,8 @@ class TestSendStreaming:
 
         assert astr_message_event._has_send_oper is True
         metrics.record_platform_event.assert_awaited_once_with(
-            platform_id="test_platform",
+            platform_id="test_platform_id",
+            platform_type="test_platform",
         )
 
     @pytest.mark.asyncio

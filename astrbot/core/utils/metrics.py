@@ -42,7 +42,7 @@ class MetricsRuntime:
         """Persist one platform event in the local statistics store.
 
         Args:
-            platform_id: Configured adapter name that handled the event.
+            platform_id: Configured adapter instance ID that handled the event.
             platform_type: Adapter type; ``"unknown"`` when the caller does not
                 know a more specific type.
         """

@@ -252,7 +252,10 @@ class AstrMessageEvent(abc.ABC):
             return
         create_tracked_task(
             self._background_tasks,
-            metrics.record_platform_event(platform_id=self.platform_meta.name),
+            metrics.record_platform_event(
+                platform_id=self.platform_meta.id or self.platform_meta.name,
+                platform_type=self.platform_meta.name,
+            ),
             name=name,
         )
 

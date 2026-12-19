@@ -78,6 +78,43 @@ describe('platform logo token loading', () => {
     expect(getPlatformIcon('custom')).toBeUndefined();
   });
 
+  it('reloads shared tokens when a rendered dynamic logo fails to load', async () => {
+    api.types.mockResolvedValueOnce({
+      data: {
+        status: 'ok',
+        data: { bot_types: [{ type: 'custom', logo_token: 'token-1' }] },
+      },
+    });
+    const {
+      ensurePlatformLogosLoaded,
+      getPlatformIcon,
+      refreshPlatformLogosOnError,
+    } = await loadPlatformUtils();
+    await ensurePlatformLogosLoaded();
+
+    const otherImage = document.createElement('img');
+    otherImage.setAttribute('src', '/static/logo.png');
+    refreshPlatformLogosOnError({ target: otherImage } as unknown as Event);
+    refreshPlatformLogosOnError({ target: {} } as unknown as Event);
+    expect(api.types).toHaveBeenCalledTimes(1);
+
+    api.types.mockResolvedValueOnce({
+      data: {
+        status: 'ok',
+        data: { bot_types: [{ type: 'custom', logo_token: 'token-2' }] },
+      },
+    });
+    const logoImage = document.createElement('img');
+    logoImage.setAttribute('src', '/api/v1/files/tokens/token-1');
+    refreshPlatformLogosOnError({ target: logoImage } as unknown as Event);
+    await vi.waitFor(() => expect(api.types).toHaveBeenCalledTimes(2));
+    expect(getPlatformIcon('custom')).toBe('/api/v1/files/tokens/token-2');
+
+    logoImage.setAttribute('src', '/api/v1/files/tokens/token-2');
+    refreshPlatformLogosOnError({ target: logoImage } as unknown as Event);
+    expect(api.types).toHaveBeenCalledTimes(2);
+  });
+
   it('deduplicates concurrent loads and recovers after a failure', async () => {
     let resolveTypes!: (value: unknown) => void;
     api.types.mockReturnValueOnce(

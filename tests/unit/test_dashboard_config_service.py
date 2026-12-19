@@ -324,6 +324,10 @@ async def test_get_astrbot_config_loads_dashboard_platform_metadata(
     assert called == [True]
     assert "metadata" in result
     assert "config" in result
+    assert (
+        result["metadata"]["platform_group"]["metadata"]["platform"]["logo_tokens"]
+        == {}
+    )
 
 
 @pytest.mark.asyncio
@@ -334,27 +338,28 @@ async def test_platform_logo_refreshes_expired_cached_snapshot(
     logo = tmp_path / "logo.svg"
     logo.write_text("<svg/>", encoding="utf-8")
     token_service = SimpleNamespace(
-        check_token_expired=AsyncMock(side_effect=[True, False]),
+        check_token_expired=AsyncMock(side_effect=[True, False, False]),
         register_snapshot=AsyncMock(return_value="new-token"),
     )
     registration = SimpleNamespace(cls_type=object)
+    platform = SimpleNamespace(name="demo", logo_path=logo.name)
+    catalog = SimpleNamespace(
+        get=lambda _name: registration,
+        metadata=lambda: [platform, SimpleNamespace(name="no-logo", logo_path=None)],
+    )
     service = config_service.ConfigDisplayService(
         SimpleNamespace(),
-        SimpleNamespace(get=lambda _name: registration),
+        catalog,
         SimpleNamespace(),
         SimpleNamespace(),
         token_service,
     )
-    platform = SimpleNamespace(name="demo", logo_path=logo.name)
     service._logo_token_cache[f"{platform.name}:{platform.logo_path}"] = "old-token"
     monkeypatch.setattr(
         config_service.inspect, "getfile", lambda _cls: str(tmp_path / "adapter.py")
     )
-    templates = {platform.name: {}}
 
-    await service.register_platform_logo(platform, templates)
-
-    assert templates[platform.name]["logo_token"] == "new-token"
+    assert await service.resolve_platform_logo_token(platform) == "new-token"
     token_service.register_snapshot.assert_awaited_once_with(
         str(logo),
         ttl_seconds=3600,
@@ -362,11 +367,72 @@ async def test_platform_logo_refreshes_expired_cached_snapshot(
     cache_key = f"{platform.name}:{platform.logo_path}"
     assert service._logo_token_cache[cache_key] == "new-token"
 
-    next_templates = {platform.name: {}}
-    await service.register_platform_logo(platform, next_templates)
-
-    assert next_templates[platform.name]["logo_token"] == "new-token"
+    assert await service.resolve_platform_logo_token(platform) == "new-token"
     token_service.register_snapshot.assert_awaited_once()
+    assert (
+        await service.resolve_platform_logo_token(
+            SimpleNamespace(name="no-logo", logo_path=None)
+        )
+        is None
+    )
+    assert await service.get_platform_logo_tokens() == {"demo": "new-token"}
+
+    empty_catalog_service = config_service.ConfigDisplayService(
+        SimpleNamespace(),
+        SimpleNamespace(metadata=lambda: []),
+        SimpleNamespace(),
+        SimpleNamespace(),
+        token_service,
+    )
+    assert await empty_catalog_service.get_platform_logo_tokens() == {}
+
+
+@pytest.mark.asyncio
+async def test_get_astrbot_config_places_logo_tokens_in_platform_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    logo = tmp_path / "logo.svg"
+    logo.write_text("<svg/>", encoding="utf-8")
+    catalog = PlatformCatalog()
+    catalog.register(
+        PlatformAdapterDescriptor.create(
+            name="demo",
+            description="Demo adapter",
+            default_config_tmpl={"type": "demo"},
+            adapter_display_name="Demo",
+            logo_path=logo.name,
+            support_streaming_message=False,
+            i18n_resources=None,
+            config_metadata=None,
+        ),
+        object,
+    )
+    token_service = SimpleNamespace(
+        check_token_expired=AsyncMock(return_value=False),
+        register_snapshot=AsyncMock(return_value="logo-token"),
+    )
+    monkeypatch.setattr(
+        config_service,
+        "_ensure_dashboard_platform_metadata_loaded",
+        lambda _catalog: None,
+    )
+    monkeypatch.setattr(
+        config_service.inspect, "getfile", lambda _cls: str(tmp_path / "adapter.py")
+    )
+    service = config_service.ConfigDisplayService(
+        {},
+        catalog,
+        ProviderCatalog(),
+        SimpleNamespace(),
+        token_service,
+    )
+
+    result = await service.get_astrbot_config()
+
+    platform_metadata = result["metadata"]["platform_group"]["metadata"]["platform"]
+    assert platform_metadata["logo_tokens"] == {"demo": "logo-token"}
+    assert "logo_token" not in platform_metadata["config_template"]["demo"]
 
 
 @pytest.mark.asyncio
@@ -550,6 +616,11 @@ def test_list_bot_types_includes_supported_actions(
     result = service.list_bot_types()
 
     assert result["bot_types"][0]["supported_actions"] == ["send_poke", "send_like"]
+    assert "logo_token" not in result["bot_types"][0]
+
+    with_logo = service.list_bot_types(logo_tokens={"napcat": "logo-token"})
+
+    assert with_logo["bot_types"][0]["logo_token"] == "logo-token"
 
 
 def test_napcat_config_metadata_uses_supported_numeric_types() -> None:
@@ -1179,6 +1250,47 @@ async def test_bot_update_restores_redacted_placeholders(
     reloaded = platform_manager.reload.await_args.args[0]
     assert reloaded["token"] == "secret-token"
     assert reloaded["bot_token"] == "secret-bot-token"
+
+
+@pytest.mark.asyncio
+async def test_bot_save_drops_ui_logo_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved: list[dict] = []
+
+    async def fake_save(post_config, _current_config, is_core=False):
+        _ = is_core
+        saved.append(copy.deepcopy(post_config))
+        return True
+
+    monkeypatch.setattr(config_service, "save_config_async", fake_save)
+    platform_manager = SimpleNamespace(
+        load_platform=AsyncMock(),
+        reload=AsyncMock(),
+        terminate_platform=AsyncMock(),
+    )
+    service = config_service.BotConfigService(
+        {
+            "platform": [
+                {"id": "bot-1", "type": "webchat", "enable": True},
+            ],
+        },
+        PlatformCatalog(),
+        platform_manager,
+    )
+
+    await service.create_bot(
+        {"id": "bot-2", "type": "webchat", "enable": True, "logo_token": "tok"}
+    )
+    await service.update_bot(
+        "bot-1",
+        {"id": "bot-1", "type": "webchat", "enable": False, "logo_token": "tok"},
+    )
+
+    assert "logo_token" not in saved[0]["platform"][1]
+    assert "logo_token" not in saved[1]["platform"][0]
+    assert "logo_token" not in platform_manager.load_platform.await_args.args[0]
+    assert "logo_token" not in platform_manager.reload.await_args.args[0]
 
 
 def test_get_plugin_config_redacts_and_copies() -> None:

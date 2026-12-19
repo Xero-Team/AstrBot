@@ -9,6 +9,7 @@ import { useRouterLoadingStore } from '@/stores/routerLoading';
 import { useCommonStore } from '@/stores/common';
 import { useAppearanceStore } from '@/stores/appearance';
 import { statsApi } from '@/api/v1';
+import { ensurePlatformLogosLoaded } from '@/utils/platformUtils';
 import { useI18n } from '@/i18n/composables';
 import DashboardWallpaperLayer from '@/components/appearance/DashboardWallpaperLayer.vue';
 
@@ -87,6 +88,7 @@ const onFirstNoticeDialogUpdate = (visible: boolean) => {
 };
 
 onMounted(() => {
+  void ensurePlatformLogosLoaded();
   void appearance.hydrate();
   setTimeout(async () => {
     try {

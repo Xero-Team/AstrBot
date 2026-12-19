@@ -219,8 +219,12 @@ describe('page smoke tests', () => {
                 platform: {
                   config_template: {
                     wecom: {
-                      logo_token: 'logo-token-1',
+                      id: 'default',
+                      type: 'wecom',
                     },
+                  },
+                  logo_tokens: {
+                    wecom: 'logo-token-1',
                   },
                 },
               },

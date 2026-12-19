@@ -79,7 +79,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useTheme } from 'vuetify';
 import { statsApi, type T2iRuntimeStatsData } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
-import { getPlatformIcon } from '@/utils/platformUtils';
+import {
+  ensurePlatformLogosLoaded,
+  getPlatformIcon,
+} from '@/utils/platformUtils';
 import StatsModelCallsPanel from './components/StatsModelCallsPanel.vue';
 import StatsOverviewSection from './components/StatsOverviewSection.vue';
 import StatsSessionRankingPanel from './components/StatsSessionRankingPanel.vue';
@@ -103,6 +106,7 @@ interface BaseStatsResponse {
   platform_count: number;
   platform: Array<{
     name: string;
+    platform_type: string;
     count: number;
     timestamp: number;
   }>;
@@ -490,7 +494,9 @@ const platformRanking = computed(() =>
     .slice(0, 6)
     .map((platform) => ({
       ...platform,
-      icon: getPlatformIcon(platform.name),
+      icon:
+        getPlatformIcon(platform.platform_type) ??
+        getPlatformIcon(platform.name),
     })),
 );
 
@@ -647,6 +653,7 @@ watch(selectedRange, async () => {
 });
 
 onMounted(async () => {
+  void ensurePlatformLogosLoaded();
   await refreshStats();
   // The initial request may settle after this component has unmounted.
   if (isUnmounted) return;

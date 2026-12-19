@@ -14,7 +14,6 @@ export interface PlatformConfigItem extends RecordValue {
   secret?: string;
   weixin_oc_token?: string;
   ws_reverse_token?: string;
-  logo_token?: string;
 }
 
 export interface ConfigInfo extends RecordValue {

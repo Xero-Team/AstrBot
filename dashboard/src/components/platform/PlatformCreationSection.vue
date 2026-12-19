@@ -372,6 +372,7 @@ import {
   getTutorialLink,
 } from '@/utils/platformUtils';
 import {
+  asRecord,
   getString,
   type CreationMode,
   type PlatformConfigItem,
@@ -419,8 +420,9 @@ function getPlatformIcon(platformType: string | undefined): string | undefined {
     return undefined;
   }
 
-  const template = props.platformTemplates[normalizedType];
-  const logoToken = getString(template?.logo_token);
+  const platformMeta = asRecord(props.platformMetadata.platform);
+  const logoTokens = asRecord(platformMeta?.logo_tokens);
+  const logoToken = getString(logoTokens?.[normalizedType]);
   if (logoToken) {
     return fileApi.tokenUrl(logoToken);
   }

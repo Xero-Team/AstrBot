@@ -102,6 +102,7 @@ async def test_stat_service_get_stat_accepts_unix_second_timestamps(
     assert data["platform"] == [
         {
             "name": "qq-main",
+            "platform_type": "onebot",
             "count": 4,
             "timestamp": timestamp,
         }

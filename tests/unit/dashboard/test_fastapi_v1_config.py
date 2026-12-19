@@ -585,6 +585,35 @@ async def test_v1_bot_types_include_napcat_schema_and_actions(
 
 
 @pytest.mark.asyncio
+async def test_v1_bot_types_include_platform_logo_tokens(
+    asgi_client: httpx.AsyncClient,
+    asgi_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def fake_logo_tokens() -> dict[str, str]:
+        return {"napcat": "logo-token"}
+
+    monkeypatch.setattr(
+        asgi_app.state.services.config_display,
+        "get_platform_logo_tokens",
+        fake_logo_tokens,
+    )
+
+    response = await asgi_client.get(
+        "/api/v1/bot-types",
+        headers=_jwt_headers(),
+    )
+
+    assert response.status_code == 200
+    napcat = next(
+        item
+        for item in response.json()["data"]["bot_types"]
+        if item["type"] == "napcat"
+    )
+    assert napcat["logo_token"] == "logo-token"
+
+
+@pytest.mark.asyncio
 async def test_v1_safe_bot_routes_accept_slash_ids(
     asgi_client: httpx.AsyncClient,
     fake_core_lifecycle,

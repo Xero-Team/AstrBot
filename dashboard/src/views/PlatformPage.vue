@@ -384,7 +384,7 @@ import {
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { mergeDynamicTranslations, useModuleI18n } from '@/i18n/composables';
 import { copyToClipboard } from '@/utils/clipboard';
-import { getPlatformIcon } from '@/utils/platformUtils';
+import { getPlatformIcon, setPlatformLogoTokens } from '@/utils/platformUtils';
 
 const { tm } = useModuleI18n('features/platform');
 const {
@@ -430,7 +430,6 @@ interface PlatformStat {
 
 interface PlatformTemplateItem {
   type?: string;
-  logo_token?: string;
   [key: string]: unknown;
 }
 
@@ -439,6 +438,7 @@ interface PlatformMetadataState {
     metadata?: {
       platform?: {
         config_template?: Record<string, PlatformTemplateItem>;
+        logo_tokens?: Record<string, string>;
       };
       [key: string]: unknown;
     };
@@ -527,6 +527,11 @@ async function getConfig(preferredPlatformId: string | null = null) {
     const runtimeData = response.data.data;
     configData.value = asRecord(runtimeData.config) ?? {};
     metadata.value = asRecord(runtimeData.metadata) ?? {};
+    const platformLogoTokens =
+      metadata.value.platform_group?.metadata?.platform?.logo_tokens;
+    if (platformLogoTokens && typeof platformLogoTokens === 'object') {
+      setPlatformLogoTokens(platformLogoTokens, { replace: true });
+    }
 
     const platformI18n = runtimeData.platform_i18n_translations;
     if (platformI18n && typeof platformI18n === 'object') {
@@ -571,18 +576,19 @@ function handleLocaleChange() {
 function getPlatformIconFor(
   platform?: PlatformItem | null,
 ): string | undefined {
-  const templates =
-    metadata.value.platform_group?.metadata?.platform?.config_template || {};
+  const platformMeta = metadata.value.platform_group?.metadata?.platform;
+  const logoTokens = platformMeta?.logo_tokens || {};
+  const templates = platformMeta?.config_template || {};
   const type = platform?.type;
   const id = platform?.id;
-  const template =
-    (type ? templates[type] : undefined) ||
-    (id ? templates[id] : undefined) ||
-    Object.values(templates).find((item) => item?.type === type);
-  if (template?.logo_token) {
-    return fileApi.tokenUrl(template.logo_token);
+  const platformType = type || (id ? templates[id]?.type : undefined) || id;
+  const logoToken =
+    (platformType ? logoTokens[platformType] : undefined) ||
+    (id ? logoTokens[id] : undefined);
+  if (logoToken) {
+    return fileApi.tokenUrl(logoToken);
   }
-  return getPlatformIcon(type || id || '');
+  return getPlatformIcon(platformType || '');
 }
 
 function getPlatformStat(platformId: string): PlatformStat | null {

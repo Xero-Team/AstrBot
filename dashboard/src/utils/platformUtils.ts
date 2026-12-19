@@ -1,3 +1,5 @@
+import { reactive } from 'vue';
+import { botApi, fileApi } from '@/api/v1';
 // ?no-inline keeps the asset URL matchable by the dark mode CSS rules.
 import matrixIcon from '@/assets/images/platform_logos/matrix.svg?no-inline';
 import mattermostIcon from '@/assets/images/platform_logos/mattermost.svg?no-inline';
@@ -118,7 +120,71 @@ interface PlatformTemplate {
   [key: string]: unknown;
 }
 
+const PLATFORM_LOGO_CACHE_TTL_MS = 30 * 60 * 1000;
+const dynamicPlatformLogos = reactive<Record<string, string>>({});
+let platformLogosLoadedAt = 0;
+let platformLogosLoading: Promise<void> | null = null;
+
+export function setPlatformLogoTokens(
+  logoTokens: Record<string, string> | null | undefined,
+  { replace = false }: { replace?: boolean } = {},
+): void {
+  const nextTokens: Record<string, unknown> =
+    logoTokens && typeof logoTokens === 'object' ? logoTokens : {};
+  if (replace) {
+    for (const key of Object.keys(dynamicPlatformLogos)) {
+      if (!nextTokens[key]) {
+        delete dynamicPlatformLogos[key];
+      }
+    }
+  }
+  for (const [name, token] of Object.entries(nextTokens)) {
+    if (name && typeof token === 'string' && token) {
+      dynamicPlatformLogos[name] = fileApi.tokenUrl(token);
+    }
+  }
+  platformLogosLoadedAt = Date.now();
+}
+
+export async function ensurePlatformLogosLoaded(force = false): Promise<void> {
+  if (
+    !force &&
+    platformLogosLoadedAt > 0 &&
+    Date.now() - platformLogosLoadedAt < PLATFORM_LOGO_CACHE_TTL_MS
+  ) {
+    return;
+  }
+  if (platformLogosLoading) {
+    return platformLogosLoading;
+  }
+  platformLogosLoading = (async () => {
+    try {
+      const response = await botApi.types();
+      const botTypes = response.data?.data?.bot_types || [];
+      const tokens: Record<string, string> = {};
+      for (const item of botTypes) {
+        if (
+          item?.type &&
+          typeof item.logo_token === 'string' &&
+          item.logo_token
+        ) {
+          tokens[String(item.type)] = item.logo_token;
+        }
+      }
+      setPlatformLogoTokens(tokens, { replace: true });
+    } catch (error) {
+      console.warn('Failed to load platform logos:', error);
+    } finally {
+      platformLogosLoading = null;
+    }
+  })();
+  return platformLogosLoading;
+}
+
 export function getPlatformIcon(name: string): string | undefined {
+  if (name && dynamicPlatformLogos[name]) {
+    return dynamicPlatformLogos[name];
+  }
   return PLATFORM_ICON_URLS[name];
 }
 

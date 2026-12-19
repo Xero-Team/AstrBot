@@ -41,7 +41,10 @@ const {
   snack_show,
   snack_success,
   configDialog,
+  configLoading,
+  configLoadError,
   configSubmitting,
+  canSaveConfig,
   extension_config,
   pluginMarketData,
   curr_namespace,
@@ -415,8 +418,16 @@ const updateDialogPluginLogo = computed(() => {
         </div>
         <v-divider class="mb-4" />
         <div class="extension-config-dialog__panel">
+          <v-progress-linear
+            v-if="configLoading"
+            indeterminate
+            color="primary"
+          />
+          <p v-else-if="configLoadError" class="text-error" role="alert">
+            {{ configLoadError }}
+          </p>
           <AstrBotConfig
-            v-if="extension_config.metadata"
+            v-else-if="extension_config.metadata"
             :metadata="extension_config.metadata"
             :iterable="extension_config.config"
             :metadata-key="curr_namespace"
@@ -431,10 +442,11 @@ const updateDialogPluginLogo = computed(() => {
       <v-card-actions class="extension-config-dialog__actions">
         <v-spacer></v-spacer>
         <v-btn
+          v-if="configLoading || configLoadError || extension_config.metadata"
           color="primary"
           variant="text"
           :loading="configSubmitting"
-          :disabled="configSubmitting"
+          :disabled="!canSaveConfig"
           @click="updateConfig"
           >{{ tm('buttons.saveAndClose') }}</v-btn
         >

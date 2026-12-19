@@ -56,7 +56,7 @@ interface UninstallOptions {
 }
 
 interface PluginConfigState {
-  metadata: Record<string, unknown>;
+  metadata: Record<string, unknown> | null;
   config: Record<string, unknown>;
   i18n: Record<string, unknown>;
   log_level: PluginLogLevel | null;
@@ -185,13 +185,24 @@ export const useExtensionPage = () => {
   const snack_show = ref(false);
   const snack_success = ref<ToastColor>('success');
   const configDialog = ref(false);
+  const configLoading = ref(false);
+  const configLoadError = ref('');
   const configSubmitting = ref(false);
+  let configLoadGeneration = 0;
   const extension_config = reactive<PluginConfigState>({
-    metadata: {},
+    metadata: null,
     config: {},
     i18n: {},
     log_level: null,
   });
+  const canSaveConfig = computed(
+    () =>
+      configDialog.value &&
+      !configLoading.value &&
+      !configLoadError.value &&
+      Boolean(extension_config.metadata) &&
+      !configSubmitting.value,
+  );
   const pluginLogLevelSaving = ref(false);
   const pluginMarketData = ref<PluginMarketItem[]>([]);
   const curr_namespace = ref('');
@@ -906,18 +917,25 @@ export const useExtensionPage = () => {
 
   const openExtensionConfig = async (extension_name: string) => {
     if (configSubmitting.value) return;
+    // A plugin can be reopened or reloaded for a locale change before its last read finishes.
+    const generation = ++configLoadGeneration;
+    configLoading.value = true;
+    configLoadError.value = '';
     curr_namespace.value = extension_name;
     currentConfigPlugin.value = extension_name;
-    configDialog.value = true;
-    // Drop the previous plugin's schema immediately: the dialog keeps rendering the old
-    // metadata while the request is in flight, which would let the user toggle groups of
-    // one plugin under another plugin's namespace.
-    extension_config.metadata = {};
+    extension_config.metadata = null;
     extension_config.config = {};
+    extension_config.i18n = {};
     extension_config.log_level = null;
+    configDialog.value = true;
     try {
       const res = await pluginApi.config(extension_name);
-      if (curr_namespace.value !== extension_name) return;
+      if (generation !== configLoadGeneration || !configDialog.value) return;
+      if (res.data.status !== 'ok') {
+        configLoadError.value =
+          res.data.message || tm('messages.operationFailed');
+        return;
+      }
       extension_config.metadata =
         res.data.data.metadata && typeof res.data.data.metadata === 'object'
           ? (res.data.data.metadata as Record<string, unknown>)
@@ -937,7 +955,14 @@ export const useExtensionPage = () => {
         ? (logLevel as PluginLogLevel)
         : null;
     } catch (err) {
-      toast(resolveErrorMessage(err, tm('messages.operationFailed')), 'error');
+      if (generation === configLoadGeneration && configDialog.value) {
+        configLoadError.value = resolveErrorMessage(
+          err,
+          tm('messages.operationFailed'),
+        );
+      }
+    } finally {
+      if (generation === configLoadGeneration) configLoading.value = false;
     }
   };
 
@@ -982,7 +1007,7 @@ export const useExtensionPage = () => {
 
   const updateConfig = async () => {
     const pluginName = curr_namespace.value;
-    if (!pluginName || !configDialog.value || configSubmitting.value) return;
+    if (!pluginName || !canSaveConfig.value) return;
     configSubmitting.value = true;
     try {
       const res = await pluginApi.updateConfig(
@@ -994,7 +1019,7 @@ export const useExtensionPage = () => {
         if (curr_namespace.value !== pluginName) return;
         configDialog.value = false;
         currentConfigPlugin.value = '';
-        extension_config.metadata = {};
+        extension_config.metadata = null;
         extension_config.config = {};
         extension_config.i18n = {};
         extension_config.log_level = null;
@@ -1889,7 +1914,10 @@ export const useExtensionPage = () => {
     snack_show,
     snack_success,
     configDialog,
+    configLoading,
+    configLoadError,
     configSubmitting,
+    canSaveConfig,
     extension_config,
     pluginMarketData,
     curr_namespace,

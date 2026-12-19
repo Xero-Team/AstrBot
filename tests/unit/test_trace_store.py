@@ -10,15 +10,21 @@ import sqlite3
 import threading
 import time
 import weakref
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from opentelemetry.sdk.trace import Span, TracerProvider
 from opentelemetry.trace import format_span_id, get_current_span, get_tracer_provider
 
 from astrbot.core.config.migrations import migrate_config_dict
+from astrbot.core.event_bus import EventBus
 from astrbot.core.log import LogBroker, LogManager
+from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.utils import trace as trace_module
 from astrbot.core.utils.storage_cleaner import StorageCleaner
 from astrbot.core.utils.telemetry import (
@@ -350,6 +356,83 @@ def persisted(tmp_path, capture):
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_discarded_message_finishes_trace(persisted, monkeypatch):
+    """Close and persist dropped traces while continuing to dispatch other messages."""
+    live = []
+    monkeypatch.setattr(trace_module, "get_trace_store", lambda *_: persisted)
+    monkeypatch.setattr(
+        trace_module, "_get_log_broker", lambda: SimpleNamespace(publish=live.append)
+    )
+    message = AstrBotMessage()
+    message.type = MessageType.GROUP_MESSAGE
+    message.group_id = "room"
+    message.sender = MessageMember(user_id="alice")
+    platform = PlatformMetadata("aiocqhttp", "Test adapter", "qq")
+    dropped = AstrMessageEvent("", message, platform, "room")
+    healthy = AstrMessageEvent("", message, platform, "other-room")
+    routes = {
+        dropped.unified_msg_origin: {"id": "missing", "name": "Missing profile"},
+        healthy.unified_msg_origin: {"id": "healthy", "name": "Healthy profile"},
+    }
+    processed = asyncio.Event()
+    executed = []
+
+    async def execute(event):
+        executed.append(event)
+        processed.set()
+
+    schedulers = {
+        "healthy": SimpleNamespace(
+            ctx=SimpleNamespace(astrbot_config={}), execute=execute
+        ),
+    }
+    queue = asyncio.Queue()
+    bus = EventBus(queue, schedulers, SimpleNamespace(get_conf_info=routes.__getitem__))
+    queue.put_nowait(dropped)
+    queue.put_nowait(healthy)
+    dispatch = asyncio.create_task(bus.dispatch())
+    try:
+        await asyncio.wait_for(processed.wait(), timeout=2)
+    finally:
+        dispatch.cancel()
+        with suppress(asyncio.CancelledError):
+            await dispatch
+
+    assert executed == [healthy]
+    frames = [
+        frame for frame in live if frame["trace"]["trace_id"] == dropped.trace.trace_id
+    ]
+    assert frames[0]["trace"]["state"] == "running"
+    assert "astrbot.config_name" not in frames[0]["trace"]["attributes"]
+    assert frames[1]["trace"]["state"] == "running"
+    assert frames[1]["trace"]["attributes"]["astrbot.config_name"] == "Missing profile"
+    assert frames[-1]["trace"]["state"] == "completed"
+    assert await asyncio.to_thread(persisted.flush)
+    stored = persisted.get_trace(dropped.trace.trace_id)
+    assert stored is not None
+    assert stored["trace"] == frames[-1]["trace"]
+    root = frames[-1]["span"]
+    stored_root = next(
+        span for span in stored["spans"] if span["span_id"] == dropped.trace.span_id
+    )
+    assert stored_root == root
+    assert frames[-1]["trace"]["has_errors"] is True
+    assert root["end_time_unix_nano"] is not None
+    assert root["status"]["code"] == 2
+    assert root["status"]["message"] == (
+        "Message discarded: no pipeline scheduler for the selected profile."
+    )
+    assert root["attributes"]["astrbot.error"] == root["status"]["message"]
+    assert root["attributes"]["astrbot.config_name"] == "Missing profile"
+    stored_healthy = persisted.get_trace(healthy.trace.trace_id)
+    assert stored_healthy is not None
+    assert (
+        stored_healthy["trace"]["attributes"]["astrbot.config_name"]
+        == "Healthy profile"
+    )
+
+
 def test_trace_cleanup_matches_exact_adapter(persisted, capture):
     """Remove a complete trace and its children without SQL wildcard matching."""
     ids = ["bot_%", "BOT_%", "bot_ab", "bot_%-other"]
@@ -443,6 +526,55 @@ def test_database_pages_filters_details_and_restart(persisted, capture):
         assert all(span["end_time_unix_nano"] for span in detail["spans"])
     finally:
         restarted.close()
+
+
+def test_trace_reads_use_indexed_state_and_flags(persisted, capture):
+    """Keep summary and detail consistent with indexed filter columns.
+
+    Args:
+        persisted: Isolated trace database.
+        capture: In-memory trace frames.
+    """
+    trace = TraceSpan("message")
+    trace.record("event_received")
+    trace.record("pipeline_end", status="success")
+    nonmatching = []
+    for _ in range(3):
+        other = TraceSpan("message")
+        other.record("event_received")
+        other.record("pipeline_end", status="success")
+        nonmatching.append(other)
+
+    for frame in capture:
+        assert persisted.append(frame)
+    assert persisted.flush()
+
+    # Simulate indexed updates without updating the JSON snapshots.
+    with sqlite3.connect(persisted.path) as connection:
+        connection.execute(
+            "UPDATE traces SET state='interrupted', has_errors=1, "
+            "has_models=1, has_plugins=1 WHERE trace_id=?",
+            (trace.trace_id,),
+        )
+        # Each decoy is missing one predicate. Ignoring any filter must fail.
+        for other, flags in zip(nonmatching, ((0, 1, 1), (1, 0, 1), (1, 1, 0))):
+            connection.execute(
+                "UPDATE traces SET has_errors=?, has_models=?, has_plugins=? "
+                "WHERE trace_id=?",
+                (*flags, other.trace_id),
+            )
+
+    assert persisted.list_traces()["total"] == 4
+    listing = persisted.list_traces(errors=True, models=True, plugins=True)
+    assert listing["total"] == 1
+    assert [item["trace_id"] for item in listing["traces"]] == [trace.trace_id]
+    summary = listing["traces"][0]
+    detail = persisted.get_trace(trace.trace_id)["trace"]
+    for result in (summary, detail):
+        assert result["state"] == "interrupted"
+        assert result["has_errors"] is True
+        assert result["has_models"] is True
+        assert result["has_plugins"] is True
 
 
 @pytest.mark.parametrize(

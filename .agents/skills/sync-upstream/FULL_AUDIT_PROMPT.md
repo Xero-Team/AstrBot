@@ -23,11 +23,17 @@ python .agents/skills/sync-upstream/scripts/audit_upstream_decisions.py \
 
 python .agents/skills/sync-upstream/scripts/audit_upstream_decisions.py \
   --repo . --range <marker>..<head> --require-review --strict-provenance
+
+python .agents/skills/sync-upstream/scripts/review_stats.py --json
 ```
 
 Read `--json` output when the human report truncates findings. Errors are
 blocking record defects. Warnings may be legitimate for older decisions, but
-each one still needs an explanation.
+each one still needs an explanation. `review_stats.py` reports per-category
+finding precision grouped by `review_prompt_version`; use it to spot a category
+whose reported findings are mostly `disputed` rather than `fixed`. Historical
+records lack `review_prompt_version` and `review_findings`; the audit reports
+the missing prompt version as `info` only, never as an error.
 
 ## Reinspect each record
 
@@ -47,11 +53,19 @@ For every record, re-derive the decision instead of trusting the note:
    still exists.
 7. Check the review fields against the disposition: a non-revisit decision
    needs an independent `pass` review, and `revisit` needs a `revisit` verdict.
+   Check `review_prompt_version` and `review_findings` when present; a
+   `review_findings` outcome of `fixed` should correspond to an appended fix
+   commit or corrected integration commit rather than a rewritten SHA.
 8. Rerun the focused tests named by the record. If no command is recorded, run
    the nearest relevant test yourself.
 9. Reapply `AGENTS.md`, `SKILL.md`, and `REVIEW_RULES.md` to the changed paths,
    including Python 3.15+, no legacy shims, security invariants, generated
    artifacts, OpenAPI, NapCat models, bilingual docs, and lockfiles.
+10. For `adapt`, check for adaptation drift: later upstream fixes touching the
+    same contract, or later fork changes that make the recorded
+    `Fork-Adaptation` explanation stale or wrong.
+11. Check `questions` recorded by the per-commit review: an unanswered question
+    that contradicts a fork invariant at the head is a finding, not a note.
 
 ## Look for ledger drift
 

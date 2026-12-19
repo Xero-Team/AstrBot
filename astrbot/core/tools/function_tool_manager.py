@@ -203,18 +203,26 @@ class FunctionToolManager:
         """Bind the runtime-owned plugin catalog used for activation checks."""
         self._plugins = plugins
 
-    def _register_mcp_tools(self, name: str, mcp_client: MCPClient) -> list[MCPTool]:
+    async def _register_mcp_tools(
+        self, name: str, mcp_client: MCPClient
+    ) -> list[MCPTool]:
         """Replace one server's tools using stable, unambiguous LLM names."""
         previous_active = {
             tool.mcp_tool_name: tool.active
             for tool in self.func_list
             if isinstance(tool, MCPTool) and tool.mcp_server_name == name
         }
-        self.func_list = [
-            tool
-            for tool in self.func_list
-            if not (isinstance(tool, MCPTool) and tool.mcp_server_name == name)
-        ]
+        inactive_names: set[str] = set()
+        if self.preferences is not None:
+            stored_inactive = await self.preferences.global_get(
+                "inactivated_llm_tools", []
+            )
+            if isinstance(stored_inactive, list):
+                inactive_names = {
+                    entry
+                    for entry in stored_inactive
+                    if isinstance(entry, str) and entry
+                }
         registered: list[MCPTool] = []
         raw_names: set[str] = set()
         for mcp_tool in mcp_client.tools:
@@ -245,6 +253,8 @@ class FunctionToolManager:
                     llm_tool_name=llm_tool_name,
                 )
                 function_tool.active = previous_active.get(original_name, True)
+                if llm_tool_name in inactive_names:
+                    function_tool.active = False
             except MCPToolNameAllocationError as exc:
                 logger.error(
                     "Refusing to register MCP tool for server %r: %s", name, exc
@@ -252,7 +262,13 @@ class FunctionToolManager:
                 continue
             registered.append(function_tool)
 
-        self.func_list.extend(registered)
+        # Build every tool before touching func_list so a rejected tool schema
+        # leaves the previous registration intact.
+        self.func_list = [
+            tool
+            for tool in self.func_list
+            if not (isinstance(tool, MCPTool) and tool.mcp_server_name == name)
+        ] + registered
         return registered
 
     async def _on_mcp_catalog_changed(self, name: str, catalog: str) -> None:
@@ -260,7 +276,7 @@ class FunctionToolManager:
         if catalog == "tools":
             runtime = self._mcp_server_runtime.get(name)
             if runtime is not None:
-                self._register_mcp_tools(name, runtime.client)
+                await self._register_mcp_tools(name, runtime.client)
 
     def get_or_create_runtime_state(
         self,
@@ -665,7 +681,7 @@ class FunctionToolManager:
                 # Connection, initial discovery and registration are one
                 # operation. Any registration error must resolve connect_done
                 # and remove the runtime instead of becoming a fake timeout.
-                self._register_mcp_tools(name, mcp_client)
+                await self._register_mcp_tools(name, mcp_client)
                 logger.info(
                     "Connected to MCP server %s, Tools: %s",
                     name,

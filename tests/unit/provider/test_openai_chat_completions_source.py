@@ -1,13 +1,17 @@
 import base64
+import copy
 import logging
+from contextlib import aclosing
 from io import BytesIO
 from types import SimpleNamespace
 
 import httpx
 import pytest
+from openai._models import construct_type
 from openai.types.chat.chat_completion import ChatCompletion
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 from PIL import Image as PILImage
+from sqlmodel import select
 
 import astrbot.core.provider.sources.openai_chat_completions_source as openai_chat_completions_module
 import astrbot.core.provider.sources.request_retry as request_retry
@@ -20,6 +24,7 @@ from astrbot.core.agent.message import (
     ToolCallMessageSegment,
 )
 from astrbot.core.agent.tool import FunctionTool, ToolSet
+from astrbot.core.db.po import ChatRequestStat
 from astrbot.core.exceptions import EmptyModelOutputError
 from astrbot.core.provider.sources.groq_source import ProviderGroq
 from astrbot.core.provider.sources.openai_chat_completions_source import (
@@ -1570,6 +1575,196 @@ async def test_query_injects_reasoning_effort_none_for_ollama(monkeypatch):
         await provider.terminate()
 
 
+def _empty_parameters_toolset() -> ToolSet:
+    return ToolSet(
+        [
+            FunctionTool(
+                name="noop",
+                description="Takes no arguments.",
+                parameters={"type": "object", "properties": {}},
+            )
+        ]
+    )
+
+
+def _completion_ok(model: str = "gemini-2.5-flash") -> ChatCompletion:
+    return ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion",
+            "created": 0,
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+            },
+        }
+    )
+
+
+class _LegacyEmptyParametersError(Exception):
+    def __init__(self, message: str, *, status_code: int = 400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@pytest.mark.asyncio
+async def test_query_keeps_empty_tool_parameters_for_gemini_by_default(monkeypatch):
+    provider = _make_provider({"model": "gemini-2.5-flash"})
+    try:
+        captured: dict = {}
+
+        async def fake_create(**kwargs):
+            captured.update(kwargs)
+            return _completion_ok()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        await provider._query(
+            payloads={
+                "model": "gemini-2.5-flash",
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+            tools=_empty_parameters_toolset(),
+        )
+
+        function = captured["tools"][0]["function"]
+        assert function["parameters"] == {"type": "object", "properties": {}}
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_retries_without_empty_tool_parameters_on_legacy_400(
+    monkeypatch, caplog
+):
+    provider = _make_provider({"model": "gemini-2.5-flash"})
+    try:
+        calls: list[dict] = []
+
+        async def fake_create(**kwargs):
+            calls.append(copy.deepcopy(kwargs))
+            tools = kwargs.get("tools")
+            if tools and "parameters" in tools[0]["function"]:
+                raise _LegacyEmptyParametersError(
+                    "Invalid JSON payload received: properties must be non-empty for object type"
+                )
+            return _completion_ok()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+        toolset = _empty_parameters_toolset()
+
+        response = await provider._query(
+            payloads={
+                "model": "gemini-2.5-flash",
+                "messages": [{"role": "user", "content": "hello"}],
+            },
+            tools=toolset,
+        )
+
+        assert response.completion_text == "ok"
+        assert len(calls) == 2
+        assert "parameters" in calls[0]["tools"][0]["function"]
+        assert "parameters" not in calls[1]["tools"][0]["function"]
+        assert toolset.openai_chat_completions_schema()[0]["function"][
+            "parameters"
+        ] == {"type": "object", "properties": {}}
+        assert "retrying once with empty parameters omitted" in caplog.text
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_does_not_retry_unrelated_400(monkeypatch):
+    provider = _make_provider({"model": "gemini-2.5-flash"})
+    try:
+        calls = 0
+
+        async def fake_create(**_kwargs):
+            nonlocal calls
+            calls += 1
+            raise _LegacyEmptyParametersError("model not found")
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        with pytest.raises(_LegacyEmptyParametersError, match="model not found"):
+            await provider._query(
+                payloads={
+                    "model": "gemini-2.5-flash",
+                    "messages": [{"role": "user", "content": "hello"}],
+                },
+                tools=_empty_parameters_toolset(),
+            )
+
+        assert calls == 1
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_stream_retries_without_empty_tool_parameters_on_legacy_400(
+    monkeypatch,
+):
+    provider = _make_provider({"model": "gemini-2.5-flash"})
+    try:
+        calls: list[dict] = []
+
+        async def fake_create(**kwargs):
+            calls.append(copy.deepcopy(kwargs))
+            tools = kwargs.get("tools")
+            if tools and "parameters" in tools[0]["function"]:
+                raise _LegacyEmptyParametersError(
+                    "Invalid JSON payload received: properties should be non-empty for object type"
+                )
+
+            async def fake_stream():
+                yield ChatCompletionChunk.model_validate(
+                    {
+                        "id": "chatcmpl-stream",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "gemini-2.5-flash",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "content": "ok"},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                    }
+                )
+
+            return fake_stream()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        chunks = [
+            chunk
+            async for chunk in provider._query_stream(
+                payloads={
+                    "model": "gemini-2.5-flash",
+                    "messages": [{"role": "user", "content": "hello"}],
+                },
+                tools=_empty_parameters_toolset(),
+            )
+        ]
+
+        assert chunks[-1].completion_text == "ok"
+        assert len(calls) == 2
+        assert "parameters" in calls[0]["tools"][0]["function"]
+        assert "parameters" not in calls[1]["tools"][0]["function"]
+    finally:
+        await provider.terminate()
+
+
 @pytest.mark.asyncio
 async def test_parse_openai_completion_raises_empty_model_output_error():
     provider = _make_provider()
@@ -1667,8 +1862,11 @@ async def test_parse_openai_completion_rejects_invalid_nested_data():
 
 
 @pytest.mark.asyncio
-async def test_query_stream_extracts_usage_from_empty_choices_chunk(monkeypatch):
+async def test_query_stream_extracts_usage_from_empty_choices_chunk(
+    monkeypatch, temp_db
+):
     provider = _make_provider()
+    provider.chat_usage_writer = temp_db.chat_usage_writer
     try:
         chunks = [
             ChatCompletionChunk.model_validate(
@@ -1731,6 +1929,7 @@ async def test_query_stream_extracts_usage_from_empty_choices_chunk(monkeypatch)
             return fake_stream()
 
         monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+        monkeypatch.setattr(provider, "_request_client", lambda: provider.client)
 
         responses = [
             response
@@ -1749,8 +1948,269 @@ async def test_query_stream_extracts_usage_from_empty_choices_chunk(monkeypatch)
         assert final_response.usage.input_other == 62
         assert final_response.usage.input_cached == 2488
         assert final_response.usage.output == 125
+
+        async with aclosing(provider.text_chat_stream(prompt="hello")) as stream:
+            assert (await anext(stream)).is_chunk
+
+        await temp_db.chat_usage_writer.flush()
+        async with temp_db.get_db() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(ChatRequestStat).order_by(ChatRequestStat.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert [(row.status, row.token_output) for row in rows] == [
+            ("completed", 125),
+            ("aborted", None),
+        ]
+        assert rows[0].token_input_other == 62
+        assert rows[0].time_to_first_token is not None
     finally:
         await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_stream_normalizes_tool_call_identity_and_index(monkeypatch):
+    """A repeated tool identity with a sparse or omitted index stays one call.
+
+    Chunk fields are concatenated while accumulating and a sparse upstream index
+    does not match the active call, so one call is sent with a replayed identity,
+    a sparse starting index, and continuation frames that omit the index.
+    """
+    provider = _make_provider()
+    tool_set = ToolSet(
+        [
+            FunctionTool(
+                name="read",
+                description="Read a file.",
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                },
+            )
+        ]
+    )
+
+    def chunk(delta: dict, finish_reason: str | None = None) -> ChatCompletionChunk:
+        return ChatCompletionChunk.model_validate(
+            {
+                "id": "chatcmpl-stream",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {"index": 0, "delta": delta, "finish_reason": finish_reason}
+                ],
+            }
+        )
+
+    def lenient_chunk(
+        delta: dict, finish_reason: str | None = None
+    ) -> ChatCompletionChunk:
+        """Build a chunk without validation so an omitted index reaches the provider."""
+        return construct_type(
+            type_=ChatCompletionChunk,
+            value={
+                "id": "chatcmpl-stream",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {"index": 0, "delta": delta, "finish_reason": finish_reason}
+                ],
+            },
+        )
+
+    async def run(chunks: list[ChatCompletionChunk]):
+        async def fake_stream():
+            for item in chunks:
+                yield item
+
+        async def fake_create(**kwargs):
+            return fake_stream()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+        responses = [
+            response
+            async for response in provider._query_stream(
+                payloads={
+                    "model": "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": "hello"}],
+                },
+                tools=tool_set,
+            )
+        ]
+        return responses[-1]
+
+    try:
+        # Repeated identity, a sparse starting index, and continuation frames
+        # without an index all belong to one call.
+        repeated = await run(
+            [
+                chunk(
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": 1,
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {"name": "read", "arguments": '{"pa'},
+                            }
+                        ],
+                    }
+                ),
+                lenient_chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {
+                                    "name": "read",
+                                    "arguments": 'th": "x"}',
+                                },
+                            }
+                        ]
+                    }
+                ),
+                lenient_chunk({"tool_calls": [{"function": {"arguments": ""}}]}),
+                chunk({}, "tool_calls"),
+            ]
+        )
+        assert repeated.tools_call_name == ["read"]
+        assert repeated.tools_call_ids == ["call_a"]
+        assert repeated.tools_call_args == [{"path": "x"}]
+    finally:
+        await provider.terminate()
+
+
+def test_sanitize_assistant_messages_renames_reused_ids_across_rounds():
+    def call(call_id):
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "search", "arguments": "{}"},
+        }
+
+    payloads = {
+        "messages": [
+            {"role": "assistant", "tool_calls": [call("search")]},
+            {"role": "tool", "tool_call_id": "search", "content": "first"},
+            {"role": "assistant", "tool_calls": [call("search")]},
+            {"role": "tool", "tool_call_id": "search", "content": "second"},
+            {"role": "assistant", "tool_calls": [call("call_astrbot_2_0")]},
+            {"role": "tool", "tool_call_id": "call_astrbot_2_0", "content": "third"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    messages = payloads["messages"]
+    first = messages[0]["tool_calls"][0]["id"]
+    second = messages[2]["tool_calls"][0]["id"]
+    third = messages[4]["tool_calls"][0]["id"]
+    assert (first, third) == ("search", "call_astrbot_2_0")
+    assert len({first, second, third}) == 3
+    assert [messages[i]["tool_call_id"] for i in (1, 3, 5)] == [
+        first,
+        second,
+        third,
+    ]
+    assert [messages[i]["content"] for i in (1, 3, 5)] == [
+        "first",
+        "second",
+        "third",
+    ]
+    sanitized = copy.deepcopy(payloads)
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+    assert payloads == sanitized
+
+
+def test_sanitize_assistant_messages_keeps_only_resolved_unambiguous_calls():
+    def call(call_id, argument):
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "search", "arguments": argument},
+        }
+
+    payloads = {
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    call("duplicate", "first"),
+                    call("duplicate", "second"),
+                    call("unique", "third"),
+                    call("missing", "fourth"),
+                ],
+            },
+            {"role": "tool", "tool_call_id": "duplicate", "content": "ambiguous"},
+            {"role": "tool", "tool_call_id": "unique", "content": "known"},
+            {"role": "assistant", "content": "done"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    assert payloads["messages"] == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": None, "tool_calls": [call("unique", "third")]},
+        {"role": "tool", "tool_call_id": "unique", "content": "known"},
+        {"role": "assistant", "content": "done"},
+    ]
+
+
+def test_sanitize_assistant_messages_omits_empty_ambiguous_batch():
+    payloads = {
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "duplicate", "function": {"name": "first"}},
+                    {"id": "duplicate", "function": {"name": "second"}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "duplicate", "content": "ambiguous"},
+            {"role": "assistant", "content": "done"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    assert payloads["messages"] == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "done"},
+    ]
+
+
+def test_sanitize_assistant_messages_does_not_match_results_across_removed_batch():
+    payloads = {
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "tool_calls": [{"id": "reused"}]},
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "reused"}, {"id": "reused"}],
+            },
+            {"role": "tool", "tool_call_id": "reused", "content": "ambiguous"},
+            {"role": "assistant", "content": "done"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    assert payloads["messages"] == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "done"},
+    ]
 
 
 def test_sanitize_assistant_messages_removes_orphaned_tool_messages():
@@ -1884,18 +2344,150 @@ def test_sanitize_assistant_messages_resets_tool_ids_after_non_tool_message():
     ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
 
     assert payloads["messages"] == [
+        {"role": "user", "content": "new turn"},
+    ]
+
+
+def test_sanitize_assistant_messages_removes_malformed_tool_calls():
+    valid_call = {
+        "id": "call_ok",
+        "type": "function",
+        "function": {"name": "search", "arguments": "{}"},
+    }
+    payloads = {
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    "not-a-dict",
+                    {"type": "function", "function": {"name": "no_id"}},
+                    {"id": "", "type": "function", "function": {"name": "empty_id"}},
+                    {"id": 123, "type": "function", "function": {"name": "int_id"}},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "checking",
+                "tool_calls": [
+                    "bad-entry",
+                    {"type": "function", "function": {"name": "missing_id"}},
+                    valid_call,
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_ok", "content": "result"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    assert payloads["messages"] == [
+        {"role": "user", "content": "hello"},
+        {
+            "role": "assistant",
+            "content": "checking",
+            "tool_calls": [valid_call],
+        },
+        {"role": "tool", "tool_call_id": "call_ok", "content": "result"},
+    ]
+
+
+def test_sanitize_assistant_messages_rejects_delayed_result_for_reused_unanswered_id():
+    def call(call_id: str, name: str = "search") -> dict:
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": name, "arguments": "{}"},
+        }
+
+    payloads = {
+        "messages": [
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "tool_calls": [call("search")]},
+            {"role": "user", "content": "retry"},
+            {
+                "role": "assistant",
+                "tool_calls": [call("search"), call("lookup", "lookup")],
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "delayed old result"},
+            {"role": "tool", "tool_call_id": "lookup", "content": "fresh lookup"},
+            {"role": "assistant", "content": "done"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    assert payloads["messages"] == [
+        {"role": "user", "content": "first"},
+        {"role": "user", "content": "retry"},
         {
             "role": "assistant",
             "content": None,
-            "tool_calls": [
-                {
-                    "id": "call_00",
-                    "type": "function",
-                    "function": {"name": "search", "arguments": "{}"},
-                }
-            ],
+            "tool_calls": [call("lookup", "lookup")],
         },
-        {"role": "user", "content": "new turn"},
+        {"role": "tool", "tool_call_id": "lookup", "content": "fresh lookup"},
+        {"role": "assistant", "content": "done"},
+    ]
+
+
+def test_sanitize_assistant_messages_avoids_orphan_tool_call_id_collision():
+    def call(call_id: str) -> dict:
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "search", "arguments": "{}"},
+        }
+
+    payloads = {
+        "messages": [
+            {"role": "assistant", "tool_calls": [call("search")]},
+            {"role": "tool", "tool_call_id": "search", "content": "first"},
+            {"role": "assistant", "tool_calls": [call("search")]},
+            {"role": "tool", "tool_call_id": "call_astrbot_2_0", "content": "orphan"},
+            {"role": "tool", "tool_call_id": "search", "content": "second"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    messages = payloads["messages"]
+    assert len(messages) == 4
+    second_call_id = messages[2]["tool_calls"][0]["id"]
+    assert second_call_id != "search"
+    assert second_call_id != "call_astrbot_2_0"
+    assert messages[3] == {
+        "role": "tool",
+        "tool_call_id": second_call_id,
+        "content": "second",
+    }
+
+
+def test_sanitize_assistant_messages_keeps_prior_valid_round_before_later_ambiguous_batch():
+    def call(call_id: str) -> dict:
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "search", "arguments": "{}"},
+        }
+
+    payloads = {
+        "messages": [
+            {"role": "assistant", "tool_calls": [call("dup")]},
+            {"role": "tool", "tool_call_id": "dup", "content": "valid earlier"},
+            {"role": "assistant", "tool_calls": [call("dup"), call("dup")]},
+            {"role": "assistant", "tool_calls": [call("dup")]},
+            {"role": "tool", "tool_call_id": "dup", "content": "ambiguous delayed"},
+            {"role": "assistant", "content": "done"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    assert payloads["messages"] == [
+        {"role": "assistant", "content": None, "tool_calls": [call("dup")]},
+        {"role": "tool", "tool_call_id": "dup", "content": "valid earlier"},
+        {"role": "assistant", "content": "done"},
     ]
 
 
@@ -2061,6 +2653,7 @@ async def test_query_converts_empty_content_to_none_with_tool_calls(monkeypatch)
                         }
                     ],
                 },
+                {"role": "tool", "tool_call_id": "call-123", "content": "result"},
                 {"role": "user", "content": "world"},
             ],
         }
@@ -2069,7 +2662,7 @@ async def test_query_converts_empty_content_to_none_with_tool_calls(monkeypatch)
 
         # The assistant message with tool_calls should be kept but content set to None
         messages = captured_kwargs["messages"]
-        assert len(messages) == 3
+        assert len(messages) == 4
         assert messages[1]["role"] == "assistant"
         assert messages[1]["content"] is None
         assert messages[1]["tool_calls"] is not None
@@ -2183,6 +2776,7 @@ async def test_query_keeps_assistant_message_with_tool_calls_and_none_content(
                         }
                     ],
                 },
+                {"role": "tool", "tool_call_id": "call-123", "content": "result"},
                 {"role": "user", "content": "world"},
             ],
         }
@@ -2191,7 +2785,7 @@ async def test_query_keeps_assistant_message_with_tool_calls_and_none_content(
 
         # The assistant message with tool_calls should be kept
         messages = captured_kwargs["messages"]
-        assert len(messages) == 3
+        assert len(messages) == 4
         assert messages[1]["role"] == "assistant"
         assert messages[1]["content"] is None
         assert messages[1]["tool_calls"] is not None

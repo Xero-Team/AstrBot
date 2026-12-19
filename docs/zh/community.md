@@ -10,7 +10,7 @@
 
 ## 上游 AstrBot 社区渠道
 
-下列 QQ 群、Discord、Astrbook 和玖帕喵是**上游 AstrBot 社区渠道**，不代表本 fork 支持或值班。在这些渠道提问时，请标明你运行的是 Xero-Team fork，以免和上游行为混淆。
+下列 QQ 群、腾讯频道、调查问卷、Discord、Astrbook 和玖帕喵是**上游 AstrBot 社区渠道**，不代表本 fork 支持或值班。在这些渠道提问时，请标明你运行的是 Xero-Team fork，以免和上游行为混淆。
 
 ### QQ 群（上游）
 
@@ -32,6 +32,14 @@
 - 17 群：201300335
 - 18 群：167034393
 - 上游核心开发交流群：975206796
+
+### 腾讯频道（上游）
+
+<https://pd.qq.com/s/7o9bthcr47>
+
+### 调查问卷（上游）
+
+- [【腾讯文档】AstrBot 社区问题反馈 & 功能许愿箱（30秒极速提交）](https://docs.qq.com/form/page/DV0JFdWFFc09KRnN0)
 
 ### Discord（上游）
 

@@ -105,7 +105,7 @@ tenant the requester cannot write or resurrects revoked device trust.
 
 **Migration defaults and ownership.** The main DB uses a forward-only migration
 ledger with per-step checksums; KB metadata and per-KB document stores have
-their own ledgers. Config documents use `schema_revision` (currently 6),
+their own ledgers. Config documents use `schema_revision` (currently 7),
 forward-only, and refuse a revision newer than the build. Old records that lack
 owner/ACL/lifecycle fields, colliding ids, partial rollout, and rollback are
 candidates. Do not edit an applied step.

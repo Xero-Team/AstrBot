@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
-CONFIG_SCHEMA_REVISION = 6
+CONFIG_SCHEMA_REVISION = 7
 
 
 class ConfigMigrationError(RuntimeError):
@@ -203,6 +203,24 @@ def _migrate_local_sandbox_policy(conf: dict) -> bool:
     return changed
 
 
+def _migrate_removed_qqofficial_use_markdown(conf: dict) -> bool:
+    """Drop the removed QQ Official adapter use_markdown option."""
+    platforms = conf.get("platform")
+    if not isinstance(platforms, list):
+        return False
+
+    changed = False
+    for platform_config in platforms:
+        if (
+            isinstance(platform_config, dict)
+            and platform_config.get("type") in {"qq_official", "qq_official_webhook"}
+            and "use_markdown" in platform_config
+        ):
+            platform_config.pop("use_markdown")
+            changed = True
+    return changed
+
+
 def migrate_config_dict(conf: dict) -> bool:
     """Bring a raw configuration document to the current revision.
 
@@ -247,6 +265,8 @@ def migrate_config_dict(conf: dict) -> bool:
             changed |= _migrate_retired_computer_use_runtime(conf)
         elif revision == 5:
             changed |= _migrate_local_sandbox_policy(conf)
+        elif revision == 6:
+            changed |= _migrate_removed_qqofficial_use_markdown(conf)
         revision += 1
         changed = True
 

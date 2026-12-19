@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -47,7 +48,15 @@ def test_detect_local_runtime_info_reports_appcontainer_on_windows(
     assert info["sandbox"] == {"backend": "appcontainer", "status": "detected"}
 
 
-def test_create_process_sandbox_matches_runtime_probe() -> None:
+def test_create_process_sandbox_matches_runtime_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if sys.platform == "win32":
+        from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+            windows_state,
+        )
+
+        monkeypatch.setattr(windows_state, "_ready", True)
     info = detect_local_runtime_info()
     if info["sandbox"]["status"] in {"unsupported", "missing"}:
         with pytest.raises(RuntimeError):
@@ -160,7 +169,15 @@ def test_read_fd_at_reads_offset(tmp_path: Path) -> None:
         os.close(fd)
 
 
-def test_sandbox_prepare_command_rejects_empty_argv(tmp_path: Path) -> None:
+def test_sandbox_prepare_command_rejects_empty_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform == "win32":
+        from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+            windows_state,
+        )
+
+        monkeypatch.setattr(windows_state, "_ready", True)
     info = detect_local_runtime_info()
     if info["sandbox"]["status"] in {"unsupported", "missing"}:
         pytest.skip("No Local process sandbox backend is available.")

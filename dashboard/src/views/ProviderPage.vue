@@ -801,6 +801,16 @@ async function testSingleProvider(provider: LegacyProvider) {
   overflow: auto;
 }
 
+.provider-empty-state {
+  flex: 1;
+  min-height: 420px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: rgb(var(--v-theme-on-surface-variant));
+}
+
 @container provider-workbench (max-width: 960px) {
   .provider-workbench {
     grid-template-columns: minmax(0, 1fr);
@@ -823,6 +833,11 @@ async function testSingleProvider(provider: LegacyProvider) {
 
   .provider-tab {
     padding-inline: 11px;
+  }
+
+  .provider-empty-state {
+    min-height: 260px;
+    padding: var(--astrbot-space-6);
   }
 }
 </style>

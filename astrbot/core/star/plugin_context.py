@@ -22,7 +22,11 @@ from astrbot.core.auth.models import Decision, Resource, Role, Subject
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.i18n import get_config_locale
 from astrbot.core.message.message_event_result import MessageChain
-from astrbot.core.platform.astr_message_event import AstrMessageEvent, MessageSession
+from astrbot.core.platform.astr_message_event import (
+    AstrMessageEvent,
+    MessageSession,
+    current_message_event,
+)
 from astrbot.core.platform.onebot_capability import OneBotCapability
 from astrbot.core.platform.send_result import DeliveryReceipt, PlatformSendResult
 from astrbot.core.platform.session_bridge import (
@@ -58,7 +62,6 @@ if TYPE_CHECKING:
     from astrbot.core.db.protocols import CommandStore, UmoAliasStore
     from astrbot.core.execution_context import CoreExecutionContext
     from astrbot.core.file_token_service import FileTokenService
-    from astrbot.core.knowledge_base.kb_mgr import KnowledgeBaseManager
     from astrbot.core.prompt_mgr import PromptManager
     from astrbot.core.provider.manager import ProviderManager
     from astrbot.core.runtime_catalogs import RuntimeCatalogs
@@ -691,6 +694,40 @@ class ConversationCapability:
         """Delete a conversation from a session."""
         await self._manager.delete_conversation(umo, conversation_id)
 
+    def on_deleted(
+        self,
+        *,
+        current: Callable[[str], object] | None = None,
+        platform: Callable[[str], None] | None = None,
+    ) -> Callable[[], None]:
+        """Register cleanup hooks for deleted conversations.
+
+        Args:
+            current: Called with the session origin when its active conversation
+                is deleted.
+            platform: Called with an adapter ID after all of its conversations
+                are purged.
+
+        Returns:
+            Callable that unregisters the hooks it installed.
+        """
+        manager = self._manager
+        unregister_callbacks: list[Callable[[], None]] = []
+        if current is not None:
+            unregister_callbacks.append(
+                manager.register_on_current_conversation_deleted(current)
+            )
+        if platform is not None:
+            unregister_callbacks.append(
+                manager.register_on_platform_conversations_deleted(platform)
+            )
+
+        def unregister() -> None:
+            for unregister_callback in unregister_callbacks:
+                unregister_callback()
+
+        return unregister
+
     def stop_active_events(
         self,
         umo: str,
@@ -743,30 +780,24 @@ class ConversationCapability:
         The SQL session remains internal to this capability.  Plugins receive
         only the aggregate values needed for display or accounting.
         """
-        from sqlalchemy import case, func, select
-        from sqlmodel import col
+        from sqlalchemy import func, select
 
-        from astrbot.core.db.po import ProviderStat
+        from astrbot.core.db.chat_usage import chat_usage
 
         async with self._statistics_store.get_db() as session:
             result = await session.execute(
                 select(
-                    func.count(case((col(ProviderStat.id).is_not(None), 1))).label(
-                        "record_count",
-                    ),
-                    func.coalesce(func.sum(ProviderStat.token_input_other), 0).label(
+                    func.count().label("record_count"),
+                    func.coalesce(func.sum(chat_usage.c.token_input_other), 0).label(
                         "total_input_other",
                     ),
-                    func.coalesce(func.sum(ProviderStat.token_input_cached), 0).label(
+                    func.coalesce(func.sum(chat_usage.c.token_input_cached), 0).label(
                         "total_input_cached",
                     ),
-                    func.coalesce(func.sum(ProviderStat.token_output), 0).label(
+                    func.coalesce(func.sum(chat_usage.c.token_output), 0).label(
                         "total_output",
                     ),
-                ).where(
-                    col(ProviderStat.agent_type) == "internal",
-                    col(ProviderStat.conversation_id) == conversation_id,
-                )
+                ).where(chat_usage.c.conversation_id == conversation_id)
             )
             stats = result.one()
         return ConversationTokenUsage(
@@ -931,10 +962,11 @@ class CronCapability:
 class KnowledgeCapability:
     """Knowledge-base operations exposed as a constrained facade."""
 
-    __slots__ = ("_manager",)
+    __slots__ = ("_execution", "_manager")
 
-    def __init__(self, manager: KnowledgeBaseManager) -> None:
-        self._manager = manager
+    def __init__(self, execution: CoreExecutionContext) -> None:
+        self._execution = execution
+        self._manager = execution.kb_manager
 
     async def list(self) -> list[Any]:
         """List available knowledge bases."""
@@ -954,6 +986,7 @@ class KnowledgeCapability:
             knowledge_base_names,
             top_k_fusion=top_k_fusion,
             top_m_final=top_m_final,
+            locale=await self._execution.get_locale(),
         )
 
 
@@ -1621,17 +1654,22 @@ class PluginContext:
         self.authz = authz
         self.i18n = i18n
 
-    def locale(self, umo: str | None = None) -> str:
+    async def get_locale(self, umo: str | None = None) -> str:
         """Resolve the bot reply language for a session.
 
         Args:
-            umo: Unified message origin. Omit to use the default profile.
+            umo: Unified message origin. Omit to use the active message's
+                session, or the default profile if there is no active message.
 
         Returns:
             ``zh-CN`` or ``en-US`` from the effective configuration, falling
             back to ``zh-CN`` when missing or unsupported. This is independent
             of the WebUI display language.
         """
+        if umo is None:
+            event = current_message_event.get()
+            if event is not None and event._execution_active:
+                umo = event.unified_msg_origin
         return get_config_locale(self.config.get(umo))
 
     @classmethod
@@ -1661,7 +1699,7 @@ class PluginContext:
             ),
             prompts=PromptCapability(execution.prompt_manager),
             cron=CronCapability(execution.cron_manager),
-            knowledge=KnowledgeCapability(execution.kb_manager),
+            knowledge=KnowledgeCapability(execution),
             platform_actions=PlatformActionsCapability(execution),
             onebot=OneBotCapability(execution),
             telegram=TelegramCapability(execution),

@@ -9,6 +9,7 @@ import {
 } from '@/api/v1';
 import { useProviderModelSelection } from '@/composables/useProviderModelSelection';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { getPluginInstallReturnUrl } from '@/utils/pluginInstallLink';
 
 // Imported lazily so the router module (which reads this store in its guards)
 // does not form a static import cycle with the store.
@@ -57,16 +58,27 @@ export const useAuthStore = defineStore('auth', {
         localStorage.removeItem('password_upgrade_required');
       }
 
-      const onboardingCompleted = await this.checkOnboardingCompleted();
+      const { router } = await import('@/router');
+      const installReturnUrl = getPluginInstallReturnUrl(
+        router,
+        router.currentRoute.value.query.redirect || this.returnUrl,
+      );
       this.returnUrl = null;
       if (passwordWarning) {
-        void navigateTo('/auth/setup');
+        await router.replace({
+          path: '/auth/setup',
+          query: { redirect: installReturnUrl },
+        });
         return;
       }
-      if (onboardingCompleted) {
-        void navigateTo('/dashboard');
+      if (installReturnUrl) {
+        await router.replace(installReturnUrl);
+        return;
+      }
+      if (await this.checkOnboardingCompleted()) {
+        await router.push('/dashboard');
       } else {
-        void navigateTo('/welcome');
+        await router.push('/welcome');
       }
     },
     async login(

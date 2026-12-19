@@ -10,12 +10,15 @@ import pytest
 from starlette.datastructures import UploadFile
 
 import astrbot.dashboard.services.chat_service as chat_service_module
+from astrbot.core.db.sqlite import SQLiteDatabase
+from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
 from astrbot.core.webchat.queue_manager import WebChatQueueManager
 from astrbot.core.webchat.result_reducer import BotMessageAccumulator
 from astrbot.core.webchat.run_coordinator import WebChatRun, WebChatRunCoordinator
 from astrbot.dashboard.api import open_api as open_api_routes
 from astrbot.dashboard.api.auth import AuthContext as DashboardAuthContext
 from astrbot.dashboard.services.chat_service import (
+    WEBCHAT_AUDIO_MIME_TYPES,
     WEBCHAT_IMAGE_MIME_TYPES,
     ChatRunState,
     ChatService,
@@ -292,7 +295,7 @@ def test_bot_message_accumulator_merges_streaming_reasoning_and_tool_results():
     ]
 
 
-def test_bot_message_accumulator_flushes_unfinished_tool_calls_when_requested():
+def test_bot_message_accumulator_marks_unfinished_tool_calls_unknown_on_final():
     accumulator = BotMessageAccumulator()
 
     accumulator.add_plain(
@@ -301,10 +304,16 @@ def test_bot_message_accumulator_flushes_unfinished_tool_calls_when_requested():
         streaming=True,
     )
 
-    assert accumulator.build_message_parts(include_pending_tool_calls=True) == [
+    assert accumulator.build_message_parts() == [
         {
             "type": "tool_call",
             "tool_calls": [{"id": "call-2", "name": "web_search"}],
+        }
+    ]
+    assert accumulator.build_message_parts(final=True) == [
+        {
+            "type": "tool_call",
+            "tool_calls": [{"id": "call-2", "name": "web_search", "phase": "unknown"}],
         }
     ]
     assert accumulator.pending_tool_calls == {}
@@ -320,6 +329,20 @@ def test_bot_message_accumulator_add_part_flushes_pending_text():
     assert accumulator.build_message_parts() == [
         {"type": "plain", "text": "Partial"},
         {"type": "error", "code": "noProvider", "message": "No model"},
+    ]
+
+
+def test_bot_message_accumulator_starts_new_plain_part_after_break():
+    accumulator = BotMessageAccumulator()
+
+    accumulator.add_plain("OBSOLETE-", chain_type=None, streaming=True)
+    accumulator.end_plain_segment()
+    accumulator.add_plain("UPDATED", chain_type=None, streaming=True)
+    accumulator.add_plain("!", chain_type=None, streaming=True)
+
+    assert accumulator.build_message_parts() == [
+        {"type": "plain", "text": "OBSOLETE-"},
+        {"type": "plain", "text": "UPDATED!"},
     ]
 
 
@@ -431,6 +454,29 @@ async def test_resolve_attachment_file_rejects_missing_attachment(tmp_path):
 
     with pytest.raises(ChatServiceError, match="Attachment not found"):
         await service.resolve_attachment_file("att-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("suffix", "expected_mime_type"),
+    WEBCHAT_AUDIO_MIME_TYPES.items(),
+)
+async def test_resolve_webchat_file_uses_the_audio_suffix_mime_type(
+    tmp_path,
+    suffix: str,
+    expected_mime_type: str,
+) -> None:
+    service = _service()
+    attachments_dir = tmp_path / "attachments"
+    attachments_dir.mkdir()
+    service.attachments_dir = str(attachments_dir)
+    audio_path = attachments_dir / f"record{suffix}"
+    audio_path.write_bytes(b"audio")
+
+    resolved_path, mime_type = await service.resolve_webchat_file(audio_path.name)
+
+    assert resolved_path == str(audio_path.resolve())
+    assert mime_type == expected_mime_type
 
 
 @pytest.mark.asyncio
@@ -687,7 +733,8 @@ async def test_build_chat_stream_saves_plain_response_and_emits_saved_events(
         },
     )
     service.platform_history_mgr.insert.assert_awaited_once()
-    service.save_bot_message.assert_awaited_once_with(
+    save_calls = service.save_bot_message.await_args_list
+    assert save_calls[0] == call(
         "session-1",
         [{"type": "plain", "text": "hello"}],
         {},
@@ -695,7 +742,10 @@ async def test_build_chat_stream_saves_plain_response_and_emits_saved_events(
         "mid-1",
         "webchat",
         None,
+        record=None,
     )
+    assert save_calls[-1].args[1] == [{"type": "plain", "text": "hello"}]
+    assert save_calls[-1].kwargs["record"] is bot_record
     remove_back_queue.assert_called_once_with("mid-1")
 
     payloads = [
@@ -708,9 +758,11 @@ async def test_build_chat_stream_saves_plain_response_and_emits_saved_events(
         "user_message_saved",
         "plain",
         "message_saved",
+        "message_saved",
         "end",
     ]
     assert payloads[3]["data"]["id"] == 2
+    assert payloads[4]["data"]["id"] == 2
 
 
 @pytest.mark.asyncio
@@ -809,6 +861,58 @@ async def test_build_chat_stream_preserves_error_part_and_partial_output(monkeyp
     assert [payload["data"] for payload in payloads if payload["type"] == "error"] == [
         error
     ]
+
+
+@pytest.mark.asyncio
+async def test_consume_chat_run_keeps_preprocessing_failure_status_and_skips_duplicate_save():
+    service = _service()
+    service.save_bot_message = AsyncMock(
+        return_value=_history_record(9, {"type": "bot", "message": []})
+    )
+    webchat_run = _create_webchat_run(
+        service,
+        session_id="session-1",
+        username="alice",
+        request_id="run-preprocess-error",
+    )
+    run = ChatRunState(
+        run=webchat_run,
+        llm_checkpoint_id="ck-error",
+        platform_history_id="webchat",
+    )
+    service.chat_run_states["run-preprocess-error"] = run
+    error = {
+        "code": "ffmpegNotFound",
+        "message": (
+            "Audio processing failed: FFmpeg was not found in the AstrBot "
+            "runtime environment."
+        ),
+    }
+    await webchat_run.back_queue.put(
+        {
+            "type": "error",
+            "data": error,
+            "streaming": False,
+            "message_id": "run-preprocess-error",
+        }
+    )
+    await webchat_run.back_queue.put(
+        {
+            "type": "end",
+            "data": "",
+            "streaming": False,
+            "message_id": "run-preprocess-error",
+        }
+    )
+
+    await service._consume_chat_run(run)
+
+    expected = [{**error, "type": "error"}]
+    assert webchat_run.status == "failed"
+    assert run.message_parts == expected
+    assert service.save_bot_message.await_count == 2
+    assert service.save_bot_message.await_args.args[1] == expected
+    assert service.chat_run_states.get("run-preprocess-error") is None
 
 
 @pytest.mark.asyncio
@@ -915,8 +1019,9 @@ async def test_build_chat_stream_collects_tool_call_refs_and_agent_stats_on_end(
             (
                 {
                     "message_id": "mid-2",
-                    "type": "agent_stats",
+                    "type": "plain",
                     "data": '{"latency": 12}',
+                    "chain_type": "agent_stats",
                 },
                 False,
             ),
@@ -962,7 +1067,12 @@ async def test_build_chat_stream_collects_tool_call_refs_and_agent_stats_on_end(
         }
     )
     await back_queue.put(
-        {"message_id": "mid-2", "type": "agent_stats", "data": '{"latency": 12}'}
+        {
+            "message_id": "mid-2",
+            "type": "plain",
+            "data": '{"latency": 12}',
+            "chain_type": "agent_stats",
+        }
     )
     await back_queue.put(
         {
@@ -991,38 +1101,39 @@ async def test_build_chat_stream_collects_tool_call_refs_and_agent_stats_on_end(
         pass
 
     service.platform_history_mgr.insert.assert_not_called()
-    assert service.save_bot_message.await_args_list == [
-        call(
-            "session-2",
-            [
+    service.save_bot_message.assert_awaited_once_with(
+        "session-2",
+        [
+            {
+                "type": "tool_call",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "name": "web_search",
+                        "result": '{"results":[{"index":"1","url":"https://example.com","title":"Example","snippet":"Snippet"}]}',
+                        "finished_ts": 123,
+                    }
+                ],
+            },
+            {"type": "plain", "text": "Answer <ref>1</ref>"},
+        ],
+        {"latency": 12},
+        {
+            "used": [
                 {
-                    "type": "tool_call",
-                    "tool_calls": [
-                        {
-                            "id": "call-1",
-                            "name": "web_search",
-                            "result": '{"results":[{"index":"1","url":"https://example.com","title":"Example","snippet":"Snippet"}]}',
-                            "finished_ts": 123,
-                        }
-                    ],
+                    "index": "1",
+                    "url": "https://example.com",
+                    "title": "Example",
+                    "snippet": "Snippet",
+                    "favicon": "fav.ico",
                 }
-            ],
-            {},
-            {},
-            "mid-2",
-            "webchat",
-            None,
-        ),
-        call(
-            "session-2",
-            [{"type": "plain", "text": "Answer <ref>1</ref>"}],
-            {},
-            {},
-            "mid-2",
-            "webchat",
-            None,
-        ),
-    ]
+            ]
+        },
+        "mid-2",
+        "webchat",
+        None,
+        record=None,
+    )
 
     payloads = [
         json.loads(event.removeprefix("data: ").strip())
@@ -1034,11 +1145,133 @@ async def test_build_chat_stream_collects_tool_call_refs_and_agent_stats_on_end(
         "plain",
         "plain",
         "agent_stats",
-        "message_saved",
         "plain",
-        "end",
         "message_saved",
+        "end",
     ]
+
+
+@pytest.mark.asyncio
+async def test_consume_chat_run_keeps_one_record_and_orders_follow_up(
+    temp_db: SQLiteDatabase,
+):
+    service = ChatService.__new__(ChatService)
+    service.db = temp_db
+    service.platform_history_mgr = PlatformMessageHistoryManager(temp_db)
+    service.preferences = SimpleNamespace(temporary_cache={})
+    service.chat_run_states = {}
+    service.webchat_run_coordinator = WebChatRunCoordinator(WebChatQueueManager())
+    frames: list[dict] = []
+    reply_saved = asyncio.Event()
+
+    def publish(_run, payload):
+        frames.append(payload)
+        if payload["type"] == "message_saved":
+            reply_saved.set()
+
+    service._publish_chat_run = publish
+    run = ChatRunState(
+        run=_create_webchat_run(
+            service,
+            session_id="session-follow-up",
+            username="alice",
+            request_id="run-follow-up",
+        ),
+        llm_checkpoint_id="turn-1",
+        platform_history_id="webchat",
+    )
+    run.run.back_queue.put_nowait(
+        {"type": "plain", "data": "Let me check.", "streaming": True}
+    )
+    run.run.back_queue.put_nowait({"type": "complete", "streaming": True})
+    task = asyncio.create_task(service._consume_chat_run(run))
+    await asyncio.wait_for(reply_saved.wait(), timeout=5)
+    (first_save,) = await service.platform_history_mgr.get(
+        "webchat", "session-follow-up"
+    )
+
+    follow_up = await service.platform_history_mgr.insert(
+        platform_id="webchat",
+        user_id="session-follow-up",
+        content={
+            "type": "user",
+            "message": [{"type": "plain", "text": "Check Shanghai."}],
+        },
+        llm_checkpoint_id="turn-2",
+    )
+
+    for event in (
+        {"type": "plain", "data": "Looking up Shanghai."},
+        {"type": "plain", "data": "One moment."},
+        {"type": "plain", "data": "Checking the ", "streaming": True},
+        {"type": "plain", "data": "latest forecast.", "streaming": True},
+        {
+            "type": "plain",
+            "chain_type": "tool_call",
+            "data": json.dumps({"id": "c1", "name": "read", "ts": 1}),
+        },
+        {
+            "type": "plain",
+            "chain_type": "tool_call_result",
+            "data": json.dumps({"id": "c1", "result": "ok", "ts": 2}),
+        },
+        {
+            "type": "plain",
+            "chain_type": "tool_call",
+            "data": json.dumps({"id": "c2", "name": "lookup", "ts": 3}),
+        },
+        {"type": "end"},
+    ):
+        run.run.back_queue.put_nowait(event)
+    await asyncio.wait_for(task, timeout=5)
+
+    assert frames[-2]["type"] == "message_saved"
+    assert frames[-1]["type"] == "end"
+    assert any(frame.get("data") == "\n\nChecking the " for frame in frames)
+
+    capture_run = ChatRunState(
+        run=_create_webchat_run(
+            service,
+            session_id="session-follow-up",
+            username="alice",
+            request_id="run-capture",
+        ),
+        llm_checkpoint_id="turn-2",
+        platform_history_id="webchat",
+        user_message_created_at=follow_up.created_at,
+    )
+    capture_run.run.back_queue.put_nowait(
+        {
+            "type": "follow_up_captured",
+            "data": {"target_run_id": "run-follow-up", "_target_turn_id": "turn-1"},
+        }
+    )
+    capture_run.run.back_queue.put_nowait({"type": "end"})
+    await asyncio.wait_for(service._consume_chat_run(capture_run), timeout=5)
+
+    records = await service.platform_history_mgr.get("webchat", "session-follow-up")
+    assert [record.id for record in records] == [follow_up.id, first_save.id]
+    record = records[1]
+    parts = record.content["message"]
+    assert [part["type"] for part in parts] == ["plain", "tool_call", "tool_call"]
+    assert parts[0]["text"] == (
+        "Let me check.\n\nLooking up Shanghai.\n\nOne moment.\n\nChecking the latest forecast."
+    )
+    (finished,) = parts[1]["tool_calls"]
+    (interrupted,) = parts[2]["tool_calls"]
+    assert finished == {
+        "id": "c1",
+        "name": "read",
+        "ts": 1,
+        "result": "ok",
+        "finished_ts": 2,
+    }
+    assert interrupted == {
+        "id": "c2",
+        "name": "lookup",
+        "ts": 3,
+        "phase": "unknown",
+    }
 
 
 @pytest.mark.asyncio
@@ -1092,6 +1325,7 @@ async def test_chat_run_persists_native_refs_and_publishes_them():
         run.llm_checkpoint_id,
         run.platform_history_id,
         None,
+        record=None,
     )
     assert any(payload["type"] == "refs" for payload in published)
 
@@ -1236,7 +1470,8 @@ async def test_build_chat_stream_emits_attachment_saved_event_for_image(monkeypa
     service.create_attachment_from_file.assert_awaited_once_with(
         "photo.png", "image", display_name=None
     )
-    service.save_bot_message.assert_awaited_once_with(
+    save_calls = service.save_bot_message.await_args_list
+    assert save_calls[0] == call(
         "session-3",
         [{"type": "image", "attachment_id": "att-1"}],
         {},
@@ -1244,7 +1479,9 @@ async def test_build_chat_stream_emits_attachment_saved_event_for_image(monkeypa
         "mid-3",
         "webchat",
         None,
+        record=None,
     )
+    assert save_calls[-1].kwargs["record"] is bot_record
     assert any('"type": "attachment_saved"' in event for event in events)
 
 

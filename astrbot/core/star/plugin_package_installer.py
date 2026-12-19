@@ -16,7 +16,11 @@ from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
 from astrbot.core.utils.io import remove_dir
 from astrbot.core.utils.pip_installer import PipInstaller
 
-from .plugin_runtime_common import ensure_plugin_requirements
+from .plugin_runtime_common import (
+    PluginVersionUnsupportedError,
+    ensure_plugin_requirements,
+    validate_astrbot_version_specifier,
+)
 from .updator import PluginUpdator
 
 if TYPE_CHECKING:
@@ -41,6 +45,14 @@ class PluginLoaderPort(Protocol):
         plugin_path: str,
         error: Exception,
     ) -> None: ...
+
+    def failed_plugin(self, dir_name: str) -> dict[str, Any] | None: ...
+
+    def restore_failed_plugin_record(
+        self, dir_name: str, record: dict[str, Any] | None
+    ) -> None: ...
+
+    def remove_failed_plugin(self, dir_name: str) -> None: ...
 
 
 LoadPlugin = Callable[..., Awaitable[tuple[bool, str | None]]]
@@ -184,6 +196,7 @@ class PluginPackageInstaller:
         load_plugin: LoadPlugin,
         reload_plugin: ReloadPlugin | None = None,
         terminate_plugin: TerminatePlugin | None = None,
+        failed_dir_name: str | None = None,
     ) -> dict[str, str | None] | None:
         """Download a plugin and publish it only after loading succeeds."""
         with tempfile.TemporaryDirectory(
@@ -203,6 +216,7 @@ class PluginPackageInstaller:
                 load_plugin=load_plugin,
                 reload_plugin=reload_plugin,
                 terminate_plugin=terminate_plugin,
+                failed_dir_name=failed_dir_name,
             )
 
     async def install_from_file(
@@ -221,6 +235,16 @@ class PluginPackageInstaller:
             prefix=".plugin-upload-",
         ) as staging_dir:
             plugin_path = Path(staging_dir) / "plugin"
+            if not ignore_version_check:
+                inspection = self._updator.inspect_plugin_archive(zip_file_path)
+                metadata = inspection["metadata"]
+                is_valid, message = validate_astrbot_version_specifier(
+                    metadata.get("astrbot_version")
+                    if isinstance(metadata, dict)
+                    else None
+                )
+                if not is_valid:
+                    raise PluginVersionUnsupportedError(message)
             self._updator.unzip_file(zip_file_path, str(plugin_path))
             plugin_info = await self._install_from_staged_directory(
                 str(plugin_path),
@@ -245,6 +269,7 @@ class PluginPackageInstaller:
         load_plugin: LoadPlugin,
         reload_plugin: ReloadPlugin | None,
         terminate_plugin: TerminatePlugin | None,
+        failed_dir_name: str | None = None,
     ) -> dict[str, str | None] | None:
         """Install a staged plugin directory, restoring old code on update failure."""
         plugin_path = self._confine_path(
@@ -258,21 +283,43 @@ class PluginPackageInstaller:
         try:
             metadata_dir_name = loader.plugin_dir_name_from_metadata(plugin_path)
             plugin = self._plugin_for_name(metadata_dir_name)
-            target_plugin_path = self._join_under_root(
-                self._plugin_store_path,
+            target_dir_name = (
                 plugin.root_dir_name
                 if plugin and plugin.root_dir_name
-                else metadata_dir_name,
+                else metadata_dir_name
             )
-            target = Path(target_plugin_path)
             if plugin and plugin.reserved:
                 raise Exception("该插件是 AstrBot 保留插件，无法更新。")
+            if failed_dir_name is not None:
+                # The recorded directory can differ from the package metadata name.
+                if plugin or any(
+                    star.root_dir_name == failed_dir_name and not star.reserved
+                    for star in self._catalogs.plugins.all()
+                ):
+                    raise Exception("另一个已加载的插件与此更新冲突。")
+                target_dir_name = failed_dir_name
+            target_plugin_path = self._join_under_root(
+                self._plugin_store_path,
+                target_dir_name,
+            )
+            target = Path(target_plugin_path)
+            if not ignore_version_check:
+                metadata = loader.load_metadata(plugin_path=plugin_path)
+                if metadata is not None:
+                    is_valid, message = validate_astrbot_version_specifier(
+                        metadata.astrbot_version
+                    )
+                    if not is_valid:
+                        raise PluginVersionUnsupportedError(message)
             if target.exists():
                 if (
                     target.is_symlink()
                     or not target.is_dir()
-                    or loader.plugin_dir_name_from_metadata(target_plugin_path)
-                    != metadata_dir_name
+                    or (
+                        failed_dir_name is None
+                        and loader.plugin_dir_name_from_metadata(target_plugin_path)
+                        != metadata_dir_name
+                    )
                 ):
                     raise Exception(f"安装失败：目录 {target.name} 已存在。")
                 return await self._replace_installed_plugin(
@@ -284,6 +331,7 @@ class PluginPackageInstaller:
                     load_plugin=load_plugin,
                     reload_plugin=reload_plugin,
                     terminate_plugin=terminate_plugin,
+                    failed_dir_name=failed_dir_name,
                 )
 
             track_failed_install = True
@@ -334,6 +382,7 @@ class PluginPackageInstaller:
         load_plugin: LoadPlugin,
         reload_plugin: ReloadPlugin | None,
         terminate_plugin: TerminatePlugin | None,
+        failed_dir_name: str | None = None,
     ) -> dict[str, str | None] | None:
         """Replace an installed plugin directory and restore it if loading fails."""
         dir_name = Path(target_plugin_path).name
@@ -348,6 +397,9 @@ class PluginPackageInstaller:
         backup_path = Path(self._join_under_root(str(backup_dir), dir_name))
         backup_complete = False
         keep_backup = False
+        previous_failure = (
+            loader.failed_plugin(dir_name) if failed_dir_name is not None else None
+        )
         try:
             if plugin is not None and terminate_plugin is not None:
                 try:
@@ -371,7 +423,13 @@ class PluginPackageInstaller:
                 load_plugin=load_plugin,
                 reload_plugin=reload_plugin,
             )
-            if not success:
+            if not success or (
+                failed_dir_name is not None
+                and not any(
+                    star.root_dir_name == dir_name and not star.reserved
+                    for star in self._catalogs.plugins.all()
+                )
+            ):
                 raise Exception(error_message or f"更新插件 {dir_name} 失败。")
             keep_backup = False
             return self._read_plugin_info(
@@ -384,21 +442,27 @@ class PluginPackageInstaller:
                     if Path(target_plugin_path).exists():
                         remove_dir(target_plugin_path)
                     shutil.copytree(backup_path, target_plugin_path, symlinks=True)
-                restored, restore_error = await self._load_replaced_plugin(
-                    plugin,
-                    dir_name,
-                    ignore_version_check=True,
-                    load_plugin=load_plugin,
-                    reload_plugin=reload_plugin,
-                )
-                if not restored:
-                    logger.error(
-                        "恢复插件 %s 失败: %s",
-                        dir_name,
-                        restore_error,
-                    )
-                else:
+                if failed_dir_name is not None:
+                    # The restored files were already known to fail on load.
+                    loader.restore_failed_plugin_record(dir_name, previous_failure)
                     keep_backup = False
+                else:
+                    restored, restore_error = await self._load_replaced_plugin(
+                        plugin,
+                        dir_name,
+                        ignore_version_check=True,
+                        load_plugin=load_plugin,
+                        reload_plugin=reload_plugin,
+                    )
+                    if not restored:
+                        logger.error(
+                            "恢复插件 %s 失败: %s",
+                            dir_name,
+                            restore_error,
+                        )
+                    else:
+                        keep_backup = False
+                        loader.remove_failed_plugin(dir_name)
             except Exception:
                 logger.exception(
                     "恢复插件 %s 失败；备份目录: %s",
@@ -442,13 +506,28 @@ class PluginPackageInstaller:
         load_plugin: LoadPlugin,
         reload_plugin: ReloadPlugin,
         terminate_plugin: TerminatePlugin | None = None,
+        failed_dir_name: str | None = None,
     ) -> None:
         """Update an installed non-bundled plugin with rollback on failure."""
-        plugin = self._catalogs.plugins.get_by_name(plugin_name)
-        if not plugin:
-            raise Exception("插件不存在。")
-        if plugin.reserved:
-            raise Exception("该插件是 AstrBot 保留插件，无法更新。")
+        if failed_dir_name is not None:
+            failed_record = loader.failed_plugin(failed_dir_name)
+            if failed_record is None:
+                raise Exception("插件不存在于失败列表中。")
+            if failed_record.get("reserved"):
+                raise Exception("该插件是 AstrBot 保留插件，无法更新。")
+            from .star import StarMetadata
+
+            plugin = StarMetadata(
+                name=str(failed_record.get("name") or failed_dir_name),
+                root_dir_name=failed_dir_name,
+                repo=str(failed_record.get("repo") or repo_url or "").strip() or None,
+            )
+        else:
+            plugin = self._catalogs.plugins.get_by_name(plugin_name)
+            if not plugin:
+                raise Exception("插件不存在。")
+            if plugin.reserved:
+                raise Exception("该插件是 AstrBot 保留插件，无法更新。")
 
         with tempfile.TemporaryDirectory(
             dir=self._staging_root(),
@@ -464,11 +543,12 @@ class PluginPackageInstaller:
             )
             await self._install_from_staged_directory(
                 str(staged_plugin_path),
-                ignore_version_check=True,
+                ignore_version_check=False,
                 loader=loader,
                 load_plugin=load_plugin,
                 reload_plugin=reload_plugin,
                 terminate_plugin=terminate_plugin,
+                failed_dir_name=failed_dir_name,
             )
 
     async def cleanup_optional_artifacts(

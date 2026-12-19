@@ -62,6 +62,37 @@ repo: https://github.com/your-org/astrbot_plugin_example
 `astrbot/plugin/weather` 不合法。缺少任何必填字段或使用非法 `name` 时，插件会
 被拒绝加载。
 
+### 贡献者与项目链接（可选）
+
+`metadata.yaml` 还可以列出贡献者并声明项目链接：
+
+```yaml
+# 详情页优先按顺序显示 contributors。省略 contributors 或没有有效条目时，显示 author。
+contributors: # （可选）可列出插件作者和其他贡献者
+  - name: Alice # 每项必填
+    contact: # （可选）公开邮箱和 HTTPS 主页均可省略
+      email: plugins@example.org
+      homepage: https://alice.example.org
+  - name: Bob
+links: # （可选）项目链接，使用 HTTPS
+  homepage: https://example.org/plugin
+  issues: https://github.com/your-name/repo/issues
+  documentation: https://example.org/docs
+  community: https://example.org/community
+  funding: # （可选）赞助链接，每个平台一个地址
+    github: https://github.com/sponsors/your-name
+    afdian: https://afdian.com/a/your-name
+    open_collective: https://opencollective.com/your-project
+    buy_me_a_coffee: https://buymeacoffee.com/your-name
+    patreon: https://www.patreon.com/your-name
+    ko_fi: https://ko-fi.com/your-name
+    custom: # 其他赞助链接列表
+      - https://example.org/support
+```
+
+缺少非空 `name` 的贡献者条目会被忽略。仅展示 `contact` 下的 `email` 和
+`homepage`、上面列出的项目链接字段，以及所支持的赞助平台。
+
 ### 展示信息（可选）
 
 `display_name` 是插件在 WebUI 和插件市场中显示的易读名称；`short_desc` 是卡片
@@ -131,6 +162,29 @@ astrbot_version: '>=4.26,<5'
 legacy API。当当前 AstrBot 版本不满足约束时，插件默认不会加载。WebUI 安装流程可以
 显式选择忽略该警告，因此插件代码仍不能依赖未声明的内部模块。
 
+### 推荐的插件市场分类
+
+在插件根目录的 `metadata.yaml` 中，可以用可选的 `category` 字段指定插件的市场分类。按插件的主要用途选择一个分类 ID。例如，提供通用工具的插件可以这样填写：
+
+```yaml
+category: utility
+```
+
+市场索引收录这个值后，用户就可以按相应分类找到你的插件。[市场源分类格式](../plugin-market/2026-11-25.md#_4-1-市场分类)
+
+| ID                 | 中文名称     | 适用插件                                                           |
+| ------------------ | ------------ | ------------------------------------------------------------------ |
+| `utility`          | 实用工具     | 通用小工具、生活信息查询                                           |
+| `ai_context`       | AI 对话      | 与修改模型上下文、对话有关的插件，如知识库、长期记忆、主动回复等。 |
+| `entertainment`    | 娱乐         | 泛娱乐、群内小游戏                                                 |
+| `game`             | 游戏         | 连接外部游戏                                                       |
+| `media`            | 媒体         | 图片、音频、视频的处理与生成                                       |
+| `productivity`     | 效率         | 待办、日程、笔记、个人工作流                                       |
+| `integration`      | 外部集成     | 第三方平台或服务集成                                               |
+| `platform_adapter` | 平台适配器   | 接入消息平台或协议                                                 |
+| `provider_adapter` | 提供商适配器 | 接入模型、语音或向量服务                                           |
+| `other`            | 其他         | 市场源主动归入其他类的插件                                         |
+
 ### 随插件提供 Skills（可选）
 
 插件可以在根目录提供 `skills/`。AstrBot 会把其中合法的 Skill 注册为由该插件
@@ -199,8 +253,8 @@ class ExamplePlugin(Star):
 ## 调试插件
 
 插件修改后，在 WebUI 的插件管理页打开插件菜单并选择“重载插件”。如果插件加载
-失败，先查看启动日志或管理页错误信息；修正代码后可以使用“一键重载修复”重新
-加载。
+失败，插件卡片会留在“已安装”页面并标记“加载失败”，卡片上会显示错误信息；
+修正代码后点击卡片上的重载按钮即可重新加载。
 
 处理函数中的前两个参数必须是 `self` 和 `event`。业务逻辑可以放在插件包的其他
 模块中，但事件处理器本身需要注册在插件类上。用户插件在运行时以

@@ -445,6 +445,57 @@ async def test_send_message_rejects_non_string_media_location():
 
 
 @pytest.mark.asyncio
+async def test_send_file_with_caption_preserves_local_filename(tmp_path, monkeypatch):
+    tool = SendMessageToUserTool()
+    ctx = _make_context(
+        current_session="feishu:GroupMessage:oc_workspace",
+        role="member",
+        require_admin=True,
+    )
+    workspace_root = tmp_path / "workspaces"
+    file_path = workspace_root / "feishu_GroupMessage_oc_workspace" / "report.html"
+    file_path.parent.mkdir(parents=True)
+    file_path.write_text("result", encoding="utf-8")
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_workspaces_path",
+        lambda: str(workspace_root),
+    )
+
+    result = await tool.call(
+        ctx,
+        messages=[
+            {"type": "file", "path": "report.html", "text": "Open in a browser."}
+        ],
+    )
+
+    assert "Message sent to session" in result
+    caption, sent_file = ctx.context.context.send_message.await_args.args[1].chain
+    assert caption.text == "Open in a browser."
+    assert (await sent_file.to_dict())["data"]["name"] == file_path.name
+
+
+@pytest.mark.asyncio
+async def test_send_file_url_with_separate_caption():
+    ctx = _make_context()
+    url = "https://example.com/files/test%20report.html?download=1#preview"
+
+    await SendMessageToUserTool().call(
+        ctx,
+        messages=[
+            {"type": "plain", "text": "Open in a browser."},
+            {"type": "file", "url": url},
+        ],
+    )
+
+    caption, sent_file = ctx.context.context.send_message.await_args.args[1].chain
+    assert caption.text == "Open in a browser."
+    assert (await sent_file.to_dict())["data"] == {
+        "file": url,
+        "name": "test report.html",
+    }
+
+
+@pytest.mark.asyncio
 async def test_send_message_missing_image_path_stops_before_send(tmp_path, monkeypatch):
     """Missing image paths fail before sending any message components."""
     tool = SendMessageToUserTool()

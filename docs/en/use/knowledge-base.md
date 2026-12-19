@@ -8,7 +8,7 @@ Open **Knowledge Base**. Profile binding is **Config → AI → Knowledge Base**
 
 ## Prepare models
 
-1. Open **Providers** and add an **Embedding** source. Built-in types include OpenAI-compatible, Gemini, NVIDIA NIM, and Ollama.
+1. Open **Providers** and add an **Embedding** source. Built-in types include OpenAI-compatible, Gemini, NVIDIA NIM, Ollama, and Volcengine.
 2. Optionally add a **Rerank** source. Built-in types include vLLM-compatible, Xinference, Bailian, and NVIDIA.
 3. Save, then open **Knowledge Base**, create a base, and pick the embedding model (rerank is optional).
 

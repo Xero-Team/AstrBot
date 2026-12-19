@@ -2,7 +2,7 @@ import asyncio
 import re
 import uuid
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 import ormsgpack
 from httpx import AsyncClient
@@ -15,6 +15,9 @@ from astrbot.core.utils.error_redaction import safe_error
 from ..entities import ProviderType
 from ..provider import TTSProvider
 from ..register import register_provider_adapter
+
+SUPPORTED_AUDIO_FORMATS: tuple[Literal["wav", "mp3"], ...] = ("wav", "mp3")
+SUPPORTED_MP3_BITRATES: tuple[Literal[64, 128, 192], ...] = (64, 128, 192)
 
 _REQUEST_ERROR = "FishAudio TTS audio generation failed"
 
@@ -57,6 +60,43 @@ class ProviderFishAudioTTSAPI(TTSProvider):
         self.chosen_api_key: str = provider_config.get("api_key", "")
         self.reference_id: str = provider_config.get("fishaudio-tts-reference-id", "")
         self.character: str = provider_config.get("fishaudio-tts-character", "可莉")
+        raw_format = (
+            str(provider_config.get("fishaudio-tts-format", "wav") or "wav")
+            .strip()
+            .lower()
+        )
+        if raw_format not in SUPPORTED_AUDIO_FORMATS:
+            logger.warning(
+                f"[FishAudio TTS] Unsupported audio format '{raw_format}', falling back to 'wav'."
+            )
+            raw_format = "wav"
+        self.audio_format: Literal["wav", "mp3"] = cast(
+            Literal["wav", "mp3"], raw_format
+        )
+        raw_bitrate = provider_config.get("fishaudio-tts-mp3-bitrate", 128)
+        if raw_bitrate is None or (
+            isinstance(raw_bitrate, str) and not raw_bitrate.strip()
+        ):
+            bitrate = 128
+        elif isinstance(raw_bitrate, bool):
+            logger.warning(
+                f"[FishAudio TTS] Invalid MP3 bitrate '{raw_bitrate}', falling back to 128."
+            )
+            bitrate = 128
+        else:
+            try:
+                bitrate = int(raw_bitrate)
+            except TypeError, ValueError:
+                logger.warning(
+                    f"[FishAudio TTS] Invalid MP3 bitrate '{raw_bitrate}', falling back to 128."
+                )
+                bitrate = 128
+        if bitrate not in SUPPORTED_MP3_BITRATES:
+            logger.warning(
+                f"[FishAudio TTS] Unsupported MP3 bitrate '{bitrate}', falling back to 128."
+            )
+            bitrate = 128
+        self.mp3_bitrate: Literal[64, 128, 192] = cast(Literal[64, 128, 192], bitrate)
         self.api_base: str = provider_config.get(
             "api_base",
             "https://api.fish-audio.cn/v1",
@@ -143,12 +183,16 @@ class ProviderFishAudioTTSAPI(TTSProvider):
 
         return ServeTTSRequest(
             text=text,
-            format="wav",
+            format=self.audio_format,
+            mp3_bitrate=self.mp3_bitrate,
             reference_id=reference_id,
         )
 
     async def get_audio(self, text: str) -> str:
-        path = Path(get_astrbot_temp_path()) / f"fishaudio_tts_api_{uuid.uuid4()}.wav"
+        path = (
+            Path(get_astrbot_temp_path())
+            / f"fishaudio_tts_api_{uuid.uuid4()}.{self.audio_format}"
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         self.headers["content-type"] = "application/msgpack"
         try:

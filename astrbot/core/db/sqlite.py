@@ -14,6 +14,7 @@ from astrbot.core.db import (
     sqlite_async_url,
     track_aiosqlite_workers,
 )
+from astrbot.core.db.chat_usage_writer import ChatUsageWriter
 from astrbot.core.db.migrations.bootstrap import (
     LEGACY_IMPORT_MARKER_STORE,
     import_legacy_main_database,
@@ -82,6 +83,7 @@ class SQLiteDatabase(
         )
         self._active_sessions: WeakSet[AsyncSession] = WeakSet()
         self._init_lock = asyncio.Lock()
+        self.chat_usage_writer = ChatUsageWriter(self)
         self.inited = False
 
     async def _table_names(self) -> set[str]:
@@ -176,6 +178,7 @@ class SQLiteDatabase(
 
     async def close(self) -> None:
         """Close tracked sessions and dispose the database engine."""
+        await self.chat_usage_writer.close()
         for session in list(self._active_sessions):
             try:
                 await session.close()

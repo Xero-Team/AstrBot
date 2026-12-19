@@ -59,6 +59,7 @@
           :avg-duration-label="rangeAvgDurationLabel"
           :avg-tpm-label="rangeAvgTpmLabel"
           :success-rate-label="rangeSuccessRateLabel"
+          :cache-hit-rate-label="rangeCacheHitRateLabel"
           :range-label="rangeLabel"
           :ranking="rangeProviderRanking"
         />
@@ -147,6 +148,7 @@ interface ProviderTokenStatsResponse {
   range_avg_duration_ms: number;
   range_avg_tpm: number;
   range_success_rate: number;
+  range_cache_hit_rate: number | null;
   range_by_provider: ProviderRankingItem[];
   range_by_umo: UmoRankingItem[];
   today_total_tokens: number;
@@ -473,6 +475,13 @@ const rangeSuccessRateLabel = computed(() => {
   }
   const rate = providerStats.value?.range_success_rate ?? 0;
   return `${(rate * 100).toFixed(1)}%`;
+});
+
+const rangeCacheHitRateLabel = computed(() => {
+  const rate = providerStats.value?.range_cache_hit_rate;
+  return rate === null || rate === undefined
+    ? '—'
+    : `${(rate * 100).toFixed(1)}%`;
 });
 
 const platformRanking = computed(() =>

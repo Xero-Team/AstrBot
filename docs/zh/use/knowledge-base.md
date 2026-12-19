@@ -8,7 +8,7 @@
 
 ## 准备模型
 
-1. 打开 **提供商**，新增 **Embedding**。当前内置类型包括 OpenAI 兼容、Gemini、NVIDIA NIM 和 Ollama。
+1. 打开 **提供商**，新增 **Embedding**。当前内置类型包括 OpenAI 兼容、Gemini、NVIDIA NIM、Ollama 和火山引擎。
 2. 可选：再新增 **重排序（Rerank）**。内置类型包括 vLLM 兼容、Xinference、百炼和 NVIDIA。
 3. 保存后来到 **知识库**，创建知识库并选好嵌入模型（重排序可选）。
 

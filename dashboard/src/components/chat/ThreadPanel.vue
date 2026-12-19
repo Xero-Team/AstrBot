@@ -1,6 +1,6 @@
 <template>
-  <transition name="slide-left">
-    <aside v-if="modelValue && thread" class="thread-panel">
+  <transition name="chat-panel">
+    <aside v-if="modelValue && thread" class="thread-panel chat-side-panel">
       <div class="thread-panel-header">
         <div class="thread-panel-title">{{ tm('thread.title') }}</div>
         <div class="thread-panel-actions">
@@ -63,6 +63,7 @@
 </template>
 
 <script setup lang="ts">
+import '@/components/chat/chatPanelTransition.css';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { chatApi } from '@/api/v1';
 import { fetchWithAuth } from '@/api/http';
@@ -71,6 +72,7 @@ import {
   appendError,
   appendPlain,
   appendReasoningPart,
+  endPlainSegment,
   extractReasoningText,
   finishToolCall,
   markMessageStarted,
@@ -155,9 +157,7 @@ async function loadThread(threadId: string) {
     const response = await chatApi.getThread(threadId);
     if (props.thread?.thread_id !== threadId) return;
     const history = response.data?.data?.history || [];
-    messages.value = history.map((record) =>
-      normalizeRecord(record as HistoryRecord),
-    );
+    messages.value = history.map((record) => normalizeRecord(record));
     scrollToBottom();
   } catch (error) {
     if (props.thread?.thread_id !== threadId) return;
@@ -351,8 +351,19 @@ function applyAgentStats(botRecord: ChatRecord, data: unknown) {
     data && typeof data === 'object' ? { ...data } : { value: data };
 }
 
+function markInterruptedToolCalls(record: ChatRecord) {
+  for (const part of record.content.message) {
+    for (const tool of part.tool_calls || []) {
+      if (!tool.finished_ts) tool.phase = 'unknown';
+    }
+  }
+}
+
 function applyErrorMessage(botRecord: ChatRecord, data: unknown) {
   appendError(botRecord, data);
+  // A failed run may send no "end", so mark unreturned calls here too; a
+  // late result clears the mark.
+  markInterruptedToolCalls(botRecord);
 }
 
 function applyCompleteMessage(
@@ -362,6 +373,7 @@ function applyCompleteMessage(
 ) {
   markMessageStarted(botRecord);
   appendCompletePlainSuffix(botRecord, payloadText(data), isComplete);
+  if (!isComplete) endPlainSegment(botRecord);
 }
 
 function applyPlainPayload(
@@ -453,6 +465,9 @@ function processPayload(
 
   if (type === 'end') {
     markMessageStarted(botRecord);
+    // Calls still without a result when the turn ends never returned; the
+    // backend stores them the same way.
+    markInterruptedToolCalls(botRecord);
     return;
   }
 
@@ -489,13 +504,13 @@ function scrollToBottom() {
   flex-shrink: 0;
 }
 
-.slide-left-enter-active,
-.slide-left-leave-active {
+.chat-panel-enter-active,
+.chat-panel-leave-active {
   transition: all 0.2s ease;
 }
 
-.slide-left-enter-from,
-.slide-left-leave-to {
+.chat-panel-enter-from,
+.chat-panel-leave-to {
   transform: translateX(100%);
   opacity: 0;
 }

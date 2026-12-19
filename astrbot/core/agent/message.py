@@ -5,6 +5,7 @@ from typing import Any, ClassVar, Literal, TypeVar, cast
 
 from pydantic import (
     BaseModel,
+    Field,
     GetCoreSchemaHandler,
     PrivateAttr,
     ValidationError,
@@ -125,6 +126,10 @@ class ImageURLPart(ContentPart):
         """The URL of the image, can be data URI scheme like `data:image/png;base64,...`."""
         id: str | None = None
         """The ID of the image, to allow LLMs to distinguish different images."""
+        tool_result_index: int | None = Field(
+            default=None, exclude_if=lambda v: v is None
+        )
+        """Index of the owning tool response in the preceding batch, if any."""
 
     type: str = "image_url"
     image_url: ImageURL
@@ -224,6 +229,8 @@ class Message(BaseModel):
     """Provider state used only by the matching provider implementation."""
 
     _no_save: bool = PrivateAttr(default=False)
+    _turn_continuation: bool = PrivateAttr(default=False)
+    """Whether a generated user-role message continues the current user turn."""
     _checkpoint_after: CheckpointData | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
@@ -350,6 +357,8 @@ def bind_checkpoint_messages(history: list[dict]) -> list[Message]:
         message = Message.model_validate(item)
         if item.get("_no_save"):
             message._no_save = True
+        if item.get("_turn_continuation"):
+            message._turn_continuation = True
         messages.append(message)
 
     return messages
@@ -360,6 +369,8 @@ def dump_messages_with_checkpoints(messages: list[Message]) -> list[dict]:
     dumped: list[dict] = []
     for message in messages:
         message_data = message.model_dump()
+        if message._turn_continuation:
+            message_data["_turn_continuation"] = True
         if isinstance(message.content, list):
             message_data["content"] = [
                 part.model_dump()

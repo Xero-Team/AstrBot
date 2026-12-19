@@ -1,6 +1,7 @@
 /* eslint-disable vue/one-component-per-file */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, nextTick } from 'vue';
+import { defineComponent, nextTick, ref } from 'vue';
+import { readFileSync } from 'node:fs';
 import { flushPromises } from '@vue/test-utils';
 import ReasoningSidebar from '@/components/chat/ReasoningSidebar.vue';
 import ThreadPanel from '@/components/chat/ThreadPanel.vue';
@@ -54,6 +55,103 @@ function hasNonElementRootWarning(calls: unknown[][]) {
 describe('chat side panels', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('hides a leaving panel during a switch while a solo close still slides out', async () => {
+    testState.getThreadMock.mockResolvedValue({
+      data: { data: { history: [] } },
+    });
+    const Host = defineComponent({
+      components: { ReasoningSidebar, ThreadPanel },
+      setup() {
+        const threadOpen = ref(true);
+        const reasoningOpen = ref(false);
+        return {
+          threadOpen,
+          reasoningOpen,
+          thread: {
+            thread_id: 'thread-1',
+            selected_text: 'Selected thread excerpt',
+          },
+          switchPanel() {
+            threadOpen.value = false;
+            reasoningOpen.value = true;
+          },
+        };
+      },
+      template: `
+        <div class="chat-ui">
+          <main
+            class="chat-main"
+            :class="{ 'has-side-panel': threadOpen || reasoningOpen }"
+          />
+          <button class="switch-panel" @click="switchPanel">switch</button>
+          <ThreadPanel v-model="threadOpen" :thread="thread" :is-dark="false" />
+          <ReasoningSidebar v-model="reasoningOpen" :parts="[]" reasoning="step 1" />
+        </div>
+      `,
+    });
+
+    const wrapper = mountWithVuetify(Host, {
+      global: { stubs: { transition: false } },
+    });
+    await flushPromises();
+
+    await wrapper.get('.switch-panel').trigger('click');
+    expect(wrapper.get('.chat-main').classes()).toContain('has-side-panel');
+    expect(wrapper.get('.thread-panel').classes()).toContain(
+      'chat-panel-leave-active',
+    );
+    expect(wrapper.get('.reasoning-sidebar').classes()).toEqual(
+      expect.arrayContaining([
+        'chat-panel-enter-active',
+        'chat-panel-enter-from',
+      ]),
+    );
+    const css = readFileSync(
+      'src/components/chat/chatPanelTransition.css',
+      'utf8',
+    ).replace(/\s+/g, ' ');
+    expect(css).toContain(
+      '.chat-main.has-side-panel ~ .chat-side-panel.chat-panel-leave-active',
+    );
+    expect(css).toContain(
+      '.chat-main.has-side-panel ~ .chat-side-panel-host:has(.chat-panel-leave-active)',
+    );
+    expect(css).toContain(
+      '.chat-ui:has(.chat-panel-leave-active) .chat-side-panel.chat-panel-enter-active { transition: none; }',
+    );
+    expect(css).toContain(
+      '.chat-ui:has(.chat-panel-leave-active) .chat-side-panel.chat-panel-enter-from { transform: none; opacity: 1; }',
+    );
+
+    const soloHost = defineComponent({
+      components: { ReasoningSidebar },
+      setup() {
+        const reasoningOpen = ref(true);
+        return { reasoningOpen };
+      },
+      template: `
+        <div class="chat-ui">
+          <main
+            class="chat-main"
+            :class="{ 'has-side-panel': reasoningOpen }"
+          />
+          <ReasoningSidebar v-model="reasoningOpen" :parts="[]" reasoning="step 1" />
+        </div>
+      `,
+    });
+    const solo = mountWithVuetify(soloHost, {
+      global: { stubs: { transition: false } },
+    });
+    await flushPromises();
+    solo.vm.reasoningOpen = false;
+    await nextTick();
+
+    expect(solo.get('.chat-main').classes()).not.toContain('has-side-panel');
+    expect(solo.get('.reasoning-sidebar').classes()).toContain(
+      'chat-panel-leave-active',
+    );
   });
 
   it('renders ReasoningSidebar inside a parent Transition without root warnings', async () => {

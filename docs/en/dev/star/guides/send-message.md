@@ -58,6 +58,10 @@ information needed to locate a platform instance and conversation. Treat a
 stored value as user data; do not expose it in public logs or to untrusted
 clients.
 
+> [!WARNING]
+> `unified_msg_origin` embeds the `session_id`, and the `session_id` of group messages changes format when **Isolate Conversation** (`platform_settings.unique_session`) is enabled. Before storing a `unified_msg_origin` long-term, check whether your plugin needs it to stay stable across that setting; use `event.get_group_id()` to identify or key group data when the raw group ID is what you need. See [Handling Message Events](./listen-message-event) for the exact formats. The rewrite only applies on platforms that support isolation.
+> `event.get_group_id()` is for group identification only and is **not** a valid `PluginContext.messages.send()` session target; that argument must be a `unified_msg_origin` or a `MessageSession`, and a raw group ID raises `ValueError`.
+
 ## Cross-session watches and sending
 
 To forward or deliver to **another** session, do not keep your own observers
@@ -146,7 +150,7 @@ yield (
 yield event.make_result().mention_all().message("everyone")
 ```
 
-`MentionAll` is a sibling type. Do not write `Mention(target="all")`. Some platforms degrade everyone-mentions to text (for example LINE and Mattermost). Telegram has no Bot API-wide notification token, so it ignores `MentionAll` for delivery. QQ Official drops `MentionAll`. Outbound `Mention(target="all")` is also not everyone: OneBot, NapCat, Lark, Satori, and KOOK degrade it to plain `@all` instead of the platform everyone token. Some adapters render `@` from `name`, so set both `name` and `target` when building a `Mention`.
+`MentionAll` is a sibling type. Do not write `Mention(target="all")`. Some platforms degrade everyone-mentions to text (for example LINE and Mattermost). Telegram has no Bot API-wide notification token, so it ignores `MentionAll` for delivery. QQ Official maps `MentionAll` to its `@everyone` token for supported group and guild sends and ignores it in private chats. Outbound `Mention(target="all")` is also not everyone: OneBot, NapCat, Lark, Satori, and KOOK degrade it to plain `@all` instead of the platform everyone token. Some adapters render `@` from `name`, so set both `name` and `target` when building a `Mention`.
 
 Some platforms split or degrade unsupported components. OneBot adapters may
 also trim leading and trailing whitespace from plain-text segments. If that

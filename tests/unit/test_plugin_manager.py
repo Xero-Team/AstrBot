@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import traceback
+import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, cast
@@ -39,7 +40,10 @@ from astrbot.core.star.plugin_catalog import PluginCatalog
 from astrbot.core.star.plugin_extension_coordinator import PluginExtensionCoordinator
 from astrbot.core.star.plugin_lifecycle import PluginLifecycle
 from astrbot.core.star.plugin_package_installer import PluginPackageInstaller
-from astrbot.core.star.plugin_runtime_common import PluginDependencyInstallError
+from astrbot.core.star.plugin_runtime_common import (
+    PluginDependencyInstallError,
+    PluginVersionUnsupportedError,
+)
 from astrbot.core.star.plugin_runtime_loader import PluginRuntimeLoader
 from astrbot.core.star.star import StarDeclaration, StarMetadata
 from astrbot.core.star.star_handler import (
@@ -125,6 +129,22 @@ def _write_requirements(plugin_path: Path):
     """Creates a requirements.txt file."""
     with open(plugin_path / "requirements.txt", "w", encoding="utf-8") as f:
         f.write("networkx\n")
+
+
+def _write_plugin_archive(
+    zip_file_path: Path,
+    *,
+    version: str = "1.0.0",
+    include_requirements: bool = False,
+) -> None:
+    """Creates a valid plugin ZIP archive for upload/install tests."""
+    source_dir = zip_file_path.parent / f"{zip_file_path.stem}_source"
+    _write_local_test_plugin(source_dir, TEST_PLUGIN_REPO, version=version)
+    if include_requirements:
+        _write_requirements(source_dir)
+    with zipfile.ZipFile(zip_file_path, "w") as archive:
+        for path in source_dir.iterdir():
+            archive.write(path, path.name)
 
 
 def _write_dashboard_extension_metadata(plugin_path: Path, plugin_name: str) -> None:
@@ -316,6 +336,59 @@ def test_load_plugin_metadata_includes_i18n(tmp_path: Path):
     assert metadata is not None
     assert metadata.short_desc == "Local test short description"
     assert metadata.i18n == {"zh-CN": {"metadata": {"display_name": "你好世界"}}}
+
+
+def test_load_plugin_metadata_parses_contributors_and_links(tmp_path: Path):
+    plugin_path = tmp_path / "helloworld"
+    _write_local_test_plugin(plugin_path, TEST_PLUGIN_REPO)
+    metadata_path = plugin_path / "metadata.yaml"
+    data = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+    data["contributors"] = [
+        {
+            "name": " Alice ",
+            "contact": {
+                "email": " alice@example.org ",
+                "homepage": "https://alice.example.org",
+            },
+        },
+        {"name": "Bob", "contact": {"email": "", "other": "ignored"}},
+        {"name": " ", "contact": {"email": "empty@example.org"}},
+        "invalid",
+    ]
+    data["links"] = {
+        "homepage": " https://example.org/plugin ",
+        "issues": "https://github.com/example/repo/issues",
+        "ignored": "https://example.org/ignored",
+        "funding": {
+            "github": "https://github.com/sponsors/example",
+            "afdian": "",
+            "ignored": "https://example.org/ignored",
+            "custom": ["https://example.org/support", " ", 1],
+        },
+    }
+    metadata_path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+
+    metadata = PluginRuntimeLoader.load_metadata(str(plugin_path))
+
+    assert metadata.contributors == [
+        {
+            "name": "Alice",
+            "contact": {
+                "email": "alice@example.org",
+                "homepage": "https://alice.example.org",
+            },
+        },
+        {"name": "Bob"},
+    ]
+    assert metadata.links == {
+        "homepage": "https://example.org/plugin",
+        "issues": "https://github.com/example/repo/issues",
+        "ignored": "https://example.org/ignored",
+        "funding": {
+            "github": "https://github.com/sponsors/example",
+            "custom": ["https://example.org/support"],
+        },
+    }
 
 
 def test_load_plugin_metadata_rejects_top_level_pages(tmp_path: Path):
@@ -1187,19 +1260,10 @@ async def test_install_plugin_from_file_dependency_install_flow(
     dependency_install_fails: bool,
 ):
     zip_file_path = tmp_path / f"{TEST_PLUGIN_DIR}.zip"
-    zip_file_path.write_text("placeholder", encoding="utf-8")
+    _write_plugin_archive(zip_file_path, include_requirements=True)
     events = []
     _mock_missing_requirements(monkeypatch, {"networkx"})
 
-    def mock_unzip_file(zip_path: str, target_dir: str) -> None:
-        assert zip_path == str(zip_file_path)
-        plugin_path = Path(target_dir)
-        _write_local_test_plugin(plugin_path, TEST_PLUGIN_REPO)
-        _write_requirements(plugin_path)
-
-    monkeypatch.setattr(
-        plugin_manager_pm.packages._updator, "unzip_file", mock_unzip_file
-    )
     monkeypatch.setattr(
         plugin_manager_pm.packages._pip_installer,
         "install",
@@ -1229,6 +1293,59 @@ async def test_install_plugin_from_file_dependency_install_flow(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["upload", "archive_url"])
+async def test_incompatible_first_install_leaves_no_plugin_or_dependencies(
+    plugin_manager_pm: PluginManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+):
+    source_dir = tmp_path / "incompatible_source"
+    source_dir.mkdir()
+    (source_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": TEST_PLUGIN_NAME,
+                "author": "Test",
+                "desc": "Test plugin",
+                "version": "1.0.0",
+                "astrbot_version": ">=999.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    zip_path = tmp_path / "incompatible.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        for path in source_dir.iterdir():
+            archive.write(path, path.name)
+
+    async def download_file(url, path, **_kwargs):
+        Path(path).write_bytes(zip_path.read_bytes())
+
+    requirements = AsyncMock()
+    load = AsyncMock()
+    monkeypatch.setattr(plugin_manager_pm.packages, "ensure_requirements", requirements)
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", load)
+    monkeypatch.setattr(
+        plugin_manager_pm.packages._updator, "_download_file", download_file
+    )
+
+    with pytest.raises(PluginVersionUnsupportedError, match=">=999.0"):
+        if source == "upload":
+            await plugin_manager_pm.lifecycle.install_plugin_from_file(str(zip_path))
+        else:
+            await plugin_manager_pm.lifecycle.install_plugin(
+                TEST_PLUGIN_REPO,
+                download_url="https://cdn.example/plugin.zip",
+            )
+
+    requirements.assert_not_awaited()
+    load.assert_not_awaited()
+    assert not (Path(plugin_manager_pm.packages.store_path) / TEST_PLUGIN_DIR).exists()
+    assert plugin_manager_pm.loader._failed_plugins == {}
+
+
+@pytest.mark.asyncio
 async def test_install_plugin_from_file_conflict_keeps_failed_plugins_clean(
     plugin_manager_pm: PluginManager,
     local_updator: Path,
@@ -1236,26 +1353,15 @@ async def test_install_plugin_from_file_conflict_keeps_failed_plugins_clean(
     tmp_path: Path,
 ):
     zip_file_path = tmp_path / "plugin_upload_helloworld_v2.zip"
-    zip_file_path.write_text("placeholder", encoding="utf-8")
+    _write_plugin_archive(zip_file_path, version="2.0.0")
     plugin_store_path = Path(plugin_manager_pm.packages.store_path)
     existing_upload_dirs = set(plugin_store_path.glob("plugin_upload_*"))
-
-    def mock_unzip_file(zip_path: str, target_dir: str) -> None:
-        assert zip_path == str(zip_file_path)
-        _write_local_test_plugin(
-            Path(target_dir),
-            TEST_PLUGIN_REPO,
-            version="2.0.0",
-        )
 
     assert local_updator.is_dir()
     metadata_path = local_updator / "metadata.yaml"
     metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
     metadata["name"] = "another_plugin"
     metadata_path.write_text(yaml.safe_dump(metadata), encoding="utf-8")
-    monkeypatch.setattr(
-        plugin_manager_pm.packages._updator, "unzip_file", mock_unzip_file
-    )
 
     with pytest.raises(Exception, match=f"安装失败：目录 {TEST_PLUGIN_DIR} 已存在。"):
         await plugin_manager_pm.lifecycle.install_plugin_from_file(str(zip_file_path))
@@ -1278,23 +1384,12 @@ async def test_install_plugin_from_file_updates_existing_plugin(
     tmp_path: Path,
 ):
     zip_file_path = tmp_path / "plugin_upload_helloworld_v2.zip"
-    zip_file_path.write_text("placeholder", encoding="utf-8")
+    _write_plugin_archive(zip_file_path, version="2.0.0")
     plugin_manager_pm.catalog.runtime_catalogs.plugins.publish(
         cast(StarMetadata, MockStar())
     )
     (local_updator / "obsolete.py").write_text("old code", encoding="utf-8")
 
-    def mock_unzip_file(zip_path: str, target_dir: str) -> None:
-        assert zip_path == str(zip_file_path)
-        _write_local_test_plugin(
-            Path(target_dir),
-            TEST_PLUGIN_REPO,
-            version="2.0.0",
-        )
-
-    monkeypatch.setattr(
-        plugin_manager_pm.packages._updator, "unzip_file", mock_unzip_file
-    )
     monkeypatch.setattr(plugin_manager_pm.lifecycle, "terminate_plugin", AsyncMock())
     monkeypatch.setattr(
         plugin_manager_pm.lifecycle,
@@ -1322,7 +1417,7 @@ async def test_install_plugin_from_file_restores_previous_files_on_reload_failur
     tmp_path: Path,
 ):
     zip_file_path = tmp_path / "plugin_upload_helloworld_v2.zip"
-    zip_file_path.write_text("placeholder", encoding="utf-8")
+    _write_plugin_archive(zip_file_path, version="2.0.0")
     plugin_manager_pm.catalog.runtime_catalogs.plugins.publish(
         cast(StarMetadata, MockStar())
     )
@@ -1335,18 +1430,7 @@ async def test_install_plugin_from_file_restores_previous_files_on_reload_failur
         lambda: str(staging),
     )
 
-    def mock_unzip_file(zip_path: str, target_dir: str) -> None:
-        assert zip_path == str(zip_file_path)
-        _write_local_test_plugin(
-            Path(target_dir),
-            TEST_PLUGIN_REPO,
-            version="2.0.0",
-        )
-
     reload_plugin = AsyncMock(side_effect=[(False, "load failed"), (True, None)])
-    monkeypatch.setattr(
-        plugin_manager_pm.packages._updator, "unzip_file", mock_unzip_file
-    )
     monkeypatch.setattr(plugin_manager_pm.lifecycle, "terminate_plugin", AsyncMock())
     monkeypatch.setattr(
         plugin_manager_pm.lifecycle,

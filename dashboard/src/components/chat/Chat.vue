@@ -48,6 +48,8 @@
           !selectedProject &&
           !loadingMessages &&
           !activeMessages.length,
+        'has-side-panel':
+          threadPanelOpen || reasoningPanelOpen || refsSidebarOpen,
       }"
       v-on="dragEvents"
     >
@@ -1788,6 +1790,7 @@ function toggleTheme() {
   --chat-page-bg: rgb(var(--v-theme-background));
   --chat-border: rgb(var(--v-theme-outline-variant));
   --chat-muted: rgb(var(--v-theme-on-surface-variant));
+  position: relative;
   display: flex;
   flex: 1 1 0%;
   width: 100%;

@@ -699,7 +699,10 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             return None
 
         plain_text, *media_values = await QQOfficialMessageEvent._parse_to_qqofficial(
-            message_to_send
+            message_to_send,
+            allow_at_everyone=isinstance(
+                source, botpy.message.GroupMessage | botpy.message.Message
+            ),
         )
         media = _QQOfficialMedia(*media_values)
         if media.record_file_path:
@@ -1107,7 +1110,10 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         return message.Message(**result)
 
     @staticmethod
-    async def _parse_to_qqofficial(message: MessageChain):
+    async def _parse_to_qqofficial(
+        message: MessageChain,
+        allow_at_everyone: bool = False,
+    ):
         plain_text = ""
         image_base64 = None  # only one img supported
         image_file_path = None
@@ -1163,7 +1169,10 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 elif i.url:
                     file_source = i.url
             elif isinstance(i, MentionAll):
-                logger.debug("qq_official 忽略 MentionAll")
+                if allow_at_everyone:
+                    plain_text += "<qqbot-at-everyone />"
+                else:
+                    logger.debug("qq_official 忽略 MentionAll")
             elif isinstance(i, Mention):
                 target_id = str(i.target) if i.target else ""
                 if target_id and target_id != "all":

@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -712,7 +712,7 @@ async def test_event_send_attaches_run_id_proactive_send_does_not():
 
     async def fake_request_json(*_args, **kwargs):
         payloads.append(kwargs.get("payload") or {})
-        return {"ret": 0}
+        return {"ret": 0, "message_id": f"server-msg-{len(payloads)}"}
 
     adapter.client.request_json = fake_request_json
     event = _make_event(adapter, run_id="run-a")
@@ -741,6 +741,77 @@ async def test_send_media_segment_unlinks_silk_temp_file(tmp_path: Path):
     await adapter._send_media_segment("user-1", Record(file="voice.wav"))
 
     assert silk_path.exists() is False
+
+
+def _send_result_adapter(payload: dict) -> WeixinOCAdapter:
+    adapter = _make_adapter({"id": "weixin-oc-test", "weixin_oc_token": "token"})
+    adapter.account_id = "bot-account"
+    adapter._context_tokens = {"user": "context-token"}
+    adapter.client = AsyncMock()
+    adapter.client.request_json.return_value = payload
+    adapter._build_cache_components_from_items = lambda _items: []
+    adapter._message_text_from_item_list = lambda _items, include_ref_text=False: "hi"
+    adapter._cache_recent_message = lambda *args, **kwargs: None
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_warns_when_success_has_no_message_id(monkeypatch):
+    warning = Mock()
+    cache = Mock()
+    monkeypatch.setattr(weixin_oc_adapter.logger, "warning", warning)
+    adapter = _send_result_adapter({"ret": 0})
+    adapter._cache_recent_message = cache
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is False
+    warning.assert_called_once()
+    assert "without message_id" in warning.call_args.args[0]
+    cache.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "expected_message_id"),
+    [
+        ({"ret": 0, "message_id": "wx-message-1"}, "wx-message-1"),
+        ({"ret": 0, "msg_id": "wx-message-2"}, "wx-message-2"),
+    ],
+)
+async def test_sendmessage_uses_returned_message_id_without_warning(
+    monkeypatch, payload, expected_message_id
+):
+    warning = Mock()
+    cached = []
+    monkeypatch.setattr(weixin_oc_adapter.logger, "warning", warning)
+    adapter = _send_result_adapter(payload)
+    adapter._cache_recent_message = lambda *args, **kwargs: cached.append(kwargs)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is True
+    warning.assert_not_called()
+    assert cached[0]["message_id"] == expected_message_id
+
+
+@pytest.mark.asyncio
+async def test_weixin_oc_media_send_reports_text_failure():
+    adapter = _make_adapter({"id": "weixin-oc-test", "weixin_oc_token": "token"})
+    adapter._resolve_media_file_path = AsyncMock(return_value=Path("image.png"))
+    adapter._prepare_media_item = AsyncMock(return_value={"type": 2})
+    adapter._send_items_to_session = AsyncMock(side_effect=[False, True])
+
+    sent = await adapter._send_media_segment("user", Image(file="image.png"), text="hi")
+
+    assert sent is False
+    assert adapter._send_items_to_session.await_count == 2
 
 
 def test_weixin_oc_create_event_does_not_promote_roles():

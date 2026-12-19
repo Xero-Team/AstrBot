@@ -253,20 +253,43 @@ def test_mcp_name_allocator_rejects_an_ambiguous_candidate():
         allocator.allocate("second", "two")
 
 
-def test_mcp_tool_registration_is_stable_and_refuses_empty_names():
+@pytest.mark.asyncio
+async def test_mcp_tool_registration_is_stable_and_refuses_empty_names():
     manager = FunctionToolManager()
     client = MagicMock()
     client.tools = [_mcp_tool("a.b"), _mcp_tool("a_b"), _mcp_tool("")]
 
-    first_registered = manager._register_mcp_tools("alpha", client)
+    first_registered = await manager._register_mcp_tools("alpha", client)
     first_names = [tool.name for tool in first_registered]
     assert len(first_names) == 2
     assert [tool.mcp_tool_name for tool in first_registered] == ["a.b", "a_b"]
 
     client.tools = list(reversed(client.tools[:-1]))
-    second_registered = manager._register_mcp_tools("alpha", client)
+    second_registered = await manager._register_mcp_tools("alpha", client)
     assert {tool.mcp_tool_name: tool.name for tool in second_registered} == {
         tool.mcp_tool_name: tool.name for tool in first_registered
+    }
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_registration_applies_saved_inactive_state():
+    class _Preferences:
+        async def global_get(self, key: str, default=None):
+            if key == "inactivated_llm_tools":
+                return [inactive_name]
+            return default
+
+    inactive_name = MCPToolNameAllocator().allocate("alpha", "disabled.tool")
+    manager = FunctionToolManager()
+    manager.bind_preferences(_Preferences())
+    client = MagicMock()
+    client.tools = [_mcp_tool("disabled.tool"), _mcp_tool("enabled.tool")]
+
+    registered = await manager._register_mcp_tools("alpha", client)
+
+    assert {tool.mcp_tool_name: tool.active for tool in registered} == {
+        "disabled.tool": False,
+        "enabled.tool": True,
     }
 
 
@@ -389,3 +412,92 @@ async def test_catalog_subscription_limit_does_not_reconnect_healthy_client():
     await client._watch_catalog(RejectingClient())  # type: ignore[arg-type]
 
     assert not client._reconnect_event.is_set()
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "1.9.0"])
+def test_mcp_dependency_error_rejects_unsupported_major(version):
+    message = mcp_client_module._mcp_dependency_error(version)
+
+    assert message is not None
+    assert f"mcp {version}" in message
+    assert "mcp>=2.2.0,<3" in message
+
+
+def test_mcp_dependency_error_accepts_supported_major():
+    assert mcp_client_module._mcp_dependency_error("2.3.0") is None
+
+
+def test_mcp_dependency_error_reports_missing_distribution():
+    message = mcp_client_module._mcp_dependency_error(None)
+
+    assert message is not None
+    assert "not installed" in message
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "1.9.0"])
+@pytest.mark.asyncio
+async def test_connect_to_server_rejects_unsupported_mcp_major(monkeypatch, version):
+    monkeypatch.setattr(
+        mcp_client_module,
+        "_MCP_DEPENDENCY_ERROR",
+        mcp_client_module._mcp_dependency_error(version),
+    )
+    client = mcp_client_module.MCPClient()
+
+    with pytest.raises(RuntimeError, match=rf"mcp {version}"):
+        await client.connect_to_server({"command": "bash"}, "demo_server")
+
+    assert client._connection_task is None
+
+
+@pytest.mark.asyncio
+async def test_connect_to_server_retries_initial_connection_once(monkeypatch):
+    client = mcp_client_module.MCPClient()
+    calls: list[str] = []
+
+    async def fake_run_connection(ready, *, watch_catalog=True):
+        calls.append("attempt")
+        if len(calls) == 1:
+            ready.set_exception(RuntimeError("transient failure"))
+            return
+        client.connection_status = "connected"
+        ready.set_result(None)
+
+    async def fake_sleep(_delay):
+        calls.append("sleep")
+
+    monkeypatch.setattr(client, "_run_connection", fake_run_connection)
+    monkeypatch.setattr(mcp_client_module.asyncio, "sleep", fake_sleep)
+
+    await client.connect_to_server(
+        {"command": "python", "args": ["-m", "demo_mcp_server"]}, "demo_server"
+    )
+
+    assert calls == ["attempt", "sleep", "attempt"]
+    assert client.connection_status == "connected"
+    await client.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_connect_to_server_reports_failure_after_single_retry(monkeypatch):
+    client = mcp_client_module.MCPClient()
+    attempts = 0
+
+    async def fake_run_connection(ready, *, watch_catalog=True):
+        nonlocal attempts
+        attempts += 1
+        ready.set_exception(RuntimeError(f"failure {attempts}"))
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(client, "_run_connection", fake_run_connection)
+    monkeypatch.setattr(mcp_client_module.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(RuntimeError, match="failure 2"):
+        await client.connect_to_server(
+            {"command": "python", "args": ["-m", "demo_mcp_server"]}, "demo_server"
+        )
+
+    assert attempts == 2
+    assert client._connection_task is None

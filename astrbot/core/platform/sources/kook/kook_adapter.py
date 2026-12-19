@@ -47,10 +47,27 @@ from .kook_types import (
     KookRoleExtraType,
     PlainTextElement,
     SectionModule,
+    VoiceModule,
 )
 
 KOOK_AT_SELECTOR_REGEX = re.compile(r"\((met|rol)\)([^()]+)\(\1\)")
 AT_MENTION_PREFIX_REGEX = re.compile(r"^@[^\s]+(\s*-\s*[^\s]+)?\s*")
+
+
+class _KookVoiceRecord(Record):
+    """Represents a KOOK voice card whose audio is fetched on first read."""
+
+    def __init__(
+        self, client: KookClient, event: KookMessageEventData, media_id: int
+    ) -> None:
+        super().__init__(file=None)
+
+        # Session waiters copy message components without copying the HTTP client.
+        async def resolve_voice_path() -> str:
+            url = await client.get_voice_url(event, media_id)
+            return await Record(file=url).convert_to_file_path()
+
+        self.set_source_resolver(resolve_voice_path)
 
 
 @register_platform_adapter(
@@ -399,7 +416,7 @@ class KookPlatformAdapter(Platform):
 
         text_parts: list[str] = []
         images: list[str] = []
-        files: list[tuple[str, str, str]] = []
+        files: list[tuple[str, str, str] | _KookVoiceRecord] = []
 
         for card in card_list:
             for module in card.modules:
@@ -420,6 +437,12 @@ class KookPlatformAdapter(Platform):
                         files.append((module.type, module.title, module.src))
                         text_parts.append(f" [{module.type}]")
 
+                    case VoiceModule():
+                        files.append(
+                            _KookVoiceRecord(self.client, data, module.media_id)
+                        )
+                        text_parts.append(" [voice]")
+
                     case _:
                         logger.debug(f"[KOOK] 跳过或未处理模块: {module.type}")
 
@@ -435,9 +458,10 @@ class KookPlatformAdapter(Platform):
         for img_url in images:
             message.append(Image(file=img_url))
         for file in files:
-            file_type = file[0]
-            file_name = file[1]
-            file_url = file[2]
+            if isinstance(file, _KookVoiceRecord):
+                message.append(file)
+                continue
+            file_type, file_name, file_url = file
             if not file_url.startswith(("http://", "https://")):
                 logger.warning("[KOOK] 屏蔽非http文件url")
                 continue

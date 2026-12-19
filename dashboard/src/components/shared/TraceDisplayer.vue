@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Clock3,
+  FileCog,
   Hash,
   Heart,
   LoaderCircle,
@@ -560,6 +561,7 @@ function normalizeTracePayload(payload) {
     model_version: 3,
     umo: attrs['astrbot.umo'] || '',
     sender_name: attrs['astrbot.sender_name'] || '',
+    config_name: attrs['astrbot.config_name'] || '',
     message_type:
       attrs['astrbot.message_type'] ||
       attrs['astrbot.umo']?.split(':')[1] ||
@@ -1649,6 +1651,16 @@ onBeforeUnmount(() => {
                   >
                     <UserRound :size="14" aria-hidden="true" />
                     <span>{{ selectedEvent.sender_name || '-' }}</span>
+                  </p>
+                  <p
+                    v-if="selectedEvent.config_name"
+                    class="trace-detail-meta-row"
+                  >
+                    <FileCog :size="14" aria-hidden="true" />
+                    <span>
+                      {{ tm('configProfile') }} ·
+                      {{ selectedEvent.config_name }}
+                    </span>
                   </p>
                 </div>
               </div>

@@ -15,6 +15,10 @@ CORE_MESSAGES = {
         "plugin_handler_error": ":(\n\n在调用插件 {plugin} 的处理函数 {handler} 时出现异常：{detail}",
         "command_no_params": "无参数指令",
         "command_failed": "指令处理失败，请稍后重试。",
+        "kb_context_header": "以下是相关的知识库内容,请参考这些信息回答用户的问题:\n",
+        "kb_context_item": "【知识 {index}】\n来源: {kb_name} / {doc_name}\n内容: {content}\n相关度: {score:.2f}\n",
+        "dify_image_default_prompt": "请描述这张图片。",
+        "gemini_image_fallback": "这是图片",
     },
     "en-US": {
         "tool_call": "🔨 Calling tool: {name}",
@@ -27,6 +31,10 @@ CORE_MESSAGES = {
         "plugin_handler_error": ":(\n\nAn error occurred in handler {handler} of plugin {plugin}: {detail}",
         "command_no_params": "No parameters",
         "command_failed": "Command processing failed. Please try again later.",
+        "kb_context_header": "Here is the relevant knowledge base content. Please refer to this information when answering the user's question:\n",
+        "kb_context_item": "[Knowledge {index}]\nSource: {kb_name} / {doc_name}\nContent: {content}\nRelevance: {score:.2f}\n",
+        "dify_image_default_prompt": "Please describe this image.",
+        "gemini_image_fallback": "Here is the image.",
     },
 }
 

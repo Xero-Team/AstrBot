@@ -12,7 +12,14 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from upstream_decisions import LedgerError, latest_by_commit, load_events
+from upstream_decisions import (
+    FINDING_CATEGORIES,
+    FINDING_OUTCOMES,
+    PROMPT_VERSION_RE,
+    LedgerError,
+    latest_by_commit,
+    load_events,
+)
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 TRAILER_RE = re.compile(r"(?im)^\s*Upstream(?:-| )Commit\s*:\s*([0-9a-f]{40})\b")
@@ -217,6 +224,50 @@ def audit_record(
                 "invalid-review-rounds",
                 "review_rounds must be a positive integer",
             )
+        prompt_version = record.get("review_prompt_version")
+        if prompt_version is None:
+            if not is_legacy_review_record(
+                origin_recorded_at_utc,
+                disposition=disposition,
+                baseline_disposition=baseline_disposition,
+                post_cutoff_disposition_changed=post_cutoff_disposition_changed,
+            ):
+                add(
+                    "info",
+                    "missing-review-prompt-version",
+                    "review predates prompt versioning; record "
+                    "--review-prompt-version on new reviews",
+                )
+        elif not isinstance(prompt_version, str) or not PROMPT_VERSION_RE.fullmatch(
+            prompt_version
+        ):
+            add(
+                "error",
+                "invalid-review-prompt-version",
+                "review_prompt_version must be 12 lowercase hex characters",
+            )
+        review_findings = record.get("review_findings")
+        if review_findings is not None:
+            if not isinstance(review_findings, list):
+                add(
+                    "error",
+                    "invalid-review-findings",
+                    "review_findings must be an array of category:outcome",
+                )
+            else:
+                for entry in review_findings:
+                    category, separator, outcome = str(entry).partition(":")
+                    if (
+                        not separator
+                        or category not in FINDING_CATEGORIES
+                        or outcome not in FINDING_OUTCOMES
+                    ):
+                        add(
+                            "error",
+                            "invalid-review-findings",
+                            f"review finding {entry!r} must be "
+                            "category:fixed|disputed|minor",
+                        )
 
     if check_git:
         if not commit_exists(repo, record.get("upstream_commit", "")):

@@ -1,4 +1,7 @@
-import type { DynamicConfig } from '../generated/openapi-v1';
+import type {
+  DynamicConfig,
+  PluginSourceRequest,
+} from '../generated/openapi-v1';
 import type { AgentStats, ChatContent } from '@/domain/chat';
 import type { CommandItem } from '@/domain/commands';
 
@@ -9,6 +12,11 @@ export interface ApiEnvelope<T> {
 }
 
 export type OpenConfig = DynamicConfig;
+
+export interface PluginSourcesData {
+  sources?: PluginSourceRequest[];
+  default_registry_url?: string | null;
+}
 
 export interface ProviderSchemaData {
   config_schema?: OpenConfig;
@@ -660,6 +668,7 @@ export interface ProviderTokenStatsData {
   range_avg_duration_ms: number;
   range_avg_tpm: number;
   range_success_rate: number;
+  range_cache_hit_rate: number | null;
   range_by_provider: ProviderRankingItemData[];
   range_by_umo: UmoRankingItemData[];
   today_total_tokens: number;
@@ -687,6 +696,7 @@ export interface ProviderListParams {
 export interface ToolListParams {
   origin?: 'builtin' | 'plugin' | 'mcp';
   enabled?: boolean;
+  include_saved?: boolean;
 }
 
 export interface BackupListParams {

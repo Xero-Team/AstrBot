@@ -195,7 +195,7 @@ describe('MarketPluginsTab', () => {
           refreshingMarket: ref(false),
           sortBy: ref('default'),
           sortOrder: ref('desc'),
-          marketCategoryFilter: ref('all'),
+          marketCategoryFilter: ref(''),
           marketCategoryItems: ref([]),
           randomPlugins: ref([]),
           refreshRandomPlugins: vi.fn(),

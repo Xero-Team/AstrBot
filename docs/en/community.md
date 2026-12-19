@@ -10,7 +10,7 @@ See [CONTRIBUTING.md](https://github.com/Xero-Team/AstrBot/blob/master/CONTRIBUT
 
 ## Upstream AstrBot community channels
 
-The QQ groups, Discord, Astrbook, and Jiupamiao links below are **upstream AstrBot community channels**. They do not represent support or on-call coverage for this fork. If you ask there, say that you are running the Xero-Team fork so the discussion is not mixed with upstream behavior.
+The QQ groups, Tencent Channel, questionnaire, Discord, Astrbook, and Jiupamiao links below are **upstream AstrBot community channels**. They do not represent support or on-call coverage for this fork. If you ask there, say that you are running the Xero-Team fork so the discussion is not mixed with upstream behavior.
 
 ### Tencent QQ groups (upstream)
 
@@ -32,6 +32,14 @@ The QQ groups, Discord, Astrbook, and Jiupamiao links below are **upstream AstrB
 - Group 17: 201300335
 - Group 18: 167034393
 - Upstream core development group: 975206796
+
+### Tencent Channel (upstream)
+
+<https://pd.qq.com/s/7o9bthcr47>
+
+### Community questionnaire (upstream)
+
+- [AstrBot community feedback and feature-request form](https://docs.qq.com/form/page/DV0JFdWFFc09KRnN0) — the form is in Chinese.
 
 ### Discord (upstream)
 

@@ -662,6 +662,21 @@ export type AppearanceSettingsResponse = {
   data: AppearanceSettings;
 };
 
+export type InstalledPlugin = {
+  name: string | null;
+  root_dir_name: string | null;
+  activated: boolean;
+  /**
+   * Whether the installed plugin failed to load. Disabled plugins can still have failed set to false.
+   */
+  failed: boolean;
+  /**
+   * The load error for a failed plugin.
+   */
+  error?: string;
+  [key: string]: unknown;
+};
+
 export type PluginUpdateRequest = {
   proxy?: string;
 };
@@ -687,6 +702,11 @@ export type PluginGithubInstallRequest = {
    */
   download_url?: string;
   proxy?: string;
+  /**
+   * Accepted for compatibility. Installation always checks AstrBot version requirements.
+   *
+   * @deprecated
+   */
   ignore_version_check?: boolean;
   install_method?: string;
   registry_url?: string;
@@ -700,6 +720,11 @@ export type PluginUrlInstallRequest = {
    */
   download_url?: string;
   proxy?: string;
+  /**
+   * Accepted for compatibility. Installation always checks AstrBot version requirements.
+   *
+   * @deprecated
+   */
   ignore_version_check?: boolean;
   install_method?: string;
   registry_url?: string;
@@ -4352,9 +4377,13 @@ export type ListPluginsData = {
 
 export type ListPluginsResponses = {
   /**
-   * Standard AstrBot success response
+   * Installed plugins, including plugins that failed to load.
    */
-  200: SuccessEnvelope;
+  200: {
+    status: 'ok';
+    message?: string;
+    data: Array<InstalledPlugin>;
+  };
 };
 
 export type ListPluginsResponse =
@@ -4990,6 +5019,10 @@ export type ListToolsData = {
   query?: {
     origin?: 'builtin' | 'plugin' | 'mcp';
     enabled?: boolean;
+    /**
+     * Include saved disabled-tool entries for unregistered tool names.
+     */
+    include_saved?: boolean;
   };
   url: '/api/v1/tools';
 };
@@ -5002,6 +5035,25 @@ export type ListToolsResponses = {
 };
 
 export type ListToolsResponse = ListToolsResponses[keyof ListToolsResponses];
+
+export type DeleteSavedToolSettingsData = {
+  body?: never;
+  path?: never;
+  query: {
+    tool_name: string;
+  };
+  url: '/api/v1/tools/saved';
+};
+
+export type DeleteSavedToolSettingsResponses = {
+  /**
+   * Standard AstrBot success response
+   */
+  200: SuccessEnvelope;
+};
+
+export type DeleteSavedToolSettingsResponse =
+  DeleteSavedToolSettingsResponses[keyof DeleteSavedToolSettingsResponses];
 
 export type SetToolEnabledData = {
   body: EnabledPatch;
@@ -6640,6 +6692,10 @@ export type ListConversationsData = {
      * Paginate by UMO and return all conversation summaries for each selected session.
      */
     group_by_session?: boolean;
+    /**
+     * Combine matching WebChat conversations into one group when group_by_session is enabled.
+     */
+    group_webchat?: boolean;
     /**
      * Include serialized message history in list results.
      */

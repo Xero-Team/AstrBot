@@ -31,6 +31,8 @@ export interface ToolItem {
   };
   origin?: string;
   origin_name?: string;
+  registered?: boolean;
+  inactive_configured?: boolean;
   builtin_config_statuses?: BuiltinToolConfigTag[];
   builtin_config_tags?: BuiltinToolConfigTag[];
   tool_id?: string;

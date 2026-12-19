@@ -84,7 +84,7 @@ class DeerFlowAgentRunner(BaseAgentRunner[TContext]):
         err_type = type(err).__name__
         detail = str(err).strip()
 
-        if isinstance(err, (asyncio.TimeoutError, TimeoutError)):
+        if isinstance(err, TimeoutError):
             timeout_text = (
                 f"{self.timeout}s"
                 if isinstance(getattr(self, "timeout", None), (int, float))

@@ -240,10 +240,11 @@ def _extract_ws_api_key(websocket: WebSocket) -> str | None:
         return key.strip()
 
     auth_header = websocket.headers.get("Authorization", "").strip()
-    if auth_header.startswith("Bearer "):
-        return auth_header.removeprefix("Bearer ").strip()
-    if auth_header.startswith("ApiKey "):
-        return auth_header.removeprefix("ApiKey ").strip()
+    scheme, separator, credentials = auth_header.partition(" ")
+    if separator and scheme.lower() in {"bearer", "apikey"}:
+        token = credentials.strip()
+        if token:
+            return token
     return None
 
 

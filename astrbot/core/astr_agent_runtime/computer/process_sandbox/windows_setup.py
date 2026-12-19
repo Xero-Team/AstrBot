@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import shutil
 import subprocess  # noqa: S404  # subprocess is an intentional runtime dependency
 import sys
 import tempfile
@@ -18,58 +17,11 @@ from win32com.shell import shell, shellcon
 
 from astrbot import logger
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
-from astrbot.core.utils.runtime_env import resolve_windows_shell
+
+from . import windows_state
 
 _startup_lock = threading.Lock()
 _attempted = False
-_ready = False
-_error = (
-    "Windows sandbox initialization has not run. Restart AstrBot with Local enabled."
-)
-
-
-def shell_path() -> Path:
-    """Return the installed PowerShell executable.
-
-    Returns:
-        PowerShell 7 when available, otherwise Windows PowerShell.
-    """
-    return Path(
-        shutil.which("pwsh.exe")
-        if resolve_windows_shell() == "pwsh.exe"
-        else (
-            Path(win32api.GetSystemDirectory())
-            / "WindowsPowerShell/v1.0/powershell.exe"
-        )
-    ).resolve()
-
-
-def runtime_paths() -> tuple[Path, ...]:
-    """Collect runtime directories that sandbox processes need to read.
-
-    Returns:
-        Existing Python and PowerShell directories, excluding Windows itself.
-    """
-    windows = Path(win32api.GetWindowsDirectory()).resolve()
-    paths = {
-        Path(sys.prefix).resolve(),
-        Path(sys.base_prefix).resolve(),
-        Path(sys.executable).resolve().parent,
-        shell_path().parent,
-    }
-    return tuple(
-        sorted(p for p in paths if p.is_dir() and not p.is_relative_to(windows))
-    )
-
-
-def require_windows_sandbox_ready() -> None:
-    """Fail closed without ever requesting elevation from a tool call.
-
-    Raises:
-        RuntimeError: If startup preparation has not succeeded.
-    """
-    if not _ready:
-        raise RuntimeError(_error)
 
 
 def _prepare_runtime_acl_elevated(paths: list[Path], sid) -> None:
@@ -137,7 +89,7 @@ def initialize_windows_sandbox(*, allow_elevation: bool = True) -> None:
         RuntimeError: If authorization fails or the user cancels. No tool call
             retries the request; a subsequent startup is required.
     """
-    global _attempted, _ready, _error
+    global _attempted
     from .base import SandboxSpec
     from .windows import (
         _READ,
@@ -145,6 +97,7 @@ def initialize_windows_sandbox(*, allow_elevation: bool = True) -> None:
         runtime_capability,
         set_directory_access,
     )
+    from .windows_state import require_windows_sandbox_ready, runtime_paths
 
     with _startup_lock:
         if _attempted:
@@ -191,7 +144,7 @@ def initialize_windows_sandbox(*, allow_elevation: bool = True) -> None:
                         + ", ".join(map(str, missing))
                     )
                 _prepare_runtime_acl_elevated(missing, sid)
-            _ready = True
+            windows_state._ready = True
             temp_root = Path(get_astrbot_temp_path())
             temp_root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(
@@ -209,6 +162,6 @@ def initialize_windows_sandbox(*, allow_elevation: bool = True) -> None:
                         + result.stderr.decode("utf-8", errors="replace")
                     )
         except Exception as exc:
-            _ready = False
-            _error = f"Windows sandbox startup preparation failed: {exc}. Restart AstrBot to retry; tool calls never request elevation."
-            raise RuntimeError(_error) from exc
+            windows_state._ready = False
+            windows_state._error = f"Windows sandbox startup preparation failed: {exc}. Restart AstrBot to retry; tool calls never request elevation."
+            raise RuntimeError(windows_state._error) from exc

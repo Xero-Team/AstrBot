@@ -44,7 +44,14 @@ const cardDescription = computed(() =>
   ),
 );
 
+const canInstallPlugin = computed(
+  () =>
+    Boolean(props.plugin?.market_plugin_id) &&
+    props.plugin?.astrbot_version_supported !== false,
+);
+
 const handleInstall = (plugin: Record<string, unknown>) => {
+  if (!canInstallPlugin.value) return;
   emit('install', plugin);
 };
 
@@ -162,16 +169,32 @@ const handleOpen = () => {
         <v-icon icon="mdi-github" start size="small"></v-icon>
         {{ tm('buttons.viewRepo') }}
       </v-btn>
-      <v-btn
+      <v-tooltip
         v-if="!plugin?.installed"
-        color="primary"
-        size="small"
-        variant="flat"
-        class="market-action-btn"
-        @click="handleInstall(plugin)"
+        location="top"
+        :disabled="canInstallPlugin"
+        :text="
+          plugin.astrbot_version_supported === false
+            ? plugin.astrbot_support_message ||
+              tm('messages.incompatibleAstrbotVersion')
+            : tm('messages.missingMarketPluginId')
+        "
       >
-        {{ tm('buttons.install') }}
-      </v-btn>
+        <template #activator="{ props: tooltipProps }">
+          <div v-bind="tooltipProps">
+            <v-btn
+              color="primary"
+              size="small"
+              variant="flat"
+              class="market-action-btn"
+              :disabled="!canInstallPlugin"
+              @click="handleInstall(plugin)"
+            >
+              {{ tm('buttons.install') }}
+            </v-btn>
+          </div>
+        </template>
+      </v-tooltip>
       <v-btn
         v-else
         color="success"

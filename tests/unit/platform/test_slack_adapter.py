@@ -491,8 +491,68 @@ async def test_slack_convert_message_parses_mentions_and_mention_lookup_failures
     assert result.message[0].target == "U2"
     assert result.message[0].name == ""
     assert isinstance(result.message[1], Comp.Plain)
-    assert result.message[1].text == "hi there"
+    assert result.message[1].text == " hi there"
     adapter.web_client.users_info.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_slack_convert_message_preserves_mention_order_in_text():
+    adapter = _build_adapter()
+    adapter.bot_self_id = "B1"
+
+    result = await adapter.convert_message(
+        {
+            "user": "U1",
+            "channel": "C2",
+            "text": "hello <@U2> there",
+            "client_msg_id": "msg-3",
+        }
+    )
+
+    assert [type(component) for component in result.message] == [
+        Comp.Plain,
+        Comp.Mention,
+        Comp.Plain,
+    ]
+    assert result.message[0].text == "hello "
+    assert result.message[1].target == "U2"
+    assert result.message[2].text == " there"
+
+
+@pytest.mark.asyncio
+async def test_slack_convert_message_keeps_mention_separator_text():
+    from astrbot.core.message.mention_render import render_mention_body
+
+    adapter = _build_adapter()
+    adapter.bot_self_id = "B1"
+
+    result = await adapter.convert_message(
+        {
+            "user": "U1",
+            "channel": "C2",
+            "text": "<@U1> <@U2> please help",
+            "client_msg_id": "msg-4",
+        }
+    )
+
+    assert [type(component) for component in result.message] == [
+        Comp.Mention,
+        Comp.Plain,
+        Comp.Mention,
+        Comp.Plain,
+    ]
+    assert result.message[1].text == " "
+    event = SimpleNamespace(
+        message_obj=SimpleNamespace(
+            type=result.type,
+            message=result.message,
+            self_id="B1",
+        ),
+        get_message_type=lambda: result.type,
+        get_self_id=lambda: "B1",
+        get_extra=lambda _key, default=None: default,
+    )
+    assert render_mention_body(event, []) == ("@U1 @U2 please help", None)
 
 
 def test_slack_parse_blocks_handles_rich_text_lists_and_markdown_sections():

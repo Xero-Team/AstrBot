@@ -13,7 +13,8 @@ import MarkdownIt from 'markdown-it';
 import defaultPluginIcon from '/favicon.svg';
 import { pluginApi } from '@/api/v1';
 import { useI18n } from '@/i18n/composables';
-import { safeHttpUrl } from '@/utils/safeUrl';
+import { safeHttpUrl, safeHttpsUrl } from '@/utils/safeUrl';
+import type { PluginMarketCategory } from '@/types/extensions';
 import { usePluginI18n } from '@/utils/pluginI18n';
 import PluginPlatformChip from '@/components/shared/PluginPlatformChip.vue';
 
@@ -51,6 +52,18 @@ interface CommandRow {
   depth: number;
 }
 
+interface PluginContributorDisplay {
+  name: string;
+  email: string;
+  emailHref: string;
+  homepageHref: string;
+}
+
+interface PluginFundingLink {
+  label: string;
+  href: string;
+}
+
 interface InfoRow {
   label: string;
   value: string | string[];
@@ -59,6 +72,8 @@ interface InfoRow {
   href?: string;
   action?: () => void;
   actionText?: string;
+  contributors?: PluginContributorDisplay[];
+  fundingLinks?: PluginFundingLink[];
 }
 
 const props = defineProps({
@@ -80,9 +95,13 @@ const props = defineProps({
   },
 });
 
-const { tm, router, getMarketCategoryLabel, getRaw } = props.state;
+const { tm, router } = props.state;
 const { locale } = useI18n();
-const { pluginName, pluginDesc: resolvePluginDesc } = usePluginI18n();
+const {
+  categoryName,
+  pluginName,
+  pluginDesc: resolvePluginDesc,
+} = usePluginI18n();
 
 const markdown = new MarkdownIt({
   html: true,
@@ -139,7 +158,9 @@ const renderedChangelog = ref('');
 const expandedCommandGroups = ref<Set<string>>(new Set());
 const logoLoadFailed = ref(false);
 const detailPageRef = ref(null);
+const detailHeaderRef = ref<HTMLElement | null>(null);
 const isHeaderStuck = ref(false);
+let scrollContainer: HTMLElement | null = null;
 const pluginDetail = ref<PluginRecord | null>(null);
 
 const pluginData = computed(() => pluginDetail.value || props.plugin);
@@ -195,22 +216,69 @@ const authorDisplay = computed(() => {
   return typeof author === 'string' ? author.trim() : '';
 });
 
-const categoryDisplay = computed(() => {
-  const rawCategory =
-    pluginData.value?.category || props.marketPlugin?.category || '';
-  const category = String(rawCategory || '').trim();
-  if (!category) return '';
+const contributorsDisplay = computed<PluginContributorDisplay[]>(() => {
+  const contributors = pluginData.value?.contributors;
+  if (!Array.isArray(contributors)) return [];
+  return contributors.flatMap((raw) => {
+    if (!raw || typeof raw !== 'object') return [];
+    const contributor = raw as {
+      name?: unknown;
+      contact?: { email?: unknown; homepage?: unknown } | null;
+    };
+    const name = contributor.name;
+    if (typeof name !== 'string' || !name.trim()) return [];
+    const address = contributor.contact?.email;
+    const email = typeof address === 'string' ? address.trim() : '';
+    const emailHref = /^[^\s@\uD800-\uDFFF]+@[^\s@\uD800-\uDFFF]+$/u.test(email)
+      ? `mailto:${encodeURIComponent(email).replaceAll('%40', '@')}`
+      : '';
+    const homepageHref = safeHttpsUrl(contributor.contact?.homepage) || '';
+    return [{ name: name.trim(), email, emailHref, homepageHref }];
+  });
+});
 
-  if (typeof getMarketCategoryLabel === 'function') {
-    return getMarketCategoryLabel(category, category);
+const fundingDisplay = computed<PluginFundingLink[]>(() => {
+  const rawLinks = pluginData.value?.links;
+  if (!rawLinks || typeof rawLinks !== 'object' || Array.isArray(rawLinks)) {
+    return [];
   }
+  const funding = (rawLinks as Record<string, unknown>).funding;
+  if (!funding || typeof funding !== 'object' || Array.isArray(funding)) {
+    return [];
+  }
+  const fundingRecord = funding as Record<string, unknown>;
+  const platformLabels: Record<string, string> = {
+    github: 'GitHub Sponsors',
+    afdian: tm('detail.info.fundingAfdian'),
+    open_collective: 'Open Collective',
+    buy_me_a_coffee: 'Buy Me a Coffee',
+    patreon: 'Patreon',
+    ko_fi: 'Ko-fi',
+  };
+  const links: PluginFundingLink[] = [];
+  for (const [platform, label] of Object.entries(platformLabels)) {
+    const href = safeHttpsUrl(fundingRecord[platform]);
+    if (href) links.push({ label, href });
+  }
+  const custom = fundingRecord.custom;
+  if (Array.isArray(custom)) {
+    for (const value of custom) {
+      const href = safeHttpsUrl(value);
+      if (href) links.push({ label: new URL(href).hostname, href });
+    }
+  }
+  return links;
+});
 
-  const normalized = category.toLowerCase().replace(/\s+/g, '_');
-  const translated =
-    typeof getRaw === 'function'
-      ? getRaw(`market.categories.${normalized}`)
-      : null;
-  return typeof translated === 'string' ? translated : category;
+const categoryDisplay = computed(() => {
+  const category = isMarketDetail.value
+    ? (props.marketPlugin as { market_category?: PluginMarketCategory } | null)
+        ?.market_category
+    : (
+        pluginData.value?.install_source as
+          { category?: PluginMarketCategory } | undefined
+      )?.category;
+  return categoryName(category);
 });
 
 const authorWebsite = computed(() => {
@@ -320,7 +388,14 @@ const infoRows = computed<InfoRow[]>(() => {
       value: versionDisplay.value,
       optional: true,
     },
-    { label: tm('detail.info.author'), value: authorDisplay.value },
+    contributorsDisplay.value.length
+      ? {
+          label: tm('detail.info.contributors'),
+          value: '',
+          kind: 'contributors',
+          contributors: contributorsDisplay.value,
+        }
+      : { label: tm('detail.info.author'), value: authorDisplay.value },
     {
       label: tm('detail.info.category'),
       value: categoryDisplay.value,
@@ -366,6 +441,32 @@ const infoRows = computed<InfoRow[]>(() => {
       optional: true,
     },
   ];
+
+  const linkLabels: Record<string, string> = {
+    homepage: tm('detail.info.pluginHomepage'),
+    issues: tm('detail.info.issues'),
+    documentation: tm('detail.info.documentation'),
+    community: tm('detail.info.community'),
+  };
+  const rawLinks = pluginData.value?.links;
+  if (rawLinks && typeof rawLinks === 'object' && !Array.isArray(rawLinks)) {
+    const linkRecord = rawLinks as Record<string, unknown>;
+    for (const [key, label] of Object.entries(linkLabels)) {
+      const value = linkRecord[key];
+      const href = safeHttpsUrl(value);
+      if (href && typeof value === 'string') {
+        rows.push({ label, value: value.trim(), href });
+      }
+    }
+  }
+  const fundingLinks = fundingDisplay.value;
+  rows.push({
+    label: tm('detail.info.funding'),
+    value: fundingLinks.map((link) => link.href),
+    kind: 'funding',
+    fundingLinks,
+    optional: true,
+  });
 
   return rows.filter(
     (row) =>
@@ -709,12 +810,23 @@ const handleDocsClick = (event: MouseEvent) => {
 };
 
 const updateHeaderStuckState = () => {
-  const scrollTop =
-    document.scrollingElement?.scrollTop ||
-    document.documentElement.scrollTop ||
-    window.scrollY ||
-    0;
-  isHeaderStuck.value = scrollTop > 0;
+  const headerEl = detailHeaderRef.value;
+  if (!headerEl) return;
+  const scrollTop = scrollContainer
+    ? scrollContainer.scrollTop
+    : window.scrollY;
+  const containerTop = scrollContainer
+    ? scrollContainer.getBoundingClientRect().top
+    : 0;
+  const containerPaddingTop = scrollContainer
+    ? parseFloat(getComputedStyle(scrollContainer).paddingTop) || 0
+    : 0;
+  const stickyTop = parseFloat(getComputedStyle(headerEl).top) || 0;
+
+  isHeaderStuck.value =
+    scrollTop > 0 &&
+    headerEl.getBoundingClientRect().top <=
+      containerTop + containerPaddingTop + stickyTop + 1;
 };
 
 const scrollToHashTarget = async () => {
@@ -906,26 +1018,42 @@ watch(
 );
 
 onMounted(() => {
+  let node: HTMLElement | null = detailHeaderRef.value?.parentElement ?? null;
+  while (node && node !== document.body && node !== document.documentElement) {
+    if (/(auto|scroll|overlay)/.test(getComputedStyle(node).overflowY)) {
+      scrollContainer = node;
+      break;
+    }
+    node = node.parentElement;
+  }
+
   updateHeaderStuckState();
   void scrollToHashTarget();
-  window.addEventListener('scroll', updateHeaderStuckState, { passive: true });
-  document.addEventListener('scroll', updateHeaderStuckState, {
-    capture: true,
-    passive: true,
-  });
+  if (scrollContainer) {
+    scrollContainer.addEventListener('scroll', updateHeaderStuckState, {
+      passive: true,
+    });
+  } else {
+    window.addEventListener('scroll', updateHeaderStuckState, {
+      passive: true,
+    });
+  }
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener('scroll', updateHeaderStuckState);
-  document.removeEventListener('scroll', updateHeaderStuckState, {
-    capture: true,
-  });
+  if (scrollContainer) {
+    scrollContainer.removeEventListener('scroll', updateHeaderStuckState);
+  } else {
+    window.removeEventListener('scroll', updateHeaderStuckState);
+  }
+  scrollContainer = null;
 });
 </script>
 
 <template>
   <div ref="detailPageRef" class="plugin-detail-page">
     <div
+      ref="detailHeaderRef"
       class="detail-header"
       :class="{ 'detail-header--stuck': isHeaderStuck }"
     >
@@ -1131,6 +1259,52 @@ onBeforeUnmount(() => {
                 <div v-else-if="row.kind === 'platforms'" class="detail-tags">
                   <PluginPlatformChip :platforms="toPlatformList(row.value)" />
                 </div>
+                <ul
+                  v-else-if="row.kind === 'contributors'"
+                  class="detail-contributors"
+                >
+                  <li
+                    v-for="(contributor, index) in row.contributors || []"
+                    :key="index"
+                  >
+                    <span>{{ contributor.name }}</span>
+                    <a
+                      v-if="contributor.emailHref"
+                      :href="contributor.emailHref"
+                    >
+                      {{ contributor.email }}
+                    </a>
+                    <a
+                      v-if="contributor.homepageHref"
+                      :href="contributor.homepageHref"
+                      rel="noopener noreferrer"
+                      target="_blank"
+                    >
+                      {{ contributor.homepageHref }}
+                    </a>
+                  </li>
+                </ul>
+                <div
+                  v-else-if="row.kind === 'funding'"
+                  class="d-flex flex-wrap ga-3"
+                >
+                  <a
+                    v-for="(link, index) in row.fundingLinks || []"
+                    :key="index"
+                    :href="link.href"
+                    :title="link.href"
+                    class="detail-link"
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    <span>{{ link.label }}</span>
+                    <v-icon
+                      icon="mdi-open-in-new"
+                      size="16"
+                      aria-hidden="true"
+                    />
+                  </a>
+                </div>
                 <button
                   v-else-if="row.href"
                   class="detail-link"
@@ -1225,10 +1399,10 @@ onBeforeUnmount(() => {
 }
 
 .detail-header--stuck::before {
-  background: rgb(var(--v-theme-surface));
+  background: rgb(var(--v-theme-background));
   box-shadow: 0 1px 0 rgba(var(--v-border-color), var(--v-border-opacity));
   content: '';
-  inset: 0 calc(50% - 50vw);
+  inset: -10px calc(50% - 50vw) 0;
   position: absolute;
   z-index: -1;
 }
@@ -1426,6 +1600,17 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.detail-contributors {
+  list-style: none;
+  overflow-wrap: anywhere;
+  padding: 0;
+}
+
+.detail-contributors a {
+  color: rgb(var(--v-theme-primary));
+  margin-inline-start: 8px;
 }
 
 .detail-tags {

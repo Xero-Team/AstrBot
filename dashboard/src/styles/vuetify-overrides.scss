@@ -99,3 +99,8 @@
     }
   }
 }
+
+// Mask configuration secrets without marking them as account password fields.
+.config-secret-masked :is(input, textarea) {
+  -webkit-text-security: disc;
+}

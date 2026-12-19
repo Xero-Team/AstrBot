@@ -427,6 +427,10 @@ def test_review_json_is_rendered_and_stored(tmp_path: Path):
     module.save_state(state_path, module.new_state("c" * 40, "d" * 40))
     commit = "a" * 40
     module.cmd_start(Namespace(state=state_path, commit=commit, json=False))
+    repo = tmp_path / "repo"
+    target = repo / "astrbot" / "core" / "example.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("value = load()\nreturn value\n", encoding="utf-8")
     review_path = tmp_path / "review.json"
     review_path.write_text(
         """{
@@ -438,13 +442,20 @@ def test_review_json_is_rendered_and_stored(tmp_path: Path):
     {
       "severity": "major",
       "category": "provenance",
+      "confidence": "high",
       "path": "astrbot/core/example.py",
-      "line": 42,
+      "line": 2,
+      "quote": "return value",
+      "scenario": "The function is called with a loaded value.",
+      "actual": "it returns undefined",
+      "expected": "it returns the loaded value",
       "summary": "trailer is missing",
       "instruction": "add Upstream-Commit"
     }
   ],
   "tests": [{"command": "uv run pytest", "result": "passed"}],
+  "questions": ["Should the fork keep the legacy flag?"],
+  "ruled_out": ["Checked the call site; it passes a non-null value."],
   "residual_risk": "none"
 }
 """,
@@ -459,6 +470,7 @@ def test_review_json_is_rendered_and_stored(tmp_path: Path):
             review_json=review_path,
             verdict=None,
             reviewer="codex/gpt-5.6-sol:high",
+            repo=repo,
             test=[],
             json=False,
         )
@@ -471,8 +483,14 @@ def test_review_json_is_rendered_and_stored(tmp_path: Path):
         {"path": "docs/legacy.md", "reason": "deleted"}
     ]
     assert (
-        "[major/provenance] astrbot/core/example.py:42" in entry["review"]["findings"]
+        "[major/provenance/high] astrbot/core/example.py:2: trailer is missing -> "
+        "add Upstream-Commit" in entry["review"]["findings"]
     )
+    assert entry["review"]["questions"] == ["Should the fork keep the legacy flag?"]
+    assert entry["review"]["ruled_out"] == [
+        "Checked the call site; it passes a non-null value."
+    ]
+    assert entry["review"]["prompt_version"] == module.prompt_version()
     assert entry["tests"] == ["uv run pytest: passed"]
     assert entry["residual_risk"] == "none"
 
@@ -557,3 +575,344 @@ def test_review_findings_reject_unknown_severity_and_category():
     finding["category"] = "vibes"
     with pytest.raises(module.StateError, match="category"):
         module.render_findings([finding])
+
+
+def _finding(**overrides):
+    finding = {
+        "severity": "high",
+        "category": "bug",
+        "confidence": "high",
+        "path": "astrbot/core/example.py",
+        "line": 2,
+        "quote": "return value",
+        "scenario": "The helper is called with a loaded value.",
+        "actual": "it returns None",
+        "expected": "it returns the loaded value",
+        "summary": "missing return value",
+        "instruction": "return the loaded value",
+    }
+    finding.update(overrides)
+    return finding
+
+
+def _review_payload(findings: list, **overrides) -> dict:
+    payload = {
+        "summary": "Reviewed the change.",
+        "reviewed_files": [],
+        "skipped_files": [],
+        "verdict": "pass",
+        "findings": findings,
+        "tests": [{"command": "uv run pytest", "result": "pass"}],
+        "residual_risk": "none",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_review_finding_requires_full_evidence():
+    module = _load("sync_run_state")
+    for key in ("confidence", "quote", "scenario", "actual", "expected"):
+        finding = _finding()
+        del finding[key]
+        with pytest.raises(module.StateError, match=key):
+            module.render_findings([finding])
+
+
+def test_review_json_rejects_unverifiable_quote(tmp_path: Path):
+    module = _load("sync_run_state")
+    state_path = tmp_path / "state.json"
+    module.save_state(state_path, module.new_state("c" * 40, "d" * 40))
+    commit = "a" * 40
+    module.cmd_start(Namespace(state=state_path, commit=commit, json=False))
+    repo = tmp_path / "repo"
+    target = repo / "astrbot" / "core" / "example.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        "\n".join(f"line {index}" for index in range(1, 30)) + "\n",
+        encoding="utf-8",
+    )
+    review_path = tmp_path / "review.json"
+    review_path.write_text(
+        __import__("json").dumps(
+            _review_payload([_finding(line=25, quote="line 5")], verdict="fix")
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(module.StateError, match="not near"):
+        module.cmd_review(
+            Namespace(
+                state=state_path,
+                commit=commit,
+                findings=None,
+                findings_file=None,
+                review_json=review_path,
+                verdict=None,
+                reviewer="codex",
+                repo=repo,
+                test=[],
+                json=False,
+            )
+        )
+
+    review_path.write_text(
+        __import__("json").dumps(
+            _review_payload([_finding(line=2, quote="not in the file")], verdict="fix")
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(module.StateError, match="not found"):
+        module.cmd_review(
+            Namespace(
+                state=state_path,
+                commit=commit,
+                findings=None,
+                findings_file=None,
+                review_json=review_path,
+                verdict=None,
+                reviewer="codex",
+                repo=repo,
+                test=[],
+                json=False,
+            )
+        )
+
+
+def test_review_json_requires_integration_commit_file_coverage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    module = _load("sync_run_state")
+    state_path = tmp_path / "state.json"
+    module.save_state(state_path, module.new_state("c" * 40, "d" * 40))
+    commit = "a" * 40
+    integration = "b" * 40
+    module.cmd_start(Namespace(state=state_path, commit=commit, json=False))
+    monkeypatch.setattr(
+        module,
+        "changed_files",
+        lambda _repo, ref: ["upstream.py"] if ref == commit else ["fort.py"],
+    )
+    review_path = tmp_path / "review.json"
+    review_path.write_text(
+        __import__("json").dumps(_review_payload([], reviewed_files=["upstream.py"])),
+        encoding="utf-8",
+    )
+    with pytest.raises(module.StateError, match="did not cover changed files: fort.py"):
+        module.cmd_review(
+            Namespace(
+                state=state_path,
+                commit=commit,
+                findings=None,
+                findings_file=None,
+                review_json=review_path,
+                verdict=None,
+                reviewer="codex",
+                repo=tmp_path,
+                changed_files_from=commit,
+                integration_commit=[integration],
+                test=[],
+                json=False,
+            )
+        )
+
+    review_path.write_text(
+        __import__("json").dumps(
+            _review_payload([], reviewed_files=["upstream.py", "fort.py"])
+        ),
+        encoding="utf-8",
+    )
+    module.cmd_review(
+        Namespace(
+            state=state_path,
+            commit=commit,
+            findings=None,
+            findings_file=None,
+            review_json=review_path,
+            verdict=None,
+            reviewer="codex",
+            repo=tmp_path,
+            changed_files_from=commit,
+            integration_commit=[integration],
+            test=[],
+            json=False,
+        )
+    )
+    assert (
+        module.load_state(state_path)["commits"][commit]["review"]["verdict"] == "pass"
+    )
+
+
+def test_review_prepare_and_collect_run_detached_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    module = _load("sync_run_state")
+    state_path = tmp_path / "state.json"
+    module.save_state(state_path, module.new_state("c" * 40, "d" * 40))
+    commit = "a" * 40
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    worktree = tmp_path / "review-worktree"
+    module.cmd_start(Namespace(state=state_path, commit=commit, json=False))
+    monkeypatch.setattr(module, "ensure_review_worktree", lambda *_args: "e" * 40)
+
+    launched: dict = {}
+
+    def fake_launch(command, prompt_path, log_path):
+        launched["command"] = command
+        launched["prompt"] = prompt_path.read_text(encoding="utf-8")
+        output = Path(command[command.index("--output-last-message") + 1])
+        output.write_text(
+            __import__("json").dumps(_review_payload([], reviewed_files=[])),
+            encoding="utf-8",
+        )
+        return 4242
+
+    monkeypatch.setattr(module, "launch_codex", fake_launch)
+    prepare_args = Namespace(
+        state=state_path,
+        commit=commit,
+        repo=repo,
+        reviewer="codex/gpt-5.6-sol:high",
+        review_ref="HEAD",
+        worktree=worktree,
+        integration_commit=[],
+        disposition="adapt",
+        source_pr="123",
+        precheck=None,
+        ledger_entry=None,
+        test=[],
+        json=False,
+    )
+    module.cmd_review_prepare(prepare_args)
+    entry = module.load_state(state_path)["commits"][commit]
+    assert entry["pending_review"]["pid"] == 4242
+    assert entry["pending_review"]["prompt_version"] == module.prompt_version()
+    assert commit in launched["prompt"]
+    assert "codex exec" in " ".join(launched["command"])
+    with pytest.raises(module.StateError, match="already has a pending review"):
+        module.cmd_review_prepare(prepare_args)
+
+    monkeypatch.setattr(module, "changed_files", lambda _repo, _ref: [])
+    monkeypatch.setattr(module, "run_git", lambda *_args: "")
+    module.cmd_review_collect(
+        Namespace(
+            state=state_path,
+            commit=commit,
+            repo=repo,
+            wait=0,
+            json=False,
+        )
+    )
+    entry = module.load_state(state_path)["commits"][commit]
+    assert entry["review"]["verdict"] == "pass"
+    assert entry["review"]["reviewer"] == "codex/gpt-5.6-sol:high"
+    assert "pending_review" not in entry
+
+
+def test_review_collect_rejects_dirty_review_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    module = _load("sync_run_state")
+    state_path = tmp_path / "state.json"
+    module.save_state(state_path, module.new_state("c" * 40, "d" * 40))
+    commit = "a" * 40
+    module.cmd_start(Namespace(state=state_path, commit=commit, json=False))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    output = tmp_path / "review.json"
+    output.write_text("{}", encoding="utf-8")
+    state = module.load_state(state_path)
+    state["commits"][commit]["pending_review"] = {
+        "reviewer": "codex",
+        "worktree": str(tmp_path / "wt"),
+        "review_ref": "HEAD",
+        "review_sha": "e" * 40,
+        "integration_commits": [],
+        "prompt_file": str(tmp_path / "prompt.md"),
+        "prompt_version": module.prompt_version(),
+        "output": str(output),
+        "log": str(tmp_path / "review.log"),
+        "command": "codex exec",
+        "pid": 4242,
+        "started_at_utc": "2026-10-20T00:00:00Z",
+    }
+    module.save_state(state_path, state)
+    monkeypatch.setattr(module, "run_git", lambda *_args: " M astrbot/core/example.py")
+    output.write_text(__import__("json").dumps(_review_payload([])), encoding="utf-8")
+    with pytest.raises(module.StateError, match="modified tracked files"):
+        module.cmd_review_collect(
+            Namespace(state=state_path, commit=commit, repo=repo, wait=0, json=False)
+        )
+
+
+def test_review_wait_reports_exit_timeout_and_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    module = _load("sync_run_state")
+    output = tmp_path / "review.json"
+    log = tmp_path / "review.log"
+    log.write_text("provider error\n", encoding="utf-8")
+
+    monkeypatch.setattr(module, "pid_alive", lambda _pid: True)
+    with pytest.raises(module.StateError, match="still running"):
+        module.wait_for_review(output, log, 4242, timeout=0)
+
+    monkeypatch.setattr(module, "pid_alive", lambda _pid: False)
+    with pytest.raises(module.StateError, match="exited without writing"):
+        module.wait_for_review(output, log, 4242, timeout=0)
+
+    monkeypatch.setattr(module, "pid_alive", lambda _pid: True)
+
+    def fake_sleep(_seconds: float) -> None:
+        output.write_text('{"verdict": "pass"}', encoding="utf-8")
+
+    monkeypatch.setattr(module.time, "sleep", fake_sleep)
+    module.wait_for_review(output, log, 4242, timeout=5)
+
+
+def test_ledger_records_prompt_version_and_finding_outcomes(tmp_path: Path):
+    ledger = _load("upstream_decisions")
+    ledger_path = tmp_path / "upstream-decisions.jsonl"
+    args = _namespace(
+        file=ledger_path,
+        json=False,
+        review_prompt_version="a" * 12,
+        review_findings=["bug:fixed", "test:disputed"],
+    )
+    ledger.command_add_or_update(args, "add")
+    event = ledger.latest_by_commit(ledger.load_events(ledger_path))["a" * 40]
+    assert event["review_prompt_version"] == "a" * 12
+    assert event["review_findings"] == ["bug:fixed", "test:disputed"]
+
+
+def test_review_stats_summarizes_category_precision(tmp_path: Path):
+    ledger = _load("upstream_decisions")
+    stats = _load("review_stats")
+    ledger_path = tmp_path / "upstream-decisions.jsonl"
+    version = "a" * 12
+    for commit, findings in (
+        ("a" * 40, ["bug:fixed", "test:disputed"]),
+        ("b" * 40, ["bug:disputed", "provenance:minor"]),
+    ):
+        ledger.command_add_or_update(
+            _namespace(
+                commit=commit,
+                file=ledger_path,
+                json=False,
+                review_prompt_version=version,
+                review_findings=findings,
+            ),
+            "add",
+        )
+    result = stats.summarize(ledger.load_events(ledger_path))
+    assert result["records"] == 2
+    assert result["records_with_finding_outcomes"] == 2
+    assert result["totals"] == {"fixed": 1, "disputed": 2, "minor": 1}
+    rows = result["prompt_versions"][version]
+    assert rows["bug"] == {
+        "fixed": 1,
+        "disputed": 1,
+        "minor": 0,
+        "precision": 0.5,
+    }
+    assert rows["test"]["precision"] == 0.0
+    assert rows["provenance"]["precision"] is None

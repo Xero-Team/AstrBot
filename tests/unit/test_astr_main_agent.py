@@ -10,8 +10,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from astrbot.core import agent_media
+from astrbot.core.agent.context.round_utils import split_into_rounds
+from astrbot.core.agent.context.truncator import ContextTruncator
 from astrbot.core.agent.llm_types import ProviderRequest
-from astrbot.core.agent.message import Message, TextPart, dump_messages_with_checkpoints
+from astrbot.core.agent.message import (
+    Message,
+    TextPart,
+    bind_checkpoint_messages,
+    dump_messages_with_checkpoints,
+)
 from astrbot.core.agent.request_preparation import (
     clone_provider_request,
     prepare_provider_request,
@@ -1171,6 +1178,54 @@ class TestPrepareLoopContexts:
             {"role": "user", "content": "old", "_no_save": True},
             {"role": "assistant", "content": "old answer", "_no_save": True},
         ]
+
+    @pytest.mark.asyncio
+    async def test_handoff_keeps_continuation_notice_in_originating_turn(
+        self, mock_event, mock_context
+    ):
+        """A handed-over internal notice must not become its own turn."""
+        dialogue = _loop_conversation(cid="conv-chat", history=[])
+        work = _loop_conversation(
+            cid="conv-work",
+            history=[
+                {"role": "user", "content": "old task"},
+                {"role": "assistant", "content": "old answer"},
+                {"role": "user", "content": "the task"},
+                {"role": "assistant", "content": "working"},
+                {
+                    "role": "user",
+                    "content": "Step limit",
+                    "_turn_continuation": True,
+                },
+                {"role": "assistant", "content": "done"},
+            ],
+        )
+        mock_context.conversation_manager = _loop_context_manager(
+            dialogue=dialogue,
+            work=work,
+        )
+
+        contexts = await ma_request._prepare_loop_contexts(
+            mock_event,
+            mock_context,
+            dialogue,
+            is_work_run=False,
+            dual_loop_enabled=True,
+        )
+
+        assert contexts[-2] == {
+            "role": "user",
+            "content": "Step limit",
+            "_no_save": True,
+            "_turn_continuation": True,
+        }
+        messages = bind_checkpoint_messages(contexts)
+        rounds = split_into_rounds(messages)
+        assert rounds == [messages[:2], messages[2:]]
+        assert (
+            ContextTruncator().truncate_by_turns(messages, keep_most_recent_turns=1)
+            == messages[2:]
+        )
 
     @pytest.mark.asyncio
     async def test_handoff_is_bounded_to_recent_turns(self, mock_event, mock_context):

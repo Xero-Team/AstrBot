@@ -251,135 +251,20 @@
             variant="elevated"
             class="mcp-fab"
             :aria-label="tm('mcpServers.buttons.add')"
-            @click="showMcpServerDialog = true"
+            @click="openServerDialog()"
           />
         </template>
       </v-tooltip>
     </FloatingActionStack>
 
-    <!-- 添加/编辑 MCP 服务器对话框 -->
-    <v-dialog
+    <McpServerDialog
       v-model="showMcpServerDialog"
-      max-width="750px"
-      scrollable
-      :aria-label="
-        isEditMode
-          ? tm('dialogs.addServer.editTitle')
-          : tm('dialogs.addServer.title')
-      "
-    >
-      <v-card class="app-dialog mcp-dialog__card">
-        <v-card-title class="pa-4 pl-6">
-          <v-icon class="me-2">{{
-            isEditMode ? 'mdi-pencil' : 'mdi-plus'
-          }}</v-icon>
-          <span>{{
-            isEditMode
-              ? tm('dialogs.addServer.editTitle')
-              : tm('dialogs.addServer.title')
-          }}</span>
-        </v-card-title>
-
-        <v-card-text class="py-4 mcp-dialog__content">
-          <v-form ref="form" @submit.prevent="saveServer">
-            <v-text-field
-              v-model="currentServer.name"
-              :label="tm('dialogs.addServer.fields.name')"
-              variant="outlined"
-              :rules="[
-                (v) => !!v || tm('dialogs.addServer.fields.nameRequired'),
-              ]"
-              required
-              class="mb-3"
-            ></v-text-field>
-
-            <div class="mb-2 d-flex align-center">
-              <span class="text-subtitle-1">{{
-                tm('dialogs.addServer.fields.config')
-              }}</span>
-              <v-spacer></v-spacer>
-              <v-btn
-                size="small"
-                color="primary"
-                variant="tonal"
-                class="me-1"
-                @click="setConfigTemplate('stdio')"
-              >
-                {{ tm('mcpServers.buttons.useTemplateStdio') }}
-              </v-btn>
-              <v-btn
-                size="small"
-                color="primary"
-                variant="tonal"
-                class="me-1"
-                @click="setConfigTemplate('streamable_http')"
-              >
-                {{ tm('mcpServers.buttons.useTemplateStreamableHttp') }}
-              </v-btn>
-            </div>
-
-            <small class="text-medium-emphasis"
-              >*{{ tm('dialogs.addServer.tips.timeoutConfig') }}</small
-            >
-
-            <v-alert type="info" variant="tonal" density="compact" class="mt-3">
-              {{ tm('dialogs.addServer.tips.transportRecommendation') }}
-            </v-alert>
-
-            <div class="monaco-container mcp-monaco-container">
-              <VueMonacoEditor
-                v-model:value="serverConfigJson"
-                theme="vs-dark"
-                language="json"
-                :options="{
-                  minimap: {
-                    enabled: false,
-                  },
-                  scrollBeyondLastLine: false,
-                  automaticLayout: true,
-                  lineNumbers: 'on',
-                  roundedSelection: true,
-                  tabSize: 2,
-                }"
-                @change="validateJson"
-              />
-            </div>
-
-            <div v-if="jsonError" class="mt-2 text-error">
-              <v-icon color="error" size="small" class="me-1"
-                >mdi-alert-circle</v-icon
-              >
-              <span>{{ jsonError }}</span>
-            </div>
-          </v-form>
-          <div class="mt-2">
-            <small>{{ addServerDialogMessage }}</small>
-          </div>
-        </v-card-text>
-
-        <v-card-actions class="pa-4 mcp-dialog__actions">
-          <v-spacer></v-spacer>
-          <v-btn variant="text" :disabled="loading" @click="closeServerDialog">
-            {{ tm('dialogs.addServer.buttons.cancel') }}
-          </v-btn>
-          <v-btn
-            variant="text"
-            :disabled="loading"
-            @click="testServerConnection"
-          >
-            {{ tm('dialogs.addServer.buttons.testConnection') }}
-          </v-btn>
-          <v-btn
-            color="primary"
-            :loading="loading"
-            :disabled="!isServerFormValid"
-            @click="saveServer"
-          >
-            {{ tm('dialogs.addServer.buttons.save') }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+      :server="editingServer"
+      :loading="serverDialogLoading"
+      :test-message="serverTestMessage"
+      @save="saveServer"
+      @test="testServerConnection"
+    />
 
     <v-dialog
       v-model="showMcpCatalogDialog"
@@ -535,12 +420,9 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
-import { LazyMonacoEditor as VueMonacoEditor } from '@/components/shared/LazyMonacoEditor';
+import McpServerDialog from './McpServerDialog.vue';
 import { mcpApi } from '@/api/v1';
-import type {
-  DynamicConfig,
-  McpServerConfig,
-} from '@/api/generated/openapi-v1';
+import type { McpServerConfig } from '@/api/generated/openapi-v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import OutlinedActionListItem from '@/components/shared/OutlinedActionListItem.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
@@ -569,9 +451,16 @@ interface McpServerItem extends McpServerConfig {
   auth_status?: string;
 }
 
-interface McpServerDraft {
+interface McpServerEditing extends McpServerConfig {
   name: string;
   active: boolean;
+  headers_configured?: boolean;
+  env_configured?: boolean;
+}
+
+interface ServerTestMessage {
+  type: 'success' | 'warning' | 'error';
+  text: string;
 }
 
 const { t } = useI18n();
@@ -598,21 +487,14 @@ const selectedMcpServerProvider = ref<McpServerProvider>('modelscope');
 const mcpServerProviderList: McpServerProvider[] = ['modelscope'];
 const mcpProviderToken = ref('');
 const showSyncMcpServerDialog = ref(false);
-const addServerDialogMessage = ref('');
+const serverTestMessage = ref<ServerTestMessage | null>(null);
+const serverDialogLoading = ref(false);
+const editingServer = ref<McpServerEditing | null>(null);
 const loading = ref(false);
 const mcpServerUpdateLoaders = reactive<Record<string, boolean>>({});
-const isEditMode = ref(false);
-const serverConfigJson = ref('');
-const jsonError = ref<string | null>(null);
-const currentServer = ref<McpServerDraft>(createEmptyServerDraft());
-const originalServerName = ref('');
 const save_message_snack = ref(false);
 const save_message = ref('');
 const save_message_success = ref<SnackbarColor>('success');
-
-const isServerFormValid = computed(
-  () => Boolean(currentServer.value.name.trim()) && !jsonError.value,
-);
 
 const filteredMcpServers = computed(() => {
   const query = buildSearchQuery(mcpSearch.value);
@@ -639,13 +521,6 @@ const requestMcpStepUp = (resourceId: string) =>
   });
 
 let refreshInterval: ReturnType<typeof window.setInterval> | null = null;
-
-function createEmptyServerDraft(): McpServerDraft {
-  return {
-    name: '',
-    active: true,
-  };
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -674,60 +549,6 @@ function normalizeMcpServer(value: unknown): McpServerItem | null {
     active: typeof value.active === 'boolean' ? value.active : true,
     tools: normalizeStringArray(value.tools),
   };
-}
-
-function parseServerConfigJson(): DynamicConfig | null {
-  const rawConfig = serverConfigJson.value.trim();
-  if (!rawConfig) {
-    jsonError.value = tm('dialogs.addServer.errors.configEmpty');
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(rawConfig);
-    if (!isRecord(parsed)) {
-      jsonError.value = tm('dialogs.addServer.errors.jsonFormat', {
-        error: 'Config must be a JSON object',
-      });
-      return null;
-    }
-
-    jsonError.value = null;
-    return parsed;
-  } catch (error) {
-    jsonError.value = tm('dialogs.addServer.errors.jsonFormat', {
-      error: resolveErrorMessage(error, 'Invalid JSON'),
-    });
-    return null;
-  }
-}
-
-function validateJson() {
-  return parseServerConfigJson() !== null;
-}
-
-function setConfigTemplate(
-  type: NonNullable<McpServerConfig['transport']> = 'stdio',
-) {
-  let template: DynamicConfig;
-  if (type === 'streamable_http') {
-    template = {
-      transport: 'streamable_http',
-      url: 'your mcp server url',
-      allow_private_network: false,
-      headers: {},
-      connect_timeout_seconds: 15,
-      read_timeout_seconds: 60,
-    };
-  } else {
-    template = {
-      command: 'python',
-      args: ['-m', 'your_module'],
-    };
-  }
-
-  serverConfigJson.value = JSON.stringify(template, null, 2);
-  jsonError.value = null;
 }
 
 function showMessage(message: string, color: SnackbarColor) {
@@ -897,53 +718,75 @@ function getServerConfigIcon(server: McpServerItem) {
   return 'mdi-file-code-outline';
 }
 
-async function saveServer() {
-  const configObj = parseServerConfigJson();
-  if (!configObj) {
-    return;
-  }
+function openServerDialog(server: McpServerItem | null = null) {
+  editingServer.value = server
+    ? (() => {
+        const {
+          name,
+          active,
+          tools: _tools,
+          errlogs: _errlogs,
+          connection_status: _connectionStatus,
+          protocol_version: _protocolVersion,
+          resource_count: _resourceCount,
+          resource_template_count: _resourceTemplateCount,
+          prompt_count: _promptCount,
+          capabilities: _capabilities,
+          tool_count: _toolCount,
+          auth_status: _authStatus,
+          ...configCopy
+        } = server as McpServerItem & {
+          errlogs?: unknown;
+          capabilities?: unknown;
+          resource_template_count?: unknown;
+          tool_count?: unknown;
+        };
+        return { name, active, ...configCopy };
+      })()
+    : null;
+  serverTestMessage.value = null;
+  showMcpServerDialog.value = true;
+}
 
-  loading.value = true;
+async function saveServer(name: string, config: Record<string, unknown>) {
+  const server = editingServer.value;
+  serverDialogLoading.value = true;
+  serverTestMessage.value = null;
   try {
-    const serverData: McpServerConfig = {
-      name: currentServer.value.name.trim(),
-      active: currentServer.value.active,
-      ...configObj,
-    };
-    const stepUp = await requestMcpStepUp(
-      isEditMode.value ? 'put-mcp' : 'post-mcp',
-    );
+    const serverData = {
+      ...config,
+      name: server?.name ?? name,
+      active: server?.active ?? true,
+    } as McpServerConfig;
+    const stepUp = await requestMcpStepUp(server ? 'put-mcp' : 'post-mcp');
     if (!stepUp) return;
     const requestConfig = { headers: stepUpHeaders(stepUp) };
-    const response = isEditMode.value
-      ? await mcpApi.update(
-          originalServerName.value || serverData.name,
-          serverData,
-          requestConfig,
-        )
+    const response = server
+      ? await mcpApi.update(server.name, serverData, requestConfig)
       : await mcpApi.create(serverData, requestConfig);
 
     if (response.data.status === 'error') {
-      showError(
-        response.data.message ||
+      serverTestMessage.value = {
+        type: 'error',
+        text:
+          response.data.message ||
           tm('messages.saveError', { error: 'Unknown error' }),
-      );
+      };
       return;
     }
 
     showMcpServerDialog.value = false;
-    addServerDialogMessage.value = '';
     await getServers();
     showSuccess(response.data.message || tm('messages.saveSuccess'));
-    resetForm();
   } catch (error) {
-    showError(
-      tm('messages.saveError', {
+    serverTestMessage.value = {
+      type: 'error',
+      text: tm('messages.saveError', {
         error: resolveErrorMessage(error, 'Unknown error'),
       }),
-    );
+    };
   } finally {
-    loading.value = false;
+    serverDialogLoading.value = false;
   }
 }
 
@@ -972,36 +815,7 @@ async function deleteServer(server: McpServerItem | string) {
 }
 
 function editServer(server: McpServerItem) {
-  const {
-    name,
-    active,
-    tools: _tools,
-    errlogs: _errlogs,
-    connection_status: _connectionStatus,
-    protocol_version: _protocolVersion,
-    resource_count: _resourceCount,
-    resource_template_count: _resourceTemplateCount,
-    prompt_count: _promptCount,
-    capabilities: _capabilities,
-    tool_count: _toolCount,
-    headers_configured: _headersConfigured,
-    auth_status: _authStatus,
-    ...configCopy
-  } = server as McpServerItem & {
-    errlogs?: unknown;
-    capabilities?: unknown;
-    resource_template_count?: unknown;
-    tool_count?: unknown;
-    headers_configured?: unknown;
-  };
-  currentServer.value = {
-    name,
-    active,
-  };
-  originalServerName.value = name;
-  serverConfigJson.value = JSON.stringify(configCopy, null, 2);
-  isEditMode.value = true;
-  showMcpServerDialog.value = true;
+  openServerDialog(server);
 }
 
 async function updateServerStatus(server: McpServerItem) {
@@ -1032,46 +846,33 @@ async function updateServerStatus(server: McpServerItem) {
   }
 }
 
-function resetForm() {
-  currentServer.value = createEmptyServerDraft();
-  serverConfigJson.value = '';
-  jsonError.value = null;
-  isEditMode.value = false;
-  originalServerName.value = '';
-}
-
-function closeServerDialog() {
-  showMcpServerDialog.value = false;
-  addServerDialogMessage.value = '';
-  resetForm();
-}
-
-async function testServerConnection() {
-  const configObj = parseServerConfigJson();
-  if (!configObj) {
-    return;
-  }
-
-  loading.value = true;
+async function testServerConnection(
+  name: string,
+  config: Record<string, unknown>,
+) {
+  serverDialogLoading.value = true;
+  serverTestMessage.value = null;
   try {
-    const response = await mcpApi.test(
-      currentServer.value.name.trim() || 'draft',
-      configObj,
-    );
+    const response = await mcpApi.test(name || 'draft', config);
     const toolSummary = Array.isArray(response.data.data)
       ? response.data.data.join(', ')
       : String(response.data.data ?? '');
-    addServerDialogMessage.value = toolSummary
-      ? `${response.data.message} (tools: ${toolSummary})`
-      : String(response.data.message || '');
+    serverTestMessage.value = {
+      type: response.data.status === 'error' ? 'error' : 'success',
+      text:
+        response.data.status === 'error'
+          ? response.data.message || tm('messages.testError', { error: '' })
+          : [response.data.message, toolSummary].filter(Boolean).join(' · '),
+    };
   } catch (error) {
-    showError(
-      tm('messages.testError', {
+    serverTestMessage.value = {
+      type: 'error',
+      text: tm('messages.testError', {
         error: resolveErrorMessage(error, 'Unknown error'),
       }),
-    );
+    };
   } finally {
-    loading.value = false;
+    serverDialogLoading.value = false;
   }
 }
 
@@ -1226,18 +1027,6 @@ onUnmounted(() => {
 .list-action-icon-btn:hover {
   background: rgb(var(--v-theme-surface-variant));
   color: rgb(var(--v-theme-on-surface));
-}
-
-.monaco-container {
-  border: 1px solid rgb(var(--v-theme-outline-variant));
-  border-radius: 8px;
-  height: 300px;
-  margin-top: var(--astrbot-space-1);
-  overflow: hidden;
-}
-
-.mcp-monaco-container {
-  margin-top: var(--astrbot-space-4);
 }
 
 @media (max-width: 640px) {

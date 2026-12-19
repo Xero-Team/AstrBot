@@ -165,11 +165,11 @@ async def test_native_managed_shell(native_sandbox, tmp_path, monkeypatch, legac
     from astrbot.core.astr_agent_runtime.computer.booters.local import (
         LocalShellComponent,
     )
-    from astrbot.core.astr_agent_runtime.computer.process_sandbox import windows_setup
+    from astrbot.core.astr_agent_runtime.computer.process_sandbox import windows_state
 
     if legacy:
         monkeypatch.setattr(
-            windows_setup,
+            windows_state,
             "shell_path",
             lambda: (
                 Path(os.environ["SystemRoot"])
@@ -607,10 +607,10 @@ def test_native_network_enabled(native_sandbox, tmp_path):
 def test_runtime_subdirectory_cannot_be_writable(native_sandbox, tmp_path, monkeypatch):
     from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
         SandboxSpec,
-        windows_setup,
+        windows_state,
     )
 
-    monkeypatch.setattr(windows_setup, "runtime_paths", lambda: (tmp_path,))
+    monkeypatch.setattr(windows_state, "runtime_paths", lambda: (tmp_path,))
     with pytest.raises(RuntimeError, match="inside a runtime"):
         native_sandbox.run(
             [sys.executable, "-c", "pass"], SandboxSpec(tmp_path), timeout=5
@@ -626,6 +626,7 @@ def test_conditional_runtime_acl_is_preserved(tmp_path, monkeypatch):
     from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
         SandboxRunResult,
         windows,
+        windows_state,
     )
     from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
         windows_setup as setup,
@@ -643,9 +644,9 @@ def test_conditional_runtime_acl_is_preserved(tmp_path, monkeypatch):
     )
     sid = win32security.ConvertStringSidToSid("S-1-5-21-1-2-3-12345")
     monkeypatch.setattr(setup, "_attempted", False)
-    monkeypatch.setattr(setup, "_ready", False)
-    monkeypatch.setattr(setup, "_error", "not prepared")
-    monkeypatch.setattr(setup, "runtime_paths", lambda: (tmp_path,))
+    monkeypatch.setattr(windows_state, "_ready", False)
+    monkeypatch.setattr(windows_state, "_error", "not prepared")
+    monkeypatch.setattr(windows_state, "runtime_paths", lambda: (tmp_path,))
     monkeypatch.setattr(setup, "get_astrbot_temp_path", lambda: str(tmp_path))
     monkeypatch.setattr(windows, "runtime_capability", lambda: sid)
     grant = Mock(wraps=windows.set_directory_access)
@@ -673,7 +674,7 @@ def test_conditional_runtime_acl_is_preserved(tmp_path, monkeypatch):
         )
         assert "(XA;" in expected
         setup.initialize_windows_sandbox()
-        setup.require_windows_sandbox_ready()
+        windows_state.require_windows_sandbox_ready()
         grant.assert_called_once_with(tmp_path, sid, windows._READ)
 
         # A later startup must reuse the persisted grant without elevation.
@@ -711,12 +712,13 @@ def test_uac_cancellation_is_not_retried(tmp_path, monkeypatch):
     from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
         windows,
         windows_setup,
+        windows_state,
     )
 
     monkeypatch.setattr(windows_setup, "_attempted", False)
-    monkeypatch.setattr(windows_setup, "_ready", False)
-    monkeypatch.setattr(windows_setup, "_error", "not prepared")
-    monkeypatch.setattr(windows_setup, "runtime_paths", lambda: (tmp_path,))
+    monkeypatch.setattr(windows_state, "_ready", False)
+    monkeypatch.setattr(windows_state, "_error", "not prepared")
+    monkeypatch.setattr(windows_state, "runtime_paths", lambda: (tmp_path,))
 
     def deny(*args):
         raise pywintypes.error(5, "SetNamedSecurityInfo", "Access denied")

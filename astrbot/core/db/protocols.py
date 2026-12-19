@@ -107,7 +107,9 @@ class StatisticsStore(Protocol):
         status: str = "completed",
         stats: dict | None = None,
         agent_type: str = "internal",
-    ) -> ProviderStat: ...
+    ) -> ProviderStat:
+        """Insert a legacy provider statistic for an Agent turn."""
+        ...
 
 
 @runtime_checkable
@@ -313,7 +315,12 @@ class ConversationStore(Protocol):
         platform_id: str | None = None,
     ) -> list[ConversationV2]: ...
 
-    async def get_conversation_by_id(self, cid: str) -> ConversationV2 | None: ...
+    async def get_conversation_by_id(
+        self,
+        cid: str,
+        *,
+        include_history: bool = True,
+    ) -> ConversationV2 | None: ...
 
     async def get_all_conversations(
         self,
@@ -352,6 +359,13 @@ class ConversationStore(Protocol):
         content: list[dict] | None = None,
         token_usage: int | None = None,
     ) -> ConversationV2 | None: ...
+
+    async def has_records(
+        self,
+        *,
+        user_id: str,
+        cid: str | None = None,
+    ) -> bool: ...
 
     async def delete_conversation(self, cid: str) -> None: ...
 

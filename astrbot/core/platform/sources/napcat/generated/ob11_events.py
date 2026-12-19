@@ -1454,5 +1454,6 @@ class Model(RootModel[OB11AllEvent]):
 
 
 Data4.model_rebuild()
+CustomNodeSegments.model_rebuild()
 OB11GroupMessage.model_rebuild()
 OB11PrivateMessage.model_rebuild()

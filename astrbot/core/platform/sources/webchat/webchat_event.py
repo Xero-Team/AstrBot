@@ -28,6 +28,14 @@ class WebChatMessageEvent(AstrMessageEvent):
 
     async def send(self, message: MessageChain | None) -> PlatformSendResult | None:
         message_id = self.message_obj.message_id
+        reasoning = self._extras.pop("_webchat_pending_reasoning", None)
+        if message is not None and reasoning:
+            await emit_webchat_response(
+                self._webchat_queue_manager,
+                message_id,
+                MessageChain(type="reasoning").message(reasoning),
+                attachments_dir=self._attachments_dir,
+            )
         follow_up_capture = self.get_extra("_follow_up_captured")
         if message is None and isinstance(follow_up_capture, dict):
             await self._webchat_queue_manager.put_back_queue(

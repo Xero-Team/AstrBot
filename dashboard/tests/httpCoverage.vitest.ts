@@ -39,6 +39,24 @@ describe('http client', () => {
     expect(fetchMock.mock.calls[1]?.[1]).toBeUndefined();
   });
 
+  it('passes through public fetches without dashboard credentials', async () => {
+    localStorage.setItem('token', 'tok');
+    localStorage.setItem('astrbot-locale', 'zh-CN');
+    const fetchMock = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const init = { credentials: 'omit' as const };
+
+    await fetchWithAuth('/market/changelog.md', init);
+    await fetchWithAuth(
+      new Request(`${window.location.origin}/market/changelog.md`, {
+        credentials: 'omit',
+      }),
+    );
+
+    expect(fetchMock.mock.calls[0]?.[1]).toBe(init);
+    expect(fetchMock.mock.calls[1]?.[1]).toBeUndefined();
+  });
+
   it('normalizes 401 and 429 axios errors', async () => {
     setupHttpClient();
     setupHttpClient();

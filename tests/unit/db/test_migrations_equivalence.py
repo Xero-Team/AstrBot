@@ -94,7 +94,7 @@ async def test_revision_four_adds_umo_senders_to_an_existing_store(tmp_path):
         await run_migrations(engine, "main", MIGRATIONS[:3])
         async with engine.begin() as conn:
             await conn.execute(text("DROP TABLE umo_senders"))
-        assert await run_migrations(engine, "main", MIGRATIONS) == 1
+        assert await run_migrations(engine, "main", MIGRATIONS) == 2
         async with engine.connect() as conn:
             tables = await conn.run_sync(
                 lambda sync_conn: sa_inspect(sync_conn).get_table_names()

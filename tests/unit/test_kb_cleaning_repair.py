@@ -22,11 +22,13 @@ class _RepairProvider:
     def __init__(self, responses: list[str | None]) -> None:
         self.responses = responses
         self.calls = 0
+        self.retry_limits: list[int | None] = []
 
-    async def text_chat(self, *, prompt, system_prompt):
+    async def text_chat(self, *, prompt, system_prompt, request_max_retries=None):
         _ = prompt, system_prompt
         response = self.responses[min(self.calls, len(self.responses) - 1)]
         self.calls += 1
+        self.retry_limits.append(request_max_retries)
         return SimpleNamespace(completion_text=response)
 
 
@@ -58,3 +60,4 @@ async def test_malformed_reply_then_valid_reply_uses_the_valid_repair():
 
     assert result == ["fixed"]
     assert provider.calls == 2
+    assert provider.retry_limits == [1, 1]

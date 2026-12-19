@@ -2,7 +2,13 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/router', () => ({
-  router: { push: vi.fn(), replace: vi.fn(), beforeEach: vi.fn() },
+  router: {
+    push: vi.fn(),
+    replace: vi.fn(),
+    beforeEach: vi.fn(),
+    currentRoute: { value: { query: {} } },
+    resolve: (to: string) => ({ path: String(to).split('?')[0], query: {} }),
+  },
 }));
 vi.mock('vue-router', async () => {
   const actual =

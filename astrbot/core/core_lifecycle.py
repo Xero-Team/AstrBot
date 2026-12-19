@@ -434,6 +434,7 @@ class AstrBotCoreLifecycle:
             self.services.preferences,
             self.services.catalogs.providers,
             self.services.catalogs.tools,
+            chat_usage_writer=self.db.chat_usage_writer,
         )
 
         # 初始化平台管理器
@@ -653,7 +654,7 @@ class AstrBotCoreLifecycle:
         if event_bus is None or execution_context is None:
             raise RuntimeError("AstrBot core lifecycle is not initialized")
 
-        self._register_cleanup("event bus", event_bus.shutdown)
+        self._register_cleanup("event bus", event_bus.close)
         cron_manager = self.cron_manager
         if cron_manager is not None:
             self._register_cleanup("cron manager", cron_manager.shutdown)
@@ -750,6 +751,9 @@ class AstrBotCoreLifecycle:
             for task in tasks:
                 task.cancel()
 
+            if event_bus := getattr(self, "event_bus", None):
+                await event_bus.close()
+
             if self.dashboard_shutdown_event is not None:
                 self.dashboard_shutdown_event.set()
 
@@ -767,6 +771,7 @@ class AstrBotCoreLifecycle:
             from astrbot.core.utils.trace_store import close_trace_store
 
             await asyncio.to_thread(close_trace_store)
+            await self.db.chat_usage_writer.close()
             self._initialized = False
             self._stopped = True
 

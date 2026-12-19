@@ -137,6 +137,8 @@ import type {
   DeleteProviderResponses,
   DeleteProviderSourceData,
   DeleteProviderSourceResponses,
+  DeleteSavedToolSettingsData,
+  DeleteSavedToolSettingsResponses,
   DeleteSessionGroupData,
   DeleteSessionGroupResponses,
   DeleteSessionRulesData,
@@ -4259,6 +4261,23 @@ export const listTools = <ThrowOnError extends boolean = false>(
     responseType: 'json',
     security: [{ name: 'X-API-Key', type: 'apiKey' }],
     url: '/api/v1/tools',
+    ...options,
+  });
+
+/**
+ * Delete saved disabled state for an unregistered tool
+ */
+export const deleteSavedToolSettings = <ThrowOnError extends boolean = false>(
+  options: Options<DeleteSavedToolSettingsData, ThrowOnError>,
+): RequestResult<DeleteSavedToolSettingsResponses, unknown, ThrowOnError> =>
+  (options.client ?? client).delete<
+    DeleteSavedToolSettingsResponses,
+    unknown,
+    ThrowOnError
+  >({
+    responseType: 'json',
+    security: [{ name: 'X-API-Key', type: 'apiKey' }],
+    url: '/api/v1/tools/saved',
     ...options,
   });
 

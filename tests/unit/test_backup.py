@@ -6,6 +6,7 @@ import os
 import re
 import zipfile
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1937,3 +1938,110 @@ async def test_restore_preserves_prompts_inside_folders(tmp_path, monkeypatch):
     finally:
         await source.engine.dispose()
         await target.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_export_directories_skips_rebuildable_cache_dirs(tmp_path, monkeypatch):
+    plugins_dir = tmp_path / "plugins"
+    plugin_data_dir = tmp_path / "plugin_data"
+    (plugins_dir / "__pycache__").mkdir(parents=True)
+    (plugins_dir / ".pytest_cache").mkdir()
+    (plugins_dir / "demo").mkdir()
+    (plugins_dir / "cache").mkdir()
+    (plugins_dir / "pkg" / "cache").mkdir(parents=True)
+    (plugin_data_dir / "cache").mkdir(parents=True)
+    (plugin_data_dir / ".cache").mkdir()
+
+    (plugins_dir / "demo" / "main.py").write_bytes(b"print('x')\n")
+    (plugins_dir / "demo" / "cached.pyc").write_bytes(b"pyc")
+    (plugins_dir / "demo" / "cached.pyo").write_bytes(b"pyo")
+    (plugins_dir / "__pycache__" / "main.pyc").write_bytes(b"pyc")
+    (plugins_dir / ".pytest_cache" / "state").write_text("state", encoding="utf-8")
+    (plugins_dir / "cache" / "temp.bin").write_bytes(b"temp")
+    (plugins_dir / "pkg" / "cache" / "__init__.py").write_text("", encoding="utf-8")
+    (plugins_dir / "pkg" / "cache" / "keep.py").write_bytes(b"print('keep')\n")
+    (plugin_data_dir / "cache" / "temp.bin").write_bytes(b"temp")
+    (plugin_data_dir / ".cache" / "temp.bin").write_bytes(b"temp")
+    (plugin_data_dir / "state.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "astrbot.core.backup.exporter.get_backup_directories",
+        lambda: {
+            "plugins": str(plugins_dir),
+            "plugin_data": str(plugin_data_dir),
+        },
+    )
+    exporter = AstrBotExporter(main_db=MagicMock())
+    zip_path = tmp_path / "backup.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        stats = await exporter._export_directories(zf)
+        names = set(zf.namelist())
+
+    assert "directories/plugins/demo/main.py" in names
+    assert "directories/plugins/pkg/cache/__init__.py" in names
+    assert "directories/plugins/pkg/cache/keep.py" in names
+    assert "directories/plugin_data/state.json" in names
+    assert not any(
+        part in name
+        for name in names
+        for part in (
+            "__pycache__",
+            ".pytest_cache",
+            "cached.pyc",
+            "cached.pyo",
+            "plugins/cache/",
+            "plugin_data/cache/",
+            "plugin_data/.cache/",
+        )
+    )
+    assert stats["plugins"]["files"] == 3
+    assert stats["plugin_data"]["files"] == 1
+    assert stats["plugins"]["size"] == (
+        len("print('x')\n") + len("") + len("print('keep')\n")
+    )
+    assert stats["plugin_data"]["size"] == 2
+
+
+@pytest.mark.asyncio
+async def test_export_directories_aggregates_unreadable_file_skips(
+    tmp_path, monkeypatch
+):
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir()
+    for index in range(7):
+        (plugins_dir / f"file-{index}.txt").write_text("data", encoding="utf-8")
+
+    class _FailingZip:
+        def write(self, filename, arcname):
+            if Path(filename).name.startswith("file-"):
+                raise OSError("locked")
+
+    monkeypatch.setattr(
+        "astrbot.core.backup.exporter.get_backup_directories",
+        lambda: {"plugins": str(plugins_dir)},
+    )
+    exporter = AstrBotExporter(main_db=MagicMock())
+    with patch("astrbot.core.backup.exporter.logger.warning") as warning_mock:
+        stats = await exporter._export_directories(_FailingZip())
+
+    assert stats["plugins"] == {"files": 0, "size": 0}
+    warning_mock.assert_called_once()
+    message = warning_mock.call_args.args[0]
+    assert "skipped 7" in message
+    assert message.count("file-") == 5
+
+
+def test_should_skip_backup_dir_keeps_plugin_python_cache_package(tmp_path):
+    from astrbot.core.backup.exporter import _should_skip_backup_dir
+
+    parent = tmp_path / "plugins"
+    (parent / "demo" / "cache").mkdir(parents=True)
+    (parent / "demo" / "cache" / "__init__.py").write_text("", encoding="utf-8")
+    (parent / "other" / "cache").mkdir(parents=True)
+    (parent / "other" / "cache" / "data.bin").write_bytes(b"x")
+
+    assert _should_skip_backup_dir("plugins", parent / "demo", "cache") is False
+    assert _should_skip_backup_dir("plugins", parent / "other", "cache") is True
+    assert _should_skip_backup_dir("plugin_data", parent / "demo", "cache") is True
+    assert _should_skip_backup_dir("plugins", tmp_path, "__pycache__") is True
+    assert _should_skip_backup_dir("plugins", tmp_path, "demo") is False

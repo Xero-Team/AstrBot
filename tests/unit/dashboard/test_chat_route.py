@@ -370,7 +370,14 @@ async def test_chat_run_cancellation_persists_and_cleans_before_propagating(
         )
         assert not service.webchat_run_coordinator.get_session_runs(session_id)
         assert not run_state.subscribers
-        assert await subscriber.get() is None
+        pending = []
+        while (item := await subscriber.get()) is not None:
+            pending.append(item)
+        assert [payload["type"] for _, payload in pending] == [
+            "plain",
+            "message_saved",
+            "end",
+        ]
     finally:
         release_persistence.set()
         await stream.aclose()
@@ -523,6 +530,64 @@ async def test_slow_chat_run_subscriber_is_closed_at_buffer_limit(
         assert _decode_sse_event(await anext(stream))["type"] == "user_message_saved"
         with pytest.raises(StopAsyncIteration):
             await anext(stream)
+    finally:
+        await stream.aclose()
+        if run.task and not run.task.done():
+            run.task.cancel()
+            await asyncio.gather(run.task, return_exceptions=True)
+        service.webchat_run_coordinator.queue_manager.remove_queues(session_id)
+
+
+@pytest.mark.asyncio
+async def test_full_chat_run_subscriber_closes_after_final_end_frame(
+    chat_service_instance,
+):
+    service = chat_service_instance
+    session_id = "full-subscriber-session"
+    stream = await service.build_chat_stream(
+        "alice",
+        {"message": "hello", "session_id": session_id},
+    )
+    run_state = next(iter(service.chat_run_states.values()))
+    run = run_state.run
+    subscriber = next(iter(run_state.subscribers))
+
+    try:
+        for index in range(chat_service.CHAT_RUN_SUBSCRIBER_QUEUE_SIZE - 1):
+            service._publish_chat_run(
+                run_state,
+                {"type": "plain", "data": str(index), "streaming": True},
+            )
+        assert subscriber.qsize() == chat_service.CHAT_RUN_SUBSCRIBER_QUEUE_SIZE - 1
+
+        await service.webchat_run_coordinator.queue_manager.put_back_queue(
+            run.request_id,
+            {
+                "type": "end",
+                "data": "",
+                "streaming": False,
+                "message_id": run.request_id,
+            },
+        )
+        await asyncio.wait_for(run.task, timeout=1)
+        assert subscriber.full()
+        assert not run_state.subscribers
+
+        events = [
+            _decode_sse_event(await asyncio.wait_for(anext(stream), timeout=1))
+            for _ in range(chat_service.CHAT_RUN_SUBSCRIBER_QUEUE_SIZE + 2)
+        ]
+        assert [event["type"] for event in events[:2]] == [
+            "session_id",
+            "user_message_saved",
+        ]
+        assert [event["data"] for event in events[2:-1]] == [
+            str(index)
+            for index in range(chat_service.CHAT_RUN_SUBSCRIBER_QUEUE_SIZE - 1)
+        ]
+        assert events[-1]["type"] == "end"
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(stream), timeout=1)
     finally:
         await stream.aclose()
         if run.task and not run.task.done():

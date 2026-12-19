@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import astrbot.core.astr_agent_runtime.runner as util
+from astrbot.core.agent.context.truncator import ContextTruncator
+from astrbot.core.agent.message import Message, ToolCall
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.message.components import Json
 from astrbot.core.message.message_event_result import (
@@ -305,6 +307,75 @@ def test_truncate_tool_result_respects_zero_and_small_limits():
     assert util._truncate_tool_result("abcdef", limit=0) == ""
     assert util._truncate_tool_result("abcdef", limit=2) == "ab"
     assert util._truncate_tool_result("abcdef", limit=5) == "ab..."
+
+
+def _streaming_response(text: str):
+    return _response("streaming_delta", MessageChain().message(text))
+
+
+@pytest.mark.asyncio
+async def test_run_agent_separates_consecutive_webchat_messages():
+    event = FakeEvent(platform_name="webchat")
+    runner = MultiStepRunner(
+        [
+            [_streaming_response("first")],
+            [_streaming_response("second")],
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    outputs = [
+        chain.get_plain_text() async for chain in util.run_agent(runner) if chain.chain
+    ]
+
+    assert outputs == ["first", "\n\n", "second"]
+
+
+@pytest.mark.asyncio
+async def test_run_agent_keeps_consecutive_messages_joined_off_webchat():
+    event = FakeEvent(platform_name="telegram")
+    runner = MultiStepRunner(
+        [
+            [_streaming_response("first")],
+            [_streaming_response("second")],
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    outputs = [
+        chain.get_plain_text() async for chain in util.run_agent(runner) if chain.chain
+    ]
+
+    assert outputs == ["first", "second"]
+
+
+@pytest.mark.asyncio
+async def test_run_agent_does_not_separate_webchat_messages_after_tool_call():
+    event = FakeEvent(platform_name="webchat")
+    runner = MultiStepRunner(
+        [
+            [_streaming_response("first")],
+            [
+                _response(
+                    "tool_call",
+                    MessageChain(chain=[Json(data={"id": "call-1", "name": "search"})]),
+                )
+            ],
+            [_streaming_response("second")],
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    outputs = [
+        chain.get_plain_text()
+        async for chain in util.run_agent(runner)
+        if chain.chain and chain.type != "break"
+    ]
+
+    assert outputs == ["first", "second"]
 
 
 @pytest.mark.asyncio
@@ -831,6 +902,45 @@ async def test_run_agent_max_step_disables_tools_and_injects_summary_prompt():
 
 
 @pytest.mark.asyncio
+async def test_run_agent_max_step_notice_stays_with_originating_turn():
+    event = FakeEvent()
+    runner = MultiStepRunner(
+        [
+            [],
+            [_response("llm_result", MessageChain().message("final"))],
+        ],
+        event=event,
+    )
+    older_turn = [
+        Message(role="user", content="older request"),
+        Message(role="assistant", content="older reply"),
+    ]
+    current_turn = [
+        Message(role="user", content="original request"),
+        Message(
+            role="assistant",
+            tool_calls=[
+                ToolCall(
+                    id="call-1",
+                    function=ToolCall.FunctionBody(name="read", arguments="{}"),
+                )
+            ],
+        ),
+        Message(role="tool", tool_call_id="call-1", content="tool result"),
+    ]
+    runner.run_context.messages.extend(older_turn + current_turn)
+
+    [chain async for chain in util.run_agent(runner, max_step=1)]
+
+    notice = runner.run_context.messages[-1]
+    assert notice.content == ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT
+    assert notice._turn_continuation is True
+    assert ContextTruncator().truncate_by_turns(
+        runner.run_context.messages, keep_most_recent_turns=1
+    ) == current_turn + [notice]
+
+
+@pytest.mark.asyncio
 async def test_run_agent_streaming_uses_prompt_custom_error_message(monkeypatch):
     monkeypatch.setattr(
         util,
@@ -1229,7 +1339,8 @@ async def test_buffered_llm_output_is_flushed_when_the_step_limit_ends_the_run()
     assert [chain.get_plain_text() for chain in outputs] == ["intermediate"]
 
 
-def test_tool_status_messages_and_locale_resolution_localize_to_english():
+@pytest.mark.asyncio
+async def test_tool_status_messages_and_locale_resolution_localize_to_english():
     chain = MessageChain(chain=[Json(data={"id": "call-1", "result": "ok"})])
 
     assert (
@@ -1243,11 +1354,13 @@ def test_tool_status_messages_and_locale_resolution_localize_to_english():
 
     runner = SimpleNamespace(
         run_context=SimpleNamespace(
-            context=SimpleNamespace(context=SimpleNamespace(locale=lambda umo: "en-US"))
+            context=SimpleNamespace(
+                context=SimpleNamespace(get_locale=AsyncMock(return_value="en-US"))
+            )
         )
     )
     event = SimpleNamespace(unified_msg_origin="napcat:FriendMessage:1")
-    assert util._resolve_agent_locale(runner, event) == "en-US"
-    assert util._resolve_agent_locale(SimpleNamespace(run_context=None), event) == (
-        "zh-CN"
-    )
+    assert await util._resolve_agent_locale(runner, event) == "en-US"
+    assert await util._resolve_agent_locale(
+        SimpleNamespace(run_context=None), event
+    ) == ("zh-CN")

@@ -26,6 +26,10 @@ from astrbot.core.utils.error_redaction import redact_sensitive_text
 
 from .platform import AstrMessageEvent
 
+_MISSING_SCHEDULER_TRACE_ERROR = (
+    "Message discarded: no pipeline scheduler for the selected profile."
+)
+
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _IDENTITY_LOG_LIMIT = 64
 
@@ -76,12 +80,13 @@ class EventBus:
         # 持有正在执行的 pipeline 任务的强引用, 防止 task 在 pending 状态被 GC 回收
         self._pending_tasks: dict[asyncio.Task, AstrMessageEvent] = {}
         self.stopped_platforms: set[str] = set()
+        self._closed = False
         self._semaphore = asyncio.Semaphore(max(1, max_concurrency))
 
     async def dispatch(self) -> None:
-        while True:
+        while not self._closed:
             event: AstrMessageEvent = await self.event_queue.get()
-            if event.get_platform_id() in self.stopped_platforms:
+            if self._closed or event.get_platform_id() in self.stopped_platforms:
                 event.trace.record("pipeline_end", status="cancelled")
                 continue
             get_observability().record_event(event.get_platform_name())
@@ -90,12 +95,18 @@ class EventBus:
                 conf_info = self.astrbot_config_mgr.get_conf_info(routing_umo)
                 conf_id = conf_info["id"]
                 conf_name = conf_info.get("name") or conf_id
+                event.trace.record("config_routed", config_name=conf_name)
                 with event.trace.context():
                     self._print_event(event, conf_name)
                 scheduler = self.pipeline_scheduler_mapping.get(conf_id)
                 if not scheduler:
                     logger.error(
                         f"PipelineScheduler not found for id: {conf_id}, event ignored."
+                    )
+                    event.trace.record(
+                        "pipeline_end",
+                        status="error",
+                        error=_MISSING_SCHEDULER_TRACE_ERROR,
                     )
                     continue
                 self._apply_session_isolation(event, scheduler.ctx.astrbot_config)
@@ -223,8 +234,9 @@ class EventBus:
         if exc is not None:
             logger.error("pipeline 任务执行异常", exc_info=exc)
 
-    async def shutdown(self) -> None:
-        """Cancel and await in-flight pipeline tasks."""
+    async def close(self) -> None:
+        """Stop dispatching and let active message pipelines finish cancellation."""
+        self._closed = True
         tasks = list(self._pending_tasks)
         for task in tasks:
             task.cancel()

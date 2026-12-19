@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,6 +52,9 @@ def _context(
     workspace = workspaces / computer_util.normalize_umo_for_workspace(umo)
     workspace.mkdir()
     runtime = ComputerRuntime()
+    if sys.platform == "win32" and scope == "host" and network_mode == "off":
+        # Windows Local isolation rejects host scope with networking disabled.
+        network_mode = "unrestricted"
     config = {
         "provider_settings": {
             "computer_use_runtime": "local",

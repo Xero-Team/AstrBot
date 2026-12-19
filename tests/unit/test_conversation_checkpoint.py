@@ -83,6 +83,31 @@ def test_dump_checkpoint_messages_drops_checkpoint_when_message_is_dropped():
     ]
 
 
+@pytest.mark.parametrize("include_temporary", [False, True])
+def test_turn_continuation_survives_history_without_provider_metadata(
+    include_temporary,
+):
+    """Retain internal turn boundaries in storage but omit them from API messages."""
+    del include_temporary
+    history = [
+        {"role": "user", "content": "Actual request"},
+        {"role": "user", "content": "Internal notice", "_turn_continuation": True},
+        {"role": "assistant", "content": "Done"},
+    ]
+    messages = bind_checkpoint_messages(history)
+
+    assert messages[0]._turn_continuation is False
+    assert messages[1]._turn_continuation is True
+    assert dump_messages_with_checkpoints(messages) == history
+    expected = [
+        {key: value for key, value in item.items() if key != "_turn_continuation"}
+        for item in history
+    ]
+    assert Provider._ensure_message_to_dicts(object(), messages) == expected
+    assert Provider._ensure_message_to_dicts(object(), history) == expected
+    assert history[1]["_turn_continuation"] is True
+
+
 def test_dump_messages_filters_temp_content_parts():
     messages = [
         Message(

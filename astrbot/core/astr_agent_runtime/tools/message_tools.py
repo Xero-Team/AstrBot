@@ -2,6 +2,7 @@ import csv
 import io
 import os
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from pydantic import Field
 from pydantic.dataclasses import dataclass
@@ -83,7 +84,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                             },
                             "text": {
                                 "type": "string",
-                                "description": "Text content for `plain` type.",
+                                "description": "Message text for `plain`, or an optional caption sent as plain text before a `file`. The attachment keeps its filename.",
                             },
                             "path": {
                                 "type": "string",
@@ -182,12 +183,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                 return Comp.Record.fromFileSystem(path=local_path)
             if component_type == "video":
                 return Comp.Video.fromFileSystem(path=local_path)
-            name_value = message.get("text")
-            name = (
-                name_value
-                if isinstance(name_value, str) and name_value
-                else _remote_basename(path) or "file"
-            )
+            name = _remote_basename(path) or "file"
             return Comp.File(name=name, file=local_path)
 
         if not url:
@@ -202,12 +198,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
             return Comp.Record.fromURL(url=url)
         if component_type == "video":
             return Comp.Video.fromURL(url=url)
-        name_value = message.get("text")
-        name = (
-            name_value
-            if isinstance(name_value, str) and name_value
-            else os.path.basename(url) or "file"
-        )
+        name = os.path.basename(unquote(urlsplit(url).path)) or "file"
         return Comp.File(name=name, url=url)
 
     async def call(
@@ -243,6 +234,9 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                         return f"error: messages[{idx}].text is required for plain component."
                     components.append(Comp.Plain(text=text))
                 elif msg_type in {"image", "record", "video", "file"}:
+                    if msg_type == "file":
+                        if caption := str(msg.get("text") or "").strip():
+                            components.append(Comp.Plain(text=caption))
                     component = await self._build_media_component(
                         context, msg, msg_type, idx
                     )

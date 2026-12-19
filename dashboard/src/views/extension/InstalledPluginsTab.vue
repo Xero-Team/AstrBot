@@ -25,10 +25,10 @@ const {
   updatingAll,
   pluginSearch,
   filteredPlugins,
-  failedPluginItems,
+  sourceBindingDialog,
+  selectedSourceBindingCandidate,
   reloadFailedPlugin,
   uninstallExtension,
-  requestUninstallFailedPlugin,
   updateExtension,
   showUpdateAllConfirm,
   pluginOn,
@@ -39,10 +39,12 @@ const {
   viewReadme,
   viewChangelog,
   openInstallDialog,
+  closePluginSourceBindingDialog,
+  confirmPluginSourceBinding,
 } = props.state;
 
 const openPluginDetail = (extension: InstalledPlugin) => {
-  if (!extension?.name) return;
+  if (!extension?.name || extension.failed) return;
   router.push({
     name: 'ExtensionDetails',
     params: { pluginId: toRoutePluginIdParam(extension.name) },
@@ -51,6 +53,11 @@ const openPluginDetail = (extension: InstalledPlugin) => {
 };
 
 const pinnedExtensionNames = ref(readPinnedExtensions());
+const failedPlugins = computed(() =>
+  filteredPlugins.value.filter(
+    (extension: InstalledPlugin) => extension.failed,
+  ),
+);
 
 const pinnedExtensionOrder = computed(() => {
   const order = new Map();
@@ -62,7 +69,13 @@ const pinnedExtensionOrder = computed(() => {
 
 const sortedInstalledPlugins = computed(() => {
   const order = pinnedExtensionOrder.value;
+  // Plugins with an available update lead the grid, then the user's pins.
   return [...filteredPlugins.value].sort((a, b) => {
+    const updateDiff = Number(!a?.has_update) - Number(!b?.has_update);
+    if (updateDiff !== 0) {
+      return updateDiff;
+    }
+
     const aIndex = order.has(a?.name)
       ? order.get(a.name)
       : Number.POSITIVE_INFINITY;
@@ -70,10 +83,7 @@ const sortedInstalledPlugins = computed(() => {
       ? order.get(b.name)
       : Number.POSITIVE_INFINITY;
 
-    if (aIndex !== bIndex) {
-      return aIndex - bIndex;
-    }
-    return 0;
+    return aIndex === bIndex ? 0 : aIndex - bIndex;
   });
 });
 
@@ -129,14 +139,14 @@ const togglePinnedExtension = (extension: InstalledPlugin) => {
     </div>
 
     <v-card
-      v-if="failedPluginItems.length > 0"
+      v-if="failedPlugins.length > 0"
       class="mb-4"
       variant="tonal"
       color="warning"
     >
       <v-card-title class="d-flex align-center">
         <v-icon color="warning" class="mr-2">mdi-alert-circle</v-icon>
-        {{ tm('failedPlugins.title', { count: failedPluginItems.length }) }}
+        {{ tm('failedPlugins.title', { count: failedPlugins.length }) }}
       </v-card-title>
       <v-card-text class="pt-0">
         <div class="text-body-2 mb-3">
@@ -151,13 +161,13 @@ const togglePinnedExtension = (extension: InstalledPlugin) => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="plugin in failedPluginItems" :key="plugin.dir_name">
+            <tr v-for="plugin in failedPlugins" :key="plugin.root_dir_name">
               <td>
                 <div class="font-weight-medium">
-                  {{ plugin.display_name }}
+                  {{ plugin.display_name || plugin.name }}
                 </div>
                 <div class="text-caption text-medium-emphasis">
-                  {{ plugin.dir_name }}
+                  {{ plugin.root_dir_name }}
                 </div>
               </td>
               <td class="failed-plugin-error-cell">
@@ -169,12 +179,27 @@ const togglePinnedExtension = (extension: InstalledPlugin) => {
               </td>
               <td class="text-right">
                 <v-btn
+                  v-if="plugin.has_update"
+                  size="small"
+                  variant="tonal"
+                  color="primary"
+                  class="mr-2"
+                  prepend-icon="mdi-update"
+                  @click="
+                    updateExtension(plugin.name, {
+                      failedDirName: plugin.root_dir_name,
+                    })
+                  "
+                >
+                  {{ tm('buttons.update') }}
+                </v-btn>
+                <v-btn
                   size="small"
                   variant="tonal"
                   color="primary"
                   class="mr-2"
                   prepend-icon="mdi-refresh"
-                  @click="reloadFailedPlugin(plugin.dir_name)"
+                  @click="reloadFailedPlugin(plugin.root_dir_name)"
                 >
                   {{ tm('buttons.reload') }}
                 </v-btn>
@@ -184,7 +209,9 @@ const togglePinnedExtension = (extension: InstalledPlugin) => {
                   color="error"
                   prepend-icon="mdi-delete"
                   :disabled="plugin.reserved"
-                  @click="requestUninstallFailedPlugin(plugin.dir_name)"
+                  @click="
+                    uninstallExtension(plugin.name, false, plugin.root_dir_name)
+                  "
                 >
                   {{ tm('buttons.uninstall') }}
                 </v-btn>
@@ -214,7 +241,11 @@ const togglePinnedExtension = (extension: InstalledPlugin) => {
         <v-row>
           <v-col
             v-for="extension in sortedInstalledPlugins"
-            :key="extension.name"
+            :key="
+              extension.failed
+                ? `failed:${extension.root_dir_name}`
+                : extension.name
+            "
             cols="12"
             md="6"
             class="pb-2"
@@ -227,10 +258,25 @@ const togglePinnedExtension = (extension: InstalledPlugin) => {
               @toggle-pin="togglePinnedExtension(extension)"
               @configure="openExtensionConfig(extension.name)"
               @uninstall="
-                (ext, options) => uninstallExtension(ext.name, options)
+                (ext, options) =>
+                  uninstallExtension(
+                    ext.name,
+                    options,
+                    ext.failed ? ext.root_dir_name : null,
+                  )
               "
-              @update="updateExtension(extension.name)"
-              @reload="reloadPlugin(extension.name)"
+              @update="
+                updateExtension(extension.name, {
+                  failedDirName: extension.failed
+                    ? extension.root_dir_name
+                    : null,
+                })
+              "
+              @reload="
+                extension.failed
+                  ? reloadFailedPlugin(extension.root_dir_name)
+                  : reloadPlugin(extension.name)
+              "
               @toggle-activation="
                 extension.activated ? pluginOff(extension) : pluginOn(extension)
               "
@@ -243,6 +289,107 @@ const togglePinnedExtension = (extension: InstalledPlugin) => {
         </v-row>
       </div>
     </v-fade-transition>
+
+    <v-dialog v-model="sourceBindingDialog.show" max-width="680">
+      <v-card>
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6 d-flex align-center">
+          {{
+            sourceBindingDialog.pendingUpdate
+              ? tm('dialogs.sourceBinding.selectTitle')
+              : tm('dialogs.sourceBinding.title')
+          }}
+        </v-card-title>
+        <v-card-text>
+          <div
+            v-if="sourceBindingDialog.extension"
+            class="text-body-2 text-medium-emphasis mb-3"
+          >
+            {{
+              sourceBindingDialog.extension.display_name ||
+              sourceBindingDialog.extension.name
+            }}
+          </div>
+
+          <v-progress-linear
+            v-if="sourceBindingDialog.loading"
+            color="primary"
+            indeterminate
+          />
+
+          <v-alert
+            v-else-if="sourceBindingDialog.candidates.length === 0"
+            type="info"
+            variant="tonal"
+            density="comfortable"
+          >
+            {{ tm('dialogs.sourceBinding.noCandidates') }}
+          </v-alert>
+
+          <v-radio-group
+            v-else
+            v-model="sourceBindingDialog.selectedKey"
+            hide-details
+          >
+            <v-radio
+              v-for="candidate in sourceBindingDialog.candidates"
+              :key="candidate.key"
+              :value="candidate.key"
+              color="primary"
+            >
+              <template #label>
+                <div class="py-2">
+                  <div class="font-weight-medium">
+                    {{ candidate.registry_name }}
+                  </div>
+                  <div class="text-caption text-medium-emphasis">
+                    {{ candidate.repo }}
+                  </div>
+                </div>
+              </template>
+            </v-radio>
+          </v-radio-group>
+          <div
+            v-if="selectedSourceBindingCandidate"
+            class="text-caption text-medium-emphasis mt-2"
+          >
+            <div>
+              {{ tm('dialogs.sourceBinding.installDestination') }}:
+              {{
+                selectedSourceBindingCandidate.download_url ||
+                selectedSourceBindingCandidate.repo
+              }}
+            </div>
+            <div v-if="selectedSourceBindingCandidate.version">
+              {{ tm('table.headers.version') }}:
+              {{ selectedSourceBindingCandidate.version }}
+            </div>
+          </div>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="closePluginSourceBindingDialog">
+            {{ tm('buttons.cancel') }}
+          </v-btn>
+          <v-btn
+            color="primary"
+            variant="tonal"
+            :loading="sourceBindingDialog.saving"
+            :disabled="
+              sourceBindingDialog.loading ||
+              sourceBindingDialog.candidates.length === 0 ||
+              !sourceBindingDialog.selectedKey
+            "
+            @click="confirmPluginSourceBinding"
+          >
+            {{
+              sourceBindingDialog.pendingUpdate
+                ? tm('dialogs.sourceBinding.confirmAndContinue')
+                : tm('dialogs.sourceBinding.confirm')
+            }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
 
     <FloatingActionStack :label="tm('buttons.actions')">
       <v-tooltip :text="tm('market.installPlugin')" location="left">

@@ -1,6 +1,5 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import TypeVar
 
 from tenacity import (
     AsyncRetrying,
@@ -14,8 +13,6 @@ from astrbot import logger
 from astrbot.core.utils.config_number import coerce_int_config
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.network_utils import is_connection_error
-
-T = TypeVar("T")
 
 REQUEST_RETRY_ATTEMPTS = 5  # default value
 REQUEST_RETRY_WAIT_MIN_S = 0.2

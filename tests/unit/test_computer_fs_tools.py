@@ -591,6 +591,40 @@ async def test_file_read_tool_reads_docx_via_parser_and_magic(
     assert result == "doc-line-1\ndoc-line-2\n"
 
 
+@pytest.mark.asyncio
+async def test_file_read_tool_measures_full_document_once(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    workspace = _setup_local_fs_tools(monkeypatch, tmp_path)
+    pdf_path = workspace / "doc.pdf"
+    pdf_path.write_bytes(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<<>>\nendobj\n")
+
+    async def _fake_parse_pdf(_file_bytes: bytes, _file_name: str) -> str:
+        return "page-1\npage-2\n"
+
+    monkeypatch.setattr(file_read_utils, "_parse_local_pdf_text", _fake_parse_pdf)
+    calls = 0
+    count_tokens = file_read_utils._TOKEN_COUNTER.count_tokens
+
+    def _counting_tokens(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return count_tokens(*args, **kwargs)
+
+    monkeypatch.setattr(
+        file_read_utils._TOKEN_COUNTER, "count_tokens", _counting_tokens
+    )
+
+    result = await fs_tools.FileReadTool().call(
+        _make_context(),
+        path="doc.pdf",
+    )
+
+    assert result == "page-1\npage-2\n"
+    assert calls == 1
+
+
 def test_is_epub_bytes_rejects_plain_zip_archive():
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, mode="w") as archive:

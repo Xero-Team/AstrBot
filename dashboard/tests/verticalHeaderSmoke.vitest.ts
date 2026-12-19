@@ -11,6 +11,7 @@ const testState = vi.hoisted(() => ({
   setAstrBotVersion: vi.fn(),
   createEventSource: vi.fn(),
   getStartTime: vi.fn(() => -1),
+  version: vi.fn(),
   commonStore: {
     startTime: -1,
     setAstrBotVersion: vi.fn(),
@@ -73,16 +74,7 @@ vi.mock('@/api/v1', () => ({
     })),
   },
   statsApi: {
-    version: vi.fn(async () => ({
-      data: {
-        data: {
-          version: '4.26.2',
-          dashboard_version: '4.26.2',
-          change_pwd_hint: false,
-          password_upgrade_required: false,
-        },
-      },
-    })),
+    version: testState.version,
     startTime: vi.fn(async () => ({
       data: { data: { start_time: 1 } },
     })),
@@ -160,6 +152,20 @@ describe('VerticalHeader smoke', () => {
       getStartTime: vi.fn(() => -1),
     };
     localStorage.setItem('user', 'astrbot');
+    localStorage.removeItem('change_pwd_hint');
+    localStorage.removeItem('password_upgrade_required');
+    testState.version.mockReset();
+    testState.version.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: {
+          version: '4.26.2',
+          dashboard_version: '4.26.2',
+          change_pwd_hint: false,
+          password_upgrade_required: false,
+        },
+      },
+    });
   });
 
   afterEach(() => {
@@ -198,6 +204,65 @@ describe('VerticalHeader smoke', () => {
     expect(wrapper.text()).toContain('Modify Account');
     expect(hasCriticalWarning(warnSpy.mock.calls)).toBe(false);
     expect(hasCriticalWarning(errorSpy.mock.calls)).toBe(false);
+  });
+
+  it('dismisses a stale password warning when all backend hints are explicitly false', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    localStorage.setItem('change_pwd_hint', 'true');
+    localStorage.setItem('password_upgrade_required', 'true');
+
+    const wrapper = mountWithVuetify(VerticalHeaderHost, {
+      global: {
+        stubs: {
+          VDialog: {
+            props: ['modelValue'],
+            template:
+              '<div class="account-dialog-stub" v-if="modelValue"><slot /></div>',
+          },
+        },
+      },
+    });
+
+    await flushPromises();
+
+    expect(wrapper.find('.account-dialog').exists()).toBe(false);
+    expect(localStorage.getItem('change_pwd_hint')).toBeNull();
+    expect(
+      localStorage.getItem('password_upgrade_required'),
+    ).toBeNull();
+    wrapper.unmount();
+  });
+
+  it('keeps the stale password warning when hint fields are absent', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    localStorage.setItem('change_pwd_hint', 'true');
+    testState.version.mockResolvedValueOnce({
+      data: {
+        status: 'ok',
+        data: {
+          version: '4.26.2',
+          dashboard_version: '4.26.2',
+        },
+      },
+    });
+
+    const wrapper = mountWithVuetify(VerticalHeaderHost, {
+      global: {
+        stubs: {
+          VDialog: {
+            props: ['modelValue'],
+            template:
+              '<div class="account-dialog-stub" v-if="modelValue"><slot /></div>',
+          },
+        },
+      },
+    });
+
+    await flushPromises();
+
+    expect(wrapper.find('.account-dialog').exists()).toBe(true);
+    expect(localStorage.getItem('change_pwd_hint')).toBe('true');
+    wrapper.unmount();
   });
 
   it('hides the Bot/Chat mode switch when chat navigation moves to the sidebar', async () => {

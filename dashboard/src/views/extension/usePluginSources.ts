@@ -28,7 +28,9 @@ export function usePluginSources(options: UsePluginSourcesOptions) {
     try {
       const res = await pluginApi.sources();
       if (res.data.status === 'ok') {
-        customSources.value = Array.isArray(res.data.data) ? res.data.data : [];
+        customSources.value = Array.isArray(res.data.data?.sources)
+          ? res.data.data.sources
+          : [];
       } else {
         options.toast(res.data.message, 'error');
       }

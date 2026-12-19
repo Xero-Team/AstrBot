@@ -378,6 +378,40 @@ async def test_plugin_updator_install_prefers_download_url(
 
 
 @pytest.mark.asyncio
+async def test_plugin_updator_install_download_url_without_repo(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls = {}
+    updator = PluginUpdator()
+    updator.plugin_store_path = str(tmp_path)
+
+    async def fake_download_file(url: str, path: str, **kwargs):
+        del kwargs
+        calls["download"] = (url, path)
+
+    def fake_unzip_file(zip_path: str, target_dir: str):
+        calls["unzip"] = (zip_path, target_dir)
+
+    monkeypatch.setattr(updator, "_download_file", fake_download_file)
+    monkeypatch.setattr(updator, "unzip_file", fake_unzip_file)
+
+    target_dir = tmp_path / "staged" / "plugin"
+    plugin_path = await updator.install(
+        "",
+        download_url="https://cdn.example/plugin.zip",
+        target_dir=target_dir,
+    )
+
+    assert plugin_path == str(target_dir)
+    assert calls["download"] == (
+        "https://cdn.example/plugin.zip",
+        str(target_dir) + ".zip",
+    )
+    assert calls["unzip"] == (str(target_dir) + ".zip", str(target_dir))
+
+
+@pytest.mark.asyncio
 async def test_plugin_updator_install_rejects_escaping_target_dir(
     tmp_path: Path,
 ) -> None:

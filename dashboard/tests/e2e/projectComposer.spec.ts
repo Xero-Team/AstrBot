@@ -53,7 +53,7 @@ test('keeps the project composer visible with more than one hundred sessions', a
   );
 
   await page.goto('/#/chat');
-  await page.locator('.project-btn').click();
+  await page.locator('.project-section-toggle').click();
   await page
     .locator('[role="button"].project-item', { hasText: 'Planning' })
     .click();

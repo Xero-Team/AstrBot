@@ -58,6 +58,7 @@ export {
   appendError,
   appendPlain,
   appendReasoningPart,
+  endPlainSegment,
   finishToolCall,
   hasPlainText,
   markMessageStarted,

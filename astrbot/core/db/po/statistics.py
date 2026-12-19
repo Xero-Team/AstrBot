@@ -33,7 +33,7 @@ class PlatformStat(SQLModel, table=True):
 
 
 class ProviderStat(SQLModel, table=True):
-    """Per-response provider stats for internal agent runs.
+    """Deprecated per-turn statistics retained for historical totals and backups.
 
     ``start_time`` / ``end_time`` / ``time_to_first_token`` are epoch seconds
     used for latency arithmetic, not calendar timestamps.
@@ -67,3 +67,27 @@ class ProviderStat(SQLModel, table=True):
         sa_type=DateTime,
         sa_column_kwargs={"onupdate": lambda: datetime.now(UTC)},
     )
+
+
+class ChatRequestStat(SQLModel, table=True):
+    """Usage reported for one upstream chat request attempt."""
+
+    __tablename__ = "chat_request_stats"  # type: ignore
+
+    id: int | None = Field(
+        default=None,
+        primary_key=True,
+        sa_column_kwargs={"autoincrement": True},
+    )
+    created_at: datetime = Field(sa_type=DateTime, index=True)
+    provider_id: str = Field(nullable=False)
+    provider_model: str = Field(nullable=False)
+    umo: str | None = Field(default=None, index=True)
+    conversation_id: str | None = Field(default=None, index=True)
+    plugin_id: str | None = Field(default=None)
+    status: str = Field(nullable=False)
+    token_input_other: int | None = Field(default=None)
+    token_input_cached: int | None = Field(default=None)
+    token_output: int | None = Field(default=None)
+    duration: float = Field(nullable=False)
+    time_to_first_token: float | None = Field(default=None)

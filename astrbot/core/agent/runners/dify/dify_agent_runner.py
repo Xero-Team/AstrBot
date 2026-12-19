@@ -1,8 +1,10 @@
 import typing as T
+from collections.abc import Mapping
 from typing import override
 
 import astrbot.core.message.components as Comp
 from astrbot import logger
+from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.media_utils import MediaResolver
 
@@ -185,7 +187,17 @@ class DifyAgentRunner(BaseAgentRunner[TContext]):
         match self.api_type:
             case "chat" | "agent" | "chatflow":
                 if not prompt:
-                    prompt = "请描述这张图片。"
+                    locale = "zh-CN"
+                    run_context = getattr(self, "run_context", None)
+                    agent_ctx = getattr(run_context, "context", None)
+                    execution = getattr(agent_ctx, "context", None)
+                    event = getattr(agent_ctx, "event", None)
+                    if execution is not None and hasattr(execution, "get_config"):
+                        umo = getattr(event, "unified_msg_origin", None)
+                        cfg = execution.get_config(umo)
+                        if isinstance(cfg, Mapping):
+                            locale = get_config_locale(cfg)
+                    prompt = translate("dify_image_default_prompt", locale=locale)
 
                 async for chunk in self.api_client.chat_messages(
                     inputs={

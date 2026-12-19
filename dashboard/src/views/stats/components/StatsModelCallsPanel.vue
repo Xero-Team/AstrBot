@@ -54,6 +54,10 @@
             <span>{{ t('modelTotal.successRate') }}</span>
             <strong>{{ successRateLabel }}</strong>
           </div>
+          <div class="token-meta-item">
+            <span>{{ t('modelTotal.avgCacheHitRate') }}</span>
+            <strong>{{ cacheHitRateLabel }}</strong>
+          </div>
         </div>
       </section>
 
@@ -116,6 +120,7 @@ const props = defineProps<{
   avgDurationLabel: string;
   avgTpmLabel: string;
   successRateLabel: string;
+  cacheHitRateLabel: string;
   rangeLabel: string;
   ranking: ProviderRankingItem[];
 }>();

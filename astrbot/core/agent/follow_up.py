@@ -45,6 +45,7 @@ class FollowUpCapture:
     order_seq: int
     monitor_task: asyncio.Task[None]
     target_run_id: str | None = None
+    target_turn_id: str | None = None
     order_key: str | tuple[str, str] | None = None
 
     def _state_key(self) -> str | tuple[str, str]:
@@ -132,6 +133,7 @@ class FollowUpCoordinator:
         )
         runner_message = getattr(runner_event, "message_obj", None)
         runner_message_id = getattr(runner_message, "message_id", None)
+        target_turn_id = runner_event.get_extra("llm_checkpoint_id")
         return FollowUpCapture(
             umo=event.unified_msg_origin,
             ticket=ticket,
@@ -140,6 +142,7 @@ class FollowUpCoordinator:
             target_run_id=str(runner_message_id)
             if runner_message_id is not None
             else None,
+            target_turn_id=str(target_turn_id) if target_turn_id is not None else None,
             order_key=order_key,
         )
 

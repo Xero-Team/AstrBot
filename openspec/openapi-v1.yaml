@@ -2500,7 +2500,23 @@ paths:
             type: boolean
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          description: Installed plugins, including plugins that failed to load.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+                  message:
+                    type: string
+                    nullable: true
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/InstalledPlugin'
 
   /api/v1/plugins/{plugin_id}:
     get:
@@ -3064,6 +3080,29 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: include_saved
+          in: query
+          description: Include saved disabled-tool entries for unregistered tool names.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+
+  /api/v1/tools/saved:
+    delete:
+      tags: [Tools]
+      summary: Delete saved disabled state for an unregistered tool
+      operationId: deleteSavedToolSettings
+      x-astrbot-scope: tool
+      parameters:
+        - name: tool_name
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -4437,6 +4476,12 @@ paths:
             type: boolean
             default: false
           description: Paginate by UMO and return all conversation summaries for each selected session.
+        - name: group_webchat
+          in: query
+          schema:
+            type: boolean
+            default: false
+          description: Combine matching WebChat conversations into one group when group_by_session is enabled.
         - name: include_history
           in: query
           schema:
@@ -7121,6 +7166,24 @@ components:
         data:
           $ref: '#/components/schemas/AppearanceSettings'
 
+    InstalledPlugin:
+      type: object
+      required: [name, root_dir_name, activated, failed]
+      properties:
+        name:
+          type: [string, 'null']
+        root_dir_name:
+          type: [string, 'null']
+        activated:
+          type: boolean
+        failed:
+          type: boolean
+          description: Whether the installed plugin failed to load. Disabled plugins can still have failed set to false.
+        error:
+          type: string
+          description: The load error for a failed plugin.
+      additionalProperties: true
+
     PluginUpdateRequest:
       type: object
       additionalProperties: false
@@ -7168,6 +7231,8 @@ components:
           type: string
         ignore_version_check:
           type: boolean
+          deprecated: true
+          description: Accepted for compatibility. Installation always checks AstrBot version requirements.
         install_method:
           type: string
         registry_url:
@@ -7192,6 +7257,8 @@ components:
           type: string
         ignore_version_check:
           type: boolean
+          deprecated: true
+          description: Accepted for compatibility. Installation always checks AstrBot version requirements.
         install_method:
           type: string
         registry_url:

@@ -59,6 +59,7 @@ session, unless the user already froze the plan in this conversation.
 - Agent merge bar: `.agents/shared/ai-contribution/REFERENCE.md`.
 - Apply paste prompt: `.agents/skills/sync-upstream/APPLY_PROMPT.md`.
 - Reviewer paste prompt: `.agents/skills/sync-upstream/REVIEW_PROMPT.md`.
+- Window reviewer paste prompt: `.agents/skills/sync-upstream/WINDOW_REVIEW_PROMPT.md`.
 - Full-ledger re-audit prompt: `.agents/skills/sync-upstream/FULL_AUDIT_PROMPT.md`.
 - Path-specific review rules: `.agents/skills/sync-upstream/REVIEW_RULES.md`.
 
@@ -117,7 +118,11 @@ topological order:
 5. In apply mode, cherry-pick compatible commits with provenance, and manually
    adapt the rest. Never resolve a conflict by blindly choosing ours/theirs.
    Stop on an unresolved conflict and show the user the exact state.
-6. Run the independent review for the commit. Only a `pass` review may complete
+6. Run the deterministic precheck from `scripts/precheck_commit.py` against the
+   upstream commit and every integration commit. It reports fork-only files,
+   matched `REVIEW_RULES.md` rows, gate gaps, provenance issues, and duplicate
+   integration candidates before any reviewer spends tokens.
+7. Run the independent review for the commit. Only a `pass` review may complete
    a `cherry-pick`, `adapt`, `replay`, or `skip` decision; `revisit` needs a
    `revisit` verdict. Record the review before moving to the next commit.
 
@@ -230,22 +235,32 @@ own write-up does not count.
 
 Give the reviewer the upstream SHA, its full patch and stat, the fork diff
 against the integration base, the integration commit message and trailers,
-`AGENTS.md`, this skill, the current ledger entry, the affected paths, and the
-tests actually run. The reviewer is read-only and must not edit files. Use the
-paste-ready prompt in `REVIEW_PROMPT.md`; it carries the full checklist and the
-JSON answer shape. Apply the path rules in `REVIEW_RULES.md`.
+`AGENTS.md`, this skill, the current ledger entry, the affected paths, the
+precheck JSON, and the tests actually run. The reviewer is read-only and must
+not edit files. Use the paste-ready prompt in `REVIEW_PROMPT.md`; it carries the
+full checklist and the JSON answer shape. Apply the path rules in
+`REVIEW_RULES.md`.
 
-The reviewer accounts for every changed file from
-`git diff-tree --no-commit-id --name-only -r <upstream-sha>`. Each path is
-either in `reviewed_files` or in `skipped_files` with a reason. Group related
-files by contract before judging them. The checkpoint command enforces this
-coverage when `--changed-files-from` is passed.
+The reviewer accounts for every changed file from both the upstream commit and
+the integration commits (`git diff-tree --no-commit-id --name-only -r <sha>`).
+Fork-only files that exist only in the integration commit need the same
+coverage as upstream paths. Each path is either in `reviewed_files` or in
+`skipped_files` with a reason. Group related files by contract before judging
+them. The checkpoint command enforces this coverage when
+`--changed-files-from` and `--integration-commit` are passed.
 
 The reviewer reruns the focused tests itself. It does not trust the actor's
 summary. Treat a weakened or skipped test, a special-cased input, a stub, a
 hard-coded return, a swallowed error, or an unreachable file as the main
 failure modes: any one means the work only looks done. Prefer precision over
 recall: if the diff and repository do not prove the defect, do not report it.
+
+Every finding must carry the evidence bar: a verbatim `quote` from the changed
+file, a concrete `scenario`, `actual` and `expected` behavior, and a
+`confidence` of `high`, `medium`, or `low`. The checkpoint verifies that the
+quote exists in the cited file near the cited line and refuses an incomplete
+finding. Suspicions the reviewer checked and dismissed go in `ruled_out`; open
+questions for the actor go in `questions` instead of padding `findings`.
 
 The reviewer checks:
 
@@ -274,8 +289,13 @@ The reviewer returns a structured verdict:
     {
       "severity": "high",
       "category": "provenance",
+      "confidence": "high",
       "path": "tests/unit/example.py",
       "line": 42,
+      "quote": "Upstream-Commit: <full upstream SHA>",
+      "scenario": "A maintainer audits the integration commit provenance.",
+      "actual": "The trailer names a shorter or different SHA.",
+      "expected": "The trailer names the exact upstream commit SHA.",
       "summary": "What is wrong.",
       "instruction": "What the actor must do next."
     }
@@ -283,6 +303,8 @@ The reviewer returns a structured verdict:
   "tests": [
     { "command": "uv run pytest tests/unit/example.py", "result": "pass" }
   ],
+  "questions": ["Anything the actor must answer before a later decision."],
+  "ruled_out": ["Suspicions checked and dismissed, with the evidence."],
   "residual_risk": "none"
 }
 ```
@@ -294,9 +316,49 @@ follow-up question. Re-review after the fix. After two `fix` rounds without a
 integration commit. Only `pass` may complete a `cherry-pick`, `adapt`,
 `replay`, or `skip` decision.
 
+A fix after a review is an appended commit, never a rewritten one. Keep the same
+`Upstream-Commit` provenance on the fix commit, pass it with
+`--integration-commit` when re-reviewing, and record it in `integration_commits`
+(or `follow_up_commits` when it serves several decisions) so the ledger and
+Git history stay append-only.
+
+### Asynchronous Codex review in a worktree
+
+Codex reviews can run detached in a reusable review worktree so the actor can
+keep implementing the next commit while the reviewer works. The script checks
+out the reviewed ref in a separate worktree, writes the rendered prompt, launches
+`codex exec` there with a JSON output schema, and records the pending review in
+the checkpoint.
+
+```bash
+python .agents/skills/sync-upstream/scripts/sync_run_state.py review-prepare \
+  --state "$STATE" --commit <full-upstream-sha> --repo . \
+  --review-ref <full-fork-sha> --integration-commit <full-fork-sha> \
+  --disposition adapt --source-pr <number> --precheck .tmp/sync-run/precheck.json \
+  --reviewer codex/<model>:<effort> --json
+
+python .agents/skills/sync-upstream/scripts/sync_run_state.py review-collect \
+  --state "$STATE" --commit <full-upstream-sha> --repo . --wait 60
+```
+
+`review-prepare` refuses a second pending review for the same commit and leaves
+the review worktree detached at the reviewed commit. `review-collect` waits up
+to `--wait` seconds, fails with the log tail if the reviewer exits without a
+JSON answer, refuses a review worktree with modified tracked files, and then
+validates coverage, evidence quotes, and the JSON verdict before storing it.
+Continue implementing while a review is pending; collect it before the next
+ledger record for that commit.
+
+The checkpoint records the review prompt version (the first 12 hex characters of
+the SHA-256 of `REVIEW_PROMPT.md` plus `REVIEW_RULES.md`) with every review and
+in the ledger as `review_prompt_version`. Promote it with
+`--review-prompt-version`; the stats tool groups finding precision by it so
+prompt changes can be compared.
+
 Record the verdict in the checkpoint and, once final, in the ledger review
-fields. Use a Codex agent spec such as `codex/<model>:<effort>` for the
-reviewer.
+fields, including per-finding outcomes (`--review-finding bug:fixed`) so
+`scripts/review_stats.py` can report per-category precision. Use a Codex agent
+spec such as `codex/<model>:<effort>` for the reviewer.
 
 ### Legacy ledger review policy
 
@@ -333,6 +395,7 @@ python .agents/skills/sync-upstream/scripts/sync_run_state.py start \
 python .agents/skills/sync-upstream/scripts/sync_run_state.py review \
   --state "$STATE" --commit <full-upstream-sha> --repo . \
   --changed-files-from <full-upstream-sha> \
+  --integration-commit <full-fork-sha> \
   --reviewer codex/<model>:<effort> --review-json .tmp/sync-run/review.json
 
 python .agents/skills/sync-upstream/scripts/sync_run_state.py complete \
@@ -344,18 +407,27 @@ python .agents/skills/sync-upstream/scripts/sync_run_state.py complete \
 `review` accepts the JSON returned by `REVIEW_PROMPT.md` through
 `--review-json`; `--verdict` is optional when the JSON carries it. With
 `--changed-files-from`, it refuses a review that did not cover every changed
-file. The JSON summary, findings, reviewed and skipped files, tests, and
-residual risk are kept. `--findings-file` remains available for a prose
-review.
+file from the upstream ref and every `--integration-commit` passed with it. It
+also refuses a finding whose `quote` does not appear near its `path` and `line`.
+The JSON summary, findings, reviewed and skipped files, tests, `questions`,
+`ruled_out`, and residual risk are kept. `--findings-file` remains available
+for a prose review.
 
 `complete` refuses a non-revisit disposition without a `pass` review, and
 requires an integration commit for `cherry-pick`, `adapt`, and `replay`. After
-a `fix` review, fix the work and review again; the checkpoint keeps the round
-count. On resume, read the checkpoint, ledger, and `git status`; do not re-run
-completed commits.
+a `fix` review, fix the work, append the fix commit, and review again with the
+fix commit as an additional `--integration-commit`; the checkpoint keeps the
+round count. On resume, read the checkpoint, ledger, and `git status`; do not
+re-run completed commits.
 
-After all commits, render the report and use it for the pull request body. Do
-not commit the report:
+For a reviewer launched asynchronously through `review-prepare`, `show`
+reports the pending pid, output path, and log; `review-collect` records the
+result. Collect the pending review before the next ledger record for that
+commit.
+
+After all commits, run the window review with `WINDOW_REVIEW_PROMPT.md` over
+the whole marker..head range, then render the report and use it for the pull
+request body. Do not commit the report:
 
 ```bash
 python .agents/skills/sync-upstream/scripts/sync_run_state.py report \
@@ -395,11 +467,22 @@ when auditing a ledger without the relevant object database.
 Audit errors mean the decision record is internally inconsistent: a code
 change with no integration commit, a `skip` with an integration commit, an
 `adapt` with no adaptation note, a review verdict that contradicts the
-disposition, a missing or unreachable Git object, or provenance that names a
-different upstream commit. Warnings identify gaps that may be legitimate for
-older records, such as a missing test command, a missing source PR, or a
-missing skip rationale. Legacy decisions without an independent review are
-separate `info` findings and do not fail the audit.
+disposition, an invalid `review_prompt_version` or `review_findings` entry, a
+missing or unreachable Git object, or provenance that names a different
+upstream commit. Warnings identify gaps that may be legitimate for older
+records, such as a missing test command, a missing source PR, or a missing
+skip rationale. Legacy decisions without an independent review are separate
+`info` findings and do not fail the audit. A review recorded before prompt
+versioning is reported as an `info` `missing-review-prompt-version` finding;
+new reviews carry `review_prompt_version` and per-finding
+`review_findings` outcomes (`category:fixed|disputed|minor`), which
+`scripts/review_stats.py` summarizes as per-category precision.
+
+Before opening a pull request, run the aggregate window review in
+`WINDOW_REVIEW_PROMPT.md` over `<marker>..<window-head>`. It checks ledger
+completeness, duplicate or missing integration, aggregate gate closure,
+ordering interactions, test integrity, review-fix integrity, cursor
+readiness, and carried-forward questions across the whole window.
 
 ## Conflict and duplicate handling
 
@@ -466,12 +549,18 @@ python .agents/skills/sync-upstream/scripts/upstream_decisions.py add \
   --fork-adaptation "..." --integration-commit <full-sha> \
   --review-verdict pass --reviewer "codex/<model>:<effort>" \
   --review-notes "what the reviewer checked and found" \
-  --review-rounds 1 --reviewed-at-utc "<UTC ISO 8601>"
+  --review-rounds 1 --reviewed-at-utc "<UTC ISO 8601>" \
+  --review-prompt-version <12-hex> --review-finding bug:fixed
 
 python .agents/skills/sync-upstream/scripts/upstream_decisions.py update \
   --commit <full-sha> --disposition revisit --summary "..." \
   --reason-code fork-architecture --revisit-when "..."
 ```
+
+`--review-prompt-version` and `--review-finding` are optional so historical
+records stay valid; record them for new reviews so per-category precision can
+be compared across prompt versions with
+`python .agents/skills/sync-upstream/scripts/review_stats.py --json`.
 
 Query current decisions, full event history, or validate the append-only log:
 
@@ -528,19 +617,32 @@ commit was integrated merely because it was reviewed or recorded.
 
 - `scripts/inspect_upstream.py`: read-only cursor/ref validation and pending
   commit report, with optional JSON output.
+- `scripts/precheck_commit.py`: deterministic prechecks for one upstream
+  commit against its integration commits: changed and fork-only files, matched
+  `REVIEW_RULES.md` rows, gate gaps (OpenAPI companions, dependency lockstep,
+  bilingual docs, version sync, NapCat generated models, tests), provenance
+  trailers and author checks, and duplicate integration candidates.
 - `scripts/upstream_decisions.py`: append-only JSONL ledger CLI for init, add,
   update, soft-delete, get, list/filter, validation, and Git-history import.
   Records final review verdicts through `--review-verdict`, `--reviewer`,
-  `--review-notes`, `--review-rounds`, and `--reviewed-at-utc`.
+  `--review-notes`, `--review-rounds`, `--reviewed-at-utc`,
+  `--review-prompt-version`, and `--review-finding <category>:<outcome>`.
 - `scripts/sync_run_state.py`: ephemeral per-interval checkpoint CLI and
-  Markdown report renderer. It tracks `start`, `review`, `complete`, `show`,
-  and `report`, accepts the structured `REVIEW_PROMPT.md` answer through
-  `--review-json`, and refuses completion without the required review.
+  Markdown report renderer. It tracks `start`, `review`, `review-prepare`,
+  `review-collect`, `complete`, `show`, and `report`, accepts the structured
+  `REVIEW_PROMPT.md` answer through `--review-json`, verifies finding evidence
+  quotes and changed-file coverage, launches detached Codex reviews in a
+  reusable worktree, and refuses completion without the required review.
+- `scripts/review_stats.py`: per-category finding precision and outcome counts
+  from `review_findings`, grouped by review prompt version.
 - `scripts/audit_upstream_decisions.py`: read-only audit of the current ledger
-  for consistency, review completeness, Git provenance, and decision rules.
+  for consistency, review completeness, prompt version and finding-outcome
+  validity, Git provenance, and decision rules.
 - `REVIEW_PROMPT.md`: paste-ready Codex reviewer prompt with the reinspection,
-  reward-hacking, provenance, fork-gate, coverage, and JSON-answer
-  requirements.
+  evidence bar, reward-hacking, provenance, fork-gate, coverage, questions and
+  ruled-out, and JSON-answer requirements.
+- `WINDOW_REVIEW_PROMPT.md`: paste-ready prompt for the aggregate marker..head
+  window review before the pull request.
 - `FULL_AUDIT_PROMPT.md`: paste-ready prompt for re-auditing every ledger
   record from scratch and filing verified, de-duplicated Issues.
 - `REVIEW_RULES.md`: path-specific fork checks for Python, Dashboard, OpenAPI,

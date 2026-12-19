@@ -3,7 +3,11 @@ import asyncio
 import os
 import sys
 
-import runtime_bootstrap
+# This entry point must report the minimum before importing application code.
+if sys.version_info < (3, 15):  # noqa: UP036
+    raise SystemExit("Please run this project with Python 3.15 or later.")
+
+import runtime_bootstrap  # noqa: E402
 
 runtime_bootstrap.initialize_runtime_bootstrap()
 

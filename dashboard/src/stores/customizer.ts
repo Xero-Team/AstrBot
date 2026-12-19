@@ -5,6 +5,7 @@ import config, {
   resolveUiTheme,
 } from '@/config';
 import { themeNames } from '@/design/theme';
+import { clampChatSidebarWidth } from '@/components/chat/chatHelpers';
 
 const DARK_THEMES: ReadonlySet<string> = new Set([themeNames.dark]);
 
@@ -19,6 +20,9 @@ export const useCustomizerStore = defineStore('customizer', {
     chatNavigationInSidebar:
       localStorage.getItem('chatNavigationInSidebar') === 'true',
     chatSidebarOpen: false, // chat mode mobile sidebar state
+    chatSidebarWidth: clampChatSidebarWidth(
+      Number(localStorage.getItem('chatSidebarWidth') || NaN),
+    ),
     sidebarResizing: false,
   }),
 
@@ -63,6 +67,11 @@ export const useCustomizerStore = defineStore('customizer', {
     },
     SET_SIDEBAR_RESIZING(payload: boolean) {
       this.sidebarResizing = payload;
+    },
+    SET_CHAT_SIDEBAR_WIDTH(payload: number) {
+      const width = clampChatSidebarWidth(payload);
+      this.chatSidebarWidth = width;
+      localStorage.setItem('chatSidebarWidth', String(width));
     },
   },
 });

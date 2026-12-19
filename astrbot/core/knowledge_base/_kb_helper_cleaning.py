@@ -66,9 +66,11 @@ Text chunk to process:
     for attempt in range(max_retries + 1):
         try:
             async with rate_limiter:
+                # Outer loop retries under the limiter; disable inner transport retries.
                 response = await repair_llm_service.text_chat(
                     prompt=user_prompt,
                     system_prompt=TEXT_REPAIR_SYSTEM_PROMPT,
+                    request_max_retries=1,
                 )
             completion_text = response.completion_text
             if completion_text is None:

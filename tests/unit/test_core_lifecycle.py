@@ -30,6 +30,8 @@ def mock_db():
     db = MagicMock()
     db.initialize = AsyncMock()
     db.close = AsyncMock()
+    db.chat_usage_writer = MagicMock()
+    db.chat_usage_writer.close = AsyncMock()
     config = MagicMock()
     config.get = MagicMock(return_value="")
     config.__getitem__ = MagicMock(return_value={})
@@ -181,6 +183,7 @@ class TestAstrBotCoreLifecycleStop:
 
         mock_db.preferences.terminate.assert_not_awaited()
         mock_db.db.close.assert_not_awaited()
+        mock_db.db.chat_usage_writer.close.assert_awaited_once()
         mock_db.html_renderer.terminate.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -711,7 +714,7 @@ class TestAstrBotCoreLifecycleInitialize:
         )
         monkeypatch.setattr(
             "astrbot.core.core_lifecycle.ProviderManager",
-            lambda *_args: provider_manager,
+            lambda *_args, **_kwargs: provider_manager,
         )
         monkeypatch.setattr(
             "astrbot.core.core_lifecycle.PlatformManager",
@@ -793,7 +796,7 @@ class TestAstrBotCoreLifecycleStart:
         lifecycle = AstrBotCoreLifecycle(mock_log_broker, mock_db)
         lifecycle.event_bus = MagicMock()
         lifecycle.event_bus.dispatch = AsyncMock()
-        lifecycle.event_bus.shutdown = AsyncMock()
+        lifecycle.event_bus.close = AsyncMock()
         lifecycle.cron_manager = None
         lifecycle.temp_dir_cleaner = None
         lifecycle.execution_context = MagicMock()

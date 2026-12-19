@@ -3255,6 +3255,57 @@ async def test_unwrap_nested_extra_body_handles_multi_level_and_non_dict():
 
 
 @pytest.mark.asyncio
+async def test_unwrap_nested_extra_body_never_promotes_protected_fields():
+    provider = _make_provider(
+        {
+            "provider": "google",
+            "custom_extra_body": {
+                "extra_body": {
+                    "model": "other",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                    "tools": [],
+                    "tool_choice": "required",
+                    "google": {"thinking_config": {"thinking_level": "low"}},
+                }
+            },
+        }
+    )
+    try:
+        nested = {
+            "extra_body": {
+                "model": "other",
+                "messages": [],
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "tools": [],
+                "tool_choice": "required",
+                "google": {"thinking_config": {"thinking_level": "low"}},
+            }
+        }
+        provider._apply_provider_specific_request_overrides({}, nested)
+        assert nested == {
+            "google": {"thinking_config": {"thinking_level": "low"}},
+        }
+
+        payloads = {
+            "model": "gemini-3-pro-preview",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        extra_body = provider._normalize_request_payload(payloads)
+        assert extra_body == {
+            "google": {"thinking_config": {"thinking_level": "low"}},
+        }
+        assert payloads == {
+            "model": "gemini-3-pro-preview",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
 async def test_transform_content_part_failure_log_redacts_url(caplog, monkeypatch):
     provider = _make_provider()
     try:

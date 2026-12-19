@@ -555,6 +555,10 @@ class ProviderOpenAIChatCompletions(Provider):
         key = _request_api_key.get()
         return self.client.with_options(api_key=key) if key is not None else self.client
 
+    _PROTECTED_EXTRA_BODY_FIELDS = frozenset(
+        {"messages", "model", "stream", "stream_options", "tools", "tool_choice"}
+    )
+
     def _unwrap_nested_extra_body(self, extra_body: dict[str, Any]) -> None:
         """Unwrap accidental ``extra_body`` double-wrapping from ``custom_extra_body``.
 
@@ -564,7 +568,7 @@ class ProviderOpenAIChatCompletions(Provider):
         forwarded as ``extra_body``), the wire JSON becomes
         ``{"extra_body": {"google": ...}}`` and upstream endpoints ignore or reject
         it. Promote nested keys to top-level ``extra_body`` without overwriting
-        explicit sibling keys.
+        explicit sibling keys or promoting request-defining fields.
         """
         unwrapped = False
         for _ in range(4):
@@ -575,7 +579,7 @@ class ProviderOpenAIChatCompletions(Provider):
             for key, value in nested.items():
                 if key == "extra_body" and isinstance(value, dict):
                     extra_body["extra_body"] = value
-                else:
+                elif key not in self._PROTECTED_EXTRA_BODY_FIELDS:
                     extra_body.setdefault(key, value)
             unwrapped = True
 
@@ -638,14 +642,7 @@ class ProviderOpenAIChatCompletions(Provider):
             del payloads[key]
 
         custom_extra_body = self.provider_config.get("custom_extra_body", {})
-        protected_fields = {
-            "messages",
-            "model",
-            "stream",
-            "stream_options",
-            "tools",
-            "tool_choice",
-        }
+        protected_fields = self._PROTECTED_EXTRA_BODY_FIELDS
         if isinstance(custom_extra_body, dict):
             extra_body.update(
                 {
@@ -655,6 +652,8 @@ class ProviderOpenAIChatCompletions(Provider):
                 }
             )
         self._apply_provider_specific_request_overrides(payloads, extra_body)
+        for key in protected_fields:
+            extra_body.pop(key, None)
         return extra_body
 
     async def get_models(self):

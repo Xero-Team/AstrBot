@@ -12,7 +12,12 @@ from sqlalchemy import inspect as sa_inspect
 
 from astrbot import logger
 from astrbot.core.agent.history_sanitizer import sanitize_history_for_storage
-from astrbot.core.agent.message import AssistantMessageSegment, UserMessageSegment
+from astrbot.core.agent.message import (
+    AssistantMessageSegment,
+    Message,
+    UserMessageSegment,
+    dump_messages_with_checkpoints,
+)
 from astrbot.core.conversation_models import Conversation
 from astrbot.core.db.po import ConversationV2
 from astrbot.core.db.protocols import ConversationStore
@@ -604,14 +609,16 @@ class ConversationManager:
             if not conv:
                 raise Exception(f"Conversation with id {cid} not found")
             history = list(conv.content or [])
-            if isinstance(user_message, UserMessageSegment):
-                user_msg_dict = user_message.model_dump()
-            else:
-                user_msg_dict = user_message
-            if isinstance(assistant_message, AssistantMessageSegment):
-                assistant_msg_dict = assistant_message.model_dump()
-            else:
-                assistant_msg_dict = assistant_message
+            user_msg_dict = (
+                dump_messages_with_checkpoints([user_message])[0]
+                if isinstance(user_message, Message)
+                else user_message
+            )
+            assistant_msg_dict = (
+                dump_messages_with_checkpoints([assistant_message])[0]
+                if isinstance(assistant_message, Message)
+                else assistant_message
+            )
             history.append(user_msg_dict)
             history.append(assistant_msg_dict)
             await self.db.update_conversation(

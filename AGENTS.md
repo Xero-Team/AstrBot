@@ -460,13 +460,14 @@ checksum fails startup.
   A partial document must never remain queryable after a reported upload
   failure.
 - Configuration documents carry a monotonic `schema_revision`
-  (`astrbot/core/config/migrations/`, currently 7). A configuration-shape change
+  (`astrbot/core/config/migrations/`, currently 8). A configuration-shape change
   adds a forward migration step; never edit an applied step, and never accept a
   document whose revision is newer than the build. Unlike the SQLite ledger,
   config migrations are keyed only by revision integer, so immutability is a
   convention rather than a load-time checksum. Revision 6 removed the flat
-  sandbox `allow_network` key in favour of nested per-role policies, and
-  revision 7 dropped the removed QQ Official `use_markdown` platform option.
+  sandbox `allow_network` key in favour of nested per-role policies, revision 7
+  dropped the removed QQ Official `use_markdown` platform option, and revision
+  8 drops the removed UI-only platform `logo_token` field.
 - Message traces persist to `data/logs/traces.db` behind the nested `trace.*`
   config keys (`trace.db_path`, `trace.db_max_mb` 80, `trace.retention_days` 7)
   and feed the Dashboard trace explorer plus the log-broker diagnostics export.

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
-CONFIG_SCHEMA_REVISION = 7
+CONFIG_SCHEMA_REVISION = 8
 
 
 class ConfigMigrationError(RuntimeError):
@@ -221,6 +221,20 @@ def _migrate_removed_qqofficial_use_markdown(conf: dict) -> bool:
     return changed
 
 
+def _migrate_removed_platform_logo_token(conf: dict) -> bool:
+    """Drop the removed UI-only platform logo_token field from saved configs."""
+    platforms = conf.get("platform")
+    if not isinstance(platforms, list):
+        return False
+
+    changed = False
+    for platform_config in platforms:
+        if isinstance(platform_config, dict) and "logo_token" in platform_config:
+            platform_config.pop("logo_token")
+            changed = True
+    return changed
+
+
 def migrate_config_dict(conf: dict) -> bool:
     """Bring a raw configuration document to the current revision.
 
@@ -267,6 +281,8 @@ def migrate_config_dict(conf: dict) -> bool:
             changed |= _migrate_local_sandbox_policy(conf)
         elif revision == 6:
             changed |= _migrate_removed_qqofficial_use_markdown(conf)
+        elif revision == 7:
+            changed |= _migrate_removed_platform_logo_token(conf)
         revision += 1
         changed = True
 

@@ -267,6 +267,52 @@ def test_revision_seven_drops_qqofficial_use_markdown_only():
     assert json.dumps(conf, sort_keys=True) == snapshot
 
 
+def test_revision_eight_drops_persisted_platform_logo_token():
+    conf = {
+        "schema_revision": 7,
+        "platform": [
+            {"id": "qq", "type": "aiocqhttp", "logo_token": "stale-token"},
+            {"id": "tg", "type": "telegram"},
+        ],
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert conf["platform"] == [
+        {"id": "qq", "type": "aiocqhttp"},
+        {"id": "tg", "type": "telegram"},
+    ]
+    snapshot = json.dumps(conf, sort_keys=True)
+    assert migrate_config_dict(conf) is False
+    assert json.dumps(conf, sort_keys=True) == snapshot
+
+
+def test_config_load_persists_removed_platform_logo_token(tmp_path):
+    config_path = tmp_path / "cmd_config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "schema_revision": 7,
+                "platform": [
+                    {
+                        "id": "qq",
+                        "type": "aiocqhttp",
+                        "logo_token": "stale-token",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    AstrBotConfig(config_path=str(config_path))
+
+    stored = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    assert stored["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert stored["platform"][0]["id"] == "qq"
+    assert "logo_token" not in stored["platform"][0]
+
+
 def test_local_sandbox_migration_round_trips_through_config_store(tmp_path):
     config_path = tmp_path / "cmd_config.json"
     config_path.write_text(

@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from astrbot.core.prompt_mgr import PromptManager
     from astrbot.core.provider.manager import ProviderManager
     from astrbot.core.runtime_catalogs import RuntimeCatalogs
+    from astrbot.core.utils.session_waiter import SessionWait
     from astrbot.core.utils.shared_preferences import SharedPreferences
     from astrbot.core.utils.t2i.renderer import HtmlRenderer
 
@@ -151,6 +152,26 @@ class MessageCapability:
             is_wake=is_wake,
         )
 
+    def start_wait(
+        self,
+        event: AstrMessageEvent,
+        handler: Callable[[Any, AstrMessageEvent], Awaitable[Any]],
+        *,
+        timeout_seconds: int = 30,
+        record_history_chains: bool = False,
+    ) -> SessionWait:
+        """Register a wait immediately and return its completion handle.
+
+        Use this instead of ``wait_for`` when asynchronous setup must happen
+        after the wait is active. Callers must ``close()`` the returned handle.
+        """
+        return self._execution.session_waiter_registry.start_wait(
+            event,
+            handler,
+            timeout_seconds=timeout_seconds,
+            record_history_chains=record_history_chains,
+        )
+
     async def wait_for(
         self,
         event: AstrMessageEvent,
@@ -160,12 +181,16 @@ class MessageCapability:
         record_history_chains: bool = False,
     ) -> None:
         """Wait for one later message in the current runtime-owned session."""
-        await self._execution.session_waiter_registry.wait_for(
+        wait = self.start_wait(
             event,
             handler,
             timeout_seconds=timeout_seconds,
             record_history_chains=record_history_chains,
         )
+        try:
+            await wait.future
+        finally:
+            wait.close()
 
     async def dispatch_waiter(self, event: AstrMessageEvent) -> bool:
         """Dispatch an inbound event to matching interactive waits."""

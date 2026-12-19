@@ -66,9 +66,28 @@ async def idiom_chain(self, event: AstrMessageEvent):
 `await next_event.send(...)` 发送结果。`await self.context.messages.wait_for(...)`
 会一直等待，直到 `controller.stop()`、超时或回调抛出异常。
 
+### 在准备步骤之前注册等待
+
+`messages.start_wait(...)` 会立即注册同一种等待并返回句柄，而不是立刻等待。需要在等待已生效后再执行异步准备（例如发送问候语或读取会话）时使用它。等待
+`handle.future`，并务必在 `finally` 块中调用 `handle.close()`，确保任何退出路径都会释放该等待。
+
+```python
+handle = self.context.messages.start_wait(
+    event,
+    waiter,
+    timeout_seconds=60,
+)
+try:
+    yield event.plain_result("已就绪。")
+    await handle.future
+finally:
+    handle.close()
+    event.stop_event()
+```
+
 ## 默认会话键
 
-`messages.wait_for()` 使用 `event.unified_msg_origin` 作为会话键，而不是只使用
+`messages.wait_for()` 和 `messages.start_wait()` 使用 `event.unified_msg_origin` 作为会话键，而不是只使用
 `sender_id`。该字符串标识具体平台实例和对应会话；只有产生相同
 `unified_msg_origin` 的后续事件才会进入当前等待。
 
@@ -85,8 +104,8 @@ async def idiom_chain(self, event: AstrMessageEvent):
   等于零时结束会话。
 - `stop()`：立即结束会话。
 - `get_history_chains()`：返回已记录的历史消息链。仅当调用
-  `messages.wait_for()` 时传入 `record_history_chains=True`，才会记录后续输入。
+  `messages.wait_for()` 或 `messages.start_wait()` 时传入 `record_history_chains=True`，才会记录后续输入。
 
-等待超时后，`await self.context.messages.wait_for(...)` 会抛出 `TimeoutError`。
+等待超时后，等待 `handle.future` 或调用 `messages.wait_for(...)` 会抛出 `TimeoutError`。
 始终在外层处理超时和异常，并在插件 `terminate()` 中停止插件自行创建的其他长期
 任务。

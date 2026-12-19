@@ -206,6 +206,7 @@ async def test_waking_stage_does_not_stop_admitted_waiter(monkeypatch):
             wake_reasons=set(),
             resolution=None,
             stop=True,
+            consumed_prefix=None,
         ),
     )
 

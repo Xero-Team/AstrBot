@@ -263,7 +263,7 @@ async def test_follow_up_registers_per_sender_and_does_not_clobber_umo_slot():
                 )
             )
         ),
-        follow_up=lambda message_text: SimpleNamespace(
+        follow_up=lambda message_text, temp_text=None: SimpleNamespace(
             seq=1,
             consumed=False,
             resolved=asyncio.Event(),
@@ -280,7 +280,7 @@ async def test_follow_up_registers_per_sender_and_does_not_clobber_umo_slot():
                 )
             )
         ),
-        follow_up=lambda message_text: SimpleNamespace(
+        follow_up=lambda message_text, temp_text=None: SimpleNamespace(
             seq=2,
             consumed=False,
             resolved=asyncio.Event(),

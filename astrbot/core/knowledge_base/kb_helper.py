@@ -1958,6 +1958,18 @@ class KBHelper:
             KnowledgeBaseUploadError: If the source is missing or the embedding
                 dimension does not match the on-disk index.
         """
+        embedding_provider = await self.get_ep()
+        current_vec_db = getattr(self, "vec_db", None)
+        if (
+            current_vec_db is not None
+            and embedding_provider.get_dim() != current_vec_db.dimension
+        ):
+            raise KnowledgeBaseUploadError(
+                stage="reindex",
+                user_message=(
+                    "embedding settings are incompatible with this knowledge base index"
+                ),
+            )
         vec_db = await self._ensure_vec_db()
         doc = await self.get_document(doc_id)
         if doc is None:
@@ -1965,7 +1977,6 @@ class KBHelper:
                 stage="reindex",
                 user_message="文档不存在",
             )
-        embedding_provider = await self.get_ep()
         index_dimension = vec_db.dimension
         if embedding_provider.get_dim() != index_dimension:
             raise KnowledgeBaseUploadError(

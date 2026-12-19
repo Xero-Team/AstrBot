@@ -316,7 +316,6 @@ async def check_admin_permission(
         "Shell execution": ("tool.local_exec", "shell-execution"),
         "Shell session management": ("tool.local_exec", "shell-session"),
         "Python execution": ("tool.python_exec", "python-execution"),
-        "Send message to another session": ("agent.manage", "send-message"),
     }.get(operation_name)
     if mapped is None:
         raise ValueError(f"Unsupported local permission operation: {operation_name}.")

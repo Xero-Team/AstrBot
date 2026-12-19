@@ -1,6 +1,7 @@
 import csv
 import io
 import os
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -13,7 +14,6 @@ from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.astr_agent_runtime.tools.computer_tools.fs import _remote_basename
 from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
-    check_admin_permission,
     get_local_permission_policy,
     is_local_runtime,
     resolve_local_permission_role,
@@ -21,6 +21,7 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
     workspace_root,
 )
 from astrbot.core.astr_agent_runtime.tools.registry import builtin_tool
+from astrbot.core.auth.models import AuthorizationValueError, Resource
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
@@ -53,6 +54,54 @@ def _can_send_local_file(
     if _is_path_within(local_path, allowed_roots):
         return True
     return is_local_runtime(context) and not _is_restricted_local_env(context)
+
+
+async def _authorize_cross_session_send(
+    context: ContextWrapper[AstrAgentContext],
+    target_session: str,
+) -> str | None:
+    """Authorize a message sent to a session other than the event origin.
+
+    ``session.send`` is an instance-scoped action, so a private-chat session
+    owner cannot target arbitrary sessions. Target evaluation clears inbound
+    platform role facts and marks the operation as cross-session, matching
+    ``AuthorizationCapability.authorize_target_session``.
+    """
+    event = context.context.event
+    authorization = getattr(context.context.context, "authorization", None)
+    if (
+        authorization is None
+        or event.subject is None
+        or event.auth_context is None
+        or not event.auth_context.config_id
+    ):
+        return "error: Permission denied. Authorization context is unavailable."
+    try:
+        target = Resource.session(event.auth_context.config_id, target_session)
+        target_context = replace(
+            event.auth_context,
+            platform_member_role="unknown",
+            platform_role_source="none",
+            platform_role_expires_at=None,
+            metadata={
+                **event.auth_context.metadata,
+                "target_session_operation": True,
+            },
+        )
+        decision = await authorization.authorize(
+            event.subject,
+            "session.send",
+            target,
+            target_context,
+        )
+    except AuthorizationValueError, PermissionError, ValueError:
+        decision = None
+    if decision is not None and decision.allowed:
+        return None
+    return (
+        "error: Permission denied. Send message to another session requires an "
+        f"authorized action. User's ID is: {event.get_sender_id()}."
+    )
 
 
 @builtin_tool(required_actions=("agent.manage",))
@@ -233,12 +282,12 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
             else:
                 return f"error: invalid session: {session}"
 
-        # Security: only AstrBot admins can send messages to other sessions.
-        # Non-admin users are always restricted to their own session.
+        # Security: only instance-scoped administrators can send messages to
+        # other sessions. Non-admin users stay restricted to their own session.
         # See https://github.com/AstrBotDevs/AstrBot/issues/7822
         if str(target_session) != current_session:
-            if permission_error := await check_admin_permission(
-                context, "Send message to another session"
+            if permission_error := await _authorize_cross_session_send(
+                context, str(target_session)
             ):
                 return permission_error
 

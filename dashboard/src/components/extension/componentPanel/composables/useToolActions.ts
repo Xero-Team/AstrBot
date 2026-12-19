@@ -14,6 +14,7 @@ export function useToolActions(
 ) {
   const toolSearch = ref('');
   const showBuiltinTools = ref(true);
+  const deletingSavedTools = ref<Set<string>>(new Set());
   const pendingToolActions = new Set<string>();
   let parallelExecutionPending = false;
 
@@ -39,7 +40,7 @@ export function useToolActions(
   });
 
   const toolSummary = computed<ToolSummary>(() => {
-    const all = tools.value;
+    const all = tools.value.filter((tool) => tool.registered !== false);
     return {
       total: all.length,
       active: all.filter((t) => t.active).length,
@@ -71,6 +72,7 @@ export function useToolActions(
     try {
       const res = await toolApi.setEnabled(tool.name, tool.active);
       if (res.data.status === 'ok') {
+        tool.inactive_configured = !tool.active;
         toast(res.data.message || successMessage);
       } else {
         tool.active = previous;
@@ -139,14 +141,42 @@ export function useToolActions(
     }
   };
 
+  const deleteSavedToolSettings = async (
+    tool: ToolItem,
+    successMessage: string,
+    errorMessage: string,
+  ) => {
+    if (tool.registered !== false || deletingSavedTools.value.has(tool.name)) {
+      return;
+    }
+    deletingSavedTools.value.add(tool.name);
+    try {
+      const res = await toolApi.deleteSavedSettings(tool.name);
+      if (res.data.status === 'ok') {
+        tools.value = tools.value.filter(
+          (item) => item.name !== tool.name || item.registered !== false,
+        );
+        toast(successMessage, 'success');
+      } else {
+        toast(res.data.message || errorMessage, 'error');
+      }
+    } catch (error) {
+      toast(resolveErrorMessage(error, errorMessage), 'error');
+    } finally {
+      deletingSavedTools.value.delete(tool.name);
+    }
+  };
+
   return {
     toolSearch,
     showBuiltinTools,
+    deletingSavedTools,
     filteredTools,
     toolSummary,
     parallelExecutionEnabled,
     toggleTool,
     toggleToolParallel,
     toggleParallelExecution,
+    deleteSavedToolSettings,
   };
 }

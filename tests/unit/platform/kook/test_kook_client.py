@@ -446,6 +446,127 @@ async def test_kook_standalone_media_enters_event_pipeline(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("event_path", "scene"),
+    [
+        (KookEventDataPath.PRIVATE_MESSAGE, "private"),
+        (KookEventDataPath.GROUP_MESSAGE, "channel"),
+    ],
+)
+async def test_kook_voice_card_enters_pipeline_as_record(
+    monkeypatch, event_path, scene
+):
+    from astrbot.core.platform.sources.kook.kook_adapter import KookPlatformAdapter
+
+    http = MagicMock()
+    http.post.return_value.__aenter__.return_value = Mock(
+        json=AsyncMock(return_value={"code": 0, "data": {"url": TEST_MEDIA_URL}})
+    )
+    monkeypatch.setattr(
+        "astrbot.core.platform.sources.kook.kook_client.aiohttp.ClientSession",
+        Mock(return_value=http),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.platform.sources.kook.kook_adapter.KookClient", KookClient
+    )
+    resolver = Mock()
+    resolver.return_value.to_path = AsyncMock(return_value=TEST_AUDIO_WAV_PATH)
+    monkeypatch.setattr("astrbot.core.message.components.MediaResolver", resolver)
+
+    queue = asyncio.Queue()
+    adapter = KookPlatformAdapter({}, {}, queue)
+    adapter._roles_cache = MagicMock()
+    raw = json.loads(event_path.read_text(encoding="utf-8"))
+    data = raw["d"]
+    data["type"] = data["extra"]["type"] = KookMessageType.CARD.value
+    data["content"] = json.dumps(
+        [
+            {
+                "type": "card",
+                "modules": [
+                    {
+                        "type": "voice",
+                        "media_id": 42,
+                        "src": "https://example.com/original",
+                    }
+                ],
+            }
+        ]
+    )
+    conversation = (
+        {"chat_code": data["extra"]["code"]}
+        if scene == "private"
+        else {"channel_id": data["target_id"]}
+    )
+
+    event = KookWebsocketEvent.from_json(json.dumps(raw))
+    await adapter._on_received(event.data)
+
+    http.post.assert_not_called()
+    resolver.assert_not_called()
+    messages = queue.get_nowait().get_messages()
+    record = next(message for message in messages if isinstance(message, Record))
+    assert await record.convert_to_file_path() == TEST_AUDIO_WAV_PATH
+    assert await record.convert_to_file_path() == TEST_AUDIO_WAV_PATH
+
+    http.post.assert_called_once_with(
+        "https://www.kookapp.cn/api/v3/asset/voice-token",
+        json={"scene": scene, "msg_id": data["msg_id"], "media_id": 42, **conversation},
+    )
+    assert [call.args[0] for call in resolver.call_args_list].count(TEST_MEDIA_URL) == 1
+
+
+@pytest.mark.asyncio
+async def test_kook_voice_card_projects_resolvable_media_reference(monkeypatch):
+    from astrbot.core.platform.message_projection import envelope_from_event
+    from astrbot.core.platform.message_protocol import ContentKind, PortablePart
+    from astrbot.core.platform.sources.kook.kook_adapter import KookPlatformAdapter
+    from tests.unit.test_message_protocol import _event as protocol_event
+
+    http = MagicMock()
+    http.post.return_value.__aenter__.return_value = Mock(
+        json=AsyncMock(return_value={"code": 0, "data": {"url": TEST_MEDIA_URL}})
+    )
+    monkeypatch.setattr(
+        "astrbot.core.platform.sources.kook.kook_client.aiohttp.ClientSession",
+        Mock(return_value=http),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.platform.sources.kook.kook_adapter.KookClient", KookClient
+    )
+    resolver = Mock()
+    resolver.return_value.to_path = AsyncMock(return_value=TEST_AUDIO_WAV_PATH)
+    monkeypatch.setattr("astrbot.core.message.components.MediaResolver", resolver)
+
+    adapter = KookPlatformAdapter({}, {}, asyncio.Queue())
+    raw = json.loads(KookEventDataPath.GROUP_MESSAGE.read_text(encoding="utf-8"))
+    data = raw["d"]
+    data["type"] = data["extra"]["type"] = KookMessageType.CARD.value
+    data["content"] = json.dumps(
+        [
+            {
+                "type": "card",
+                "modules": [{"type": "voice", "media_id": 42}],
+            }
+        ]
+    )
+    event = KookWebsocketEvent.from_json(json.dumps(raw))
+    components, text = await adapter._parse_card_message(event.data)
+
+    assert text == "[voice]"
+    envelope = envelope_from_event(protocol_event(components=components))
+    part = next(
+        item
+        for item in envelope.content
+        if isinstance(item, PortablePart) and item.kind == ContentKind.AUDIO
+    )
+    assert await part.value.resolve_source() == TEST_AUDIO_WAV_PATH
+    assert await part.value.resolve_source() == TEST_AUDIO_WAV_PATH
+    http.post.assert_called_once()
+    assert [call.args[0] for call in resolver.call_args_list].count(TEST_MEDIA_URL) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "message_type",
     [
         KookMessageType.IMAGE,

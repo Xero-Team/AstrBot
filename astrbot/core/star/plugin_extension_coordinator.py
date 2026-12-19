@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from astrbot.core.star.dashboard_extension import DashboardExtensionRegistry
 from astrbot.core.star.star import StarMetadata
+from astrbot.core.utils.plugin_scope import plugin_scope
 
 
 class PluginExtensionCoordinator:
@@ -30,7 +31,8 @@ class PluginExtensionCoordinator:
             self._registry.begin_registration(metadata, metadata.star_cls)
             try:
                 if hasattr(metadata.star_cls, "initialize"):
-                    await metadata.star_cls.initialize()
+                    with plugin_scope(metadata.plugin_id):
+                        await metadata.star_cls.initialize()
                 await self._registry.commit_registration(metadata.star_cls)
             except BaseException:
                 self._registry.rollback_registration(metadata.star_cls)

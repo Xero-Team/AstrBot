@@ -22,6 +22,13 @@ def test_not_found_image_uses_with_base() -> None:
     assert 'src="/404-seio.png"' not in source
 
 
+def test_not_found_home_button_uses_with_base() -> None:
+    source = (THEME_DIR / "components" / "NotFound.vue").read_text(encoding="utf-8")
+    assert "router.go(withBase(localeHome))" in source
+    assert "router.go(logoLink)" in source
+    assert "router.go(localeHome)" not in source
+
+
 def test_strip_site_base_keeps_help_prefix_out_of_page_path() -> None:
     script = """
 import { stripSiteBase, isEnglishDocsPath, isDocsHomePath } from './docs/.vitepress/theme/docsPath.js';

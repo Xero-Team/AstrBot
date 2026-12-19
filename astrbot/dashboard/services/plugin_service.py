@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import json
 import os
+import re
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,7 +24,10 @@ from astrbot.core.star.filter.regex import RegexFilter
 from astrbot.core.star.plugin_extension_coordinator import PluginExtensionCoordinator
 from astrbot.core.star.plugin_lifecycle import PluginLifecycle
 from astrbot.core.star.plugin_package_installer import PluginPackageInstaller
-from astrbot.core.star.plugin_runtime_common import PluginVersionUnsupportedError
+from astrbot.core.star.plugin_runtime_common import (
+    PluginVersionUnsupportedError,
+    validate_astrbot_version_specifier,
+)
 from astrbot.core.star.plugin_runtime_loader import PluginRuntimeLoader
 from astrbot.core.star.star import PluginRegistry, StarMetadata
 from astrbot.core.star.star_handler import EventType, HandlerRegistry
@@ -41,6 +46,7 @@ from astrbot.dashboard.upload_utils import save_upload_to_path
 PLUGIN_UPDATE_CONCURRENCY = 3
 PLUGIN_OPERATION_FAILED_MESSAGE = "插件操作失败，请查看服务端日志。"
 PLUGIN_UPDATE_FAILED_MESSAGE = "更新失败，请查看服务端日志。"
+PLUGIN_VERSION_UNSUPPORTED_MESSAGE = "当前 AstrBot 版本不满足插件要求，无法安装。"
 PLUGIN_INSTALL_SOURCES_KEY = "plugin_install_sources"
 PLUGIN_DEFAULT_REGISTRY_NAME = "Default"
 PLUGIN_UPDATE_DISABLED_MESSAGE = "该插件不是通过插件市场安装，无法检测或执行更新。"
@@ -74,19 +80,6 @@ class PluginServiceError(Exception):
     ) -> None:
         super().__init__(message)
         self.public_message = public_message or message
-
-
-class PluginServiceWarning(Exception):
-    def __init__(
-        self,
-        message: str,
-        data: dict[str, Any],
-        *,
-        public_message: str | None = None,
-    ) -> None:
-        super().__init__(message)
-        self.public_message = public_message or message
-        self.data = data
 
 
 class PluginService:
@@ -127,6 +120,7 @@ class PluginService:
             EventType.OnPluginErrorEvent: "插件报错时",
         }
         self._logo_cache: dict[str, str] = {}
+        self._create_source_lock = asyncio.Lock()
 
     @staticmethod
     def _payload(data: object) -> dict[str, Any]:
@@ -169,22 +163,31 @@ class PluginService:
         logo_token_resolver: LogoTokenResolver,
         installed_at_resolver: InstalledAtResolver,
     ) -> tuple[list[dict], str | None]:
+        install_sources = await self.get_plugin_install_sources()
         plugins = [
             plugin
             for plugin in self.plugin_catalog.all()
-            if not (plugin_name and plugin.name != plugin_name)
+            if not self.is_ghost_plugin(plugin)
         ]
-        install_sources = await self.get_plugin_install_sources()
+        loaded_dirs = {(plugin.root_dir_name, plugin.reserved) for plugin in plugins}
+        failed_plugins = [
+            (self.get_failed_plugin_metadata(dir_name), record)
+            for dir_name, record in self.plugin_loader.failed_plugins().items()
+        ]
 
         async def process_plugin(plugin: StarMetadata):
             logo_url = await self.resolve_plugin_logo_url(plugin, logo_token_resolver)
             return plugin, logo_url
 
-        results = await asyncio.gather(*(process_plugin(plugin) for plugin in plugins))
+        results = await asyncio.gather(
+            *(
+                process_plugin(plugin)
+                for plugin in plugins
+                if not plugin_name or plugin.name == plugin_name
+            )
+        )
         payload = []
         for plugin, logo_url in results:
-            if self.is_ghost_plugin(plugin):
-                continue
             payload.append(
                 {
                     **self.serialize_plugin_base(
@@ -196,6 +199,34 @@ class PluginService:
                             install_sources,
                         ),
                     ),
+                    "failed": False,
+                }
+            )
+        for plugin, record in failed_plugins:
+            if (
+                plugin is None
+                or (plugin.root_dir_name, plugin.reserved) in loaded_dirs
+                or (
+                    plugin_name
+                    and plugin_name not in (plugin.name, plugin.root_dir_name)
+                )
+            ):
+                continue
+            payload.append(
+                {
+                    **self.serialize_plugin_base(
+                        plugin,
+                        logo_url=None,
+                        installed_at=None,
+                        install_source=self.resolve_effective_plugin_install_source(
+                            plugin,
+                            install_sources,
+                        ),
+                    ),
+                    "failed": True,
+                    "error": record.get("error", "")
+                    if isinstance(record, dict)
+                    else str(record),
                 }
             )
         return payload, self.plugin_loader.failure_info
@@ -384,6 +415,35 @@ class PluginService:
                 return item
         return None
 
+    def resolve_installed_plugin(
+        self, plugin_id: str
+    ) -> tuple[StarMetadata | None, str | None]:
+        """Resolve an installed plugin for a source change or update.
+
+        Args:
+            plugin_id: A registered plugin name or an installation directory name.
+
+        Returns:
+            The plugin metadata and its failure record key if it failed to load.
+
+        Raises:
+            PluginServiceError: If the identifier matches two installations.
+        """
+        loaded = self.find_plugin_by_name(plugin_id)
+        failed = self.get_failed_plugin_metadata(plugin_id)
+        if (
+            loaded
+            and failed
+            and (
+                loaded.root_dir_name != failed.root_dir_name
+                or loaded.reserved != failed.reserved
+            )
+        ):
+            raise PluginServiceError("插件标识匹配多个安装，请检查是否存在同名插件。")
+        if loaded:
+            return loaded, None
+        return failed, plugin_id if failed else None
+
     @staticmethod
     def normalize_registry_url(value: object) -> str | None:
         """Normalize a plugin registry URL for persistence.
@@ -453,6 +513,7 @@ class PluginService:
         repo_url: str,
         download_url: str,
         registry_name: str,
+        category: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Build a persisted installation source record.
 
@@ -463,6 +524,7 @@ class PluginService:
             repo_url: Repository URL used for installation.
             download_url: Download URL used for installation.
             registry_name: Resolved registry display name.
+            category: Category definition resolved from the marketplace source.
 
         Returns:
             A serializable installation source record.
@@ -487,6 +549,8 @@ class PluginService:
         market_plugin_id = self.get_market_plugin_id(payload)
         if market_plugin_id:
             record["market_plugin_id"] = market_plugin_id
+        if install_method == "market" and category is not None:
+            record["category"] = category
 
         return record
 
@@ -498,6 +562,7 @@ class PluginService:
         install_method: str,
         repo_url: str,
         download_url: str,
+        category: dict[str, Any] | None = None,
     ) -> None:
         """Persist an installation source record for a newly installed plugin.
 
@@ -507,6 +572,7 @@ class PluginService:
             install_method: Canonical install method for persistence.
             repo_url: Repository URL used for installation.
             download_url: Download URL used for installation.
+            category: Category definition resolved from the marketplace source.
         """
         plugin_name = None
         if isinstance(plugin_info, dict):
@@ -525,6 +591,7 @@ class PluginService:
             repo_url=repo_url,
             download_url=download_url,
             registry_name=registry_name,
+            category=category,
         )
         await self.save_plugin_install_sources(records)
 
@@ -580,6 +647,8 @@ class PluginService:
             "marketplace_name": (plugin.name or "").replace("_", "-"),
             "repo": "" if plugin.repo is None else str(plugin.repo),
             "author": plugin.author,
+            "contributors": plugin.contributors,
+            "links": plugin.links,
             "desc": plugin.desc,
             "version": plugin.version,
             "reserved": plugin.reserved,
@@ -598,6 +667,33 @@ class PluginService:
             if updates_enabled
             else PLUGIN_UPDATE_DISABLED_MESSAGE,
         }
+
+    def get_failed_plugin_metadata(self, dir_name: str) -> StarMetadata | None:
+        """Build management metadata for an installed plugin that failed to load.
+
+        Args:
+            dir_name: Installed directory recorded by the plugin manager.
+
+        Returns:
+            Metadata for the failed plugin, if the record still exists.
+        """
+        record = self.plugin_loader.failed_plugin(dir_name)
+        if record is None:
+            return None
+        info = record if isinstance(record, dict) else {}
+        return StarMetadata(
+            name=info.get("name") or dir_name,
+            root_dir_name=dir_name,
+            activated=False,
+            reserved=bool(info.get("reserved")),
+            author=info.get("author"),
+            desc=info.get("desc"),
+            version=info.get("version"),
+            repo=info.get("repo"),
+            display_name=info.get("display_name"),
+            support_platforms=info.get("support_platforms") or [],
+            astrbot_version=info.get("astrbot_version"),
+        )
 
     def get_failed_plugins(self) -> dict:
         return self.plugin_loader.failed_plugins()
@@ -923,12 +1019,32 @@ class PluginService:
     ) -> tuple[Any, str | None]:
         source = self.build_registry_source(custom_registry)
 
-        cached_data = None
-        if not force_refresh and await self.is_cache_valid(source):
-            cached_data = self.load_plugin_cache(source.cache_file)
-            if cached_data:
-                logger.debug("缓存MD5匹配，使用缓存的插件市场数据")
-                return cached_data, None
+        if not force_refresh and source.md5_url:
+            cache_entry = self._read_plugin_cache(source.cache_file)
+            cached_data = None
+            if cache_entry and "data" in cache_entry and "timestamp" in cache_entry:
+                logger.debug(
+                    f"Loading cached file: {source.cache_file}, Cache time: {cache_entry['timestamp']}",
+                )
+                cached_data = cache_entry["data"]
+            cached_md5 = cache_entry.get("md5") if cache_entry else None
+            if cached_data and cached_md5:
+                remote_md5 = await self.fetch_remote_md5(source.md5_url)
+                if remote_md5 is None:
+                    logger.warning(
+                        "Cannot fetch remote MD5, using cache without validation"
+                    )
+                    return cached_data, None
+                is_valid = cached_md5 == remote_md5
+                logger.debug(
+                    f"Plugin cache: local={cached_md5}, remote={remote_md5}, effective={is_valid}",
+                )
+                if is_valid:
+                    logger.debug("缓存MD5匹配，使用缓存的插件市场数据")
+                    return cached_data, None
+            elif not cached_md5:
+                logger.debug("MD5 not found in cache, treating cache as invalid")
+            del cache_entry, cached_data
 
         remote_data = None
         last_error: Exception | None = None
@@ -960,8 +1076,7 @@ class PluginService:
                     exc,
                 )
 
-        if not cached_data:
-            cached_data = self.load_plugin_cache(source.cache_file)
+        cached_data = self.load_plugin_cache(source.cache_file)
 
         if cached_data:
             logger.warning("远程插件市场数据获取失败，使用缓存数据")
@@ -969,6 +1084,39 @@ class PluginService:
 
         logger.error("请求插件市场失败: %s", last_error)
         raise PluginServiceError("获取插件列表失败，且没有可用的缓存数据")
+
+    async def get_online_plugins_for_dashboard(
+        self,
+        *,
+        custom_registry: str | None,
+        force_refresh: bool,
+    ) -> tuple[Any, str | None]:
+        """List marketplace entries with AstrBot version support annotations."""
+        market_data, message = await self.get_online_plugins(
+            custom_registry=custom_registry,
+            force_refresh=force_refresh,
+        )
+        if not isinstance(market_data, (dict, list)):
+            return market_data, message
+
+        plugins = market_data.copy()
+        entries = (
+            market_data.items()
+            if isinstance(market_data, dict)
+            else enumerate(market_data)
+        )
+        for key, entry in entries:
+            if key == "$meta" or not isinstance(entry, dict):
+                continue
+            supported, reason = validate_astrbot_version_specifier(
+                entry.get("astrbot_version")
+            )
+            plugins[key] = {
+                **entry,
+                "astrbot_version_supported": supported,
+                "astrbot_support_message": reason,
+            }
+        return plugins, message
 
     @staticmethod
     def build_registry_source(custom_url: str | None) -> RegistrySource:
@@ -995,19 +1143,6 @@ class PluginService:
         return RegistrySource(urls=urls, cache_file=cache_file, md5_url=md5_url)
 
     @staticmethod
-    def load_cached_md5(cache_file: str) -> str | None:
-        if not os.path.exists(cache_file):
-            return None
-
-        try:
-            with open(cache_file, encoding="utf-8") as file:
-                cache_data = json.load(file)
-            return cache_data.get("md5")
-        except Exception as exc:
-            logger.warning(f"Failed to load cached MD5: {exc}")
-            return None
-
-    @staticmethod
     async def fetch_remote_md5(md5_url: str | None) -> str | None:
         if not md5_url:
             return None
@@ -1020,45 +1155,26 @@ class PluginService:
             logger.debug("Failed to fetch remote MD5: %s", exc)
         return None
 
-    async def is_cache_valid(self, source: RegistrySource) -> bool:
-        if not source.md5_url:
-            return False
+    @staticmethod
+    def _read_plugin_cache(cache_file: str) -> dict[str, Any] | None:
+        if not os.path.exists(cache_file):
+            return None
         try:
-            cached_md5 = self.load_cached_md5(source.cache_file)
-            if not cached_md5:
-                logger.debug("MD5 not found in cache, treating cache as invalid")
-                return False
-
-            remote_md5 = await self.fetch_remote_md5(source.md5_url)
-            if remote_md5 is None:
-                logger.warning(
-                    "Cannot fetch remote MD5, using cache without validation"
-                )
-                return True
-
-            is_valid = cached_md5 == remote_md5
-            logger.debug(
-                f"Plugin cache: local={cached_md5}, remote={remote_md5}, effective={is_valid}",
-            )
-            return is_valid
-
+            with open(cache_file, encoding="utf-8") as file:
+                cache_data = json.load(file)
+            return cache_data if isinstance(cache_data, dict) else None
         except Exception as exc:
-            logger.warning(f"检查缓存有效性失败: {exc}")
-            return False
+            logger.warning(f"Failed to load plugin market cache: {exc}")
+            return None
 
     @staticmethod
     def load_plugin_cache(cache_file: str):
-        try:
-            if os.path.exists(cache_file):
-                with open(cache_file, encoding="utf-8") as file:
-                    cache_data = json.load(file)
-                    if "data" in cache_data and "timestamp" in cache_data:
-                        logger.debug(
-                            f"Loading cached file: {cache_file}, Cache time: {cache_data['timestamp']}",
-                        )
-                        return cache_data["data"]
-        except Exception as exc:
-            logger.warning(f"Failed to load plugin market cache: {exc}")
+        cache_data = PluginService._read_plugin_cache(cache_file)
+        if cache_data and "data" in cache_data and "timestamp" in cache_data:
+            logger.debug(
+                f"Loading cached file: {cache_file}, Cache time: {cache_data['timestamp']}",
+            )
+            return cache_data["data"]
         return None
 
     @staticmethod
@@ -1173,10 +1289,56 @@ class PluginService:
                 return plugin
         return None
 
+    @staticmethod
+    def resolve_market_category(
+        market_data: object, category_id: object
+    ) -> dict[str, Any] | None:
+        """Resolve a category snapshot from the selected marketplace source.
+
+        Args:
+            market_data: Raw marketplace data from the source.
+            category_id: Category ID referenced by the plugin entry.
+
+        Returns:
+            The category and its display labels, or None for an unresolved ID.
+        """
+        if not isinstance(category_id, str) or not re.fullmatch(
+            r"[a-z0-9][a-z0-9_]*", category_id
+        ):
+            return None
+        meta = market_data.get("$meta") if isinstance(market_data, dict) else None
+        categories = meta.get("categories") if isinstance(meta, dict) else None
+        if not isinstance(categories, list):
+            return None
+
+        for category in categories:
+            if not isinstance(category, dict) or category.get("id") != category_id:
+                continue
+            display_name = category.get("display_name")
+            if not isinstance(display_name, str) or not display_name.strip():
+                continue
+            snapshot: dict[str, Any] = {
+                "id": category_id,
+                "display_name": display_name.strip(),
+            }
+            i18n = category.get("i18n")
+            if isinstance(i18n, dict):
+                translations = {}
+                for locale, labels in i18n.items():
+                    label = (
+                        labels.get("display_name") if isinstance(labels, dict) else None
+                    )
+                    if isinstance(label, str) and label.strip():
+                        translations[locale] = {"display_name": label.strip()}
+                if translations:
+                    snapshot["i18n"] = translations
+            return snapshot
+        return None
+
     async def resolve_market_install_info(
         self,
         payload: dict[str, Any],
-    ) -> dict[str, str] | None:
+    ) -> dict[str, Any] | None:
         """Validate a marketplace install request and resolve install URLs.
 
         Args:
@@ -1214,6 +1376,12 @@ class PluginService:
                 public_message="插件源中未找到该插件，无法安装。",
             )
 
+        supported, reason = validate_astrbot_version_specifier(
+            market_plugin.get("astrbot_version")
+        )
+        if not supported:
+            raise PluginServiceError(f"{PLUGIN_VERSION_UNSUPPORTED_MESSAGE} {reason}")
+
         repo_url = str(market_plugin.get("repo") or "").strip()
         if not repo_url:
             raise PluginServiceError(
@@ -1226,6 +1394,9 @@ class PluginService:
             "market_plugin_id": market_plugin_id,
             "repo": repo_url,
             "download_url": str(market_plugin.get("download_url") or "").strip(),
+            "category": self.resolve_market_category(
+                market_data, market_plugin.get("category")
+            ),
         }
 
     async def resolve_market_update_info(self, plugin_name: str) -> dict[str, Any]:
@@ -1240,13 +1411,22 @@ class PluginService:
         Raises:
             PluginServiceError: If the plugin cannot be updated from a marketplace.
         """
-        plugin = self.find_plugin_by_name(plugin_name)
+        plugin, failed_dir_name = self.resolve_installed_plugin(plugin_name)
         if not plugin:
             raise PluginServiceError("插件不存在")
+        if failed_dir_name is not None and plugin.reserved:
+            raise PluginServiceError("该插件是 AstrBot 保留插件，无法更新。")
         records = await self.get_plugin_install_sources()
         record = self.resolve_plugin_install_source(plugin, records)
+        target = {
+            "name": plugin_name if failed_dir_name is not None else plugin.name,
+            "failed_dir_name": failed_dir_name,
+        }
         if not isinstance(record, dict):
-            return await self._resolve_default_market_update_info(plugin)
+            return {
+                **target,
+                **(await self._resolve_default_market_update_info(plugin)),
+            }
 
         install_method = str(record.get("install_method") or "").strip().lower()
         if install_method == "github":
@@ -1257,6 +1437,7 @@ class PluginService:
                     public_message=PLUGIN_UPDATE_DISABLED_MESSAGE,
                 )
             return {
+                **target,
                 "record": record,
                 "market_plugin": None,
                 "download_url": "",
@@ -1282,6 +1463,7 @@ class PluginService:
             )
 
         return {
+            **target,
             "record": record,
             "market_plugin": market_plugin,
             "download_url": str(
@@ -1353,14 +1535,20 @@ class PluginService:
         self._ensure_not_demo()
         payload = data if isinstance(data, dict) else {}
         plugin_name = str(payload.get("name") or "").strip()
-        plugin = self.find_plugin_by_name(plugin_name)
+        plugin, failed_dir_name = self.resolve_installed_plugin(plugin_name)
         if not plugin or not plugin.root_dir_name:
             raise PluginServiceError(
                 "插件不存在",
                 public_message="插件不存在",
             )
 
+        if failed_dir_name is not None and plugin.reserved:
+            raise PluginServiceError("该插件是 AstrBot 保留插件，无法更换插件源。")
         plugin_repo = str(plugin.repo or "").strip()
+        if not plugin_repo and failed_dir_name is not None:
+            records = await self.get_plugin_install_sources()
+            record = self.resolve_plugin_install_source(plugin, records) or {}
+            plugin_repo = str(record.get("repo") or "").strip()
         if not plugin_repo:
             raise PluginServiceError(
                 "当前插件缺少仓库地址，无法更换插件源。",
@@ -1393,9 +1581,8 @@ class PluginService:
                 record["name"] = plugin_name_value
                 record["marketplace_name"] = plugin_name_value.replace("_", "-")
 
-            for key in (plugin.root_dir_name, plugin.name):
-                if key:
-                    records.pop(key, None)
+            if plugin.name and failed_dir_name is None:
+                records.pop(plugin.name, None)
             records[plugin.root_dir_name] = record
             await self.save_plugin_install_sources(records)
             return record, "插件源已更新。"
@@ -1475,10 +1662,14 @@ class PluginService:
             "installed_at": installed_at,
             "updated_at": datetime.now(UTC).isoformat(),
         }
+        category = self.resolve_market_category(
+            market_data, market_plugin.get("category")
+        )
+        if category is not None:
+            record["category"] = category
 
-        for key in (plugin.root_dir_name, plugin.name):
-            if key:
-                records.pop(key, None)
+        if plugin.name and failed_dir_name is None:
+            records.pop(plugin.name, None)
         records[plugin.root_dir_name] = record
         await self.save_plugin_install_sources(records)
         return record, "插件源已更新。"
@@ -1494,8 +1685,8 @@ class PluginService:
             plugin_name: Installed plugin metadata name.
             update_info: Marketplace update information.
         """
-        plugin = self.find_plugin_by_name(plugin_name)
-        if not plugin or not plugin.root_dir_name:
+        plugin, failed_dir_name = self.resolve_installed_plugin(plugin_name)
+        if not plugin or not plugin.root_dir_name or failed_dir_name is not None:
             return
         records = await self.get_plugin_install_sources()
         record = records.get(plugin.root_dir_name)
@@ -1528,7 +1719,6 @@ class PluginService:
         payload = data if isinstance(data, dict) else {}
         repo_url = str(payload.get("url") or "").strip()
         download_url = str(payload.get("download_url") or "").strip()
-        ignore_version_check = bool(payload.get("ignore_version_check", False))
         market_install_info = await self.resolve_market_install_info(payload)
         if market_install_info:
             repo_url = market_install_info["repo"]
@@ -1557,7 +1747,6 @@ class PluginService:
             plugin_info = await self.plugin_lifecycle.install_plugin(
                 repo_url,
                 proxy or "",
-                ignore_version_check=ignore_version_check,
                 download_url=download_url,
             )
             await self.persist_plugin_install_source(
@@ -1572,39 +1761,36 @@ class PluginService:
                 ),
                 repo_url=repo_url,
                 download_url=download_url,
+                category=market_install_info["category"]
+                if market_install_info
+                else None,
             )
             logger.info(f"安装插件 {repo_url} 成功。")
             return plugin_info or {}, "安装成功。"
         except PluginVersionUnsupportedError as exc:
-            raise PluginServiceWarning(
-                str(exc),
-                {
-                    "warning_type": "astrbot_version_unsupported",
-                    "can_ignore": True,
-                },
-                public_message="当前 AstrBot 版本不满足插件要求",
+            raise PluginServiceError(
+                f"{PLUGIN_VERSION_UNSUPPORTED_MESSAGE} {exc}"
             ) from exc
 
     async def install_plugin_upload(
         self,
         *,
         upload_file: UploadFile,
-        ignore_version_check: bool,
     ) -> tuple[dict, str]:
         self._ensure_not_demo()
         logger.info(f"正在安装用户上传的插件 {upload_file.filename}")
-        filename = str(upload_file.filename or "plugin.zip").replace("\\", "/")
-        temp_root = get_astrbot_temp_path()
-        file_path = os.path.join(
-            temp_root,
-            f"plugin_upload_{os.path.basename(filename) or 'plugin.zip'}",
-        )
-        await save_upload_to_path(upload_file, file_path, root=temp_root)
+        temp_root = Path(get_astrbot_temp_path())
+        temp_root.mkdir(parents=True, exist_ok=True)
         try:
-            plugin_info = await self.plugin_lifecycle.install_plugin_from_file(
-                file_path,
-                ignore_version_check=ignore_version_check,
-            )
+            with tempfile.TemporaryDirectory(
+                dir=temp_root,
+                prefix="plugin-upload-",
+            ) as temp_dir:
+                file_path = str(Path(temp_dir) / "plugin.zip")
+                await save_upload_to_path(upload_file, file_path, root=temp_root)
+                plugin_info = await self.plugin_lifecycle.install_plugin_from_file(
+                    file_path,
+                )
             await self.persist_plugin_install_source(
                 plugin_info,
                 {},
@@ -1615,13 +1801,8 @@ class PluginService:
             logger.info(f"安装插件 {upload_file.filename} 成功")
             return plugin_info or {}, "安装成功。"
         except PluginVersionUnsupportedError as exc:
-            raise PluginServiceWarning(
-                str(exc),
-                {
-                    "warning_type": "astrbot_version_unsupported",
-                    "can_ignore": True,
-                },
-                public_message="当前 AstrBot 版本不满足插件要求",
+            raise PluginServiceError(
+                f"{PLUGIN_VERSION_UNSUPPORTED_MESSAGE} {exc}"
             ) from exc
 
     async def uninstall_plugin(self, data: object) -> tuple[None, str]:
@@ -1677,13 +1858,13 @@ class PluginService:
             ) from exc
         logger.info(f"正在更新插件 {plugin_name}")
         await self.plugin_lifecycle.update_plugin(
-            plugin_name,
+            update_info.get("name") or plugin_name,
             proxy or "",
             download_url=download_url,
             repo_url=repo_url,
+            failed_dir_name=update_info.get("failed_dir_name"),
         )
         await self.refresh_plugin_install_source_after_update(plugin_name, update_info)
-        await self.plugin_lifecycle.reload(plugin_name)
         logger.info(f"更新插件 {plugin_name} 成功。")
         return None, "更新成功。"
 
@@ -1717,10 +1898,11 @@ class PluginService:
                             public_message="插件下载地址不安全",
                         ) from exc
                     await self.plugin_lifecycle.update_plugin(
-                        name,
+                        update_info.get("name") or name,
                         proxy,
                         download_url=download_url,
                         repo_url=repo_url,
+                        failed_dir_name=update_info.get("failed_dir_name"),
                     )
                     await self.refresh_plugin_install_source_after_update(
                         name,
@@ -1895,12 +2077,30 @@ class PluginService:
         return sources
 
     async def create_custom_source(self, data: object) -> list:
+        """Append a plugin source once, including when the request is retried.
+
+        Args:
+            data: Source fields from the add-source request.
+
+        Returns:
+            The saved list of custom sources.
+        """
         self._ensure_not_demo()
         source = data if isinstance(data, dict) else {}
-        sources = await self.get_custom_sources()
-        sources.append(source)
-        await self.preferences.global_put("custom_plugin_sources", sources)
-        return sources
+        url = self.normalize_registry_url(source.get("url"))
+        async with self._create_source_lock:
+            sources = await self.get_custom_sources()
+            if url and any(
+                self.normalize_registry_url(
+                    item.get("url") if isinstance(item, dict) else item
+                )
+                == url
+                for item in sources
+            ):
+                return sources
+            sources.append(source)
+            await self.preferences.global_put("custom_plugin_sources", sources)
+            return sources
 
     async def replace_custom_sources(self, data: object) -> list:
         self._ensure_not_demo()
@@ -1934,6 +2134,5 @@ __all__ = [
     "PLUGIN_UPDATE_SOURCE_REQUIRED_MESSAGE",
     "PluginService",
     "PluginServiceError",
-    "PluginServiceWarning",
     "RegistrySource",
 ]

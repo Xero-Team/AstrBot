@@ -52,11 +52,7 @@ class PluginUpdator(RepoZipUpdator):
         Raises:
             Exception: If the destination exists or downloading or validation fails.
         """
-        _, repo_name, _ = self.parse_github_url(repo_url)
-        repo_name = self.format_name(repo_name)
         store_root = os.path.normpath(self.plugin_store_path)
-        if os.sep in repo_name or (os.altsep and os.altsep in repo_name):
-            raise Exception("安装失败：仓库名不合法。")
         if target_dir is not None:
             plugin_path = os.path.normpath(str(target_dir))
             staging_root = os.path.normpath(get_astrbot_system_tmp_path())
@@ -70,7 +66,18 @@ class PluginUpdator(RepoZipUpdator):
                 allowed_root + os.sep
             ):
                 raise Exception("安装失败：目标目录不合法。")
+            if download_url:
+                repo_name = Path(plugin_path).name
+            else:
+                _, repo_name, _ = self.parse_github_url(repo_url)
+                repo_name = self.format_name(repo_name)
+                if os.sep in repo_name or (os.altsep and os.altsep in repo_name):
+                    raise Exception("安装失败：仓库名不合法。")
         else:
+            _, repo_name, _ = self.parse_github_url(repo_url)
+            repo_name = self.format_name(repo_name)
+            if os.sep in repo_name or (os.altsep and os.altsep in repo_name):
+                raise Exception("安装失败：仓库名不合法。")
             plugin_path = os.path.normpath(os.path.join(store_root, repo_name))
             if not plugin_path.startswith(store_root):
                 raise Exception("安装失败：目标目录不合法。")

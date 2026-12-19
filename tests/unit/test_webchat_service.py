@@ -692,6 +692,32 @@ async def test_save_bot_message_builds_history_and_persists_checkpoint():
 
 
 @pytest.mark.asyncio
+async def test_save_bot_message_updates_existing_turn_record():
+    service = _service()
+    record = _record(77)
+    service.platform_history_mgr.insert = AsyncMock()
+    service.platform_history_mgr.update = AsyncMock()
+
+    saved = await service.save_bot_message(
+        "conv-1",
+        [{"type": "plain", "text": "updated"}],
+        {},
+        {},
+        record=record,
+    )
+
+    assert saved is record
+    service.platform_history_mgr.insert.assert_not_awaited()
+    service.platform_history_mgr.update.assert_awaited_once_with(
+        77,
+        content={
+            "type": "bot",
+            "message": [{"type": "plain", "text": "updated"}],
+        },
+    )
+
+
+@pytest.mark.asyncio
 async def test_handle_chat_message_bind_requires_session_id():
     service = _service()
     session = service.create_session("alice")
@@ -1353,8 +1379,12 @@ async def test_handle_chat_message_send_enqueues_and_persists_messages(monkeypat
     assert session.webchat_step_up_tokens == {}
 
     service.platform_history_mgr.insert.assert_awaited_once()
-    service.save_bot_message.assert_awaited_once()
-    save_args = service.save_bot_message.await_args.args
+    save_calls = service.save_bot_message.await_args_list
+    assert len(save_calls) == 2
+    save_args = save_calls[0].args
+    assert save_calls[0].kwargs == {"record": None}
+    assert save_calls[1].args == save_args
+    assert save_calls[1].kwargs == {"record": _record(20)}
     assert save_args[0] == "chat-session"
     assert save_args[1] == [{"type": "plain", "text": "Hello world"}]
     assert save_args[2] == {}
@@ -1398,7 +1428,8 @@ async def test_handle_chat_message_send_enqueues_and_persists_messages(monkeypat
             "message_id": "msg-1",
         },
     ]
-    assert sent_payloads[5] == {
+    assert sent_payloads[5] == sent_payloads[4]
+    assert sent_payloads[6] == {
         "ct": "chat",
         "message_id": "msg-1",
         "type": "end",
@@ -1489,10 +1520,13 @@ async def test_handle_chat_message_send_ignores_empty_mismatched_and_bad_agent_s
         send_json,
     )
 
-    service.save_bot_message.assert_awaited_once()
-    save_args = service.save_bot_message.await_args.args
+    save_calls = service.save_bot_message.await_args_list
+    assert len(save_calls) == 2
+    save_args = save_calls[-1].args
     assert save_args[1] == [{"type": "plain", "text": "kept"}]
     assert save_args[2] == {}
+    assert save_calls[0].kwargs == {"record": None}
+    assert save_calls[1].kwargs == {"record": _record(23)}
     assert sent_payloads[1] == {
         "ct": "chat",
         "message_id": "msg-3",
@@ -1576,10 +1610,13 @@ async def test_handle_chat_message_send_falls_back_when_extract_web_search_refs_
         send_json,
     )
 
-    service.save_bot_message.assert_awaited_once()
-    save_args = service.save_bot_message.await_args.args
+    save_calls = service.save_bot_message.await_args_list
+    assert len(save_calls) == 2
+    save_args = save_calls[-1].args
     assert save_args[1] == [{"type": "plain", "text": "answer <ref>1</ref>"}]
     assert save_args[3] == {}
+    assert save_calls[0].kwargs == {"record": None}
+    assert save_calls[1].kwargs == {"record": _record(24)}
     assert removed_request_ids == ["msg-4"]
     assert any(
         "Failed to extract web search refs: refs boom" in message
@@ -1663,13 +1700,19 @@ async def test_handle_chat_message_send_persists_agent_stats_and_attachment(
     )
 
     service.create_attachment_from_file.assert_awaited_once_with("photo.png", "image")
-    service.save_bot_message.assert_awaited_once_with(
+    save_calls = service.save_bot_message.await_args_list
+    assert len(save_calls) == 2
+    llm_checkpoint_id = save_calls[0].args[4]
+    assert save_calls[0].args == (
         "chat-session",
         [{"type": "image", "attachment_id": "att-1"}],
         {"latency": 12},
         {},
-        service.save_bot_message.await_args.args[4],
+        llm_checkpoint_id,
     )
+    assert save_calls[0].kwargs == {"record": None}
+    assert save_calls[1].args == save_calls[0].args
+    assert save_calls[1].kwargs == {"record": _record(21)}
     assert any(
         payload
         == {

@@ -13,6 +13,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useModuleI18n } from '@/i18n/composables';
 import { docsHref } from '@/utils/docsHref';
 import { authApi, publicApi, type PublicVersionData } from '@/api/v1';
+import { getPluginInstallReturnUrl } from '@/utils/pluginInstallLink';
 
 const cardVisible = ref(false);
 const router = useRouter();
@@ -175,7 +176,14 @@ onMounted(async () => {
       setupStatus.data?.data?.setup_required &&
       setupStatus.data?.data?.skip_default_password_auth
     ) {
-      void router.push('/auth/setup');
+      const redirect = getPluginInstallReturnUrl(
+        router,
+        router.currentRoute.value.query.redirect,
+      );
+      void router.replace({
+        path: '/auth/setup',
+        query: { redirect },
+      });
       return;
     }
   } catch {

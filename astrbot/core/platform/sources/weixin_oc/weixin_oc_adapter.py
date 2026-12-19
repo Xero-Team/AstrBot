@@ -1082,6 +1082,19 @@ class WeixinOCAdapter(Platform):
                 self._format_api_error(payload),
             )
             return False
+        message_id = str(
+            payload.get("message_id") or payload.get("msg_id") or ""
+        ).strip()
+        if not message_id:
+            logger.warning(
+                "weixin_oc(%s): sendmessage returned success without message_id for %s; "
+                "treating it as a delivery failure because the message may have been "
+                "silently dropped. Check for a stale WeChat binding and try rebinding "
+                "this account.",
+                self.meta().id,
+                user_id,
+            )
+            return False
         resolved_cache_components = (
             list(cache_components)
             if cache_components is not None
@@ -1089,15 +1102,9 @@ class WeixinOCAdapter(Platform):
         )
         sender_id = str(self.account_id or self.meta().id)
         sent_at_ms = time.time_ns() // 1_000_000
-        raw_server_message_id = payload.get("message_id")
-        cached_message_id = (
-            str(raw_server_message_id).strip()
-            if raw_server_message_id not in (None, "")
-            else uuid.uuid4().hex
-        )
         self._cache_recent_message(
             user_id,
-            message_id=cached_message_id,
+            message_id=message_id,
             sender_id=sender_id,
             sender_nickname=sender_id,
             timestamp=sent_at_ms // 1000,
@@ -1268,15 +1275,16 @@ class WeixinOCAdapter(Platform):
             return False
 
         try:
+            text_sent = True
             if text:
-                await self._send_items_to_session(
+                text_sent = await self._send_items_to_session(
                     user_id,
                     [self._build_plain_text_item(text)],
                     cache_components=[Plain(text)],
                     cache_message_str=text,
                     run_id=run_id,
                 )
-            return await self._send_items_to_session(
+            media_sent = await self._send_items_to_session(
                 user_id,
                 [media_item],
                 cache_components=[segment],
@@ -1286,6 +1294,7 @@ class WeixinOCAdapter(Platform):
                 ),
                 run_id=run_id,
             )
+            return text_sent and media_sent
         finally:
             if silk_path_to_cleanup is not None:
                 silk_path_to_cleanup.unlink(missing_ok=True)

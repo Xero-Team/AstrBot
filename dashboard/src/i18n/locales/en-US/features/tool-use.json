@@ -16,8 +16,6 @@
     "buttons": {
       "refresh": "Refresh",
       "add": "Add Server",
-      "useTemplateStdio": "Stdio Template",
-      "useTemplateStreamableHttp": "Streamable HTTP Template",
       "catalog": "Browse resources and prompts",
       "authorize": "Authorize OAuth",
       "sync": "Sync MCP Servers"
@@ -71,7 +69,10 @@
       "permissionEveryone": "All Users",
       "permissionBuiltin": "System Builtin",
       "parallel": "Parallel",
-      "actions": "Actions"
+      "actions": "Actions",
+      "unregistered": "Unregistered",
+      "savedInactive": "Saved as disabled",
+      "deleteSavedSettings": "Delete saved settings for {name}"
     },
     "parallel": {
       "enabled": "Enable native parallel tool execution",
@@ -88,10 +89,11 @@
       }
     },
     "summary": {
-      "total": "Total",
+      "total": "Registered",
       "active": "Active",
       "inactive": "Inactive"
-    }
+    },
+    "confirmDeleteSavedSettings": "Delete the saved disabled state for {name}?"
   },
   "marketplace": {
     "title": "MCP Server Marketplace",
@@ -116,22 +118,47 @@
         "name": "Server Name",
         "nameRequired": "Name is required",
         "enable": "Enable Server",
-        "config": "Server Configuration"
+        "config": "Server Configuration",
+        "transport": "Transport",
+        "command": "Command",
+        "args": "Arguments",
+        "argument": "Argument {index}",
+        "env": "Environment Variables",
+        "url": "Server URL",
+        "authentication": "Authentication",
+        "authNone": "None",
+        "bearerToken": "Bearer Token",
+        "advanced": "Advanced Settings",
+        "headers": "Additional HTTP Headers",
+        "connectTimeout": "Connection Timeout (seconds)",
+        "readTimeout": "Read Timeout (seconds)",
+        "commandRequired": "Command is required",
+        "urlRequired": "URL is required",
+        "tokenRequired": "Bearer token is required",
+        "clearStoredEnv": "Clear stored environment variables",
+        "clearStoredHeaders": "Clear stored HTTP headers"
       },
       "errors": {
         "configEmpty": "Configuration cannot be empty",
         "jsonFormat": "JSON format error: {error}",
-        "jsonParse": "JSON parse error: {error}"
+        "keyValue": "Enter one key=value pair per line.",
+        "url": "Enter a valid HTTP or HTTPS URL.",
+        "timeout": "Enter a timeout greater than zero.",
+        "wrapper": "Import a single server configuration object; mcpServers wrappers are not supported."
       },
       "buttons": {
         "cancel": "Cancel",
         "save": "Save",
         "testConnection": "Test Connection",
-        "sync": "Sync"
+        "sync": "Sync",
+        "addArgument": "Add Argument",
+        "removeArgument": "Remove Argument",
+        "importJson": "Import JSON"
       },
       "tips": {
-        "timeoutConfig": "Please configure tool call timeout separately in the configuration page",
-        "transportRecommendation": "Use Streamable HTTP for remote MCP servers. Stdio starts a local process on the AstrBot host and should only be used for trusted MCP servers. SSE and legacy MCP protocols are not supported."
+        "nameLockedAfterSave": "You can't change the server name here after saving.",
+        "keyValue": "Enter one key=value pair per line.",
+        "connectionRisk": "Connecting to external MCP servers may pose security risks. Only connect to MCP servers you trust."
       }
     },
     "serverDetail": {
@@ -213,6 +240,8 @@
     "updateParallelExecutionFailed": "Failed to update parallel tool execution",
     "testError": "Test connection failed: {error}",
     "catalogError": "MCP catalog operation failed: {error}",
-    "updateParallelExecutionSuccess": "Parallel tool execution updated"
+    "updateParallelExecutionSuccess": "Parallel tool execution updated",
+    "deleteSavedToolSettingsSuccess": "Saved tool settings deleted",
+    "deleteSavedToolSettingsError": "Failed to delete saved tool settings"
   }
 }

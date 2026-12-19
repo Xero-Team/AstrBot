@@ -27,6 +27,8 @@ class SessionController:
 
     def stop(self, error: Exception | None = None) -> None:
         """Finish the wait, optionally with an error."""
+        if self.current_event is not None and not self.current_event.is_set():
+            self.current_event.set()
         if self.future.done():
             return
         if error is not None:
@@ -36,6 +38,8 @@ class SessionController:
 
     def keep(self, timeout: float = 0, *, reset_timeout: bool = False) -> None:
         """Keep the wait active for a fresh or extended timeout."""
+        if self.future.done():
+            return
         now = time.time()
         if reset_timeout:
             if timeout <= 0:

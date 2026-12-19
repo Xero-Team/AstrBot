@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator as AsyncGeneratorABC
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import aclosing
+from copy import copy
 from dataclasses import replace
 
 import mcp
@@ -57,6 +58,7 @@ from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.history_saver import persist_agent_history
 from astrbot.core.utils.image_ref_utils import is_supported_image_ref
+from astrbot.core.utils.plugin_scope import plugin_id_for_callback, plugin_scope
 from astrbot.core.utils.string_utils import (
     interpolate_placeholders,
     normalize_and_dedupe_strings,
@@ -439,8 +441,17 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             return None if toolset.empty() else toolset
 
         toolset = ToolSet()
+        available_tools = run_context.tools
         for tool_name_or_obj in tools:
             if isinstance(tool_name_or_obj, str):
+                resolved_tool = (
+                    available_tools.get_tool(tool_name_or_obj)
+                    if available_tools
+                    else None
+                )
+                if resolved_tool is not None and resolved_tool.active:
+                    toolset.add_tool(resolved_tool)
+                    continue
                 registered_tool = tool_mgr.get_tool(tool_name_or_obj)
                 if registered_tool and registered_tool.active:
                     toolset.add_tool(registered_tool)
@@ -569,6 +580,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         if registry.get_background_stop_signal(event).is_set():
             return
         task_id = uuid.uuid4().hex
+        # The SDK may reuse the run context before the background handoff starts.
+        run_context = copy(run_context)
 
         async def _run_handoff_in_background() -> None:
             try:
@@ -906,13 +919,27 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             method_name=method_name,
             **tool_args,
         )
+        plugin_id = plugin_id_for_callback(
+            awaitable,
+            tool.handler_module_path,
+            getattr(
+                getattr(
+                    getattr(run_context.context, "context", None),
+                    "catalogs",
+                    None,
+                ),
+                "plugins",
+                None,
+            ),
+        )
         async with aclosing(wrapper):
             while True:
                 try:
-                    resp = await asyncio.wait_for(
-                        anext(wrapper),
-                        timeout=effective_timeout,
-                    )
+                    with plugin_scope(plugin_id):
+                        resp = await asyncio.wait_for(
+                            anext(wrapper),
+                            timeout=effective_timeout,
+                        )
                     if resp is not None:
                         if isinstance(resp, mcp.types.CallToolResult):
                             yield resp

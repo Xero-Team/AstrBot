@@ -41,11 +41,27 @@ The default allowlist contains `python`, `python3`, `py`, Node/Bun/Deno launcher
 
 Remote MCP performs DNS/IP checks for every new connection and request. It rejects localhost, loopback, private, link-local, multicast, reserved, and unspecified addresses by default, and never follows HTTP redirects. Set `allow_private_network: true` only for a fixed LAN endpoint you trust.
 
+## Add and manage servers
+
+1. Open **Extensions → MCP Servers** and click the **+** button at the bottom right.
+2. Enter a recognizable **Server Name**, such as `arxiv`. Once saved, the name field is disabled in the edit dialog.
+3. Choose **stdio** or **Streamable HTTP**. For **stdio**, enter the command, add each argument separately, and enter environment variables as one `KEY=value` pair per line. For **Streamable HTTP**, enter the server URL and choose **None** or **Bearer Token**; enter only the token value. Additional headers and connection/read timeouts are under **Advanced Settings**.
+4. Click **Test Connection** to check connectivity and discover tools.
+5. Click **Save**. When adding a server, AstrBot checks the connection again and connects it.
+
+Connecting to external MCP servers may pose security risks. Only connect to MCP servers you trust.
+
+When adding a server, open **Advanced Settings → Import JSON** to fill the form from an existing configuration. Import one server configuration object; the legacy `mcpServers` wrapper format is rejected. Editing an existing server keeps stored secrets unless you enter new values or explicitly clear them. Saved servers can also be enabled, disabled, tested, edited, and removed from the list.
+
 ## Catalogs and calls
 
 AstrBot pages through tools, resources, resource templates, and prompts. A repeated cursor or excessive page count rejects that refresh and preserves the previous atomic catalog snapshot. `subscriptions/listen` catalog notifications fully refresh the relevant catalog while retaining each Dashboard tool enable/disable state. Catalog subscription is optional: if a server rejects it because of a quota, the initial catalog and connection remain usable; a Dashboard connection test does not open a catalog subscription.
 
 Calls use a per-server concurrency limit and pass the configured read timeout to the SDK. If a connection is interrupted, AstrBot rebuilds the Client and refreshes catalogs, but **never automatically replays** a tool call that might already have run remotely.
+
+AstrBot registers each MCP tool under the stable, LLM-facing name `mcp_<server>_<tool>_<hash>`. The hash suffix keeps names unique and unchanged across restarts.
+
+Open **Extensions → Manage Handlers → Function Tools** to enable or disable registered MCP tools. Saved disabled states that no longer match a registered tool appear as **Unregistered**; click the trash icon on that row and confirm to clear the saved record. Reapply the settings you need to the tool's full name after an upgrade.
 
 Resources and prompts are untrusted external content. They are read or fetched only after an explicit Dashboard action, are labeled with their MCP server source, and are never automatically injected into model context or auto-invoked by a model. Dashboard displays rich content as safe plain/structured data.
 

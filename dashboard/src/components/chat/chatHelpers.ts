@@ -38,3 +38,18 @@ export function formatUsagePercent(value: number): string {
   if (value >= 1) return String(Math.round(value * 10) / 10);
   return String(Math.round(value * 100) / 100);
 }
+
+// Desktop chat sidebar width, dragged at its right edge.
+export const CHAT_SIDEBAR_WIDTH = { default: 280, min: 200, max: 480 };
+
+/** Clamp a sidebar width; anything unusable becomes the default. */
+export function clampChatSidebarWidth(width: unknown): number {
+  return typeof width === 'number' && Number.isFinite(width)
+    ? Math.round(
+        Math.min(
+          CHAT_SIDEBAR_WIDTH.max,
+          Math.max(CHAT_SIDEBAR_WIDTH.min, width),
+        ),
+      )
+    : CHAT_SIDEBAR_WIDTH.default;
+}

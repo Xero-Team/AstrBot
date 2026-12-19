@@ -196,7 +196,7 @@ describe('ts gap coverage', () => {
     expect(getPlatformColor('nope')).toBe('grey');
 
     expect(resolveErrorMessage(' boom ')).toBe('boom');
-    expect(resolveErrorMessage(3)).toBe('3');
+    expect(resolveErrorMessage(3)).toBe('');
     expect(resolveErrorMessage({ response: { data: 'plain' } })).toBe('plain');
     expect(
       resolveErrorMessage({
@@ -242,6 +242,25 @@ describe('ts gap coverage', () => {
       '乙',
     ]);
     expect(pluginI18n.configValue(plugin.i18n, 'a', 'missing')).toBeUndefined();
+    expect(
+      pluginI18n.categoryName({
+        id: 'utility',
+        display_name: 'Utilities',
+        i18n: {
+          [pluginI18n.locale.value]: { display_name: '实用工具' },
+        },
+        order: 0,
+      }),
+    ).toBe('实用工具');
+    expect(
+      pluginI18n.categoryName({
+        id: 'utility',
+        display_name: 'Utilities',
+        order: 0,
+      }),
+    ).toBe('Utilities');
+    expect(pluginI18n.categoryName({ id: 'utility', order: 0 })).toBe('');
+    expect(pluginI18n.categoryName(null)).toBe('');
     expect(
       resolvePluginI18nValue(
         plugin.i18n,

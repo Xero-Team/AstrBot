@@ -16,14 +16,12 @@ from types import ModuleType
 from typing import Any, NotRequired, TypedDict
 
 import yaml
-from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.version import InvalidVersion, Version
 
 from astrbot import logger
 from astrbot.core.config.astrbot_config import AstrBotConfig
-from astrbot.core.config.default import VERSION
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.requirements_utils import plan_missing_requirements_install
 from astrbot.core.utils.shared_preferences import SharedPreferences
 
@@ -44,9 +42,15 @@ from .plugin_runtime_common import (
     ImportDependencyRecoveryMode,
     ImportDependencyRecoveryState,
     PluginVersionUnsupportedError,
+    validate_astrbot_version_specifier,
 )
 from .register.star_handler import collect_plugin_module_declarations
-from .star import StarMetadata, collect_star_declaration
+from .star import (
+    PluginContributor,
+    PluginFunding,
+    StarMetadata,
+    collect_star_declaration,
+)
 from .star_handler import EventType
 
 import_module = __import__
@@ -210,6 +214,8 @@ class PluginRuntimeLoader:
         plugin_root = Path(plugin_path).resolve(strict=True)
         dashboard = validate_dashboard_manifest(metadata, plugin_root)
         authorization_actions = cls._load_authorization_actions(metadata)
+        contributors = cls._load_contributors(metadata)
+        links = cls._load_links(metadata)
         return StarMetadata(
             name=metadata["name"],
             author=metadata["author"],
@@ -240,7 +246,78 @@ class PluginRuntimeLoader:
             dashboard_root=plugin_root,
             i18n=cls.load_i18n(plugin_path),
             authorization_actions=authorization_actions,
+            contributors=contributors,
+            links=links,
         )
+
+    @staticmethod
+    def _load_contributors(metadata: dict) -> list[PluginContributor]:
+        contributors: list[PluginContributor] = []
+        raw_contributors = metadata.get("contributors")
+        if not isinstance(raw_contributors, list):
+            return contributors
+        for item in raw_contributors:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not isinstance(name, str) or not name.strip():
+                continue
+            contributor: PluginContributor = {"name": name.strip()}
+            raw_contact = item.get("contact")
+            if isinstance(raw_contact, dict):
+                contact = {
+                    key: value.strip()
+                    for key, value in raw_contact.items()
+                    if key in ("email", "homepage")
+                    and isinstance(value, str)
+                    and value.strip()
+                }
+                if contact:
+                    contributor["contact"] = contact
+            contributors.append(contributor)
+        return contributors
+
+    @staticmethod
+    def _load_links(metadata: dict) -> dict[str, str | PluginFunding]:
+        raw_links = metadata.get("links")
+        if not isinstance(raw_links, dict):
+            return {}
+        links: dict[str, str | PluginFunding] = {
+            key: url.strip()
+            for key, url in raw_links.items()
+            if isinstance(key, str)
+            and key != "funding"
+            and isinstance(url, str)
+            and url.strip()
+        }
+        raw_funding = raw_links.get("funding")
+        if not isinstance(raw_funding, dict):
+            return links
+        platforms = (
+            "github",
+            "afdian",
+            "open_collective",
+            "buy_me_a_coffee",
+            "patreon",
+            "ko_fi",
+        )
+        funding: PluginFunding = {
+            key: url.strip()
+            for key, url in raw_funding.items()
+            if key in platforms and isinstance(url, str) and url.strip()
+        }
+        raw_custom = raw_funding.get("custom")
+        if isinstance(raw_custom, list):
+            custom = [
+                url.strip()
+                for url in raw_custom
+                if isinstance(url, str) and url.strip()
+            ]
+            if custom:
+                funding["custom"] = custom
+        if funding:
+            links["funding"] = funding
+        return links
 
     @staticmethod
     def _load_authorization_actions(metadata: dict) -> frozenset[str]:
@@ -309,32 +386,10 @@ class PluginRuntimeLoader:
 
     @staticmethod
     def validate_astrbot_version_specifier(
-        version_spec: str | None,
+        version_spec: object,
     ) -> tuple[bool, str | None]:
         """Check an optional PEP 440 plugin version range."""
-        if not version_spec or not version_spec.strip():
-            return True, None
-        normalized_spec = version_spec.strip()
-        try:
-            specifier = SpecifierSet(normalized_spec)
-        except InvalidSpecifier:
-            return (
-                False,
-                "Invalid astrbot_version. Use a PEP 440 range, e.g. >=4.16,<5.",
-            )
-        try:
-            current_version = Version(VERSION)
-        except InvalidVersion:
-            return (
-                False,
-                f"Invalid current AstrBot version: {VERSION}. Cannot check plugin version range.",
-            )
-        if not specifier.contains(current_version, prereleases=True):
-            return (
-                False,
-                f"AstrBot {VERSION} does not satisfy plugin astrbot_version: {normalized_spec}",
-            )
-        return True, None
+        return validate_astrbot_version_specifier(version_spec)
 
     @staticmethod
     def _recovery_state(
@@ -596,6 +651,8 @@ class PluginRuntimeLoader:
         metadata.dashboard_root = metadata_yaml.dashboard_root
         metadata.i18n = metadata_yaml.i18n
         metadata.authorization_actions = metadata_yaml.authorization_actions
+        metadata.contributors = metadata_yaml.contributors
+        metadata.links = metadata_yaml.links
         if not ignore_version_check:
             is_valid, error_message = self.validate_astrbot_version_specifier(
                 metadata.astrbot_version,
@@ -624,23 +681,24 @@ class PluginRuntimeLoader:
         del plugin_name, plugin_author
         if metadata.star_cls_type is None:
             return
-        if plugin_config:
-            metadata.star_cls = metadata.star_cls_type(
-                context=self._plugin_context.for_plugin(
-                    metadata.plugin_id,
-                    metadata.authorization_actions,
-                    allow_core_actions=metadata.reserved,
-                ),
-                config=plugin_config,
-            )
-        else:
-            metadata.star_cls = metadata.star_cls_type(
-                context=self._plugin_context.for_plugin(
-                    metadata.plugin_id,
-                    metadata.authorization_actions,
-                    allow_core_actions=metadata.reserved,
+        with plugin_scope(plugin_id):
+            if plugin_config:
+                metadata.star_cls = metadata.star_cls_type(
+                    context=self._plugin_context.for_plugin(
+                        metadata.plugin_id,
+                        metadata.authorization_actions,
+                        allow_core_actions=metadata.reserved,
+                    ),
+                    config=plugin_config,
                 )
-            )
+            else:
+                metadata.star_cls = metadata.star_cls_type(
+                    context=self._plugin_context.for_plugin(
+                        metadata.plugin_id,
+                        metadata.authorization_actions,
+                        allow_core_actions=metadata.reserved,
+                    )
+                )
         if metadata.star_cls:
             setattr(metadata.star_cls, "plugin_id", plugin_id)
 
@@ -788,7 +846,8 @@ class PluginRuntimeLoader:
                     handler.handler_name,
                     extra={"plugin_name": handler_plugin_name},
                 )
-                await handler.handler(metadata)
+                with plugin_scope(source_plugin.plugin_id if source_plugin else None):
+                    await handler.handler(metadata)
             except Exception:
                 logger.error(
                     traceback.format_exc(),
@@ -985,6 +1044,12 @@ class PluginRuntimeLoader:
                 if self._after_module_materialized is not None:
                     self._after_module_materialized()
                 await self._initialize_plugin_and_run_hooks(metadata)
+                failed_record = self._failed_plugins.get(root_dir_name)
+                if (
+                    isinstance(failed_record, dict)
+                    and failed_record.get("reserved", False) == reserved
+                ):
+                    self._failed_plugins.pop(root_dir_name, None)
             except Exception as exc:
                 plugin_logger.error("----- 插件 %s 载入失败 -----", root_dir_name)
                 errors = traceback.format_exc()
@@ -1040,4 +1105,14 @@ class PluginRuntimeLoader:
     def remove_failed_plugin(self, dir_name: str) -> None:
         """Forget a failure record after successful reload or uninstall."""
         self._failed_plugins.pop(dir_name, None)
+        self._rebuild_failed_plugin_info()
+
+    def restore_failed_plugin_record(
+        self, dir_name: str, record: dict[str, Any] | None
+    ) -> None:
+        """Restore or clear a failure record after a failed repair attempt."""
+        if record is None:
+            self._failed_plugins.pop(dir_name, None)
+        else:
+            self._failed_plugins[dir_name] = dict(record)
         self._rebuild_failed_plugin_info()

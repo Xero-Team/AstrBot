@@ -1,15 +1,23 @@
+import base64
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+import astrbot.core.utils.media_utils as media_utils
 from astrbot.api.event import MessageChain
-from astrbot.api.message_components import File, Json
+from astrbot.api.message_components import File, Json, Record
+from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
 from astrbot.core.webchat.emitter import emit_webchat_response
 from astrbot.core.webchat.message_parts import (
     build_webchat_message_parts,
     create_attachment_part_from_existing_file,
 )
 from astrbot.core.webchat.queue_manager import WebChatQueueManager
+from astrbot.core.webchat.result_reducer import BotMessageAccumulator
 
 
 @pytest.mark.asyncio
@@ -35,6 +43,30 @@ async def test_webchat_file_send_keeps_original_filename(tmp_path):
     assert display_name == "report.txt"
     assert stored_name != display_name
     assert (attachments_dir / stored_name).exists()
+
+
+@pytest.mark.asyncio
+async def test_webchat_record_payload_uses_detected_audio_suffix(tmp_path, monkeypatch):
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(tmp_path))
+    attachments_dir = tmp_path / "attachments"
+    attachments_dir.mkdir()
+    mp3_bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 32
+    queue_manager = WebChatQueueManager()
+    queue = queue_manager.get_or_create_back_queue("message-record")
+
+    await emit_webchat_response(
+        queue_manager,
+        "message-record",
+        MessageChain([Record.fromBase64(base64.b64encode(mp3_bytes).decode())]),
+        attachments_dir=attachments_dir,
+    )
+
+    payload = await queue.get()
+    filename = payload["data"].removeprefix("[RECORD]")
+
+    assert payload["type"] == "record"
+    assert filename.endswith(".mp3")
+    assert (attachments_dir / filename).read_bytes() == mp3_bytes
 
 
 @pytest.mark.asyncio
@@ -319,3 +351,79 @@ async def test_webchat_chatui_error_emits_error_payload(tmp_path):
         "chain_type": "chatui_error",
         "message_id": "message-error",
     }
+
+
+@pytest.mark.asyncio
+async def test_webchat_break_emits_segment_boundary_payload(tmp_path):
+    queue_manager = WebChatQueueManager()
+    queue = queue_manager.get_or_create_back_queue("message-break")
+
+    await emit_webchat_response(
+        queue_manager,
+        "message-break",
+        MessageChain(chain=[], type="break"),
+        attachments_dir=tmp_path,
+        streaming=True,
+    )
+
+    assert await queue.get() == {
+        "type": "break",
+        "data": "",
+        "streaming": True,
+        "chain_type": "break",
+        "message_id": "message-break",
+    }
+
+
+@pytest.mark.asyncio
+async def test_webchat_streaming_break_separates_steered_segments(tmp_path):
+    queue_manager = WebChatQueueManager()
+    queue = queue_manager.get_or_create_back_queue("message-steer")
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.self_id = "webchat"
+    message.session_id = "session-1"
+    message.message_id = "message-steer"
+    message.sender = MessageMember("alice", "Alice")
+    message.message = []
+    message.message_str = "hello"
+    event = WebChatMessageEvent(
+        "hello",
+        message,
+        PlatformMetadata(name="webchat", description="webchat", id="webchat"),
+        "webchat!alice!session-1",
+        queue_manager,
+        Path("unused-attachments"),
+    )
+
+    async def chunks():
+        yield MessageChain().message("obsolete")
+        yield MessageChain(chain=[], type="break")
+        yield MessageChain().message("updated")
+
+    await event.send_streaming(chunks())
+
+    payloads = []
+    while not queue.empty():
+        payloads.append(queue.get_nowait())
+    assert [payload["type"] for payload in payloads] == [
+        "plain",
+        "break",
+        "plain",
+        "complete",
+    ]
+
+    accumulator = BotMessageAccumulator()
+    for payload in payloads:
+        if payload["type"] == "plain":
+            accumulator.add_plain(
+                payload["data"],
+                chain_type=payload.get("chain_type"),
+                streaming=payload.get("streaming", False),
+            )
+        elif payload["type"] == "break":
+            accumulator.end_plain_segment()
+    assert accumulator.build_message_parts() == [
+        {"type": "plain", "text": "obsolete"},
+        {"type": "plain", "text": "updated"},
+    ]

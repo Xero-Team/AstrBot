@@ -113,6 +113,28 @@ async def test_umo_cleanup_removes_timestamp() -> None:
     assert "g1" not in ctx._caption_last_claim
 
 
+def test_clear_platform_only_discards_matching_adapter_state() -> None:
+    ctx = _context()
+    matching = "aiocqhttp:GroupMessage:group"
+    other = "telegram:GroupMessage:group"
+    ctx.raw_records[matching].append("one")
+    ctx._record_ids[matching].append("id-1")
+    ctx._caption_last_claim[matching] = 1.0
+    ctx._caption_cache[(matching, "token")] = ("caption", 1.0)
+    ctx._pending_images["lazy-token"] = (matching, "https://example.com/a.png")
+    ctx.raw_records[other].append("two")
+
+    ctx.clear_platform("aiocqhttp")
+
+    assert matching not in ctx.raw_records
+    assert matching not in ctx._record_ids
+    assert matching not in ctx._caption_last_claim
+    assert (matching, "token") not in ctx._caption_cache
+    assert "lazy-token" not in ctx._pending_images
+    assert list(ctx.raw_records[other]) == ["two"]
+    assert ctx.clear_session(other) == 1
+
+
 @pytest.mark.asyncio
 async def test_different_umos_do_not_share_interval() -> None:
     ctx = _context()

@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 from collections.abc import AsyncGenerator
 
 from astrbot import logger
@@ -104,13 +105,16 @@ def _record_tool_call_name(
     tool_name_by_call_id[str(tool_call_id)] = str(tool_name)
 
 
-def _resolve_agent_locale(agent_runner, astr_event) -> str:
+async def _resolve_agent_locale(agent_runner, astr_event) -> str:
     context = getattr(getattr(agent_runner, "run_context", None), "context", None)
     execution = getattr(context, "context", None)
-    get_locale = getattr(execution, "locale", None)
+    get_locale = getattr(execution, "get_locale", None)
     if callable(get_locale):
         try:
-            return str(get_locale(getattr(astr_event, "unified_msg_origin", None)))
+            locale = get_locale(getattr(astr_event, "unified_msg_origin", None))
+            if inspect.isawaitable(locale):
+                locale = await locale
+            return str(locale)
         except Exception:
             return "zh-CN"
     return "zh-CN"
@@ -265,7 +269,7 @@ async def _emit_agent_response(
         tool_name_by_call_id,
         show_tool_use,
         show_tool_call_result,
-        _resolve_agent_locale(agent_runner, astr_event),
+        await _resolve_agent_locale(agent_runner, astr_event),
     ):
         return
 
@@ -355,12 +359,12 @@ def _prepare_forced_final_step(
         return
     if agent_runner.req:
         agent_runner.req.func_tool = None
-    agent_runner.run_context.messages.append(
-        Message(
-            role="user",
-            content=ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT,
-        )
+    limit_message = Message(
+        role="user",
+        content=ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT,
     )
+    limit_message._turn_continuation = True
+    agent_runner.run_context.messages.append(limit_message)
 
 
 async def _complete_agent_step(agent_runner: AgentRunner, astr_event) -> bool:
@@ -391,6 +395,10 @@ async def run_agent(
         stream_to_general,
         agent_runner,
     )
+    # Track model messages so consecutive WebChat messages without a tool call
+    # between them are separated instead of running together.
+    last_text_step: int | None = None
+    tool_since_text = False
     try:
         while step_idx < max_step + 1:
             step_idx += 1
@@ -425,6 +433,9 @@ async def run_agent(
                     if _should_stop_agent(astr_event):
                         continue
 
+                    if resp.type == "tool_call":
+                        tool_since_text = True
+
                     async for chain in _emit_agent_response(
                         resp,
                         agent_runner=agent_runner,
@@ -437,6 +448,20 @@ async def run_agent(
                         can_buffer_llm_result=can_buffer_llm_result,
                         buffered_llm_chains=buffered_llm_chains,
                     ):
+                        if (
+                            chain is not None
+                            and resp.type == "streaming_delta"
+                            and chain.type != "reasoning"
+                            and astr_event.get_platform_name() == "webchat"
+                        ):
+                            if (
+                                last_text_step is not None
+                                and last_text_step != step_idx
+                                and not tool_since_text
+                            ):
+                                yield MessageChain().message("\n\n")
+                            last_text_step = step_idx
+                            tool_since_text = False
                         yield chain
 
                 if can_buffer_llm_result and agent_runner.done():

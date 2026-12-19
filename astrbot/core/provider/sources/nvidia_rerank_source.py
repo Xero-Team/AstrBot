@@ -12,6 +12,14 @@ from ..register import register_provider_adapter
 _REQUEST_ERROR = "NVIDIA rerank request failed"
 
 
+class _RerankHTTPError(RuntimeError):
+    """Sanitized rerank failure that preserves the HTTP status code."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(_REQUEST_ERROR)
+        self.status_code = status_code
+
+
 @register_provider_adapter(
     "nvidia_rerank", "NVIDIA Rerank 适配器", provider_type=ProviderType.RERANK
 )
@@ -167,7 +175,7 @@ class NvidiaRerankProvider(RerankProvider):
                         response.status,
                         safe_error("", str(response_data)),
                     )
-                    raise RuntimeError(_REQUEST_ERROR)
+                    raise _RerankHTTPError(response.status)
 
                 response_data = await response.json()
                 logger.debug("[NVIDIA Rerank] API response received")
@@ -176,6 +184,8 @@ class NvidiaRerankProvider(RerankProvider):
                 return results
 
         except asyncio.CancelledError:
+            raise
+        except _RerankHTTPError:
             raise
         except aiohttp.ClientError as exc:
             logger.error("[NVIDIA Rerank] Network failure: %s", safe_error("", exc))

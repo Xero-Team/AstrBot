@@ -1,6 +1,11 @@
 import pytest
 
 from astrbot.core.agent.message import bind_checkpoint_messages
+from astrbot.core.assistant_history import (
+    AssistantHistoryCommitter,
+    build_pending_assistant_history,
+    make_projection,
+)
 from tests.unit.agent_sub_stage_support import *  # noqa: F403
 
 
@@ -491,3 +496,108 @@ async def test_internal_save_to_history_drops_handed_over_loop_turns():
 
     assert pending is not None
     assert list(pending.history_snapshot) == [{"role": "user", "content": "hi"}]
+
+
+@pytest.mark.asyncio
+async def test_internal_abort_ignores_continuation_notice_as_turn_start():
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(SimpleNamespace())
+    event = FakeEvent()
+    req = ProviderRequest(conversation=SimpleNamespace(cid="conv-abort-notice"))
+    notice = Message(role="user", content="Step limit")
+    notice._turn_continuation = True
+
+    pending = await stage._save_to_history(
+        event,
+        req,
+        None,
+        [
+            Message(role="user", content="earlier request"),
+            Message(role="assistant", content="earlier answer"),
+            Message(role="user", content="original request"),
+            Message(role="assistant", content="partial tool work"),
+            notice,
+        ],
+        runner_stats=None,
+        user_aborted=True,
+    )
+
+    assert pending is not None
+    assert list(pending.history_snapshot) == [
+        {"role": "user", "content": "earlier request"},
+        {"role": "assistant", "content": "earlier answer"},
+        {"role": "user", "content": "Stop output."},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_internal_history_merge_anchors_before_continuation_notice():
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(SimpleNamespace())
+    event = FakeEvent(extras={"_history_merge_base": []})
+    req = ProviderRequest(conversation=SimpleNamespace(cid="conv-merge-notice"))
+    notice = Message(role="user", content="Step limit")
+    notice._turn_continuation = True
+
+    pending = await stage._save_to_history(
+        event,
+        req,
+        LLMResponse(role="assistant", completion_text="final answer"),
+        [
+            Message(role="user", content="original request"),
+            Message(role="assistant", content="working"),
+            notice,
+            Message(role="assistant", content="final answer"),
+        ],
+        runner_stats=None,
+    )
+
+    assert pending is not None
+    assert pending.unit_start == 0
+    assert pending.expected_total == 4
+    manager = SimpleNamespace(
+        update_conversation=AsyncMock(),
+        get_conversation=AsyncMock(),
+    )
+    committer = AssistantHistoryCommitter()
+    other = build_pending_assistant_history(
+        unified_msg_origin=event.unified_msg_origin,
+        conversation_id="conv-merge-notice",
+        history_snapshot=[{"role": "user", "content": "other request"}],
+        token_usage=None,
+        assistant_semantic_output="other answer",
+        checkpoint_id=None,
+        run_id="other",
+        sequence=1,
+    )
+    other_receipt = DeliveryReceipt.aggregate(
+        [DeliveryAttempt(status="accepted", semantic_text="other answer")]
+    )
+    assert await committer.commit(manager, other, make_projection(other_receipt))
+    manager.get_conversation.return_value = SimpleNamespace(
+        history=[
+            {"role": "user", "content": "other request"},
+            {"role": "assistant", "content": "other answer"},
+        ]
+    )
+    manager.update_conversation.reset_mock()
+
+    assert await committer.commit(
+        manager,
+        pending,
+        make_projection(
+            DeliveryReceipt.aggregate(
+                [DeliveryAttempt(status="accepted", semantic_text="final answer")]
+            )
+        ),
+    )
+    assert manager.update_conversation.await_args.kwargs["history"] == [
+        {"role": "user", "content": "other request"},
+        {"role": "assistant", "content": "other answer"},
+        {"role": "user", "content": "original request"},
+        {"role": "assistant", "content": "working"},
+        {"role": "user", "content": "Step limit", "_turn_continuation": True},
+        {"role": "assistant", "content": "final answer"},
+    ]

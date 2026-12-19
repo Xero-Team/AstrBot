@@ -2,7 +2,7 @@ import abc
 import asyncio
 import os
 from collections.abc import AsyncGenerator
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from astrbot import logger
 from astrbot.core.agent.llm_types import LLMResponse, ToolCallsResult
@@ -26,6 +26,10 @@ from astrbot.core.typed_decision import (
 from astrbot.core.utils.astrbot_path import get_astrbot_path
 from astrbot.core.utils.error_redaction import safe_error
 
+if TYPE_CHECKING:
+    from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
+    from astrbot.core.db.chat_usage_writer import ChatUsageWriter
+
 type Providers = "Provider | STTProvider | TTSProvider | EmbeddingProvider | RerankProvider | ClassifierProvider"
 _EMBEDDING_BATCH_ERROR = "Embedding batch processing failed"
 
@@ -44,6 +48,8 @@ class AbstractProvider(abc.ABC):
         self.request_headers = build_provider_headers(
             provider_config.get("custom_headers")
         )
+        self.chat_usage_writer: ChatUsageWriter | None = None
+        self.astrbot_config_mgr: AstrBotConfigManager | None = None
 
     def set_model(self, model_name: str) -> None:
         """Set the current model name"""
@@ -259,6 +265,10 @@ class Provider(AbstractProvider):
                 continue
             if isinstance(message, Message):
                 dicts.append(message.model_dump())
+            elif "_turn_continuation" in message:
+                dicts.append(
+                    {k: v for k, v in message.items() if k != "_turn_continuation"}
+                )
             else:
                 dicts.append(message)
 
@@ -266,7 +276,7 @@ class Provider(AbstractProvider):
 
     async def test(self, timeout_seconds: float = 45.0) -> None:
         await asyncio.wait_for(
-            self.text_chat(prompt="REPLY `PONG` ONLY"),
+            self.text_chat(prompt="REPLY `PONG` ONLY", request_max_retries=1),
             timeout=timeout_seconds,
         )
 

@@ -7,6 +7,7 @@ from astrbot.builtin_stars.astrbot.i18n import MESSAGES as ASTRBOT_MESSAGES
 from astrbot.builtin_stars.builtin_commands.commands.help import HelpCommand
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.i18n import CORE_MESSAGES, get_config_locale, translate
+from astrbot.core.platform.astr_message_event import current_message_event
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
@@ -49,18 +50,57 @@ def test_translate_formats_localized_core_messages():
         "🤔 Thinking: step\n\n────\n"
     )
     assert translate("command_failed", "unknown") == "指令处理失败，请稍后重试。"
+    assert translate("kb_context_header", "en-US") == (
+        "Here is the relevant knowledge base content. Please refer to this "
+        "information when answering the user's question:\n"
+    )
+    assert (
+        translate(
+            "kb_context_item",
+            "zh-CN",
+            index=1,
+            kb_name="KB",
+            doc_name="doc.md",
+            content="body",
+            score=0.5,
+        )
+        == "【知识 1】\n来源: KB / doc.md\n内容: body\n相关度: 0.50\n"
+    )
+    assert translate("dify_image_default_prompt", "en-US") == (
+        "Please describe this image."
+    )
+    assert translate("gemini_image_fallback", "en-US") == "Here is the image."
     assert set(CORE_MESSAGES["en-US"]) == set(CORE_MESSAGES["zh-CN"])
 
 
-def test_execution_context_locale_uses_default_and_profile():
+@pytest.mark.asyncio
+async def test_execution_context_locale_uses_default_and_profile():
     context = CoreExecutionContext.__new__(CoreExecutionContext)
     context._config = {"platform_settings": {"locale": "en-US"}}
     context.astrbot_config_mgr = SimpleNamespace(
         get_conf=lambda umo: {"platform_settings": {"locale": "zh-CN"}}
     )
 
-    assert context.locale() == "en-US"
-    assert context.locale("napcat:FriendMessage:1") == "zh-CN"
+    assert await context.get_locale() == "en-US"
+    assert await context.get_locale("napcat:FriendMessage:1") == "zh-CN"
+
+
+@pytest.mark.asyncio
+async def test_execution_context_locale_uses_active_message_session():
+    context = CoreExecutionContext.__new__(CoreExecutionContext)
+    context._config = {"platform_settings": {"locale": "en-US"}}
+    context.astrbot_config_mgr = SimpleNamespace(
+        get_conf=lambda umo: {"platform_settings": {"locale": "zh-CN"}}
+    )
+    event = SimpleNamespace(
+        _execution_active=True,
+        unified_msg_origin="napcat:FriendMessage:1",
+    )
+    token = current_message_event.set(event)
+    try:
+        assert await context.get_locale() == "zh-CN"
+    finally:
+        current_message_event.reset(token)
 
 
 @pytest.mark.asyncio
@@ -78,7 +118,8 @@ async def test_execution_session_locale_uses_preference_then_config():
     assert await context._session_locale("umo") == "en-US"
 
 
-def test_plugin_context_locale_uses_default_and_profile():
+@pytest.mark.asyncio
+async def test_plugin_context_locale_uses_default_and_profile():
     context = PluginContext.__new__(PluginContext)
     context.config = ConfigurationCapability(
         {"platform_settings": {"locale": "en-US"}},
@@ -87,8 +128,28 @@ def test_plugin_context_locale_uses_default_and_profile():
         ),
     )
 
-    assert context.locale() == "en-US"
-    assert context.locale("napcat:FriendMessage:1") == "zh-CN"
+    assert await context.get_locale() == "en-US"
+    assert await context.get_locale("napcat:FriendMessage:1") == "zh-CN"
+
+
+@pytest.mark.asyncio
+async def test_plugin_context_locale_uses_active_message_session():
+    context = PluginContext.__new__(PluginContext)
+    context.config = ConfigurationCapability(
+        {"platform_settings": {"locale": "en-US"}},
+        SimpleNamespace(
+            get_conf=lambda umo: {"platform_settings": {"locale": "zh-CN"}}
+        ),
+    )
+    event = SimpleNamespace(
+        _execution_active=True,
+        unified_msg_origin="napcat:FriendMessage:1",
+    )
+    token = current_message_event.set(event)
+    try:
+        assert await context.get_locale() == "zh-CN"
+    finally:
+        current_message_event.reset(token)
 
 
 @pytest.mark.asyncio
@@ -213,4 +274,11 @@ def test_builtin_astrbot_messages_are_bilingual():
     )
     assert ASTRBOT_MESSAGES["en-US"]["error"].format(detail="boom") == (
         "An error occurred. Please contact an administrator: boom"
+    )
+    assert "指令前缀" in ASTRBOT_MESSAGES["zh-CN"]["empty_mention_prompt"]
+    assert ASTRBOT_MESSAGES["en-US"]["empty_mention_prompt"].startswith(
+        "Note: You are chatting with a user on social media."
+    )
+    assert ASTRBOT_MESSAGES["en-US"]["empty_mention_prompt"].endswith(
+        "Output only your reply to the user and nothing else."
     )

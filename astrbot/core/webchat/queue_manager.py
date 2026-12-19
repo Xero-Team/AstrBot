@@ -212,8 +212,8 @@ class WebChatQueueManager:
                 )
                 self._message_tasks.add(task)
                 task.add_done_callback(
-                    lambda done_task, conversation_id=conversation_id: (
-                        self._on_message_task_done(conversation_id, done_task)
+                    lambda done_task, conversation_id=conversation_id, payload=data: (
+                        self._on_message_task_done(conversation_id, done_task, payload)
                     )
                 )
             except asyncio.CancelledError:
@@ -228,6 +228,7 @@ class WebChatQueueManager:
         self,
         conversation_id: str,
         task: asyncio.Task[None],
+        payload: tuple,
     ) -> None:
         self._message_tasks.discard(task)
         if task.cancelled():
@@ -235,5 +236,62 @@ class WebChatQueueManager:
         exc = task.exception()
         if exc is not None:
             logger.error(
-                f"Error processing message from conversation {conversation_id}: {exc}"
+                "Error processing message from conversation %s: %s",
+                conversation_id,
+                exc,
+                exc_info=exc,
             )
+            report_task = asyncio.create_task(
+                self._report_message_failure(payload, exc),
+                name=f"webchat_message_failure_{conversation_id}",
+            )
+            self._message_tasks.add(report_task)
+            report_task.add_done_callback(self._on_report_task_done)
+
+    def _on_report_task_done(self, task: asyncio.Task[None]) -> None:
+        self._message_tasks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error("Failed to report WebChat message failure: %s", exc)
+
+    async def _report_message_failure(self, payload: tuple, exc: BaseException) -> None:
+        if len(payload) < 3 or not isinstance(payload[2], dict):
+            return
+        request_id = payload[2].get("message_id")
+        if not request_id:
+            return
+        # Only expose known, actionable failures to the client.
+        error_code = "messageProcessingFailed"
+        error_message = (
+            "Message processing failed. Check the AstrBot logs and try again."
+        )
+        if str(exc) == "ffmpeg not found":
+            error_code = "ffmpegNotFound"
+            error_message = (
+                "Audio processing failed: FFmpeg was not found in the AstrBot "
+                "runtime environment. Install FFmpeg and ensure it is in PATH, "
+                "then try again."
+            )
+        await self.put_back_queue(
+            str(request_id),
+            {
+                "type": "error",
+                "data": {
+                    "code": error_code,
+                    "message": error_message,
+                },
+                "streaming": False,
+                "message_id": str(request_id),
+            },
+        )
+        await self.put_back_queue(
+            str(request_id),
+            {
+                "type": "end",
+                "data": "",
+                "streaming": False,
+                "message_id": str(request_id),
+            },
+        )

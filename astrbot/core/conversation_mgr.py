@@ -17,7 +17,11 @@ from astrbot.core.conversation_models import Conversation
 from astrbot.core.db.po import ConversationV2
 from astrbot.core.db.protocols import ConversationStore
 from astrbot.core.utils.datetime_utils import to_utc_timestamp
+from astrbot.core.utils.session_lock import SessionLockManager
 from astrbot.core.utils.shared_preferences import SharedPreferences
+
+# Allow SQLite's 30-second busy timeout to settle before cancelling a delete.
+DELETION_TIMEOUT_SECONDS = 35
 
 DIALOGUE_LOOP_SCOPE = ""
 """The conversation scope a session's chat uses by default."""
@@ -70,6 +74,15 @@ class ConversationManager:
         preferences: SharedPreferences,
     ) -> None:
         self.session_conversations: dict[str, str] = {}
+        self._selection_locks = SessionLockManager(
+            acquisition_timeout=DELETION_TIMEOUT_SECONDS
+        )
+        self._on_current_conversation_deleted_callbacks: list[
+            Callable[[str], object]
+        ] = []
+        self._on_platform_conversations_deleted_callbacks: list[
+            Callable[[str], None]
+        ] = []
         self.db = db_helper
         self.preferences = preferences
         self.save_interval = 60  # 每 60 秒保存一次
@@ -92,6 +105,71 @@ class ConversationManager:
 
         """
         self._on_session_deleted_callbacks.append(callback)
+
+    def register_on_current_conversation_deleted(
+        self,
+        callback: Callable[[str], object],
+    ) -> Callable[[], None]:
+        """Register cleanup for deletion of a session's active conversation.
+
+        Args:
+            callback: Receives the session origin whose active conversation
+                was deleted.
+
+        Returns:
+            Callable that unregisters this listener.
+        """
+        callbacks = self._on_current_conversation_deleted_callbacks
+        callbacks.append(callback)
+
+        def unregister() -> None:
+            if callback in callbacks:
+                callbacks.remove(callback)
+
+        return unregister
+
+    def register_on_platform_conversations_deleted(
+        self,
+        callback: Callable[[str], None],
+    ) -> Callable[[], None]:
+        """Register cleanup after all conversations for an adapter are purged.
+
+        Args:
+            callback: Receives the adapter identifier.
+
+        Returns:
+            Callable that unregisters this listener.
+        """
+        callbacks = self._on_platform_conversations_deleted_callbacks
+        callbacks.append(callback)
+
+        def unregister() -> None:
+            if callback in callbacks:
+                callbacks.remove(callback)
+
+        return unregister
+
+    def notify_platform_conversations_deleted(self, platform_id: str) -> None:
+        """Notify listeners that an adapter's conversations were purged.
+
+        Args:
+            platform_id: Identifier of the adapter whose conversations were
+                deleted.
+        """
+        for callback in list(self._on_platform_conversations_deleted_callbacks):
+            try:
+                callback(platform_id)
+            except Exception as e:
+                logger.error(f"平台对话清理回调执行失败 (platform: {platform_id}): {e}")
+
+    def _trigger_current_conversation_deleted(self, unified_msg_origin: str) -> None:
+        for callback in list(self._on_current_conversation_deleted_callbacks):
+            try:
+                callback(unified_msg_origin)
+            except Exception as e:
+                logger.error(
+                    f"对话删除回调执行失败 (session: {unified_msg_origin}): {e}"
+                )
 
     async def _trigger_session_deleted(self, unified_msg_origin: str) -> None:
         """触发会话删除回调.
@@ -154,22 +232,23 @@ class ConversationManager:
                 platform_id = parts[0]
         if not platform_id:
             platform_id = "unknown"
-        conv = await self.db.create_conversation(
-            user_id=unified_msg_origin,
-            platform_id=platform_id,
-            content=content,
-            title=title,
-            prompt_id=prompt_id,
-        )
-        self.session_conversations[_scoped_cache_key(unified_msg_origin, scope)] = (
-            conv.conversation_id
-        )
-        await self.preferences.session_put(
-            unified_msg_origin,
-            _scoped_selection_key(scope),
-            conv.conversation_id,
-        )
-        return conv.conversation_id
+        async with self._selection_locks.acquire_lock(unified_msg_origin):
+            conv = await self.db.create_conversation(
+                user_id=unified_msg_origin,
+                platform_id=platform_id,
+                content=content,
+                title=title,
+                prompt_id=prompt_id,
+            )
+            self.session_conversations[_scoped_cache_key(unified_msg_origin, scope)] = (
+                conv.conversation_id
+            )
+            await self.preferences.session_put(
+                unified_msg_origin,
+                _scoped_selection_key(scope),
+                conv.conversation_id,
+            )
+            return conv.conversation_id
 
     async def switch_conversation(
         self, unified_msg_origin: str, conversation_id: str
@@ -181,10 +260,14 @@ class ConversationManager:
             conversation_id (str): 对话 ID, 是 uuid 格式的字符串
 
         """
-        self.session_conversations[unified_msg_origin] = conversation_id
-        await self.preferences.session_put(
-            unified_msg_origin, "sel_conv_id", conversation_id
-        )
+        async with self._selection_locks.acquire_lock(unified_msg_origin):
+            target = await self.db.get_conversation_by_id(conversation_id)
+            if target is None or target.user_id != unified_msg_origin:
+                raise ValueError("Conversation not found or inaccessible")
+            self.session_conversations[unified_msg_origin] = conversation_id
+            await self.preferences.session_put(
+                unified_msg_origin, "sel_conv_id", conversation_id
+            )
 
     async def delete_conversation(
         self,
@@ -198,14 +281,38 @@ class ConversationManager:
             conversation_id (str): 对话 ID, 是 uuid 格式的字符串
 
         """
-        if not conversation_id:
-            conversation_id = await self.get_curr_conversation_id(unified_msg_origin)
-        if conversation_id:
-            await self.db.delete_conversation(cid=conversation_id)
-            curr_cid = await self.get_curr_conversation_id(unified_msg_origin)
+        async with self._selection_locks.acquire_lock(unified_msg_origin):
+            curr_cid = await asyncio.wait_for(
+                self._load_selection(unified_msg_origin), DELETION_TIMEOUT_SECONDS
+            )
+            conversation_id = conversation_id or curr_cid
+            if not conversation_id:
+                return
+            if conversation_id != curr_cid:
+                target = await asyncio.wait_for(
+                    self.db.get_conversation_by_id(
+                        conversation_id, include_history=False
+                    ),
+                    DELETION_TIMEOUT_SECONDS,
+                )
+                if target is None:
+                    return
+                if target.user_id != unified_msg_origin:
+                    raise ValueError("Conversation not found or inaccessible")
+            await self._delete_records(
+                unified_msg_origin, conversation_id, curr_cid == conversation_id
+            )
             if curr_cid == conversation_id:
-                self.session_conversations.pop(unified_msg_origin, None)
-                await self.preferences.session_remove(unified_msg_origin, "sel_conv_id")
+                try:
+                    self._trigger_current_conversation_deleted(unified_msg_origin)
+                finally:
+                    self.session_conversations.pop(unified_msg_origin, None)
+                    await asyncio.wait_for(
+                        self.preferences.session_remove(
+                            unified_msg_origin, "sel_conv_id"
+                        ),
+                        DELETION_TIMEOUT_SECONDS,
+                    )
 
     async def delete_conversations_by_user_id(self, unified_msg_origin: str) -> None:
         """删除会话的所有对话
@@ -214,18 +321,68 @@ class ConversationManager:
             unified_msg_origin (str): 统一的消息来源字符串。格式为 platform_name:message_type:session_id
 
         """
-        await self.db.delete_conversations_by_user_id(user_id=unified_msg_origin)
-        self.session_conversations.pop(unified_msg_origin, None)
-        self.session_conversations.pop(
-            _scoped_cache_key(unified_msg_origin, WORK_LOOP_SCOPE), None
-        )
-        await self.preferences.session_remove(unified_msg_origin, "sel_conv_id")
-        await self.preferences.session_remove(
-            unified_msg_origin, _scoped_selection_key(WORK_LOOP_SCOPE)
-        )
+        async with self._selection_locks.acquire_lock(unified_msg_origin):
+            await self._delete_records(unified_msg_origin, None, True)
+            try:
+                self._trigger_current_conversation_deleted(unified_msg_origin)
+            finally:
+                self.session_conversations.pop(unified_msg_origin, None)
+                self.session_conversations.pop(
+                    _scoped_cache_key(unified_msg_origin, WORK_LOOP_SCOPE), None
+                )
+                await asyncio.wait_for(
+                    self.preferences.session_remove(unified_msg_origin, "sel_conv_id"),
+                    DELETION_TIMEOUT_SECONDS,
+                )
+                await asyncio.wait_for(
+                    self.preferences.session_remove(
+                        unified_msg_origin, _scoped_selection_key(WORK_LOOP_SCOPE)
+                    ),
+                    DELETION_TIMEOUT_SECONDS,
+                )
 
         # 触发会话删除回调（级联清理）
         await self._trigger_session_deleted(unified_msg_origin)
+
+    async def _delete_records(
+        self, umo: str, cid: str | None, clears_current: bool
+    ) -> None:
+        """Delete records and reconcile a timeout at the commit boundary.
+
+        Args:
+            umo: Owner of the deleted conversations.
+            cid: Single conversation ID, or None for the entire origin.
+            clears_current: Whether pending observations belong to the deletion.
+
+        Raises:
+            TimeoutError: Deletion timed out and its outcome requires a retry.
+        """
+        deletion = (
+            self.db.delete_conversation(cid=cid)
+            if cid is not None
+            else self.db.delete_conversations_by_user_id(user_id=umo)
+        )
+        try:
+            await asyncio.wait_for(deletion, DELETION_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            # Cancellation can race a commit. Check the rows before changing the selection.
+            try:
+                remaining = await asyncio.wait_for(
+                    self.db.has_records(user_id=umo, cid=cid),
+                    DELETION_TIMEOUT_SECONDS,
+                )
+            except Exception as recovery_error:
+                # Discard potentially deleted context if storage is unavailable.
+                if clears_current:
+                    self._trigger_current_conversation_deleted(umo)
+                raise TimeoutError(
+                    "Deletion outcome unknown. Refresh and retry."
+                ) from recovery_error
+            if remaining:
+                raise TimeoutError(
+                    "Conversation deletion timed out. Please retry."
+                ) from exc
+            # Rows are gone. The caller can now finish selection and buffer cleanup.
 
     async def get_curr_conversation_id(
         self,
@@ -241,6 +398,23 @@ class ConversationManager:
         Returns:
             conversation_id (str): 对话 ID, 是 uuid 格式的字符串
 
+        """
+        async with self._selection_locks.acquire_lock(unified_msg_origin):
+            return await self._load_selection(unified_msg_origin, scope)
+
+    async def _load_selection(
+        self,
+        unified_msg_origin: str,
+        scope: str = DIALOGUE_LOOP_SCOPE,
+    ) -> str | None:
+        """Read through the selection cache while holding the origin's lock.
+
+        Args:
+            unified_msg_origin: Origin whose selected conversation is requested.
+            scope: Loop scope whose selection key is read.
+
+        Returns:
+            The selected conversation ID, if present.
         """
         cache_key = _scoped_cache_key(unified_msg_origin, scope)
         ret = self.session_conversations.get(cache_key, None)

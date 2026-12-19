@@ -29,6 +29,7 @@ from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.star.dashboard_extension import DashboardExtensionRegistry
 from astrbot.core.star.plugin_catalog import PluginCatalog
 from astrbot.core.star.plugin_extension_coordinator import PluginExtensionCoordinator
+from astrbot.core.star.star import StarMetadata
 from astrbot.core.utils.active_event_registry import ActiveEventRegistry
 from astrbot.core.utils.llm_metadata import LLMMetadataCatalog
 from astrbot.core.utils.totp import TotpRuntimeState
@@ -394,6 +395,7 @@ class FakeConversationManager:
         self.last_umo_query = ""
         self.last_sort = ("created_at", "desc")
         self.last_group_by_session = False
+        self.last_group_webchat = False
         self.last_include_history = True
         self.conversations: dict[tuple[str, str], FakeConversation] = {
             (user_id, "conversation/with/slash"): FakeConversation(
@@ -417,6 +419,7 @@ class FakeConversationManager:
         sort_by: str = "created_at",
         sort_order: str = "desc",
         group_by_session: bool = False,
+        group_webchat: bool = False,
         include_history: bool = True,
         **_kwargs,
     ):
@@ -424,6 +427,7 @@ class FakeConversationManager:
         self.last_umo_query = umo_query
         self.last_sort = (sort_by, sort_order)
         self.last_group_by_session = group_by_session
+        self.last_group_webchat = group_webchat
         self.last_include_history = include_history
         conversations = list(self.conversations.values())
         if platforms:
@@ -798,25 +802,15 @@ def fake_core_lifecycle(fake_db: FakeDb):
     async def terminate_platform(platform_id: str) -> None:
         terminated_platform_ids.append(platform_id)
 
-    demo_plugin = SimpleNamespace(
+    demo_plugin = StarMetadata(
         name="astrbot_plugin_demo",
         module_path="tests.fastapi.dashboard.demo_plugin",
-        repo=None,
         author="demo",
         desc="Demo plugin",
         version="1.0.0",
-        reserved=False,
-        activated=True,
         display_name="AstrBot Plugin Demo",
-        logo=None,
-        logo_path=None,
-        support_platforms=[],
         astrbot_version="",
-        i18n={},
         config=None,
-        root_dir_name=None,
-        star_handler_full_names=[],
-        skills=[],
     )
 
     async def turn_off_plugin(plugin_name: str) -> None:
@@ -881,6 +875,9 @@ def fake_core_lifecycle(fake_db: FakeDb):
         bundled_store_path="",
         failure_info=None,
         failed_plugins=lambda: {},
+        failed_plugin=lambda _dir_name: None,
+        restore_failed_plugin_record=lambda _dir_name, _record: None,
+        remove_failed_plugin=lambda _dir_name: None,
     )
     plugin_packages = SimpleNamespace(store_path="")
 

@@ -50,7 +50,7 @@ def create_process_sandbox() -> ProcessSandbox:
     if sys.platform == "win32":
         try:
             from .windows import AppContainerProcessSandbox
-            from .windows_setup import require_windows_sandbox_ready
+            from .windows_state import require_windows_sandbox_ready
         except ImportError as exc:
             raise RuntimeError(
                 "Windows sandbox requires pywin32; run uv sync and restart AstrBot."

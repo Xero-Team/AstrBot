@@ -48,6 +48,8 @@ Later fragments do not need to repeat the LLM prefix. A command discards the buf
 
 Off by default. Splits non-streaming results. Can be limited to LLM results. Interval is random or a log of character count. `forward_threshold` (default 1500 characters) currently applies only to the OneBot `aiocqhttp` adapter and turns long replies into forward nodes; support on other platforms depends on the adapter.
 
+The default `regex` splits on Chinese full stops outside paired quotation marks and brackets and preserves punctuation inside the pairs. The default `content_cleanup_rule` removes trailing Chinese and ASCII full stops, so `我到了。你慢慢来。` becomes `我到了` and `你慢慢来`.
+
 Streaming replies, and groups with sender concurrency, do not use this splitter.
 
 ## Text to image

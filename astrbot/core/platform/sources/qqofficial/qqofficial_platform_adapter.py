@@ -239,14 +239,15 @@ class botClient(Client):
     async def on_group_at_message_create(
         self, message: botpy.message.GroupMessage
     ) -> None:
-        await self.on_group_message_create(message)
+        await self.on_group_message_create(message, force_group_mention=True)
 
     async def on_group_message_create(
-        self, message: botpy.message.GroupMessage
+        self, message: botpy.message.GroupMessage, *, force_group_mention: bool = False
     ) -> None:
         abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
             message,
             MessageType.GROUP_MESSAGE,
+            force_group_mention=force_group_mention,
             bot=self,
         )
         abm.group_id = cast(str, message.group_openid)
@@ -334,11 +335,6 @@ class QQOfficialPlatformAdapter(Platform):
         self.secret = platform_config["secret"]
         qq_group = platform_config["enable_group_c2c"]
         guild_dm = platform_config["enable_guild_direct_message"]
-        # Archives without this key default to Markdown. That changes this
-        # fork's previous send_by_session content payload; bots that reject
-        # native Markdown fall back to content.
-        self.use_markdown_default = platform_config.get("use_markdown", True)
-
         if qq_group:
             self.intents = botpy.Intents(
                 public_messages=True,
@@ -428,7 +424,10 @@ class QQOfficialPlatformAdapter(Platform):
             video_file_source,
             file_source,
             file_name,
-        ) = await QQOfficialMessageEvent._parse_to_qqofficial(message_chain)
+        ) = await QQOfficialMessageEvent._parse_to_qqofficial(
+            message_chain,
+            allow_at_everyone=session.message_type == MessageType.GROUP_MESSAGE,
+        )
         if (
             not plain_text
             and not image_path
@@ -471,7 +470,7 @@ class QQOfficialPlatformAdapter(Platform):
             )
 
         use_md = getattr(message_chain, "use_markdown_", None)
-        if use_md is False or (use_md is None and not self.use_markdown_default):
+        if use_md is False:
             payload: dict[str, Any] = {"content": plain_text}
         else:
             payload = {
@@ -884,7 +883,10 @@ class QQOfficialPlatformAdapter(Platform):
                 )
             tag = match.group(0)
             if tag.startswith("<qqbot-at-user"):
-                mention_id = re.search(r'id="([^"]*)"', tag).group(1)
+                id_match = re.search(r'id="([^"]*)"', tag)
+                if id_match is None:
+                    continue
+                mention_id = id_match.group(1)
             else:
                 mention_id = tag[2:].lstrip("!")[:-1]
             components.append(
@@ -906,6 +908,7 @@ class QQOfficialPlatformAdapter(Platform):
         | botpy.message.C2CMessage,
         message_type: MessageType,
         *,
+        force_group_mention: bool = False,
         bot: Client | None = None,
     ) -> AstrBotMessage:
         """Parse a QQ message and optionally enrich its group before event creation.
@@ -913,6 +916,7 @@ class QQOfficialPlatformAdapter(Platform):
         Args:
             message: Incoming QQ message with preserved raw payload fields.
             message_type: AstrBot message type for this event.
+            force_group_mention: Treat a GROUP_AT_MESSAGE_CREATE event as a bot mention.
             bot: Authenticated client used for cached QQ group metadata lookups.
 
         Returns:
@@ -1019,11 +1023,22 @@ class QQOfficialPlatformAdapter(Platform):
                     for mention in mentions
                     if getattr(mention, "id", None) is not None
                 }
-                msg.extend(
-                    QQOfficialPlatformAdapter._parse_ordered_mentions(
-                        message.content, mention_names
-                    )
+                components = QQOfficialPlatformAdapter._parse_ordered_mentions(
+                    message.content, mention_names
                 )
+                # QQ may signal a bot mention without including an inline tag.
+                if (force_group_mention or bot_mentions) and not any(
+                    isinstance(component, Mention)
+                    and str(component.target) == str(abm.self_id)
+                    for component in components
+                ):
+                    msg.append(
+                        Mention(
+                            target=abm.self_id,
+                            name=mention_names.get(abm.self_id, ""),
+                        )
+                    )
+                msg.extend(components)
                 if not msg:
                     msg.append(Plain(""))
             else:

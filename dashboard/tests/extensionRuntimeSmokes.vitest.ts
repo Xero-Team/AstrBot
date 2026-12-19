@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
-import { ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import InstalledPluginsTab from '@/views/extension/InstalledPluginsTab.vue';
 import MarketPluginsTab from '@/views/extension/MarketPluginsTab.vue';
 import ReadmeDialog from '@/components/shared/ReadmeDialog.vue';
@@ -34,8 +34,10 @@ vi.mock('@/api/v1', () => ({
       data: {
         status: 'ok',
         data: {
-          content: Array.from({ length: 120 }, (_, index) => `Line ${index}`)
-            .join('\n\n'),
+          content: Array.from(
+            { length: 120 },
+            (_, index) => `Line ${index}`,
+          ).join('\n\n'),
         },
       },
     })),
@@ -85,10 +87,20 @@ describe('extension runtime smokes', () => {
           updatingAll: ref(false),
           pluginSearch: ref(''),
           filteredPlugins: ref([{ name: 'plugin-alpha', activated: true }]),
-          failedPluginItems: ref([]),
+          sourceBindingDialog: reactive({
+            show: false,
+            loading: false,
+            saving: false,
+            extension: null,
+            candidates: [],
+            selectedKey: '',
+            pendingUpdate: null,
+          }),
+          selectedSourceBindingCandidate: computed(() => null),
+          closePluginSourceBindingDialog: vi.fn(),
+          confirmPluginSourceBinding: vi.fn(),
           reloadFailedPlugin: vi.fn(),
           uninstallExtension: vi.fn(),
-          requestUninstallFailedPlugin: vi.fn(),
           updateExtension: vi.fn(),
           showUpdateAllConfirm: vi.fn(),
           pluginOn: vi.fn(),
@@ -107,6 +119,67 @@ describe('extension runtime smokes', () => {
 
     expect(wrapper.find('.extension-card-stub').exists()).toBe(true);
     expectNoExtensionWarnings(warnSpy.mock.calls);
+  });
+
+  it('lists plugins with available updates before pinned and ordinary plugins', async () => {
+    localStorage.setItem(
+      'astrbot.pinnedExtensions',
+      JSON.stringify(['plugin-pinned-b', 'plugin-pinned-a']),
+    );
+    const wrapper = mountWithVuetify(InstalledPluginsTab, {
+      props: {
+        state: {
+          tm: (key: string) => key,
+          router: { push: vi.fn() },
+          activeTab: ref('installed'),
+          updatingAll: ref(false),
+          pluginSearch: ref(''),
+          filteredPlugins: ref([
+            { name: 'plugin-ordinary-a', activated: true },
+            { name: 'plugin-pinned-b', activated: true },
+            { name: 'plugin-update', activated: true, has_update: true },
+            { name: 'plugin-pinned-a', activated: true },
+            { name: 'plugin-ordinary-b', activated: true },
+          ]),
+          sourceBindingDialog: reactive({
+            show: false,
+            loading: false,
+            saving: false,
+            extension: null,
+            candidates: [],
+            selectedKey: '',
+            pendingUpdate: null,
+          }),
+          selectedSourceBindingCandidate: computed(() => null),
+          closePluginSourceBindingDialog: vi.fn(),
+          confirmPluginSourceBinding: vi.fn(),
+          reloadFailedPlugin: vi.fn(),
+          uninstallExtension: vi.fn(),
+          updateExtension: vi.fn(),
+          showUpdateAllConfirm: vi.fn(),
+          pluginOn: vi.fn(),
+          pluginOff: vi.fn(),
+          openExtensionConfig: vi.fn(),
+          showPluginInfo: vi.fn(),
+          reloadPlugin: vi.fn(),
+          viewReadme: vi.fn(),
+          viewChangelog: vi.fn(),
+          openInstallDialog: vi.fn(),
+        },
+      },
+    });
+
+    await flushPromises();
+
+    expect(
+      wrapper.findAll('.extension-card-stub').map((card) => card.text()),
+    ).toEqual([
+      'plugin-update|false',
+      'plugin-pinned-b|true',
+      'plugin-pinned-a|true',
+      'plugin-ordinary-a|false',
+      'plugin-ordinary-b|false',
+    ]);
   });
 
   it('renders MarketPluginsTab without deprecated dense or v-tab-item warnings', async () => {
@@ -128,7 +201,7 @@ describe('extension runtime smokes', () => {
           refreshingMarket: ref(false),
           sortBy: ref('default'),
           sortOrder: ref('desc'),
-          marketCategoryFilter: ref('all'),
+          marketCategoryFilter: ref(''),
           marketCategoryItems: ref([]),
           randomPlugins: ref([]),
           refreshRandomPlugins: vi.fn(),

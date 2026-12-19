@@ -12,6 +12,7 @@ This section lists the AstrBot plugin-market JSON protocol accepted by the curre
 
 ## Versions
 
-| Version                    | Schema Version | Status  |
-| -------------------------- | -------------- | ------- |
-| [2026-06-27](./2026-06-27) | `1`            | Current |
+| Version                    | Schema Version | Status   |
+| -------------------------- | -------------- | -------- |
+| [2026-11-25](./2026-11-25) | `1`            | Current  |
+| [2026-06-27](./2026-06-27) | `1`            | Previous |

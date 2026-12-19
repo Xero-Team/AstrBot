@@ -42,6 +42,7 @@ class ToolsService:
         self._oauth_probe_tasks: dict[str, asyncio.Task[None]] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._mcp_config_lock = asyncio.Lock()
+        self._tool_settings_lock = asyncio.Lock()
         self._oauth_start_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
         )
@@ -608,7 +609,7 @@ class ToolsService:
             logger.exception("Failed to test MCP connection")
             raise ToolsServiceError(f"Failed to test MCP connection: {exc!s}") from exc
 
-    async def get_tool_list(self) -> list[dict]:
+    async def get_tool_list(self, *, include_saved: bool = False) -> list[dict]:
         try:
             tools = list(self.tool_mgr.func_list)
             existing_names = {tool.name for tool in tools}
@@ -628,10 +629,74 @@ class ToolsService:
                         parallel_settings=parallel_settings,
                     )
                 )
+            if not include_saved:
+                return tools_dict
+
+            inactive_names = await self._stored_inactive_tool_names()
+            for entry in tools_dict:
+                entry["inactive_configured"] = entry["name"] in inactive_names
+            registered_names = {entry["name"] for entry in tools_dict}
+            for name in sorted(inactive_names - registered_names):
+                tools_dict.append(
+                    {
+                        "name": name,
+                        "description": "",
+                        "active": False,
+                        "registered": False,
+                        "inactive_configured": True,
+                    }
+                )
             return tools_dict
         except Exception as exc:
             logger.exception("Failed to get tool list")
             raise ToolsServiceError(f"Failed to get tool list: {exc!s}") from exc
+
+    async def _stored_inactive_tool_names(self) -> set[str]:
+        if self.preferences is None:
+            return set()
+        stored_inactive = await self.preferences.global_get("inactivated_llm_tools", [])
+        if not isinstance(stored_inactive, list):
+            return set()
+        return {name for name in stored_inactive if isinstance(name, str) and name}
+
+    async def delete_unregistered_tool_settings(self, tool_name: str) -> str:
+        """Clear the saved disabled state for one unregistered tool.
+
+        Args:
+            tool_name: Exact name used in the global tool settings.
+
+        Returns:
+            A success message for the response body.
+
+        Raises:
+            ToolsServiceError: If the tool is registered or its settings cannot be saved.
+        """
+        try:
+            async with self._tool_settings_lock:
+                if any(
+                    tool.name == tool_name for tool in self.tool_mgr.func_list
+                ) or any(
+                    tool.name == tool_name
+                    for tool in self.tool_mgr.iter_builtin_tools()
+                ):
+                    raise ToolsServiceError(f"Tool '{tool_name}' is registered")
+                if self.preferences is not None:
+                    inactive = await self.preferences.global_get(
+                        "inactivated_llm_tools", []
+                    )
+                    if isinstance(inactive, list):
+                        await self.preferences.global_put(
+                            "inactivated_llm_tools",
+                            [name for name in inactive if name != tool_name],
+                        )
+            return f"Saved settings for tool '{tool_name}' deleted"
+        except ToolsServiceError:
+            raise
+        except Exception as exc:
+            logger.exception("Failed to delete saved tool settings")
+            raise ToolsServiceError(
+                f"Failed to delete saved tool settings: {exc!s}"
+            ) from exc
 
     async def get_parallel_settings(self) -> dict[str, Any]:
         """Return the persisted global parallel-tool policy."""
@@ -727,15 +792,16 @@ class ToolsService:
                     "Builtin tools are read-only and cannot be toggled."
                 )
 
-            if action:
-                try:
-                    ok = await self.tool_mgr.activate_llm_tool(tool_name)
-                except ValueError as exc:
-                    raise ToolsServiceError(
-                        f"Failed to activate tool: {exc!s}"
-                    ) from exc
-            else:
-                ok = await self.tool_mgr.deactivate_llm_tool(tool_name)
+            async with self._tool_settings_lock:
+                if action:
+                    try:
+                        ok = await self.tool_mgr.activate_llm_tool(tool_name)
+                    except ValueError as exc:
+                        raise ToolsServiceError(
+                            f"Failed to activate tool: {exc!s}"
+                        ) from exc
+                else:
+                    ok = await self.tool_mgr.deactivate_llm_tool(tool_name)
 
             if ok:
                 return "Operation successful."

@@ -170,13 +170,19 @@ class SlackAdapter(Platform):
 
     def _parse_text_components(self, message_text: str) -> list:
         components = []
-        if "<@" in message_text:
-            mentions = re.findall(r"<@([^>]+)>", message_text)
-            for mention in mentions:
-                components.append(Mention(target=mention, name=""))
-            if clean_text := re.sub(r"<@[^>]+>", "", message_text).strip():
-                components.append(Plain(text=clean_text))
-        elif message_text:
+        position = 0
+        for match in re.finditer(r"<@([^>]+)>", message_text):
+            text = message_text[position : match.start()]
+            # Text between two mentions is a real separator even when it is
+            # whitespace-only; outer whitespace is trimmed like before.
+            if text.strip() or (position and text):
+                components.append(Plain(text=text))
+            components.append(Mention(target=match.group(1), name=""))
+            position = match.end()
+        tail = message_text[position:]
+        if tail.strip():
+            components.append(Plain(text=tail))
+        if not components and message_text:
             components.append(Plain(text=message_text))
         return components
 

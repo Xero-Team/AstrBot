@@ -345,7 +345,7 @@ async def test_filtered_conversations_can_paginate_complete_session_groups(
         timestamp = datetime(2026, 1, day, tzinfo=UTC)
         return temp_db.create_conversation(
             user_id=user_id,
-            platform_id="qq",
+            platform_id=user_id.split(":", 1)[0],
             content=[{"role": "user", "content": cid}],
             cid=cid,
             created_at=timestamp,
@@ -356,25 +356,60 @@ async def test_filtered_conversations_can_paginate_complete_session_groups(
     await conversation("a-new", "qq:FriendMessage:a", 2)
     await conversation("b-old", "qq:FriendMessage:b", 3)
     await conversation("b-new", "qq:FriendMessage:b", 4)
+    await conversation("c-only", "qq:FriendMessage:c", 5)
+    await conversation("web-old", "webchat:FriendMessage:webchat!user!session-1", 2)
+    await conversation("web-new", "webchat:FriendMessage:webchat!user!session-2", 6)
 
     page_one, total = await temp_db.get_filtered_conversations(
         page=1,
-        page_size=1,
-        group_by_session=True,
+        page_size=2,
         sort_by="updated_at",
+        sort_order="desc",
+        group_by_session=True,
+        group_webchat=True,
         include_history=False,
     )
-    page_two, _ = await temp_db.get_filtered_conversations(
+    page_two, second_total = await temp_db.get_filtered_conversations(
         page=2,
-        page_size=1,
-        group_by_session=True,
+        page_size=2,
         sort_by="updated_at",
+        sort_order="desc",
+        group_by_session=True,
+        group_webchat=True,
         include_history=False,
     )
 
-    assert total == 2
-    assert [item.conversation_id for item in page_one] == ["b-new", "b-old"]
-    assert [item.conversation_id for item in page_two] == ["a-new", "a-old"]
+    assert total == second_total == 4
+    assert [item.conversation_id for item in page_one] == [
+        "web-new",
+        "web-old",
+        "c-only",
+    ]
+    assert [item.conversation_id for item in page_two] == [
+        "b-new",
+        "b-old",
+        "a-new",
+        "a-old",
+    ]
+    assert all("content" in sqlalchemy_inspect(item).unloaded for item in page_one)
+
+    default_groups, default_total = await temp_db.get_filtered_conversations(
+        page=1,
+        page_size=2,
+        group_by_session=True,
+        include_history=False,
+    )
+    assert default_total == 5
+    assert [item.conversation_id for item in default_groups] == ["web-new", "c-only"]
+
+    filtered, filtered_total = await temp_db.get_filtered_conversations(
+        group_by_session=True,
+        group_webchat=True,
+        umo_query="session-2",
+        include_history=False,
+    )
+    assert filtered_total == 1
+    assert [item.conversation_id for item in filtered] == ["web-new"]
 
 
 @pytest.mark.asyncio

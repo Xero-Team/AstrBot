@@ -40,14 +40,15 @@ class botClient(Client):
     async def on_group_at_message_create(
         self, message: botpy.message.GroupMessage
     ) -> None:
-        await self.on_group_message_create(message)
+        await self.on_group_message_create(message, force_group_mention=True)
 
     async def on_group_message_create(
-        self, message: botpy.message.GroupMessage
+        self, message: botpy.message.GroupMessage, *, force_group_mention: bool = False
     ) -> None:
         abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
             message,
             MessageType.GROUP_MESSAGE,
+            force_group_mention=force_group_mention,
             bot=self,
         )
         abm.group_id = cast(str, message.group_openid)
@@ -110,10 +111,6 @@ class QQOfficialWebhookPlatformAdapter(Platform):
         self.appid = platform_config["appid"]
         self.secret = platform_config["secret"]
         self.unified_webhook_mode = platform_config.get("unified_webhook_mode", False)
-        # Same default as QQOfficialPlatformAdapter: a missing key enables
-        # Markdown. Previous send_by_session used content; rejection falls back.
-        self.use_markdown_default = platform_config.get("use_markdown", True)
-
         intents = botpy.Intents(
             public_messages=True,
             public_guild_messages=True,

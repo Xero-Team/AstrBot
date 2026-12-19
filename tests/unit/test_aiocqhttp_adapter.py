@@ -672,3 +672,62 @@ async def test_aiocqhttp_mface_conversion_accepts_string_package_id(monkeypatch)
     face = abm.message[0]
     assert isinstance(face, MFace)
     assert face.emoji_package_id == 1
+
+
+@pytest.mark.asyncio
+async def test_aiocqhttp_inline_keyboard_segments_are_ignored_with_debug_log(
+    monkeypatch,
+):
+    from unittest.mock import MagicMock
+
+    from tests.fixtures.mocks.aiocqhttp import create_mock_aiocqhttp_modules
+
+    mock_aiocqhttp = create_mock_aiocqhttp_modules()
+    mock_aiocqhttp.CQHttp = _FakeCQHttp
+    monkeypatch.setitem(sys.modules, "aiocqhttp", mock_aiocqhttp)
+    monkeypatch.setitem(sys.modules, "aiocqhttp.exceptions", mock_aiocqhttp.exceptions)
+
+    from astrbot.core.platform.sources.aiocqhttp import (
+        aiocqhttp_platform_adapter as adapter_module,
+    )
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
+        AiocqhttpAdapter,
+    )
+
+    logger = MagicMock()
+    monkeypatch.setattr(adapter_module, "logger", logger)
+    adapter = AiocqhttpAdapter.__new__(AiocqhttpAdapter)
+    event = _FakeEvent(
+        {
+            "post_type": "message",
+            "message_type": "group",
+            "group_id": 654321,
+            "self_id": 123456,
+            "message_id": 782,
+            "message": [
+                {"type": "text", "data": {"text": "hello"}},
+                {"type": "inline_keyboard", "data": {"keyboard": []}},
+                {"type": "inline_keyboard", "data": {"keyboard": [{"text": "Open"}]}},
+                {"type": "text", "data": {"text": "world"}},
+            ],
+            "sender": {
+                "user_id": 111222,
+                "nickname": "tester",
+                "card": "tester-card",
+            },
+        }
+    )
+
+    abm = await adapter._convert_handle_message_event(event)
+
+    assert abm.message_str == "helloworld"
+    assert [
+        component.text for component in abm.message if isinstance(component, Plain)
+    ] == [
+        "hello",
+        "world",
+    ]
+    logger.warning.assert_not_called()
+    logger.debug.assert_called_once_with(
+        "Ignoring unsupported aiocqhttp message segment type: inline_keyboard, count=2"
+    )

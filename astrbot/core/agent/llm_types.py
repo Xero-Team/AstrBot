@@ -89,6 +89,8 @@ class ProviderRequest:
     """Function-call results from the previous request."""
     model: str | None = None
     """The model name; use the provider default when unset."""
+    _plugin_id: str | None = field(default=None, init=False, repr=False)
+    """Owning plugin identity stamped by the handler dispatcher."""
     _attachments_prepared: bool = field(default=False, repr=False, compare=False)
     """Runtime-only marker for idempotent event attachment preparation."""
     tool_history_mode: str = "full"
@@ -301,6 +303,8 @@ class LLMResponse:
     """The response or chunk ID."""
     usage: TokenUsage | None = None
     """The completion's token usage."""
+    context_token_usage: int | None = None
+    """Provider estimate of tokens retained in the conversation after this response."""
     provider_state: ProviderMessageState | None = None
     finish_reason: str | None = None
     incomplete_details: dict[str, Any] | None = None
@@ -331,6 +335,7 @@ class LLMResponse:
         refusal: str | None = None,
         citations: list[LLMCitation] | None = None,
         sources: list[LLMSource] | None = None,
+        context_token_usage: int | None = None,
     ) -> None:
         """Initialize a provider-neutral LLM completion."""
         if tools_call_args is None:
@@ -364,6 +369,7 @@ class LLMResponse:
             self.id = id
         if usage is not None:
             self.usage = usage
+        self.context_token_usage = context_token_usage
         self.provider_state = provider_state
         self.finish_reason = finish_reason
         self.incomplete_details = incomplete_details
@@ -406,7 +412,11 @@ class LLMResponse:
                     id=self.tools_call_ids[idx],
                     function=ToolCall.FunctionBody(
                         name=self.tools_call_name[idx],
-                        arguments=json.dumps(tool_call_arg),
+                        # backslashreplace re-escapes lone surrogates as \uXXXX so
+                        # the request body stays valid UTF-8.
+                        arguments=json.dumps(tool_call_arg, ensure_ascii=False)
+                        .encode("utf-8", "backslashreplace")
+                        .decode("utf-8"),
                     ),
                     extra_content=self.tools_call_extra_content.get(
                         self.tools_call_ids[idx]

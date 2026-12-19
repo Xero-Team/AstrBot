@@ -78,6 +78,7 @@ from astrbot.core.prompt_error_reply import (
 from astrbot.core.star.session_llm_manager import SessionServiceManager
 from astrbot.core.star.star_handler import EventType
 from astrbot.core.utils.error_redaction import safe_error
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.task_utils import create_tracked_task
 
 from ....context import PipelineContext, call_event_hook
@@ -121,6 +122,7 @@ def _history_merge_fields(
             index
             for index in range(len(message_to_save) - 1, -1, -1)
             if message_to_save[index].get("role") == "user"
+            and not message_to_save[index].get("_turn_continuation")
         ),
         None,
     )
@@ -301,17 +303,6 @@ class InternalAgentSubStage:
             stats=agent_runner.stats.to_dict(),
             resp=final_resp.completion_text if final_resp else None,
         )
-        create_tracked_task(
-            self.ctx.execution_context.background_tasks,
-            _record_internal_agent_stats(
-                event,
-                req,
-                agent_runner,
-                final_resp,
-                self.ctx.execution_context.database,
-            ),
-            name="record_internal_agent_stats",
-        )
         if (
             agent_runner.done()
             and not history_saved
@@ -438,10 +429,13 @@ class InternalAgentSubStage:
                     follow_up_capture
                 )
                 if follow_up_consumed_marked:
-                    event.set_extra(
-                        "_follow_up_captured",
-                        {"target_run_id": follow_up_capture.target_run_id},
-                    )
+                    follow_up = {"target_run_id": follow_up_capture.target_run_id}
+                    if (
+                        follow_up_capture.target_turn_id
+                        and event.get_platform_name() == "webchat"
+                    ):
+                        follow_up["_target_turn_id"] = follow_up_capture.target_turn_id
+                    event.set_extra("_follow_up_captured", follow_up)
                     logger.info(
                         "Follow-up ticket already consumed, stopping processing. umo=%s, seq=%s",
                         event.unified_msg_origin,
@@ -604,6 +598,7 @@ class InternalAgentSubStage:
                                         show_reasoning=show_reasoning,
                                         buffer_intermediate_messages=self.buffer_intermediate_messages,
                                     ),
+                                    plugin_id=getattr(req, "_plugin_id", None),
                                 ),
                             ),
                         )
@@ -627,16 +622,17 @@ class InternalAgentSubStage:
                                     ),
                                 )
                     else:
-                        async for _ in run_agent(
-                            agent_runner,
-                            self.max_step,
-                            self.show_tool_use,
-                            self.show_tool_call_result,
-                            stream_to_general,
-                            show_reasoning=show_reasoning,
-                            buffer_intermediate_messages=self.buffer_intermediate_messages,
-                        ):
-                            yield
+                        with plugin_scope(getattr(req, "_plugin_id", None)):
+                            async for _ in run_agent(
+                                agent_runner,
+                                self.max_step,
+                                self.show_tool_use,
+                                self.show_tool_call_result,
+                                stream_to_general,
+                                show_reasoning=show_reasoning,
+                                buffer_intermediate_messages=self.buffer_intermediate_messages,
+                            ):
+                                yield
 
                     await self._finalize_agent_response(
                         event,
@@ -739,7 +735,7 @@ class InternalAgentSubStage:
                 (
                     index
                     for index, message in enumerate(messages_to_save)
-                    if message.role == "user"
+                    if message.role == "user" and not message._turn_continuation
                 ),
                 default=0,
             )
@@ -830,11 +826,14 @@ class InternalAgentSubStage:
         req: ProviderRequest,
         agent_runner: AgentRunner,
         stream: AsyncGenerator[MessageChain | None],
+        *,
+        plugin_id: str | None = None,
     ) -> AsyncGenerator[MessageChain | None]:
         """Freeze streaming history after Agent completion, before send returns."""
         try:
-            async for chain in stream:
-                yield chain
+            with plugin_scope(plugin_id):
+                async for chain in stream:
+                    yield chain
             if agent_runner.done():
                 await self._capture_pending_history(event, req, agent_runner)
         finally:
@@ -949,50 +948,6 @@ def _is_blocked_provider_api_base(api_base: object) -> bool:
         hostname == blocked or hostname.endswith(f".{blocked}")
         for blocked in BLOCKED_PROVIDER_HOSTS
     )
-
-
-async def _record_internal_agent_stats(
-    event: AstrMessageEvent,
-    req: ProviderRequest | None,
-    agent_runner: AgentRunner | None,
-    final_resp: LLMResponse | None,
-    db,
-) -> None:
-    """Persist internal agent stats without affecting the user response flow."""
-    if agent_runner is None:
-        return
-
-    provider = agent_runner.provider
-    stats = agent_runner.stats
-    if provider is None or stats is None:
-        return
-
-    try:
-        provider_config = getattr(provider, "provider_config", {}) or {}
-        conversation_id = (
-            req.conversation.cid
-            if req is not None and req.conversation is not None
-            else None
-        )
-
-        if agent_runner.was_aborted():
-            status = "aborted"
-        elif final_resp is not None and final_resp.role == "err":
-            status = "error"
-        else:
-            status = "completed"
-
-        await db.insert_provider_stat(
-            umo=event.unified_msg_origin,
-            conversation_id=conversation_id,
-            provider_id=provider_config.get("id", "") or provider.meta().id,
-            provider_model=provider.get_model(),
-            status=status,
-            stats=stats.to_dict(),
-            agent_type="internal",
-        )
-    except Exception as e:
-        logger.warning("Persist provider stats failed: %s", safe_error("", e))
 
 
 async def _run_runtime_memory_postprocess(

@@ -36,7 +36,7 @@ from astrbot.core.db.po.prompts import Prompt, PromptFolder
 from astrbot.core.db.po.session_bridge import SessionBridgeDelivery, SessionBridgeRule
 from astrbot.core.db.po.sessions import PlatformSession, UmoAlias, UmoSender
 from astrbot.core.db.po.shares import ConversationShare
-from astrbot.core.db.po.statistics import PlatformStat, ProviderStat
+from astrbot.core.db.po.statistics import ChatRequestStat, PlatformStat, ProviderStat
 from astrbot.core.db.po.webchat import WebChatThread
 
 __all__ = [
@@ -48,6 +48,7 @@ __all__ = [
     "AuthPolicyOverride",
     "AuthRoleBinding",
     "AuthStepUpCredential",
+    "ChatRequestStat",
     "ChatUIProject",
     "CommandConfig",
     "CommandConflict",

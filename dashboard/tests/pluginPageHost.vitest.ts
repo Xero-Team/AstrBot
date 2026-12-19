@@ -343,6 +343,76 @@ describe('PluginPageHost', () => {
     wrapper.unmount();
   });
 
+  it('shows validated contributor contacts, project links, and funding links', async () => {
+    const { tm } = useModuleI18n('features.extension');
+    const plugin = {
+      name: 'astrbot_plugin_palette',
+      display_name: 'Palette',
+      author: 'Publisher',
+      contributors: [
+        {
+          name: ' Alice ',
+          contact: {
+            email: 'alice@example.org',
+            homepage: 'https://alice.example.org',
+          },
+        },
+        {
+          name: 'Bob',
+          contact: {
+            email: 'javascript:alert(1)',
+            homepage: 'http://bob.example.org',
+          },
+        },
+        { name: ' ' },
+      ],
+      links: {
+        homepage: 'https://example.org/plugin',
+        issues: 'javascript:alert(1)',
+        documentation: 'http://example.org/docs',
+        community: 'https://example.org/community',
+        funding: {
+          github: 'https://github.com/sponsors/alice',
+          afdian: 'https://afdian.com/a/alice',
+          patreon: 'http://patreon.com/alice',
+          custom: ['https://example.org/support', 'http://insecure.example'],
+        },
+      },
+    };
+    const wrapper = mount(PluginDetailPage, {
+      props: {
+        plugin,
+        state: { tm, router: { push: routerPush } },
+      },
+      global: { stubs: globalStubs },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Contributors');
+    expect(wrapper.text()).not.toContain('Publisher');
+    const contributors = wrapper.get('.detail-contributors');
+    const items = contributors.findAll('li');
+    expect(items).toHaveLength(2);
+    expect(
+      items[0].findAll('a').map((link) => link.attributes('href')),
+    ).toEqual(['mailto:alice@example.org', 'https://alice.example.org/']);
+    expect(items[1].findAll('a')).toHaveLength(0);
+    expect(wrapper.text()).toContain('https://example.org/plugin');
+    expect(wrapper.text()).toContain('https://example.org/community');
+    expect(wrapper.text()).not.toContain('javascript:alert(1)');
+    expect(wrapper.text()).not.toContain('http://example.org/docs');
+    expect(
+      wrapper
+        .findAll('.detail-info-table a.detail-link')
+        .map((link) => link.attributes('href')),
+    ).toEqual([
+      'https://github.com/sponsors/alice',
+      'https://afdian.com/a/alice',
+      'https://example.org/support',
+    ]);
+    wrapper.unmount();
+  });
+
   it('shows a localized update time for marketplace plugin details', async () => {
     const { tm } = useModuleI18n('features.extension');
     const plugin = {

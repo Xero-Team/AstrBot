@@ -29,6 +29,7 @@ class _Event:
         self.send = AsyncMock(side_effect=self._send)
         self.send_streaming = AsyncMock()
         self.stop_typing = AsyncMock()
+        self.stopped = False
 
     async def _send(self, _chain):
         next_result = next(self._send_results)
@@ -64,7 +65,7 @@ class _Event:
         return "test"
 
     def is_stopped(self):
-        return False
+        return self.stopped
 
 
 def _stage() -> RespondStage:
@@ -230,6 +231,34 @@ async def test_segmented_receipt_keeps_only_accepted_fragment():
 
     receipt = event.get_extra("delivery_receipt")
     assert receipt.status == "partial"
+    assert receipt.history_text == "first"
+
+
+@pytest.mark.asyncio
+async def test_segmented_reply_stops_after_agent_stop_request():
+    event = _Event(
+        MessageEventResult(chain=[Plain("first"), Plain("second"), Plain("third")]),
+        [_success()],
+    )
+    event.set_extra("agent_stop_requested", True)
+    original_send = event.send.side_effect
+
+    async def stop_after_first(chain):
+        result = await original_send(chain)
+        event.stopped = True
+        return result
+
+    event.send.side_effect = stop_after_first
+    stage = _stage()
+    stage.enable_seg = True
+    stage.only_llm_result = False
+    stage._calc_comp_interval = AsyncMock(return_value=0)
+
+    await stage.process(event)
+
+    event.send.assert_awaited_once()
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
     assert receipt.history_text == "first"
 
 

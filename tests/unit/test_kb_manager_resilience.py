@@ -10,6 +10,7 @@ These tests use lazy imports and mocks to avoid circular import issues
 in the astrbot core module chain.
 """
 
+import asyncio
 import logging
 import sys
 import types
@@ -110,6 +111,7 @@ async def test_update_kb_preserves_old_instance_when_reinit_fails(
 
     # Create KBHelper using __new__ to avoid __init__ side effects
     old_helper = KBHelper.__new__(KBHelper)
+    old_helper._vec_db_lock = asyncio.Lock()
     old_helper.kb = mock_knowledge_base
     old_helper.prov_mgr = mock_provider_manager
     old_helper.kb_db = mock_kb_db
@@ -215,6 +217,7 @@ async def test_update_kb_switches_instance_only_after_new_reinit_success(
     mock_provider_manager.get_provider_by_id.return_value = mock_embedding_provider
 
     old_helper = KBHelper.__new__(KBHelper)
+    old_helper._vec_db_lock = asyncio.Lock()
     old_helper.kb = mock_knowledge_base
     old_helper.prov_mgr = mock_provider_manager
     old_helper.kb_db = mock_kb_db
@@ -281,6 +284,7 @@ async def test_ensure_vec_db_clears_stale_init_error(
     mock_provider_manager.get_provider_by_id.return_value = mock_embedding_provider
 
     helper = KBHelper.__new__(KBHelper)
+    helper._vec_db_lock = asyncio.Lock()
     helper.kb = mock_knowledge_base
     helper.prov_mgr = mock_provider_manager
     helper.kb_db = mock_kb_db
@@ -330,6 +334,7 @@ async def test_ensure_vec_db_falls_back_to_exact_without_faiss(
     mock_provider_manager.get_provider_by_id.return_value = mock_embedding_provider
 
     helper = KBHelper.__new__(KBHelper)
+    helper._vec_db_lock = asyncio.Lock()
     helper.kb = mock_knowledge_base
     helper.prov_mgr = mock_provider_manager
     helper.kb_db = mock_kb_db
@@ -379,6 +384,7 @@ async def test_ensure_vec_db_warns_when_existing_faiss_index_is_unreadable(
     (kb_dir / "index.faiss").write_bytes(b"legacy-index")
 
     helper = KBHelper.__new__(KBHelper)
+    helper._vec_db_lock = asyncio.Lock()
     helper.kb = mock_knowledge_base
     helper.prov_mgr = mock_provider_manager
     helper.kb_db = mock_kb_db
@@ -427,6 +433,7 @@ async def test_ensure_vec_db_sets_init_error_on_failure(
     mock_provider_manager.get_provider_by_id.return_value = None
 
     helper = KBHelper.__new__(KBHelper)
+    helper._vec_db_lock = asyncio.Lock()
     helper.kb = mock_knowledge_base
     helper.prov_mgr = mock_provider_manager
     helper.kb_db = mock_kb_db
@@ -567,6 +574,7 @@ async def test_delete_kb_restores_directory_when_metadata_delete_fails(
         from astrbot.core.knowledge_base.kb_helper import KBHelper
 
         helper = KBHelper.__new__(KBHelper)
+        helper._vec_db_lock = asyncio.Lock()
         helper.kb_dir = kb_dir
         helper.terminate = AsyncMock()
         return await KBHelper.stage_vec_db_deletion(helper)
@@ -601,6 +609,7 @@ async def test_terminate_drops_closed_vector_store():
     from astrbot.core.knowledge_base.kb_helper import KBHelper
 
     helper = KBHelper.__new__(KBHelper)
+    helper._vec_db_lock = asyncio.Lock()
     vec_db = SimpleNamespace(close=AsyncMock())
     helper.vec_db = vec_db
 
@@ -630,3 +639,186 @@ async def test_faiss_single_insert_rolls_back_document_on_vector_failure():
         await vec_db.insert("content", metadata={}, id="doc-1")
 
     vec_db.document_storage.delete_document_by_doc_id.assert_awaited_once_with("doc-1")
+
+
+@pytest.fixture
+def vec_db_factory():
+    from astrbot.core.db.vec_db.base import VectorStore
+
+    def create(_backend, *, embedding_provider, rerank_provider, **paths):
+        db = MagicMock(spec=VectorStore)
+        db.embedding_provider = embedding_provider
+        db.rerank_provider = rerank_provider
+        db.initialize = AsyncMock()
+        db.close = AsyncMock()
+        return db
+
+    with patch(
+        "astrbot.core.db.vec_db.create_vector_store",
+        side_effect=create,
+    ) as factory:
+        yield factory
+
+
+@pytest.fixture
+def vec_db_helper(
+    stub_provider_manager_module,
+    mock_kb_db,
+    mock_knowledge_base,
+    mock_provider_manager,
+    mock_embedding_provider,
+    tmp_path,
+):
+    from astrbot.core.knowledge_base.kb_helper import KBHelper
+
+    mock_provider_manager.get_provider_by_id.return_value = mock_embedding_provider
+    return KBHelper(
+        mock_kb_db,
+        mock_knowledge_base,
+        mock_provider_manager,
+        str(tmp_path),
+        MagicMock(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_initialization_closes_candidate_without_installing_it(
+    vec_db_helper, vec_db_factory
+):
+    helper = vec_db_helper
+    candidate = MagicMock(
+        initialize=AsyncMock(side_effect=RuntimeError("initialization failed")),
+        close=AsyncMock(),
+    )
+    vec_db_factory.side_effect = [candidate]
+    with pytest.raises(RuntimeError, match="initialization failed"):
+        await helper.initialize()
+    candidate.close.assert_awaited_once()
+    assert not hasattr(helper, "vec_db")
+    await helper.terminate()
+
+
+@pytest.mark.asyncio
+async def test_ensure_vec_db_reuses_initialized_database(vec_db_helper, vec_db_factory):
+    helper = vec_db_helper
+    helper.init_error = "Previous initialization failed"
+    await helper.initialize()
+    db = helper.vec_db
+    assert helper.init_error is None
+    assert await helper._ensure_vec_db() is db
+    vec_db_factory.assert_called_once()
+    db.initialize.assert_awaited_once()
+    db.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ensure_vec_db_preserves_init_error_when_provider_missing(vec_db_helper):
+    helper = vec_db_helper
+    helper.init_error = "Previous initialization failed"
+    helper.prov_mgr.get_provider_by_id.return_value = None
+    with pytest.raises(ValueError, match="无法找到"):
+        await helper.initialize()
+    assert helper.init_error == "Previous initialization failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["initialize", "terminate"])
+async def test_lifecycle_waits_for_in_progress_initialization(
+    vec_db_helper, vec_db_factory, operation
+):
+    helper = vec_db_helper
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def initialize():
+        started.set()
+        await release.wait()
+
+    create = vec_db_factory.side_effect
+
+    def create_slow_db(backend, **kwargs):
+        db = create(backend, **kwargs)
+        db.initialize.side_effect = initialize
+        return db
+
+    vec_db_factory.side_effect = create_slow_db
+    first = asyncio.create_task(helper._ensure_vec_db())
+    await asyncio.wait_for(started.wait(), timeout=5)
+    asyncio.get_running_loop().call_soon(release.set)
+    if operation == "terminate":
+        await helper.terminate()
+        db = await first
+        db.close.assert_awaited_once()
+    else:
+        db = await helper._ensure_vec_db()
+        assert await first is db
+    vec_db_factory.assert_called_once()
+    db.initialize.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["embedding", "rerank"])
+async def test_replacement_is_installed_before_old_database_closes(
+    vec_db_helper, vec_db_factory, mock_embedding_provider, provider
+):
+    helper = vec_db_helper
+    await helper.initialize()
+    old = helper.vec_db
+    replacement_provider = MagicMock()
+    if provider == "embedding":
+        helper.prov_mgr.get_provider_by_id.return_value = replacement_provider
+    else:
+        helper.kb.rerank_provider_id = "rerank"
+        helper.prov_mgr.get_provider_by_id.side_effect = {
+            helper.kb.embedding_provider_id: mock_embedding_provider,
+            "rerank": replacement_provider,
+        }.get
+
+    async def close_old():
+        assert helper.vec_db is not old
+        helper.vec_db.initialize.assert_awaited_once()
+
+    old.close.side_effect = close_old
+    await helper.initialize()
+    new = helper.vec_db
+    assert getattr(new, f"{provider}_provider") is replacement_provider
+    assert await helper._ensure_vec_db() is new
+    old.close.assert_awaited_once()
+    new.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_failed_replacement_closes_candidate_and_preserves_old_database(
+    vec_db_helper, vec_db_factory, mock_embedding_provider, error
+):
+    helper = vec_db_helper
+    await helper.initialize()
+    old = helper.vec_db
+    helper.prov_mgr.get_provider_by_id.return_value = MagicMock()
+    candidate = MagicMock(initialize=AsyncMock(side_effect=error), close=AsyncMock())
+    vec_db_factory.side_effect = [candidate]
+    with pytest.raises(error):
+        await helper.initialize()
+    candidate.close.assert_awaited_once()
+    assert helper.vec_db is old
+    helper.prov_mgr.get_provider_by_id.return_value = mock_embedding_provider
+    assert await helper._ensure_vec_db() is old
+    old.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_terminate_is_safe_before_and_after_initialization(
+    vec_db_helper, vec_db_factory
+):
+    helper = vec_db_helper
+    await helper.terminate()
+    await helper.initialize()
+    old = helper.vec_db
+    await asyncio.gather(helper.terminate(), helper.terminate())
+    old.close.assert_awaited_once()
+    await helper.initialize()
+    new = helper.vec_db
+    assert new is not old
+    await helper.terminate()
+    new.close.assert_awaited_once()

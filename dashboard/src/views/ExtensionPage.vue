@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import AstrBotConfig from '@/components/shared/AstrBotConfig.vue';
-import ConsoleDisplayer from '@/components/shared/ConsoleDisplayer.vue';
 import ReadmeDialog from '@/components/shared/ReadmeDialog.vue';
 import ProxySelector from '@/components/shared/ProxySelector.vue';
 import UninstallConfirmDialog from '@/components/shared/UninstallConfirmDialog.vue';
@@ -11,10 +10,12 @@ import ComponentPanel from '@/components/extension/componentPanel/index.vue';
 import InstalledPluginsTab from './extension/InstalledPluginsTab.vue';
 import MarketPluginsTab from './extension/MarketPluginsTab.vue';
 import PluginDetailPage from './extension/PluginDetailPage.vue';
+import PluginUpdateChangelog from './extension/PluginUpdateChangelog.vue';
 import { useExtensionPage } from './extension/useExtensionPage';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
 import { docsHref } from '@/utils/docsHref';
+import { safeHttpsUrl } from '@/utils/safeUrl';
 import {
   readRoutePluginId,
   resolveSelectedMarketPlugin,
@@ -40,20 +41,23 @@ const {
   snack_show,
   snack_success,
   configDialog,
+  configSubmitting,
   extension_config,
   pluginMarketData,
-  loadingDialog,
   curr_namespace,
+  updatingAll,
   readmeDialog,
-  forceUpdateDialog,
   updateConfirmDialog,
+  updateSubmitting,
   updateAllConfirmDialog,
+  updateAllError,
   changelogDialog,
   loading_,
   dangerConfirmDialog,
   selectedMarketInstallPlugin,
-  installSupport,
-  versionSupportDialog,
+  marketInstallLink,
+  installSubmitting,
+  resolveMarketInstallLink,
   showUninstallDialog,
   showSourceDialog,
   showSourceManagerDialog,
@@ -69,13 +73,9 @@ const {
   upload_file,
   uploadTab,
   updatableExtensions,
-  resetLoadingDialog,
   handleUninstallConfirm,
-  closeUpdateConfirmDialog,
   confirmUpdatePlugin,
-  confirmUpdateAll,
-  cancelUpdateAll,
-  confirmForceUpdate,
+  updateAllExtensions,
   updateConfig,
   updatePluginLogLevel,
   pluginLogLevelSaving,
@@ -89,8 +89,6 @@ const {
   removeCustomSource,
   confirmRemoveSource,
   saveCustomSource,
-  continueInstallIgnoringVersionWarning,
-  cancelInstallOnVersionWarning,
   newExtension,
   normalizePlatformList,
   getPlatformDisplayList,
@@ -188,6 +186,13 @@ const installDialogPluginLogo = computed(() => {
   return typeof logo === 'string' && logo.trim() ? logo : defaultPluginIcon;
 });
 
+const handleInstallLogoError = (event: Event) => {
+  const target = event.target as HTMLImageElement | null;
+  if (target && target.getAttribute('src') !== defaultPluginIcon) {
+    target.src = defaultPluginIcon;
+  }
+};
+
 const updateDialogPlugin = computed(
   () => selectedUpdateMarketPlugin.value || selectedUpdateExtension.value,
 );
@@ -203,6 +208,32 @@ const updateDialogCurrentVersion = computed(() =>
 const updateDialogTargetVersion = computed(() =>
   String(selectedUpdateMarketPlugin.value?.version || '').trim(),
 );
+
+const updateDialogChangelogUrl = computed(
+  () => safeHttpsUrl(selectedUpdateMarketPlugin.value?.changelog_url) || '',
+);
+
+const updateChangelogKey = computed(() =>
+  JSON.stringify([
+    updateConfirmDialog.extensionName,
+    updateConfirmDialog.failedDirName,
+    updateDialogTargetVersion.value,
+    updateDialogChangelogUrl.value,
+  ]),
+);
+const updateChangelogMissing = ref(false);
+const showUpdateChangelog = computed(
+  () =>
+    !updateConfirmDialog.force &&
+    Boolean(
+      updateDialogTargetVersion.value && updateDialogChangelogUrl.value,
+    ) &&
+    !updateChangelogMissing.value,
+);
+
+watch([() => updateConfirmDialog.show, updateChangelogKey], () => {
+  updateChangelogMissing.value = false;
+});
 
 const updateDialogPluginLogo = computed(() => {
   const logo =
@@ -346,6 +377,7 @@ const updateDialogPluginLogo = computed(() => {
   <!-- 配置对话框 -->
   <v-dialog
     v-model="configDialog"
+    :persistent="configSubmitting"
     max-width="900"
     scrollable
     :aria-label="tm('dialogs.config.title')"
@@ -354,7 +386,10 @@ const updateDialogPluginLogo = computed(() => {
       <v-card-title class="text-headline-medium pa-4 pl-6 pb-0">{{
         tm('dialogs.config.title')
       }}</v-card-title>
-      <v-card-text class="extension-config-dialog__content">
+      <v-card-text
+        class="extension-config-dialog__content"
+        :inert="configSubmitting"
+      >
         <div
           class="d-flex align-center justify-space-between flex-wrap ga-3 mb-4"
         >
@@ -395,71 +430,21 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-text>
       <v-card-actions class="extension-config-dialog__actions">
         <v-spacer></v-spacer>
-        <v-btn color="primary" variant="text" @click="updateConfig">{{
-          tm('buttons.saveAndClose')
-        }}</v-btn>
-        <v-btn color="primary" variant="text" @click="configDialog = false">{{
-          tm('buttons.close')
-        }}</v-btn>
-      </v-card-actions>
-    </v-card>
-  </v-dialog>
-
-  <!-- 加载对话框 -->
-  <v-dialog
-    v-model="loadingDialog.show"
-    width="700"
-    persistent
-    transition="dialog-transition"
-    :aria-label="loadingDialog.title"
-  >
-    <v-card class="app-dialog">
-      <v-card-title class="text-title-medium">{{
-        loadingDialog.title
-      }}</v-card-title>
-      <v-card-text class="extension-loading-dialog__content">
-        <v-progress-linear
-          v-if="loadingDialog.statusCode === 0"
-          indeterminate
+        <v-btn
           color="primary"
-          class="mb-4"
-        ></v-progress-linear>
-
-        <v-fade-transition>
-          <div v-if="loadingDialog.statusCode !== 0" class="py-8 text-center">
-            <v-icon
-              class="mb-6"
-              :color="loadingDialog.statusCode === 1 ? 'success' : 'error'"
-              :icon="
-                loadingDialog.statusCode === 1
-                  ? 'mdi-check-circle-outline'
-                  : 'mdi-alert-circle-outline'
-              "
-              size="128"
-            ></v-icon>
-            <div class="text-title-large font-weight-bold">
-              {{ loadingDialog.result }}
-            </div>
-          </div>
-        </v-fade-transition>
-
-        <div class="extension-loading-dialog__logs">
-          <h3>{{ tm('dialogs.loading.logs') }}</h3>
-          <ConsoleDisplayer
-            history-num="10"
-            class="extension-loading-dialog__console"
-          >
-          </ConsoleDisplayer>
-        </div>
-      </v-card-text>
-
-      <v-divider></v-divider>
-
-      <v-card-actions class="pa-4">
-        <v-spacer></v-spacer>
-        <v-btn color="primary" variant="text" @click="resetLoadingDialog">{{
-          tm('buttons.close')
-        }}</v-btn>
+          variant="text"
+          :loading="configSubmitting"
+          :disabled="configSubmitting"
+          @click="updateConfig"
+          >{{ tm('buttons.saveAndClose') }}</v-btn
+        >
+        <v-btn
+          color="primary"
+          variant="text"
+          :disabled="configSubmitting"
+          @click="configDialog = false"
+          >{{ tm('buttons.close') }}</v-btn
+        >
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -505,7 +490,9 @@ const updateDialogPluginLogo = computed(() => {
   <!-- 更新全部插件确认对话框 -->
   <v-dialog
     v-model="updateAllConfirmDialog.show"
+    :persistent="updatingAll"
     max-width="420"
+    scrollable
     :aria-label="tm('dialogs.updateAllConfirm.title')"
   >
     <v-card class="app-dialog">
@@ -514,7 +501,15 @@ const updateDialogPluginLogo = computed(() => {
         {{ tm('dialogs.updateAllConfirm.title') }}
       </v-card-title>
       <v-card-text>
-        <p class="text-body-1">
+        <v-alert
+          v-if="updateAllError"
+          type="error"
+          variant="tonal"
+          class="extension-update-all-error"
+        >
+          {{ updateAllError }}
+        </v-alert>
+        <p v-else class="text-body-1">
           {{
             tm('dialogs.updateAllConfirm.message', {
               count: updatableExtensions.length,
@@ -524,12 +519,20 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-text>
       <v-card-actions class="pa-4">
         <v-spacer></v-spacer>
-        <v-btn variant="text" @click="cancelUpdateAll">{{
-          tm('buttons.cancel')
-        }}</v-btn>
-        <v-btn color="warning" variant="flat" @click="confirmUpdateAll">{{
-          tm('dialogs.updateAllConfirm.confirm')
-        }}</v-btn>
+        <v-btn
+          variant="text"
+          :disabled="updatingAll"
+          @click="updateAllConfirmDialog.show = false"
+          >{{ tm('buttons.cancel') }}</v-btn
+        >
+        <v-btn
+          color="warning"
+          variant="flat"
+          :loading="updatingAll"
+          :disabled="updatingAll || updatableExtensions.length === 0"
+          @click="updateAllExtensions"
+          >{{ tm('dialogs.updateAllConfirm.confirm') }}</v-btn
+        >
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -600,54 +603,73 @@ const updateDialogPluginLogo = computed(() => {
     </v-card>
   </v-dialog>
 
-  <!-- 版本不兼容警告对话框 -->
-  <v-dialog
-    v-model="versionSupportDialog.show"
-    width="520"
-    persistent
-    :aria-label="tm('dialogs.versionSupport.title')"
-  >
-    <v-card>
-      <v-card-title class="text-title-medium d-flex align-center">
-        <v-icon color="warning" class="mr-2">mdi-alert</v-icon>
-        {{ tm('dialogs.versionSupport.title') }}
-      </v-card-title>
-      <v-card-text>
-        <div class="mb-2">{{ tm('dialogs.versionSupport.message') }}</div>
-        <div class="text-medium-emphasis">
-          {{ versionSupportDialog.message }}
-        </div>
-      </v-card-text>
-      <v-card-actions>
-        <v-spacer></v-spacer>
-        <v-btn @click="cancelInstallOnVersionWarning">
-          {{ tm('dialogs.versionSupport.cancel') }}
-        </v-btn>
-        <v-btn color="warning" @click="continueInstallIgnoringVersionWarning">
-          {{ tm('dialogs.versionSupport.confirm') }}
-        </v-btn>
-      </v-card-actions>
-    </v-card>
-  </v-dialog>
-
   <!-- 上传插件对话框 -->
   <v-dialog
-    v-model="dialog"
+    :model-value="dialog"
+    :persistent="installSubmitting || marketInstallLink?.saving"
     width="500"
-    :aria-label="tm('dialogs.install.title')"
+    :aria-label="
+      tm(
+        marketInstallLink?.needsSource
+          ? 'market.addSource'
+          : 'dialogs.install.title',
+      )
+    "
+    @update:model-value="!$event && closeInstallDialog()"
   >
     <v-card class="app-dialog">
       <v-card-title class="text-headline-small pa-4 pb-0 pl-6">
-        {{ tm('dialogs.install.title') }}
+        {{
+          tm(
+            marketInstallLink?.needsSource
+              ? 'market.addSource'
+              : 'dialogs.install.title',
+          )
+        }}
       </v-card-title>
 
       <div class="v-card-text">
-        <div v-if="selectedMarketInstallPlugin" class="market-install-confirm">
+        <div v-if="marketInstallLink && !selectedMarketInstallPlugin">
+          <template v-if="marketInstallLink.needsSource">
+            <p>{{ tm('dialogs.install.sourceRequired') }}</p>
+            <p class="market-install-source__url text-medium-emphasis mt-2">
+              {{ marketInstallLink.registryUrl }}
+            </p>
+          </template>
+          <div
+            v-if="marketInstallLink.loading"
+            class="d-flex align-center ga-3 mt-4"
+            role="status"
+          >
+            <v-progress-circular indeterminate color="primary" size="24" />
+            <span v-if="marketInstallLink.saving">{{
+              tm('dialogs.install.savingSource')
+            }}</span>
+            <span v-else-if="marketInstallLink.needsSource">{{
+              tm('dialogs.install.validatingSource')
+            }}</span>
+            <span v-else>{{ tm('dialogs.install.loadingPlugin') }}</span>
+          </div>
+          <v-alert
+            v-if="marketInstallLink.error"
+            type="error"
+            variant="tonal"
+            class="mt-4"
+          >
+            {{ marketInstallLink.error }}
+          </v-alert>
+        </div>
+
+        <div
+          v-else-if="selectedMarketInstallPlugin"
+          class="market-install-confirm"
+        >
           <div class="market-install-confirm__header">
             <img
               :src="installDialogPluginLogo"
               :alt="installDialogPluginName"
               class="market-install-confirm__logo"
+              @error="handleInstallLogoError"
             />
             <div class="market-install-confirm__meta">
               <div class="market-install-confirm__name">
@@ -678,6 +700,16 @@ const updateDialogPluginLogo = computed(() => {
 
           <div v-if="selectedInstallPlugin" class="mt-4">
             <v-chip
+              v-if="selectedInstallPlugin.version"
+              size="small"
+              color="secondary"
+              variant="outlined"
+              class="mr-2 mb-2"
+            >
+              {{ tm('table.headers.version') }}:
+              {{ selectedInstallPlugin.version }}
+            </v-chip>
+            <v-chip
               v-if="selectedInstallPlugin.astrbot_version"
               size="small"
               color="secondary"
@@ -705,17 +737,14 @@ const updateDialogPluginLogo = computed(() => {
               }}
             </v-chip>
             <v-alert
-              v-if="
-                selectedInstallPlugin.astrbot_version &&
-                installSupport.checked &&
-                !installSupport.supported
-              "
-              type="warning"
+              v-if="selectedInstallPlugin.astrbot_version_supported === false"
+              type="error"
               variant="tonal"
               density="comfortable"
               class="market-install-alert mt-2 mb-3"
+              :title="tm('messages.incompatibleAstrbotVersion')"
             >
-              {{ installSupport.message }}
+              {{ selectedInstallPlugin.astrbot_support_message }}
             </v-alert>
           </div>
 
@@ -736,6 +765,19 @@ const updateDialogPluginLogo = computed(() => {
           </div>
 
           <v-alert
+            v-if="
+              marketInstallLink &&
+              selectedMarketInstallPlugin.tags?.includes('danger')
+            "
+            type="warning"
+            variant="tonal"
+            density="comfortable"
+            class="market-install-alert mt-4"
+          >
+            {{ tm('dialogs.danger_warning.message') }}
+          </v-alert>
+
+          <v-alert
             v-if="installUsesGithubSource"
             type="warning"
             variant="tonal"
@@ -749,7 +791,11 @@ const updateDialogPluginLogo = computed(() => {
         </div>
 
         <template v-else>
-          <v-tabs v-model="uploadTab" color="primary">
+          <v-tabs
+            v-model="uploadTab"
+            color="primary"
+            :disabled="installSubmitting"
+          >
             <v-tab value="file">{{ tm('dialogs.install.fromFile') }}</v-tab>
             <v-tab value="url">{{ tm('dialogs.install.fromUrl') }}</v-tab>
           </v-tabs>
@@ -804,6 +850,7 @@ const updateDialogPluginLogo = computed(() => {
                 <v-text-field
                   v-model="extension_url"
                   :label="tm('upload.enterUrl')"
+                  :readonly="installSubmitting"
                   variant="outlined"
                   prepend-inner-icon="mdi-link"
                   hide-details
@@ -842,16 +889,15 @@ const updateDialogPluginLogo = computed(() => {
                   </v-chip>
                   <v-alert
                     v-if="
-                      selectedInstallPlugin.astrbot_version &&
-                      installSupport.checked &&
-                      !installSupport.supported
+                      selectedInstallPlugin.astrbot_version_supported === false
                     "
-                    type="warning"
+                    type="error"
                     variant="tonal"
                     density="comfortable"
                     class="market-install-alert mt-2 mb-3"
+                    :title="tm('messages.incompatibleAstrbotVersion')"
                   >
-                    {{ installSupport.message }}
+                    {{ selectedInstallPlugin.astrbot_support_message }}
                   </v-alert>
                 </div>
 
@@ -892,14 +938,40 @@ const updateDialogPluginLogo = computed(() => {
 
       <div class="v-card-actions">
         <v-spacer></v-spacer>
-        <v-btn variant="text" @click="closeInstallDialog">{{
-          tm('buttons.cancel')
-        }}</v-btn>
         <v-btn
+          variant="text"
+          :disabled="installSubmitting || marketInstallLink?.saving"
+          @click="closeInstallDialog"
+          >{{ tm('buttons.cancel') }}</v-btn
+        >
+        <v-btn
+          v-if="marketInstallLink && !selectedMarketInstallPlugin"
+          v-show="
+            !marketInstallLink.loading &&
+            (marketInstallLink.needsSource || marketInstallLink.error)
+          "
+          color="primary"
+          variant="tonal"
+          @click="resolveMarketInstallLink(marketInstallLink.needsSource)"
+        >
+          {{
+            tm(
+              marketInstallLink.needsSource
+                ? 'dialogs.install.addSourceAndContinue'
+                : 'dialogs.install.retryPreview',
+            )
+          }}
+        </v-btn>
+        <v-btn
+          v-else
           color="primary"
           variant="text"
-          :loading="loading_"
-          :disabled="loading_"
+          :loading="installSubmitting"
+          :disabled="
+            loading_ ||
+            installSubmitting ||
+            selectedMarketInstallPlugin?.astrbot_version_supported === false
+          "
           @click="newExtension()"
           >{{ tm('buttons.install') }}</v-btn
         >
@@ -1099,12 +1171,34 @@ const updateDialogPluginLogo = computed(() => {
   <!-- Update plugin confirmation dialog -->
   <v-dialog
     v-model="updateConfirmDialog.show"
-    width="500"
-    :aria-label="tm('dialogs.update.title')"
+    :width="showUpdateChangelog ? 720 : 500"
+    :persistent="updateSubmitting"
+    :scrollable="showUpdateChangelog"
+    :aria-label="
+      tm(
+        updateConfirmDialog.force
+          ? 'dialogs.forceUpdate.title'
+          : 'dialogs.update.title',
+      )
+    "
   >
     <v-card class="app-dialog">
-      <v-card-title class="text-headline-small pa-4 pb-0 pl-6">
-        {{ tm('dialogs.update.title') }}
+      <v-card-title
+        class="text-headline-small pa-4 pb-0 pl-6 d-flex align-center"
+      >
+        <v-icon
+          v-if="updateConfirmDialog.force"
+          color="info"
+          class="mr-2"
+          icon="mdi-information-outline"
+        />
+        {{
+          tm(
+            updateConfirmDialog.force
+              ? 'dialogs.forceUpdate.title'
+              : 'dialogs.update.title',
+          )
+        }}
       </v-card-title>
       <v-card-text>
         <div class="market-install-confirm">
@@ -1134,6 +1228,22 @@ const updateDialogPluginLogo = computed(() => {
               </div>
             </div>
           </div>
+
+          <p v-if="updateConfirmDialog.force" class="mt-4">
+            {{ tm('dialogs.forceUpdate.message') }}
+          </p>
+
+          <template v-if="updateConfirmDialog.show && showUpdateChangelog">
+            <v-divider class="my-4" />
+            <div class="market-install-confirm__section-title">
+              {{ tm('detail.changelogTitle') }}
+            </div>
+            <PluginUpdateChangelog
+              :key="updateChangelogKey"
+              :url="updateDialogChangelogUrl"
+              @missing="updateChangelogMissing = true"
+            />
+          </template>
 
           <v-divider class="my-4" />
 
@@ -1168,38 +1278,28 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-text>
       <v-card-actions>
         <v-spacer></v-spacer>
-        <v-btn variant="text" @click="closeUpdateConfirmDialog">
+        <v-btn
+          variant="text"
+          :disabled="updateSubmitting"
+          @click="updateConfirmDialog.show = false"
+        >
           {{ tm('buttons.cancel') }}
         </v-btn>
-        <v-btn color="primary" variant="flat" @click="confirmUpdatePlugin">
-          {{ tm('dialogs.update.confirm') }}
+        <v-btn
+          color="primary"
+          variant="flat"
+          :loading="updateSubmitting"
+          :disabled="updateSubmitting || !selectedUpdateExtension"
+          @click="confirmUpdatePlugin"
+        >
+          {{
+            tm(
+              updateConfirmDialog.force
+                ? 'dialogs.forceUpdate.confirm'
+                : 'dialogs.update.confirm',
+            )
+          }}
         </v-btn>
-      </v-card-actions>
-    </v-card>
-  </v-dialog>
-
-  <!-- 强制更新确认对话框 -->
-  <v-dialog
-    v-model="forceUpdateDialog.show"
-    max-width="420"
-    :aria-label="tm('dialogs.forceUpdate.title')"
-  >
-    <v-card class="app-dialog">
-      <v-card-title class="text-title-small d-flex align-center">
-        <v-icon color="info" class="mr-2">mdi-information-outline</v-icon>
-        {{ tm('dialogs.forceUpdate.title') }}
-      </v-card-title>
-      <v-card-text>
-        {{ tm('dialogs.forceUpdate.message') }}
-      </v-card-text>
-      <v-card-actions>
-        <v-spacer></v-spacer>
-        <v-btn variant="text" @click="forceUpdateDialog.show = false">{{
-          tm('buttons.cancel')
-        }}</v-btn>
-        <v-btn color="primary" variant="flat" @click="confirmForceUpdate">{{
-          tm('dialogs.forceUpdate.confirm')
-        }}</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -1323,6 +1423,11 @@ const updateDialogPluginLogo = computed(() => {
   flex-shrink: 0;
 }
 
+.extension-update-all-error {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .source-manager-dialog__content {
   flex: 1 1 auto;
   min-height: 0;
@@ -1332,19 +1437,5 @@ const updateDialogPluginLogo = computed(() => {
 
 .source-manager-dialog__actions {
   flex-shrink: 0;
-}
-
-.extension-loading-dialog__content {
-  max-height: calc(100dvh - 200px);
-  overflow-y: auto;
-}
-
-.extension-loading-dialog__logs {
-  margin-top: var(--astrbot-space-8);
-}
-
-.extension-loading-dialog__console {
-  height: 200px;
-  margin: var(--astrbot-space-4) 0 var(--astrbot-space-6);
 }
 </style>

@@ -5,7 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 vi.mock('@/router', () => ({
-  router: { push: vi.fn(), replace: vi.fn(), beforeEach: vi.fn() },
+  router: {
+    push: vi.fn(),
+    replace: vi.fn(),
+    beforeEach: vi.fn(),
+    currentRoute: { value: { query: {} } },
+    resolve: (to: string) => ({ path: String(to).split('?')[0], query: {} }),
+  },
 }));
 vi.mock('vue-router', async () => {
   const actual =
@@ -149,6 +155,12 @@ describe('coverage closeout', () => {
           $meta: {
             schema_version: 1,
             name: 'Example Market',
+            categories: [
+              { id: 'chat', display_name: ' Chat ', order: 0 },
+              { id: 'Chat', display_name: 'Ignored', order: 1 },
+              { id: 'bad id', display_name: 'Ignored', order: 2 },
+              { id: 'unused', display_name: 'Unused', order: 3 },
+            ],
           },
           broken: null,
           from_platform: {
@@ -196,6 +208,9 @@ describe('coverage closeout', () => {
     expect(
       market.find((item) => item.name === 'Support')?.market_plugin_id,
     ).toBe('owner/Support');
+    expect(
+      market.find((item) => item.name === 'Support')?.market_category,
+    ).toEqual({ id: 'chat', display_name: 'Chat', order: 0 });
     expect(await common.getPluginCollections()).toBe(common.pluginMarketData);
     await common.getPluginCollections(false, 'https://registry.example');
     expect(api.pluginApi.market).toHaveBeenCalledWith({

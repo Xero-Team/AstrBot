@@ -64,7 +64,9 @@ def _bridge() -> OpenApiWebSocketChatBridge:
     async def insert_user_message(_session_id, _effective_username, _message_parts):
         pass
 
-    async def save_bot_message(_session_id, _message_parts, _agent_stats, _refs):
+    async def save_bot_message(
+        _session_id, _message_parts, _agent_stats, _refs, *, record=None
+    ):
         return None
 
     return OpenApiWebSocketChatBridge(
@@ -293,8 +295,8 @@ async def test_handle_chat_ws_send_reduces_queue_results_and_persists_native_ref
     async def insert_user_message(*_args):
         return None
 
-    async def save_bot_message(*args):
-        saved.append(args)
+    async def save_bot_message(*args, record=None):
+        saved.append((args, record))
         return SimpleNamespace(id=99, created_at=datetime.now(UTC))
 
     bridge = OpenApiWebSocketChatBridge(
@@ -368,12 +370,20 @@ async def test_handle_chat_ws_send_reduces_queue_results_and_persists_native_ref
         send_error=send_error,
     )
 
-    assert len(saved) == 1
-    _, parts, agent_stats, refs = saved[0]
+    assert len(saved) == 2
+    first_args, first_record = saved[0]
+    last_args, last_record = saved[1]
+    assert first_record is None
+    assert last_record is not None
+    assert last_args[:4] == first_args[:4]
+    _, parts, agent_stats, refs = last_args
     assert parts == [
+        {
+            "type": "tool_call",
+            "tool_calls": [{"id": "tool-1", "name": "search", "phase": "unknown"}],
+        },
         {"type": "plain", "text": "answer"},
         {"type": "file", "attachment_id": "attachment-1"},
-        {"type": "tool_call", "tool_calls": [{"id": "tool-1", "name": "search"}]},
     ]
     assert agent_stats == {"latency": 3}
     assert refs == {"used": [{"url": "https://example.com", "title": "Tool source"}]}
@@ -734,8 +744,8 @@ async def test_handle_chat_ws_send_persists_error_part(monkeypatch):
 
     saved = []
 
-    async def save_bot_message(*args):
-        saved.append(args)
+    async def save_bot_message(*args, record=None):
+        saved.append((args, record))
         return SimpleNamespace(id=99, created_at=datetime.now(UTC))
 
     bridge = OpenApiWebSocketChatBridge(
@@ -781,7 +791,7 @@ async def test_handle_chat_ws_send_persists_error_part(monkeypatch):
     )
 
     assert len(saved) == 1
-    assert saved[0][1] == [
+    assert saved[0][0][1] == [
         {"type": "plain", "text": "Partial reply"},
         {"type": "error", **error},
     ]

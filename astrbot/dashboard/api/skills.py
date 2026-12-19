@@ -2,6 +2,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from astrbot import logger
 from astrbot.core.auth.models import Resource
@@ -83,6 +84,7 @@ def _archive_response(archive: SkillArchive):
         archive.path,
         filename=archive.filename,
         media_type="application/zip",
+        background=BackgroundTask(archive.path.unlink, missing_ok=True),
     )
 
 

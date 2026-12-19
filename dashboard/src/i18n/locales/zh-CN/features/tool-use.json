@@ -16,8 +16,6 @@
     "buttons": {
       "refresh": "刷新",
       "add": "新增服务器",
-      "useTemplateStdio": "Stdio 模板",
-      "useTemplateStreamableHttp": "Streamable HTTP 模板",
       "catalog": "浏览资源和 Prompt",
       "authorize": "OAuth 授权",
       "sync": "同步服务器"
@@ -71,7 +69,10 @@
       "permissionEveryone": "全部用户",
       "permissionBuiltin": "系统内置",
       "parallel": "并行",
-      "actions": "操作"
+      "actions": "操作",
+      "unregistered": "未注册",
+      "savedInactive": "已保存为停用",
+      "deleteSavedSettings": "删除 {name} 的记录"
     },
     "parallel": {
       "enabled": "启用原生并行工具调用",
@@ -88,10 +89,11 @@
       }
     },
     "summary": {
-      "total": "总数",
+      "total": "已注册",
       "active": "已启用",
       "inactive": "未启用"
-    }
+    },
+    "confirmDeleteSavedSettings": "删除「{name}」保存的停用记录？"
   },
   "marketplace": {
     "title": "MCP 服务器市场",
@@ -116,22 +118,47 @@
         "name": "服务器名称",
         "nameRequired": "名称是必填项",
         "enable": "启用服务器",
-        "config": "服务器配置"
+        "config": "服务器配置",
+        "transport": "传输方式",
+        "command": "命令",
+        "args": "命令参数",
+        "argument": "参数 {index}",
+        "env": "环境变量",
+        "url": "服务器 URL",
+        "authentication": "身份验证",
+        "authNone": "无",
+        "bearerToken": "Bearer Token",
+        "advanced": "高级设置",
+        "headers": "额外 HTTP 请求头",
+        "connectTimeout": "连接超时（秒）",
+        "readTimeout": "读取超时（秒）",
+        "commandRequired": "请输入命令",
+        "urlRequired": "请输入 URL",
+        "tokenRequired": "请输入 Bearer Token",
+        "clearStoredEnv": "清除已保存的环境变量",
+        "clearStoredHeaders": "清除已保存的 HTTP 请求头"
       },
       "errors": {
         "configEmpty": "配置不能为空",
         "jsonFormat": "JSON 格式错误: {error}",
-        "jsonParse": "JSON 解析错误: {error}"
+        "keyValue": "每行填写一组 key=value。",
+        "url": "请输入有效的 HTTP 或 HTTPS URL。",
+        "timeout": "请输入大于零的超时时间。",
+        "wrapper": "请导入单个服务器配置对象；不支持 mcpServers 外层格式。"
       },
       "buttons": {
         "cancel": "取消",
         "save": "保存",
         "testConnection": "测试连接",
-        "sync": "同步"
+        "sync": "同步",
+        "addArgument": "添加参数",
+        "removeArgument": "删除参数",
+        "importJson": "导入 JSON"
       },
       "tips": {
-        "timeoutConfig": "工具调用的超时时间请前往配置页面单独配置",
-        "transportRecommendation": "远程 MCP 请使用 Streamable HTTP。stdio 会在 AstrBot 主机上启动本地进程，仅适合可信 MCP 服务器。不支持 SSE 和旧 MCP 协议。"
+        "nameLockedAfterSave": "保存后无法在此修改服务器名称。",
+        "keyValue": "每行填写一组 key=value。",
+        "connectionRisk": "连接到外部 MCP 服务器可能引入安全风险。请只连接你信任的 MCP 服务器。"
       }
     },
     "serverDetail": {
@@ -213,6 +240,8 @@
     "updateParallelExecutionFailed": "并行工具调用设置更新失败",
     "testError": "测试连接失败: {error}",
     "catalogError": "MCP 目录操作失败: {error}",
-    "updateParallelExecutionSuccess": "并行工具执行设置已更新"
+    "updateParallelExecutionSuccess": "并行工具执行设置已更新",
+    "deleteSavedToolSettingsSuccess": "已删除工具的全局记录",
+    "deleteSavedToolSettingsError": "删除工具记录失败"
   }
 }

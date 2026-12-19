@@ -7,6 +7,7 @@ from sqlmodel import col, delete, select
 
 from astrbot.core.core_runtime import CoreRuntime
 from astrbot.core.db.po import (
+    ChatRequestStat,
     ConversationV2,
     PlatformMessageHistory,
     Preference,
@@ -169,6 +170,9 @@ async def delete_bot_data(
                 }
             )
 
+    if "stats" in targets:
+        await db.chat_usage_writer.flush()
+
     async with db.get_db() as session:
         async with session.begin():
             if "conversations" in targets:
@@ -191,11 +195,18 @@ async def delete_bot_data(
                     )
             if "stats" in targets:
                 # PlatformStat aggregates adapter types, so it is shared by bots.
-                await session.execute(
-                    delete(ProviderStat).where(
-                        func.substr(ProviderStat.umo, 1, len(prefix)) == prefix
+                for model in (ProviderStat, ChatRequestStat):
+                    await session.execute(
+                        delete(model).where(
+                            func.substr(model.umo, 1, len(prefix)) == prefix
+                        )
                     )
-                )
+
+    # The history transaction has committed and the adapter is still stopped.
+    if "conversations" in targets:
+        manager = core.conversation_manager
+        if manager is not None:
+            manager.notify_platform_conversations_deleted(bot_id)
 
     if "traces" in targets:
         await asyncio.to_thread(

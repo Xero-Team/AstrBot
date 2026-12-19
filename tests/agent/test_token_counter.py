@@ -1,5 +1,7 @@
 """Tests for EstimateTokenCounter multimodal support."""
 
+import json
+
 import pytest
 
 from astrbot.core.agent.context.token_counter import (
@@ -195,3 +197,11 @@ class TestToolCalls:
         # 文本 + tool call JSON 都应被计算
         text_only = counter.count_tokens([_msg("assistant", "calling tool")])
         assert tokens > text_only
+
+    def test_tool_call_non_ascii_arguments_use_unicode_text(self):
+        tool_call = {"name": "get_weather", "arguments": '{"city": "北京"}'}
+        unicode_json = json.dumps(tool_call, ensure_ascii=False)
+        msg = Message(role="assistant", tool_calls=[tool_call])
+        assert counter.count_tokens([msg]) == counter.count_tokens(
+            [_msg("assistant", unicode_json)]
+        )

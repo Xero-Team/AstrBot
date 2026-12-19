@@ -213,6 +213,18 @@ async def test_rerank_skips_request_for_empty_documents() -> None:
 
 
 @pytest.mark.asyncio
+async def test_rerank_rejects_terminated_client() -> None:
+    client = _Client(_Response(200, {}))
+    provider = _provider(client)
+
+    await provider.terminate()
+
+    with pytest.raises(RuntimeError, match=_REQUEST_ERROR):
+        await provider.rerank("query", ["document"])
+    assert client.posts == []
+
+
+@pytest.mark.asyncio
 async def test_rerank_propagates_cancellation() -> None:
     provider = _provider(_Client(asyncio.CancelledError()))
 

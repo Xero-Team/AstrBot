@@ -9,7 +9,7 @@ path matches the changed file. A real defect outside these rules is still report
 | `astrbot/api/**`                                                                            | The plugin SDK surface stays stable; do not import Dashboard code or concrete provider/platform sources; plugin-facing changes need a matching SDK test.                                                     |
 | `astrbot/core/agent/**`                                                                     | Tool-loop ordering, `agent_stats` emission, MCP remote-URL validation, sub-agent ownership, and runner boundaries stay intact.                                                                               |
 | `astrbot/core/platform/sources/napcat/generated/**`                                         | Never hand-edit. Only `make napcat-check` may regenerate the model; review the generator input and the generated diff together.                                                                              |
-| `astrbot/core/db/**` migrations                                                             | Never edit an applied revision; add a forward revision. Migrations must preserve upgrade and downgrade behavior.                                                                                             |
+| `astrbot/core/db/migrations/**`                                                             | Never edit an applied revision; add a forward revision. Migrations must preserve upgrade and downgrade behavior.                                                                                             |
 | `astrbot/core/knowledge_base/**`                                                            | Upload failure compensation covers parsed media, metadata, document storage, and vectors; validate vector shape before local writes; no partial document stays queryable.                                    |
 | `astrbot/dashboard/api/**`, `astrbot/dashboard/services/**`, `astrbot/dashboard/schemas.py` | Use the `/api/v1` router and the shared `status`/`message`/`data` envelope; keep file/export, SSE, WebSocket, webhook, and static responses raw.                                                             |
 | `openspec/openapi-v1.yaml`                                                                  | Regenerate the Dashboard client and `docs/public/openapi.json`; update call sites and backend/frontend tests in the same change.                                                                             |
@@ -27,10 +27,22 @@ path matches the changed file. A real defect outside these rules is still report
 
 ## Review behavior
 
+The rule table is parsed by `scripts/precheck_commit.py`, which reports the matched rows
+for the changed files. Keep each path pattern in backticks in the first column so the
+precheck and the reviewer read the same list.
+
 - Focus on added and modified lines. Deleted lines are context only.
 - A finding must target a changed file or a directly affected contract file. Do not
   report a pre-existing defect unless the change makes it reachable or worse.
 - Prefer precision over recall. If the diff and repository do not prove the defect,
   do not report it.
+- Every finding carries the evidence bar from `REVIEW_PROMPT.md`: `quote`, `scenario`,
+  `actual`, `expected`, and `confidence`. The checkpoint script verifies that the quote
+  appears in the cited file near the cited line.
+- Do not report style, naming, formatting, or comment wording unless it causes a behavioral,
+  security, or maintainability defect, and do not report a valid alternative design as a
+  defect.
 - A failing or missing test is a finding only when the change makes the behavior
   unreachable or untested; state the exact command and result.
+- Record dismissed suspicions in `ruled_out` and open actor questions in `questions`
+  instead of padding `findings`.

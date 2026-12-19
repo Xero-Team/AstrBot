@@ -7,6 +7,7 @@ import pytest
 from astrbot.api.message_components import Face, Json, Mention, Plain, Reply
 from astrbot.api.provider import Provider
 from astrbot.builtin_stars.astrbot.group_chat_context import GroupChatContext
+from astrbot.builtin_stars.astrbot.i18n import MESSAGES as ASTRBOT_MESSAGES
 from astrbot.builtin_stars.astrbot.main import Main
 
 
@@ -261,12 +262,71 @@ def _make_empty_mention_main():
         },
         "command_prefixes": ["/"],
     }
+    main.context.get_locale = AsyncMock(return_value="zh-CN")
     main.context.conversations.current_id = AsyncMock(return_value="cid-1")
     main.context.conversations.get = AsyncMock(return_value=None)
     main.context.messages.wait_for = AsyncMock()
     main.context.messages.submit = MagicMock()
     main.group_chat_context = None
     return main
+
+
+@pytest.mark.asyncio
+async def test_empty_mention_records_group_context_before_conversation_await():
+    main = _make_empty_mention_main()
+    main.context.config.get.return_value = {
+        "platform_settings": {
+            "empty_mention_waiting": True,
+            "empty_mention_waiting_need_reply": True,
+        },
+        "command_prefixes": ["/"],
+        "provider_ltm_settings": {"group_icl_enable": True},
+    }
+    calls: list[str] = []
+
+    async def record(event):
+        _ = event
+        calls.append("record")
+
+    async def current_id(umo):
+        _ = umo
+        calls.append("conversation")
+        return "cid-1"
+
+    main.group_chat_context = SimpleNamespace(handle_message=record)
+    main.context.conversations.current_id = AsyncMock(side_effect=current_id)
+    event = MagicMock()
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
+    event.get_messages.return_value = [Plain("/")]
+    event.is_private_chat.return_value = False
+    event.get_self_id.return_value = "bot"
+    event.get_platform_id.return_value = "aiocqhttp"
+    event.request_llm = MagicMock(return_value="llm")
+
+    results = [item async for item in main.handle_empty_mention(event)]
+
+    assert results == ["llm"]
+    assert calls == ["record", "conversation"]
+
+
+@pytest.mark.asyncio
+async def test_empty_mention_prompt_uses_session_locale():
+    main = _make_empty_mention_main()
+    main.context.get_locale = AsyncMock(return_value="en-US")
+    event = MagicMock()
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
+    event.get_messages.return_value = [Plain("/")]
+    event.is_private_chat.return_value = False
+    event.get_platform_id.return_value = "aiocqhttp"
+    event.request_llm = MagicMock(return_value="llm")
+
+    results = [item async for item in main.handle_empty_mention(event)]
+
+    assert results == ["llm"]
+    assert (
+        event.request_llm.call_args.kwargs["prompt"]
+        == (ASTRBOT_MESSAGES["en-US"]["empty_mention_prompt"])
+    )
 
 
 @pytest.mark.asyncio
@@ -402,7 +462,7 @@ async def test_command_prefix_only_still_waits_without_synthesizing_mention():
 @pytest.mark.asyncio
 async def test_empty_mention_replies_localize_to_english():
     main = _make_empty_mention_main()
-    main.context.locale.return_value = "en-US"
+    main.context.get_locale = AsyncMock(return_value="en-US")
     main.context.messages.wait_for = AsyncMock(side_effect=RuntimeError("boom"))
     event = MagicMock()
     event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
@@ -421,7 +481,7 @@ async def test_empty_mention_replies_localize_to_english():
     ]
 
     main = _make_empty_mention_main()
-    main.context.locale.return_value = "en-US"
+    main.context.get_locale = AsyncMock(return_value="en-US")
     main.context.conversations.current_id = AsyncMock(side_effect=RuntimeError("boom"))
     main.context.messages.wait_for = AsyncMock()
     event = MagicMock()

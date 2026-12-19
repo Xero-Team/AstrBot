@@ -817,3 +817,249 @@ async def test_stream_requires_completed_event_and_preserves_cancellation():
                 prompt="hello", abort_signal=signal
             )
         ]
+
+
+@pytest.mark.asyncio
+async def test_input_items_sanitize_legacy_tool_call_history():
+    provider = _provider()
+    contexts = [
+        {"role": "user", "content": "turn 1"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "search",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": '{"q":"a"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "search", "content": "first"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                "malformed",
+                {
+                    "id": "unanswered",
+                    "type": "function",
+                    "function": {"name": "skip", "arguments": "{}"},
+                },
+                {
+                    "id": "search",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": '{"q":"b"}'},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "search", "content": "second"},
+        {"role": "tool", "tool_call_id": "orphan_call", "content": "stale"},
+    ]
+
+    items, _ = await provider._input_items(
+        contexts=contexts,
+        prompt="follow up",
+        image_urls=None,
+        tool_calls_result=None,
+        model="gpt-test",
+    )
+
+    function_calls = [item for item in items if item.get("type") == "function_call"]
+    function_outputs = [
+        item for item in items if item.get("type") == "function_call_output"
+    ]
+    assert len(function_calls) == 2
+    assert len(function_outputs) == 2
+    assert function_calls[0]["call_id"] == "search"
+    assert function_calls[1]["call_id"] != "search"
+    assert [item["call_id"] for item in function_outputs] == [
+        function_calls[0]["call_id"],
+        function_calls[1]["call_id"],
+    ]
+    assert [item["output"] for item in function_outputs] == ["first", "second"]
+    # Caller-owned context list must remain untouched.
+    assert contexts[3]["tool_calls"][2]["id"] == "search"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["previous_response_id", "conversation"])
+async def test_state_continuation_keeps_sanitized_tool_result_in_incremental_input(
+    mode: str,
+):
+    client = _ResponsesClient(_completed_response(response_id="resp_next"))
+    provider = _configured_provider(
+        {"responses_state_mode": mode, "store": True}, client
+    )
+    previous_user = {"role": "user", "content": "first"}
+    state_data: dict[str, str] = {
+        "context_fingerprint": provider._fingerprint([previous_user]),
+    }
+    if mode == "previous_response_id":
+        state_data["response_id"] = "resp_prev"
+    else:
+        state_data["conversation_id"] = "conv_1"
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data=state_data,
+    )
+    tool_call = {
+        "id": "search",
+        "type": "function",
+        "function": {"name": "search", "arguments": '{"q":"a"}'},
+    }
+
+    await provider.text_chat(
+        prompt="next",
+        contexts=[
+            previous_user,
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [tool_call],
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "result"},
+        ],
+    )
+
+    options = client.create_calls[0]
+    if mode == "previous_response_id":
+        assert options["previous_response_id"] == "resp_prev"
+    else:
+        assert options["conversation"] == "conv_1"
+        assert client.conversation_creations == 0
+    assert options["input"] == [
+        {"type": "function_call_output", "call_id": "search", "output": "result"},
+        {
+            "role": "user",
+            "content": [{"type": "input_text", "text": "next"}],
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stateless_state_replay_reconciles_renamed_tool_call_ids():
+    provider = _provider()
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "id": "fc_2",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"b"}',
+                }
+            ]
+        },
+    )
+
+    def call(arguments: str) -> dict:
+        return {
+            "id": "search",
+            "type": "function",
+            "function": {"name": "search", "arguments": arguments},
+        }
+
+    items, _ = await provider._input_items(
+        contexts=[
+            {"role": "user", "content": "turn 1"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [call('{"q":"a"}')],
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "first"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [call('{"q":"b"}')],
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "second"},
+        ],
+        prompt=None,
+        image_urls=None,
+        tool_calls_result=None,
+        model="gpt-test",
+    )
+
+    function_calls = [item for item in items if item.get("type") == "function_call"]
+    function_outputs = [
+        item for item in items if item.get("type") == "function_call_output"
+    ]
+    assert [item["call_id"] for item in function_calls] == [
+        "search",
+        "call_astrbot_3_0",
+    ]
+    assert [item["call_id"] for item in function_outputs] == [
+        "search",
+        "call_astrbot_3_0",
+    ]
+    assert [item["output"] for item in function_outputs] == ["first", "second"]
+    assert function_calls[1]["id"] == "fc_2"
+
+
+@pytest.mark.asyncio
+async def test_stateless_state_replay_drops_unanswered_tool_call():
+    provider = _provider()
+
+    def call(call_id: str, name: str) -> dict:
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": name, "arguments": "{}"},
+        }
+
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "call_id": "unanswered",
+                    "name": "skip",
+                    "arguments": "{}",
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "lookup",
+                    "name": "lookup",
+                    "arguments": "{}",
+                },
+            ]
+        },
+    )
+
+    items, _ = await provider._input_items(
+        contexts=[
+            {"role": "user", "content": "check"},
+            {
+                "role": "assistant",
+                "content": "checking",
+                "tool_calls": [call("unanswered", "skip"), call("lookup", "lookup")],
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "lookup", "content": "fresh"},
+        ],
+        prompt=None,
+        image_urls=None,
+        tool_calls_result=None,
+        model="gpt-test",
+    )
+
+    function_calls = [item for item in items if item.get("type") == "function_call"]
+    function_outputs = [
+        item for item in items if item.get("type") == "function_call_output"
+    ]
+    assert [item["call_id"] for item in function_calls] == ["lookup"]
+    assert [item["call_id"] for item in function_outputs] == ["lookup"]
+    assert function_calls[0]["name"] == "lookup"

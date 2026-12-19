@@ -57,3 +57,62 @@ async def test_webchat_queue_listener_processes_messages_concurrently() -> None:
 
     assert "first" in handled
     assert "second" in handled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "expected_code"),
+    [
+        ("ffmpeg not found", "ffmpegNotFound"),
+        ("secret internal detail", "messageProcessingFailed"),
+    ],
+)
+async def test_webchat_queue_listener_reports_callback_failure(
+    error: str, expected_code: str
+) -> None:
+    queue_mgr = WebChatQueueManager()
+    back_queue = queue_mgr.get_or_create_back_queue("request-1", "conversation-1")
+    queue = queue_mgr.get_or_create_queue("conversation-1")
+
+    async def _callback(data: tuple) -> None:
+        raise RuntimeError(error)
+
+    queue_mgr.set_listener(_callback)
+    await queue.put(("alice", "conversation-1", {"message_id": "request-1"}))
+
+    error_frame = await asyncio.wait_for(back_queue.get(), timeout=1.0)
+    end_frame = await asyncio.wait_for(back_queue.get(), timeout=1.0)
+    await queue_mgr.clear_listener()
+
+    assert error_frame["type"] == "error"
+    assert error_frame["message_id"] == "request-1"
+    assert error_frame["data"]["code"] == expected_code
+    assert "secret internal detail" not in error_frame["data"]["message"]
+    assert error_frame["data"]["message"]
+    assert end_frame == {
+        "type": "end",
+        "data": "",
+        "streaming": False,
+        "message_id": "request-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_webchat_queue_listener_skips_failure_report_without_request_id() -> None:
+    queue_mgr = WebChatQueueManager()
+    back_queue = queue_mgr.get_or_create_back_queue("request-1", "conversation-1")
+    queue = queue_mgr.get_or_create_queue("conversation-1")
+    handled = asyncio.Event()
+
+    async def _callback(data: tuple) -> None:
+        handled.set()
+        raise RuntimeError("ffmpeg not found")
+
+    queue_mgr.set_listener(_callback)
+    await queue.put(("alice", "conversation-1", {"message": []}))
+    await asyncio.wait_for(handled.wait(), timeout=1.0)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    assert back_queue.empty()
+    await queue_mgr.clear_listener()

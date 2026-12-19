@@ -1,5 +1,6 @@
 import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -73,6 +74,28 @@ def test_prepare_runtime_environment(monkeypatch):
     monkeypatch.setattr(sys, "version_info", version_info_wrong)
     with pytest.raises(SystemExit):
         prepare_runtime_environment()
+
+
+@pytest.mark.parametrize("version", [(3, 13), (3, 14)])
+def test_startup_rejects_unsupported_python_before_importing_dependencies(version):
+    main_path = Path(__file__).resolve().parents[2] / "main.py"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            "import runpy, sys; "
+            f"sys.version_info = {version!r}; "
+            "runpy.run_path(sys.argv[1], run_name='__main__')",
+            str(main_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1
+    assert result.stderr.strip() == "Please run this project with Python 3.15 or later."
 
 
 def test_run_process_exits_1_when_instance_lock_is_held(monkeypatch):

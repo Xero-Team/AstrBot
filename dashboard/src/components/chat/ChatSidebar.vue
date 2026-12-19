@@ -6,11 +6,12 @@
       collapsed: isSidebarCollapsed,
       'sidebar-page-navigation': showBackToNavigation || pairedNavigation,
       'chat-sidebar--paired': pairedNavigation,
+      resizing: sidebarResizing,
     }"
     :permanent="lgAndUp"
     :temporary="!lgAndUp"
     :rail="lgAndUp && collapsed"
-    :width="280"
+    :width="lgAndUp ? customizer.chatSidebarWidth : CHAT_SIDEBAR_WIDTH.default"
     :order="1"
     :rail-width="68"
     location="left"
@@ -140,9 +141,15 @@
         @click="sessionsExpanded = !sessionsExpanded"
       >
         <span>{{ tm('conversation.title') }}</span>
-        <v-icon size="16" aria-hidden="true">
-          {{ sessionsExpanded ? 'mdi-chevron-down' : 'mdi-chevron-right' }}
+        <v-icon
+          v-if="sessionsExpanded"
+          size="16"
+          class="expanded-chevron"
+          aria-hidden="true"
+        >
+          mdi-chevron-down
         </v-icon>
+        <v-icon v-else size="16" aria-hidden="true">mdi-chevron-right</v-icon>
       </button>
     </div>
 
@@ -375,6 +382,25 @@
         </div>
       </StyledMenu>
     </div>
+    <div
+      v-if="lgAndUp && !isSidebarCollapsed"
+      class="chat-sidebar-resize-handle"
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      :aria-label="tm('actions.resizeSidebar')"
+      :aria-valuenow="customizer.chatSidebarWidth"
+      :aria-valuemin="CHAT_SIDEBAR_WIDTH.min"
+      :aria-valuemax="CHAT_SIDEBAR_WIDTH.max"
+      @pointerdown="startSidebarResize"
+      @pointermove="resizeSidebar"
+      @pointerup="sidebarResizing = false"
+      @pointercancel="sidebarResizing = false"
+      @lostpointercapture="sidebarResizing = false"
+      @dblclick="customizer.SET_CHAT_SIDEBAR_WIDTH(CHAT_SIDEBAR_WIDTH.default)"
+      @keydown.left.prevent="setSidebarWidth(customizer.chatSidebarWidth - 24)"
+      @keydown.right.prevent="setSidebarWidth(customizer.chatSidebarWidth + 24)"
+    />
   </v-navigation-drawer>
 </template>
 
@@ -385,6 +411,7 @@ import StyledMenu from '@/components/shared/StyledMenu.vue';
 import ProjectList, { type Project } from '@/components/chat/ProjectList.vue';
 import ChatLoadError from '@/components/chat/ChatLoadError.vue';
 import {
+  CHAT_SIDEBAR_WIDTH,
   readStoredValue,
   writeStoredValue,
 } from '@/components/chat/chatHelpers';
@@ -493,6 +520,37 @@ onBeforeUnmount(() => {
 });
 
 const sidebarContent = ref<HTMLElement | null>(null);
+const sidebarResizing = ref(false);
+let sidebarResizeStartX = 0;
+let sidebarResizeStartWidth = 0;
+
+function startSidebarResize(event: PointerEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  sidebarResizeStartX = event.clientX;
+  sidebarResizeStartWidth = customizer.chatSidebarWidth;
+  sidebarResizing.value = true;
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+}
+
+function resizeSidebar(event: PointerEvent) {
+  if (!sidebarResizing.value) return;
+  setSidebarWidth(
+    sidebarResizeStartWidth + event.clientX - sidebarResizeStartX,
+  );
+}
+
+// Save only a real change, so a click or a key press at the width limit
+// never stores a clamped value over the user's preference.
+function setSidebarWidth(width: number) {
+  const next = Math.max(
+    CHAT_SIDEBAR_WIDTH.min,
+    Math.min(Math.round(width), CHAT_SIDEBAR_WIDTH.max),
+  );
+  if (next !== customizer.chatSidebarWidth) {
+    customizer.SET_CHAT_SIDEBAR_WIDTH(next);
+  }
+}
 const sessionsExpanded = ref(
   readStoredValue('chatSessionsExpanded') !== 'false',
 );
@@ -571,6 +629,41 @@ function sessionTitle(session: Session) {
 @media (prefers-reduced-motion: reduce) {
   .chat-sidebar--paired {
     animation: none;
+  }
+}
+
+.chat-sidebar-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -3px;
+  width: 7px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+}
+.chat-sidebar-resize-handle::after {
+  content: '';
+  position: absolute;
+  inset: 0 3px;
+  background: rgb(var(--v-theme-primary));
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.chat-sidebar-resize-handle:focus-visible::after,
+.chat-sidebar.resizing .chat-sidebar-resize-handle::after {
+  opacity: 0.35;
+}
+/* Follow the pointer without the drawer width or VMain padding animation. */
+.chat-sidebar.resizing {
+  transition: none !important;
+}
+:global(.v-application:has(.chat-sidebar.resizing) .v-main) {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-sidebar-resize-handle::after {
+    transition: none;
   }
 }
 
@@ -691,7 +784,11 @@ function sessionTitle(session: Session) {
 }
 
 .session-section-header {
-  padding: 4px 12px 0;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  /* Sidebar sections outside `.sidebar-top` keep the same text inset. */
+  padding: 4px 24px 0;
   color: var(--chat-muted);
   font-size: 12px;
   font-weight: 500;
@@ -702,6 +799,9 @@ function sessionTitle(session: Session) {
   align-items: center;
   gap: 4px;
   min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
@@ -709,6 +809,15 @@ function sessionTitle(session: Session) {
 
 .session-section-toggle:hover {
   color: rgb(var(--v-theme-on-surface));
+}
+
+.session-section-toggle .expanded-chevron {
+  opacity: 0;
+}
+
+.session-section-toggle:hover .expanded-chevron,
+.session-section-toggle:focus-visible .expanded-chevron {
+  opacity: 1;
 }
 
 .session-list {

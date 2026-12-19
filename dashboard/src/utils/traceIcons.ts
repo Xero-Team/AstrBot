@@ -17,6 +17,7 @@ export const Box = icon('mdi-package-variant-closed');
 export const Check = icon('mdi-check');
 export const ChevronDown = icon('mdi-chevron-down');
 export const Clock3 = icon('mdi-clock-outline');
+export const FileCog = icon('mdi-file-cog-outline');
 export const Hash = icon('mdi-pound');
 export const Heart = icon('mdi-heart-outline');
 export const LoaderCircle = icon('mdi-loading');

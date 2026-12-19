@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from astrbot.core.config import AstrBotConfig
 
@@ -12,6 +12,14 @@ from .base import StarDeclaration
 if TYPE_CHECKING:
     from .base import Star
     from .dashboard_extension_types import DashboardExtensionManifest
+
+
+class PluginContributor(TypedDict):
+    name: str
+    contact: NotRequired[dict[str, str]]
+
+
+type PluginFunding = dict[str, str | list[str]]
 
 
 @dataclass
@@ -80,6 +88,9 @@ class StarMetadata:
 
     authorization_actions: frozenset[str] = field(default_factory=frozenset)
     """Explicit plugin action names declared in metadata.yaml."""
+
+    contributors: list[PluginContributor] = field(default_factory=list)
+    links: dict[str, str | PluginFunding] = field(default_factory=dict)
 
     @property
     def plugin_id(self) -> str:

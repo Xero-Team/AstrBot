@@ -5,7 +5,7 @@ import json
 import time
 import typing as T
 import uuid
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast, override
@@ -59,6 +59,7 @@ from ..hooks import BaseAgentRunHooks
 from ..llm_types import LLMResponse, ProviderRequest, ToolCallsResult
 from ..message import (
     AssistantMessageSegment,
+    ContentPart,
     Message,
     ToolCallMessageSegment,
     bind_checkpoint_messages,
@@ -72,10 +73,10 @@ from .base import AgentResponse, AgentState, BaseAgentRunner
 
 @dataclass(slots=True)
 class _HandleFunctionToolsResult:
-    kind: T.Literal["message_chain", "tool_call_result_blocks", "cached_image"]
+    kind: T.Literal["message_chain", "tool_call_result_blocks", "image_parts"]
     message_chain: MessageChain | None = None
     tool_call_result_blocks: list[ToolCallMessageSegment] | None = None
-    cached_image: T.Any = None
+    image_parts: list[ContentPart] | None = None
 
     @classmethod
     def from_message_chain(cls, chain: MessageChain) -> _HandleFunctionToolsResult:
@@ -88,8 +89,10 @@ class _HandleFunctionToolsResult:
         return cls(kind="tool_call_result_blocks", tool_call_result_blocks=blocks)
 
     @classmethod
-    def from_cached_image(cls, image: T.Any) -> _HandleFunctionToolsResult:
-        return cls(kind="cached_image", cached_image=image)
+    def from_image_parts(
+        cls, image_parts: list[ContentPart]
+    ) -> _HandleFunctionToolsResult:
+        return cls(kind="image_parts", image_parts=image_parts)
 
 
 @dataclass(slots=True)
@@ -107,6 +110,10 @@ class AgentStopRequested(Exception):
     """Raised when a user asks an active Agent run to stop."""
 
 
+class _ModelInterruptedBySteering(Exception):
+    """Restart generation within the current step using queued steering input."""
+
+
 @dataclass(slots=True)
 class _ParallelToolOutcome:
     """Ordered, provider-neutral outcome of one concurrently executed call."""
@@ -115,7 +122,7 @@ class _ParallelToolOutcome:
     tool_call_id: str
     tool_call_streak: int
     content: str
-    cached_images: list[T.Any] = field(default_factory=list)
+    image_parts: list[ContentPart] = field(default_factory=list)
     final_response: CallToolResult | None = None
 
 
@@ -197,19 +204,38 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         event = getattr(self.run_context.context, "event", None)
         return extract_prompt_custom_error_message_from_event(event)
 
-    def _run_locale(self) -> str:
+    async def _run_locale(self) -> str:
         """Return the effective reply language for the active run context."""
         run_context = getattr(self, "run_context", None)
         context = getattr(run_context, "context", None)
         execution = getattr(context, "context", None)
-        get_locale = getattr(execution, "locale", None)
+        get_locale = getattr(execution, "get_locale", None)
         if callable(get_locale):
             event = getattr(context, "event", None)
             try:
-                return str(get_locale(getattr(event, "unified_msg_origin", None)))
+                locale = get_locale(getattr(event, "unified_msg_origin", None))
+                if inspect.isawaitable(locale):
+                    locale = await locale
+                return str(locale)
             except Exception:  # noqa: BLE001
                 return "zh-CN"
         return "zh-CN"
+
+    async def _error_response(self, llm_resp: LLMResponse) -> AgentResponse:
+        """Build the terminal error response for a failed model call."""
+        custom_error_message = self._get_prompt_custom_error_message()
+        locale = await self._run_locale()
+        error_text = custom_error_message or translate(
+            "llm_response_error",
+            locale,
+            detail=llm_resp.completion_text or translate("unknown_error", locale),
+        )
+        return AgentResponse(
+            type="err",
+            data=AgentResponseData(
+                chain=MessageChain().message(error_text),
+            ),
+        )
 
     async def _complete_with_assistant_response(self, llm_resp: LLMResponse) -> None:
         """Record a plain reply and continue if accepted steering is still pending.
@@ -248,17 +274,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         )
         if self._pending_follow_ups and not step_budget_exhausted:
             # A plain reply is also a safe boundary for accepted user input.
-            follow_ups = list(self._pending_follow_ups)
-            self.run_context.messages.append(
-                Message(
-                    role="user",
-                    content=self._follow_up_user_content(follow_ups),
-                )
-            )
-            del self._pending_follow_ups[: len(follow_ups)]
-            for ticket in follow_ups:
-                ticket.consumed = True
-                ticket.resolved.set()
+            self._append_pending_follow_ups()
             self.final_llm_resp = None
             return
 
@@ -345,8 +361,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.tool_executor = tool_executor
         self.agent_hooks = agent_hooks
         self.run_context = run_context
+        self.run_context.tools = request.func_tool
         self._aborted = False
         self._abort_signal = asyncio.Event()
+        self._steering_signal = asyncio.Event()
         self._pending_follow_ups: list[FollowUpTicket] = []
         self._follow_up_seq = 0
         self._last_tool_name: str | None = None
@@ -359,24 +377,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._stop_cleanup_tasks: set[asyncio.Future[T.Any]] = set()
         self._agent_done_notified = False
 
-        # These two are used for tool schema mode handling
-        # We now have two modes:
+        # Tool schema modes:
         # - "full": use full tool schema for LLM calls, default.
-        # - "skills_like": use light tool schema for LLM calls, and re-query with param-only schema when needed.
-        #   Light tool schema does not include tool parameters.
-        #   This can reduce token usage when tools have large descriptions.
-        # See #4681
+        # - "skills_like": expose light schemas to the LLM and re-query with
+        #   param-only schemas when needed. The executable request tool set is
+        #   kept intact so tool calls resolve real tool instances.
         self.tool_schema_mode = tool_schema_mode
         self._tool_schema_param_set = None
-        self._skill_like_raw_tool_set = None
-        if tool_schema_mode == "skills_like":
-            tool_set = self.req.func_tool
-            if tool_set:
-                self._skill_like_raw_tool_set = tool_set
-                light_set = tool_set.get_light_tool_set()
-                self._tool_schema_param_set = tool_set.get_param_only_tool_set()
-                # MODIFIE the req.func_tool to use light tool schemas
-                self.req.func_tool = light_set
+        self._light_tool_set = None
 
         # append existing messages in the run context
         contexts = request.contexts or []
@@ -459,44 +467,75 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             pass
         await close()
 
+    def _detach_close_after_operation(
+        self,
+        operation_task: asyncio.Future[T.Any],
+        close_after_stop: T.Callable[[], T.Awaitable[None]] | None,
+    ) -> None:
+        """Close a generator after a detached cancellation-resistant read ends."""
+        if close_after_stop is None or operation_task.done():
+            return
+        cleanup_task = asyncio.create_task(
+            self._close_after_operation(operation_task, close_after_stop)
+        )
+        self._detach_stop_cleanup(cleanup_task)
+
     async def _await_stop_interruptibly(
         self,
         awaitable: T.Awaitable[T.Any],
         *,
         close_after_stop: T.Callable[[], T.Awaitable[None]] | None = None,
+        interrupt_for_steering: bool = False,
     ) -> T.Any:
-        """Await one provider/compressor operation while honoring a stop request."""
+        """Await one provider/compressor operation while honoring stop or steer.
+
+        Args:
+            awaitable: Operation to execute.
+            close_after_stop: Optional cleanup scheduled if cancellation detaches.
+            interrupt_for_steering: Allow pending input to preempt model generation.
+
+        Raises:
+            AgentStopRequested: If a stop request wins the race.
+            _ModelInterruptedBySteering: If steering preempts the operation.
+        """
         if self._is_stop_requested():
             raise AgentStopRequested("Agent stop requested before operation start.")
+        if interrupt_for_steering and self._steering_signal.is_set():
+            raise _ModelInterruptedBySteering
 
         operation_task = asyncio.ensure_future(awaitable)
         self._track_inflight_operation(operation_task)
         stop_task = asyncio.create_task(self._abort_signal.wait())
+        steering_task = (
+            asyncio.create_task(self._steering_signal.wait())
+            if interrupt_for_steering
+            else None
+        )
+        waiters: set[asyncio.Future[T.Any]] = {stop_task}
+        if steering_task is not None:
+            waiters.add(steering_task)
         try:
-            done, _ = await asyncio.wait(
-                {operation_task, stop_task},
+            await asyncio.wait(
+                {operation_task, *waiters},
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            if stop_task in done or self._is_stop_requested():
-                await self._cancel_operation_with_grace(operation_task)
-                if close_after_stop is not None and not operation_task.done():
-                    cleanup_task = asyncio.create_task(
-                        self._close_after_operation(
-                            operation_task,
-                            close_after_stop,
-                        )
-                    )
-                    self._detach_stop_cleanup(cleanup_task)
+            if not self._is_stop_requested() and not (
+                interrupt_for_steering and self._steering_signal.is_set()
+            ):
+                return operation_task.result()
+            await self._cancel_operation_with_grace(operation_task)
+            self._detach_close_after_operation(operation_task, close_after_stop)
+            if self._is_stop_requested():
                 raise AgentStopRequested("Agent stop requested during operation.")
-            return operation_task.result()
+            raise _ModelInterruptedBySteering
         except asyncio.CancelledError:
             await self._cancel_operation_with_grace(operation_task)
             raise
         finally:
-            if not stop_task.done():
-                stop_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await stop_task
+            for waiter in waiters:
+                waiter.cancel()
+            with suppress(asyncio.CancelledError):
+                await asyncio.gather(*waiters, return_exceptions=True)
 
     async def _close_async_generator(self, generator: T.Any) -> None:
         close = getattr(generator, "aclose", None)
@@ -656,6 +695,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self, *, include_model: bool = True
     ) -> T.AsyncGenerator[LLMResponse]:
         """Yields chunks *and* a final LLMResponse."""
+        if self._is_stop_requested():
+            raise AgentStopRequested("Agent stop requested before model request.")
+        if self._steering_signal.is_set():
+            raise _ModelInterruptedBySteering
         payload = {
             "contexts": self._sanitize_contexts_for_provider(self.run_context.messages),
             "func_tool": self._func_tool_for_provider(),
@@ -674,12 +717,19 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             stream = self.provider.text_chat_stream(**payload)
             try:
                 while True:
+                    if self._is_stop_requested():
+                        raise AgentStopRequested(
+                            "Agent stop requested before reading model stream."
+                        )
+                    if self._steering_signal.is_set():
+                        raise _ModelInterruptedBySteering
                     try:
                         response = await self._await_stop_interruptibly(
                             anext(stream),
                             close_after_stop=lambda: self._close_async_generator(
                                 stream
                             ),
+                            interrupt_for_steering=True,
                         )
                     except StopAsyncIteration:
                         return
@@ -688,7 +738,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 await self._close_async_generator(stream)
         else:
             yield await self._await_stop_interruptibly(
-                self.provider.text_chat(**payload)
+                self.provider.text_chat(**payload),
+                interrupt_for_steering=True,
             )
 
     async def _iter_llm_responses_with_fallback(
@@ -711,6 +762,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         last_exception: Exception | None = None
         last_err_response: LLMResponse | None = None
 
+        async def wait_before_retry(delay: float) -> None:
+            await self._await_stop_interruptibly(
+                asyncio.sleep(delay),
+                interrupt_for_steering=True,
+            )
+
         for idx, candidate in enumerate(candidates):
             candidate_id = candidate.provider_config.get("id", "<unknown>")
             is_last_candidate = idx == total_candidates - 1
@@ -724,6 +781,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             has_visible_stream_output = False
             try:
                 retrying = AsyncRetrying(
+                    sleep=wait_before_retry,
                     retry=retry_if_exception_type(EmptyModelOutputError),
                     stop=stop_after_attempt(self.EMPTY_OUTPUT_RETRY_ATTEMPTS),
                     wait=wait_exponential(
@@ -737,36 +795,37 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 async for attempt in retrying:
                     with attempt:
                         try:
-                            async for resp in self._iter_llm_responses(
-                                include_model=idx == 0
-                            ):
-                                if resp.is_chunk:
-                                    has_visible_stream_output = (
-                                        has_visible_stream_output
-                                        or bool(
-                                            resp.completion_text
-                                            or resp.reasoning_content
-                                            or resp.result_chain
+                            async with aclosing(
+                                self._iter_llm_responses(include_model=idx == 0)
+                            ) as responses:
+                                async for resp in responses:
+                                    if resp.is_chunk:
+                                        has_visible_stream_output = (
+                                            has_visible_stream_output
+                                            or bool(
+                                                resp.completion_text
+                                                or resp.reasoning_content
+                                                or resp.result_chain
+                                            )
                                         )
-                                    )
+                                        yield resp
+                                        continue
+
+                                    if (
+                                        resp.role == "err"
+                                        and not has_visible_stream_output
+                                        and (not is_last_candidate)
+                                    ):
+                                        last_err_response = resp
+                                        logger.warning(
+                                            "Chat Model %s returns error response, trying fallback to next provider.",
+                                            candidate_id,
+                                        )
+                                        break
+
+                                    self._sanitize_malformed_tool_calls(resp)
                                     yield resp
-                                    continue
-
-                                if (
-                                    resp.role == "err"
-                                    and not has_visible_stream_output
-                                    and (not is_last_candidate)
-                                ):
-                                    last_err_response = resp
-                                    logger.warning(
-                                        "Chat Model %s returns error response, trying fallback to next provider.",
-                                        candidate_id,
-                                    )
-                                    break
-
-                                self._sanitize_malformed_tool_calls(resp)
-                                yield resp
-                                return
+                                    return
 
                             if has_visible_stream_output:
                                 yield LLMResponse(
@@ -795,6 +854,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             except AgentStopRequested:
                 raise
             except asyncio.CancelledError:
+                raise
+            except _ModelInterruptedBySteering:
+                self.provider = candidates[0]
                 raise
             except ProviderResponseError as exc:
                 last_exception = exc
@@ -862,7 +924,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         return sanitized_contexts
 
     def _func_tool_for_provider(self) -> ToolSet | None:
-        if not self.req.func_tool:
+        tool_set = self.req.func_tool
+        if not tool_set:
             return None
         modalities = self.provider.provider_config.get("modalities", None)
         if isinstance(modalities, list) and modalities and "tool_use" not in modalities:
@@ -871,7 +934,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 self.provider,
             )
             return None
-        return self.req.func_tool
+        if self.tool_schema_mode == "skills_like":
+            if self._light_tool_set is None:
+                self._light_tool_set = tool_set.get_light_tool_set()
+            return self._light_tool_set or None
+        return tool_set
 
     def _simple_print_message_role(self, tag: str, messages: list):
         roles = [m.role for m in messages]
@@ -888,7 +955,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         message_text: str,
         temp_text: str | None = None,
     ) -> FollowUpTicket | None:
-        """Queue user input after the next tool batch or plain assistant reply.
+        """Queue user input and interrupt any in-progress model generation.
 
         Args:
             message_text: Additional user input to append without modification.
@@ -909,31 +976,47 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         )
         self._follow_up_seq += 1
         self._pending_follow_ups.append(ticket)
+        self._steering_signal.set()
         return ticket
 
-    @staticmethod
-    def _follow_up_user_content(follow_ups: list[FollowUpTicket]) -> list[TextPart]:
-        """Assemble consumed follow-up text with optional temporary reminders.
-
-        Args:
-            follow_ups: Tickets consumed at this safe boundary.
-
-        Returns:
-            User content parts; reminders stay visible for the current run
-            but are excluded from restored long-term history.
-        """
-        content: list[TextPart] = []
+    def _append_pending_follow_ups(self) -> None:
+        """Persist queued steering inputs as one user message in the current turn."""
+        if not self._pending_follow_ups:
+            return
+        follow_ups = list(self._pending_follow_ups)
+        content: list[ContentPart] = []
         for index, ticket in enumerate(follow_ups):
             content.append(TextPart(text=("\n" if index else "") + ticket.text))
             if ticket.temp_text:
                 content.append(TextPart(text=ticket.temp_text).mark_as_temp())
-        return content
+        content.append(
+            TextPart(
+                text=(
+                    "\n<system_reminder>\n"
+                    "This is a steer for the current turn. If it changes your plan, "
+                    "first explain the adjustment in 1–2 sentences of user-visible text, "
+                    "then continue.\n"
+                    "</system_reminder>"
+                )
+            ).mark_as_temp()
+        )
+        message = Message(role="user", content=content)
+        message._turn_continuation = True
+        self.run_context.messages.append(message)
+        # Keep inputs accepted while the context was being updated.
+        del self._pending_follow_ups[: len(follow_ups)]
+        if not self._pending_follow_ups:
+            self._steering_signal.clear()
+        for ticket in follow_ups:
+            ticket.consumed = True
+            ticket.resolved.set()
 
     def _resolve_unconsumed_follow_ups(self) -> None:
         if not self._pending_follow_ups:
             return
         follow_ups = self._pending_follow_ups
         self._pending_follow_ups = []
+        self._steering_signal.clear()
         for ticket in follow_ups:
             ticket.resolved.set()
 
@@ -1045,6 +1128,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             )
         return events
 
+    def _streaming_segment_break(self) -> AgentResponse:
+        """Emit a segment boundary so consumers separate abandoned output."""
+        return AgentResponse(
+            type="streaming_delta",
+            data=AgentResponseData(chain=MessageChain(chain=[], type="break")),
+        )
+
     def _record_final_response_usage(self, response: LLMResponse) -> None:
         """Update cumulative and current request usage from a final response."""
         self.stats.current_context_tokens = 0
@@ -1052,7 +1142,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             self.stats.token_usage += response.usage
             self.stats.current_context_tokens = response.usage.input
             if self.req.conversation:
-                self.req.conversation.token_usage = response.usage.total
+                self.req.conversation.token_usage = (
+                    response.context_token_usage
+                    if response.context_token_usage is not None
+                    else response.usage.total
+                )
 
     def _final_response_events(self, response: LLMResponse) -> list[AgentResponse]:
         """Build source, reasoning, and final-content events for one response."""
@@ -1160,7 +1254,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self,
         response: LLMResponse,
         result_blocks: list[ToolCallMessageSegment],
-        cached_images: list[T.Any],
+        image_parts: list[ContentPart],
     ) -> None:
         """Record tool calls and their results for the next provider round."""
         parts = []
@@ -1182,31 +1276,24 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             tool_calls_result=result_blocks,
         )
         self.run_context.messages.extend(tool_calls_result.to_message_models())
-        self._append_cached_tool_images(cached_images)
+        self._append_tool_result_images(image_parts)
         self.req.append_tool_calls_result(tool_calls_result)
 
-        if result_blocks and self._pending_follow_ups:
-            # Keep all tool replies together before adding new user input.
-            follow_ups = list(self._pending_follow_ups)
-            self.run_context.messages.append(
-                Message(
-                    role="user",
-                    content=self._follow_up_user_content(follow_ups),
-                )
-            )
-            # Preserve inputs arriving while the context was being updated.
-            del self._pending_follow_ups[: len(follow_ups)]
-            for ticket in follow_ups:
-                ticket.consumed = True
-                ticket.resolved.set()
+        if result_blocks:
+            self._append_pending_follow_ups()
 
-    def _append_cached_tool_images(self, cached_images: list[T.Any]) -> None:
+    def _build_tool_result_image_parts(
+        self,
+        cached_images: list[T.Any],
+        *,
+        tool_result_index: int | None = None,
+    ) -> list[ContentPart]:
         if not cached_images:
-            return
+            return []
         modalities = self.provider.provider_config.get("modalities", [])
         if not isinstance(modalities, list) or "image" not in modalities:
-            return
-        image_parts = []
+            return []
+        image_parts: list[ContentPart] = []
         for cached_image in cached_images:
             image_data = self.tool_image_cache.get_image_base64_by_path(
                 cached_image.file_path,
@@ -1228,15 +1315,22 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     image_url=ImageURLPart.ImageURL(
                         url=f"data:{mime_type};base64,{base64_data}",
                         id=cached_image.file_path,
+                        tool_result_index=tool_result_index,
                     )
                 )
             )
-        if image_parts:
-            self.run_context.messages.append(Message(role="user", content=image_parts))
-            logger.debug(
-                "Appended %d cached image(s) to context for LLM review",
-                len(cached_images),
-            )
+        return image_parts
+
+    def _append_tool_result_images(self, image_parts: list[ContentPart]) -> None:
+        if not image_parts:
+            return
+        image_message = Message(role="user", content=image_parts)
+        image_message._turn_continuation = True
+        self.run_context.messages.append(image_message)
+        logger.debug(
+            "Appended %d cached image(s) to context for LLM review",
+            len(image_parts) // 2,
+        )
 
     async def _resolve_skills_like_tool_call(
         self,
@@ -1253,6 +1347,35 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         response.tools_call_ids = requery_response.tools_call_ids
         return response, True
 
+    async def _fallback_assistant_response(
+        self, resolved_response: LLMResponse
+    ) -> T.AsyncGenerator[AgentResponse]:
+        """Stream a plain assistant fallback after skills-like tool resolution."""
+        logger.warning(
+            "skills_like tool re-query returned no tool calls; fallback to assistant response."
+        )
+        for response_event in self._final_response_events(resolved_response):
+            yield response_event
+        await self._complete_with_assistant_response(resolved_response)
+        if self.streaming:
+            if resolved_response.reasoning_content:
+                yield AgentResponse(
+                    type="streaming_delta",
+                    data=AgentResponseData(
+                        chain=MessageChain(type="reasoning").message(
+                            resolved_response.reasoning_content,
+                        ),
+                    ),
+                )
+            chain = resolved_response.result_chain
+            if not chain and resolved_response.completion_text:
+                chain = MessageChain().message(resolved_response.completion_text)
+            if chain:
+                yield AgentResponse(
+                    type="streaming_delta",
+                    data=AgentResponseData(chain=chain),
+                )
+
     @override
     async def step(self):
         """Process a single step of the agent.
@@ -1268,161 +1391,145 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             yield await self._finalize_aborted_step()
             return
 
-        llm_resp_result = None
-        try:
-            await self._prepare_step_request()
-        except AgentStopRequested:
-            yield await self._finalize_aborted_step()
-            return
-
-        try:
-            async for llm_response in self._iter_llm_responses_with_fallback():
-                if llm_response.is_chunk:
-                    if self.stats.time_to_first_token == 0:
-                        self.stats.time_to_first_token = (
-                            time.time() - self.stats.start_time
-                        )
-
-                    for response_event in self._streaming_response_events(llm_response):
-                        yield response_event
-                    if self._is_stop_requested():
-                        break
-                    continue
-                llm_resp_result = llm_response
-
-                self._record_final_response_usage(llm_response)
-                # Agent statistics are serialized immediately below. Record the
-                # completed model-call boundary first so intermediate tool-loop
-                # updates and the final update carry a meaningful duration.
-                self.stats.end_time = time.time()
-                yield AgentResponse(
-                    type="agent_stats",
-                    data=AgentResponseData(
-                        chain=MessageChain(
-                            type="agent_stats",
-                            chain=[Json(data=self.stats.to_dict())],
-                        )
-                    ),
-                )
-                break  # got final response
-        except AgentStopRequested:
-            yield await self._finalize_aborted_step()
-            return
-
-        if not llm_resp_result:
-            if self._is_stop_requested():
-                llm_resp_result = LLMResponse(role="assistant", completion_text="")
-            else:
-                return
-
-        if self._is_stop_requested():
-            yield await self._finalize_aborted_step(llm_resp_result)
-            return
-
-        # 处理 LLM 响应
-        llm_resp = llm_resp_result
-
-        if llm_resp.role == "err":
-            # 如果 LLM 响应错误，转换到错误状态
-            self.final_llm_resp = llm_resp
-            self.stats.end_time = time.time()
-            self._transition_state(AgentState.ERROR)
-            self._resolve_unconsumed_follow_ups()
-            custom_error_message = self._get_prompt_custom_error_message()
-            locale = self._run_locale()
-            error_text = custom_error_message or translate(
-                "llm_response_error",
-                locale,
-                detail=llm_resp.completion_text or translate("unknown_error", locale),
-            )
-            yield AgentResponse(
-                type="err",
-                data=AgentResponseData(
-                    chain=MessageChain().message(error_text),
-                ),
-            )
-            return
-
-        if not llm_resp.tools_call_name:
-            await self._complete_with_assistant_response(llm_resp)
-
-        for response_event in self._final_response_events(llm_resp):
-            yield response_event
-        # 如果有工具调用，还需处理工具调用
-        if llm_resp.tools_call_name:
+        while True:
+            self._append_pending_follow_ups()
             try:
-                (
-                    resolved_response,
-                    should_execute_tools,
-                ) = await self._resolve_skills_like_tool_call(llm_resp)
+                await self._prepare_step_request()
             except AgentStopRequested:
                 yield await self._finalize_aborted_step()
                 return
-            if not should_execute_tools:
-                logger.warning(
-                    "skills_like tool re-query returned no tool calls; fallback to assistant response."
-                )
-                for response_event in self._final_response_events(resolved_response):
-                    yield response_event
-                await self._complete_with_assistant_response(resolved_response)
-                if self.streaming:
-                    if resolved_response.reasoning_content:
+
+            llm_resp_result = None
+            streamed_output = False
+            try:
+                async with aclosing(
+                    self._iter_llm_responses_with_fallback()
+                ) as responses:
+                    async for llm_response in responses:
+                        if llm_response.is_chunk:
+                            if self.stats.time_to_first_token == 0:
+                                self.stats.time_to_first_token = (
+                                    time.time() - self.stats.start_time
+                                )
+
+                            for response_event in self._streaming_response_events(
+                                llm_response
+                            ):
+                                streamed_output = True
+                                yield response_event
+                            if self._is_stop_requested():
+                                break
+                            continue
+                        llm_resp_result = llm_response
+
+                        self._record_final_response_usage(llm_response)
+                        # Agent statistics are serialized immediately below. Record the
+                        # completed model-call boundary first so intermediate tool-loop
+                        # updates and the final update carry a meaningful duration.
+                        self.stats.end_time = time.time()
                         yield AgentResponse(
-                            type="streaming_delta",
+                            type="agent_stats",
                             data=AgentResponseData(
-                                chain=MessageChain(type="reasoning").message(
-                                    resolved_response.reasoning_content,
-                                ),
+                                chain=MessageChain(
+                                    type="agent_stats",
+                                    chain=[Json(data=self.stats.to_dict())],
+                                )
                             ),
                         )
-                    chain = resolved_response.result_chain
-                    if not chain and resolved_response.completion_text:
-                        chain = MessageChain().message(
-                            resolved_response.completion_text
-                        )
-                    if chain:
-                        yield AgentResponse(
-                            type="streaming_delta",
-                            data=AgentResponseData(chain=chain),
-                        )
-                return
-            llm_resp = resolved_response
-
-            tool_call_result_blocks = []
-            cached_images = []  # Collect cached images for LLM visibility
-            try:
-                async for result in self._handle_function_tools(self.req, llm_resp):
-                    if result.kind == "tool_call_result_blocks":
-                        if result.tool_call_result_blocks is not None:
-                            tool_call_result_blocks = result.tool_call_result_blocks
-                    elif result.kind == "cached_image":
-                        if result.cached_image is not None:
-                            # Collect cached image info
-                            cached_images.append(result.cached_image)
-                    elif result.kind == "message_chain":
-                        chain = result.message_chain
-                        if chain is None or chain.type is None:
-                            # should not happen
-                            continue
-                        ar_type: AgentResponseType = (
-                            "tool_call_result"
-                            if chain.type == "tool_direct_result"
-                            else cast(AgentResponseType, chain.type)
-                        )
-                        yield AgentResponse(
-                            type=ar_type,
-                            data=AgentResponseData(chain=chain),
-                        )
+                        break  # got final response
+            except _ModelInterruptedBySteering:
+                # Steering preempted model generation; close the abandoned
+                # stream segment and restart this step with the queued input.
+                if streamed_output:
+                    yield self._streaming_segment_break()
+                continue
             except AgentStopRequested:
-                yield await self._finalize_aborted_step(llm_resp)
+                yield await self._finalize_aborted_step()
                 return
 
-            self._apply_step_budget_notices(tool_call_result_blocks)
-            self._append_tool_results_to_context(
-                llm_resp,
-                tool_call_result_blocks,
-                cached_images,
-            )
+            if not llm_resp_result:
+                if self._is_stop_requested():
+                    llm_resp_result = LLMResponse(role="assistant", completion_text="")
+                else:
+                    return
+
+            if self._is_stop_requested():
+                yield await self._finalize_aborted_step(llm_resp_result)
+                return
+
+            # 处理 LLM 响应
+            llm_resp = llm_resp_result
+
+            if llm_resp.role == "err":
+                # 如果 LLM 响应错误，转换到错误状态
+                self.final_llm_resp = llm_resp
+                self.stats.end_time = time.time()
+                self._transition_state(AgentState.ERROR)
+                self._resolve_unconsumed_follow_ups()
+                yield await self._error_response(llm_resp)
+                return
+
+            if not llm_resp.tools_call_name:
+                await self._complete_with_assistant_response(llm_resp)
+
+            for response_event in self._final_response_events(llm_resp):
+                yield response_event
+            # 如果有工具调用，还需处理工具调用
+            if llm_resp.tools_call_name:
+                try:
+                    (
+                        resolved_response,
+                        should_execute_tools,
+                    ) = await self._resolve_skills_like_tool_call(llm_resp)
+                except AgentStopRequested:
+                    yield await self._finalize_aborted_step()
+                    return
+                except _ModelInterruptedBySteering:
+                    if streamed_output:
+                        yield self._streaming_segment_break()
+                    continue
+                if not should_execute_tools:
+                    async for response_event in self._fallback_assistant_response(
+                        resolved_response
+                    ):
+                        yield response_event
+                    return
+                llm_resp = resolved_response
+
+                tool_call_result_blocks = []
+                image_parts: list[ContentPart] = []
+                try:
+                    async for result in self._handle_function_tools(self.req, llm_resp):
+                        if result.kind == "tool_call_result_blocks":
+                            if result.tool_call_result_blocks is not None:
+                                tool_call_result_blocks = result.tool_call_result_blocks
+                        elif result.image_parts:
+                            image_parts.extend(result.image_parts)
+                        elif result.kind == "message_chain":
+                            chain = result.message_chain
+                            if chain is None or chain.type is None:
+                                # should not happen
+                                continue
+                            ar_type: AgentResponseType = (
+                                "tool_call_result"
+                                if chain.type == "tool_direct_result"
+                                else cast(AgentResponseType, chain.type)
+                            )
+                            yield AgentResponse(
+                                type=ar_type,
+                                data=AgentResponseData(chain=chain),
+                            )
+                except AgentStopRequested:
+                    yield await self._finalize_aborted_step(llm_resp)
+                    return
+
+                self._apply_step_budget_notices(tool_call_result_blocks)
+                self._append_tool_results_to_context(
+                    llm_resp,
+                    tool_call_result_blocks,
+                    image_parts,
+                )
+            return
 
     @override
     async def step_until_done(
@@ -1446,13 +1553,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             # 拔掉所有工具
             if self.req:
                 self.req.func_tool = None
-            # 注入提示词
-            self.run_context.messages.append(
-                Message(
-                    role="user",
-                    content=self.MAX_STEPS_REACHED_PROMPT,
-                )
-            )
+                self.run_context.tools = None
+            # Keep the generated instruction in the active user turn.
+            limit_message = Message(role="user", content=self.MAX_STEPS_REACHED_PROMPT)
+            limit_message._turn_continuation = True
+            self.run_context.messages.append(limit_message)
             # 再执行最后一步
             async for resp in self.step():
                 yield resp
@@ -1465,10 +1570,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     ) -> tuple[FunctionTool | None, dict[str, T.Any], list[str]]:
         """Resolve a tool and discard arguments outside its declared schema."""
         tool_args = tool_args or {}
-        if self.tool_schema_mode == "skills_like" and self._skill_like_raw_tool_set:
-            tool_set = self._skill_like_raw_tool_set
-        else:
-            tool_set = req.func_tool
+        tool_set = req.func_tool
         if not tool_set:
             return None, tool_args, []
 
@@ -1695,7 +1797,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         final_response: CallToolResult | None = None
         result_parts: list[str] = []
-        cached_images: list[T.Any] = []
+        image_parts: list[ContentPart] = []
         hook_started = False
         try:
             try:
@@ -1756,7 +1858,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         tool_call_id=tool_call_id,
                         tool_name=tool_name,
                     )
-                    cached_images.extend(images)
+                    image_parts.extend(self._build_tool_result_image_parts(images))
                     if inline_result:
                         if bool(
                             getattr(resp, "is_error", False)
@@ -1809,7 +1911,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             tool_call_id,
             tool_call_streak,
             content + guidance,
-            cached_images,
+            image_parts,
             final_response,
         )
 
@@ -1896,8 +1998,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         for outcome in outcomes:
             if outcome is None:
                 continue
-            for cached_image in outcome.cached_images:
-                yield _HandleFunctionToolsResult.from_cached_image(cached_image)
+            for image_part in outcome.image_parts:
+                if isinstance(image_part, ImageURLPart):
+                    image_part.image_url.tool_result_index = len(result_blocks)
+            if outcome.image_parts:
+                yield _HandleFunctionToolsResult.from_image_parts(outcome.image_parts)
             block = ToolCallMessageSegment(
                 role="tool",
                 tool_call_id=outcome.tool_call_id,
@@ -1990,7 +2095,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 func_tool_args = func_tool_args or {}
                 logger.info(f"使用工具：{func_tool_name}，参数：{func_tool_args}")
 
-                if not func_tool:
+                if not func_tool or not func_tool.active:
+                    available_tools = [
+                        tool.name for tool in req.func_tool if tool.active
+                    ]
                     logger.warning(f"未找到指定的工具: {func_tool_name}，将跳过。")
                     _append_tool_call_result(
                         func_tool_id,
@@ -2047,9 +2155,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             tool_call_id=func_tool_id,
                             tool_name=func_tool_name,
                         )
-                        for cached_image in cached_images:
-                            yield _HandleFunctionToolsResult.from_cached_image(
-                                cached_image
+                        image_parts = self._build_tool_result_image_parts(
+                            cached_images,
+                            tool_result_index=len(tool_call_result_blocks),
+                        )
+                        if image_parts:
+                            yield _HandleFunctionToolsResult.from_image_parts(
+                                image_parts
                             )
                         if inline_result:
                             if bool(
@@ -2198,6 +2310,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if not subset.tools:
             return llm_resp, full_tool_set
 
+        if self._tool_schema_param_set is None:
+            self._tool_schema_param_set = full_tool_set.get_param_only_tool_set()
         if isinstance(self._tool_schema_param_set, ToolSet):
             param_subset = self._build_tool_subset(
                 self._tool_schema_param_set, tool_names
@@ -2214,7 +2328,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         # tool_choice="required",
                         abort_signal=self._abort_signal,
                         request_max_retries=self.request_max_retries,
-                    )
+                    ),
+                    interrupt_for_steering=True,
                 )
                 if requery_resp:
                     llm_resp = requery_resp
@@ -2246,7 +2361,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             # tool_choice="required",
                             abort_signal=self._abort_signal,
                             request_max_retries=self.request_max_retries,
-                        )
+                        ),
+                        interrupt_for_steering=True,
                     )
                     if repair_resp:
                         llm_resp = repair_resp

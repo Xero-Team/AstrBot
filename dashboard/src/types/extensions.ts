@@ -29,10 +29,26 @@ export interface InstalledPlugin extends PluginData {
   display_name?: string;
   desc?: string;
   short_desc?: string;
+  root_dir_name?: string;
+  failed?: boolean;
+  error?: string;
+  install_source?: {
+    implicit?: boolean;
+    repo?: string;
+    install_method?: string;
+    [key: string]: unknown;
+  } | null;
   logo?: string;
   i18n?: Record<string, unknown>;
   components?: PluginComponent[] | Record<string, PluginComponent[]>;
   [key: string]: unknown;
+}
+
+export interface PluginMarketCategory {
+  id: string;
+  display_name?: string;
+  i18n?: Record<string, unknown>;
+  order: number;
 }
 
 export interface PluginMarketItem {
@@ -56,22 +72,11 @@ export interface PluginMarketItem {
   download_url?: string;
   i18n?: Record<string, unknown>;
   astrbot_version?: string;
-  category?: string;
+  market_category?: PluginMarketCategory;
   market_plugin_id?: string;
   support_platforms?: string[];
-  astrbot_support_checked?: boolean;
   astrbot_version_supported?: boolean;
   astrbot_support_message?: string;
-  [key: string]: unknown;
-}
-
-export interface FailedPluginDetail {
-  dir_name: string;
-  name: string;
-  display_name: string;
-  error: string;
-  traceback: string;
-  reserved: boolean;
   [key: string]: unknown;
 }
 

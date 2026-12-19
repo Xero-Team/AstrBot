@@ -68,14 +68,14 @@ describe('chat interaction smokes', () => {
 
     expect(wrapper.find('.project-list-wrap').isVisible()).toBe(false);
 
-    await wrapper.find('.project-btn').trigger('click');
+    await wrapper.find('.project-section-toggle').trigger('click');
     await flushPromises();
 
     expect(wrapper.find('.project-list-wrap').isVisible()).toBe(true);
     expect(wrapper.text()).toContain('Inbox');
     expect(localStorage.getItem('projectsExpanded')).toBe('true');
 
-    await wrapper.find('.create-project-item').trigger('click');
+    await wrapper.find('.section-action-btn').trigger('click');
     expect(wrapper.emitted('createProject')).toHaveLength(1);
 
     await wrapper.find('.project-item').trigger('click');
@@ -115,7 +115,7 @@ describe('chat interaction smokes', () => {
     expect(wrapper.find('.project-list-wrap').isVisible()).toBe(true);
     expect(wrapper.find('.project-list-empty').text()).toBe('No projects');
 
-    await wrapper.find('.project-btn').trigger('click');
+    await wrapper.find('.project-section-toggle').trigger('click');
     await flushPromises();
 
     expect(wrapper.find('.project-list-wrap').isVisible()).toBe(false);

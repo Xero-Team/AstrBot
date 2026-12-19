@@ -757,6 +757,7 @@ describe('Chat view smoke', () => {
     await wrapper.find('.open-refs-trigger').trigger('click');
 
     expect(wrapper.find('.refs-sidebar-stub').text()).toBe('1');
+    expect(wrapper.get('.chat-main').classes()).toContain('has-side-panel');
   });
 
   it('falls back to the default model when the session has no saved selection', async () => {

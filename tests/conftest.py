@@ -38,6 +38,7 @@ os.environ.setdefault("PTB_TIMEDELTA", "1")
 _test_root = TemporaryDirectory(prefix="astrbot-pytest-")
 _test_env = pytest.MonkeyPatch()
 _test_env.setenv("ASTRBOT_ROOT", _test_root.name)
+_test_env.syspath_prepend(_test_root.name)
 
 
 @pytest.fixture(autouse=True)

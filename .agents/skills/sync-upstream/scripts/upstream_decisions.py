@@ -15,10 +15,24 @@ from typing import Any
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+PROMPT_VERSION_RE = re.compile(r"^[0-9a-f]{12}$")
 DISPOSITIONS = {"cherry-pick", "adapt", "skip", "replay", "revisit"}
 STATUSES = {"active", "superseded", "deferred"}
 EVENT_TYPES = {"upsert", "delete"}
 REVIEW_VERDICTS = {"pass", "fix", "revisit"}
+FINDING_CATEGORIES = {
+    "bug",
+    "security",
+    "performance",
+    "maintainability",
+    "test",
+    "documentation",
+    "provenance",
+    "architecture",
+    "generated",
+    "other",
+}
+FINDING_OUTCOMES = {"fixed", "disputed", "minor"}
 
 
 class LedgerError(ValueError):
@@ -96,6 +110,22 @@ def validate_event(event: Any, *, line_number: int | None = None) -> None:
     for key in ("integration_commits", "follow_up_commits"):
         for value in event.get(key, []):
             normalize_sha(value)
+    if "review_prompt_version" in event:
+        if not PROMPT_VERSION_RE.fullmatch(str(event["review_prompt_version"])):
+            raise LedgerError(f"review_prompt_version must be 12 hex characters{where}")
+    if "review_findings" in event:
+        if not isinstance(event["review_findings"], list):
+            raise LedgerError(f"review_findings must be an array{where}")
+        for value in event["review_findings"]:
+            if not isinstance(value, str) or ":" not in value:
+                raise LedgerError(
+                    f"review_findings entries must be category:outcome{where}"
+                )
+            category, _, outcome = value.partition(":")
+            if category not in FINDING_CATEGORIES:
+                raise LedgerError(f"invalid finding category: {category}{where}")
+            if outcome not in FINDING_OUTCOMES:
+                raise LedgerError(f"invalid finding outcome: {outcome}{where}")
     if "review_verdict" in event:
         if event["review_verdict"] not in REVIEW_VERDICTS:
             raise LedgerError(f"invalid review_verdict{where}")
@@ -232,6 +262,14 @@ def common_record_args(
         default=None if preserve_defaults else 0,
     )
     parser.add_argument("--reviewed-at-utc", default=None)
+    parser.add_argument("--review-prompt-version", default=None)
+    parser.add_argument(
+        "--review-finding",
+        action="append",
+        dest="review_findings",
+        default=optional_default,
+        help="review finding outcome as category:fixed|disputed|minor",
+    )
     parser.add_argument("--source", default="manual")
     parser.add_argument("--recorded-at-utc", default=None)
 
@@ -269,6 +307,7 @@ def make_upsert(
         ],
         "tests": normalize_list(args.test),
         "supersedes": [normalize_sha(x) for x in normalize_list(args.supersedes)],
+        "review_findings": normalize_list(getattr(args, "review_findings", None)),
     }
     event.update({key: value for key, value in optional.items() if value})
     for key in (
@@ -279,6 +318,7 @@ def make_upsert(
         "reviewer",
         "review_notes",
         "reviewed_at_utc",
+        "review_prompt_version",
     ):
         value = getattr(args, key, None)
         if value:
@@ -420,8 +460,10 @@ def command_add_or_update(args: argparse.Namespace, operation: str) -> None:
             ("review_notes", "review_notes"),
             ("review_rounds", "review_rounds"),
             ("reviewed_at_utc", "reviewed_at_utc"),
+            ("review_prompt_version", "review_prompt_version"),
+            ("review_findings", "review_findings"),
         ):
-            if getattr(args, attribute) is None:
+            if getattr(args, attribute, None) is None:
                 setattr(
                     args,
                     attribute,
@@ -429,7 +471,15 @@ def command_add_or_update(args: argparse.Namespace, operation: str) -> None:
                         key,
                         []
                         if attribute.endswith(
-                            ("pr", "code", "paths", "commit", "test", "supersedes")
+                            (
+                                "pr",
+                                "code",
+                                "paths",
+                                "commit",
+                                "test",
+                                "supersedes",
+                                "findings",
+                            )
                         )
                         else "",
                     ),

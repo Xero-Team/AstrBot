@@ -14,6 +14,7 @@ from astrbot.core.message.components import File, Image, Json, Plain, Record
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.media_utils import (
     MEDIA_MIME_EXTENSIONS,
+    detect_audio_mime_type,
     detect_image_mime_type_async,
 )
 
@@ -54,6 +55,19 @@ async def emit_webchat_response(
             },
         )
         return None
+
+    if message.type == "break":
+        accepted = await queue_manager.put_back_queue(
+            request_id,
+            {
+                "type": "break",
+                "data": "",
+                "streaming": streaming,
+                "chain_type": message.type,
+                "message_id": message_id,
+            },
+        )
+        return "" if accepted else None
 
     target_dir = Path(attachments_dir)
     await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
@@ -165,9 +179,14 @@ async def emit_webchat_response(
             if not accepted:
                 return None
         elif isinstance(comp, Record):
-            filename = f"{uuid.uuid4()!s}.wav"
             record_base64 = await comp.convert_to_base64()
             record_bytes = base64.b64decode(record_base64)
+            # The payload keeps its original container (MP3 passthrough), so
+            # derive the extension from the real bytes; the dashboard serves
+            # the file with a Content-Type matching that extension.
+            record_mime_type = detect_audio_mime_type(record_bytes)
+            suffix = MEDIA_MIME_EXTENSIONS.get(record_mime_type, ".mp3")
+            filename = f"{uuid.uuid4()!s}{suffix}"
             await asyncio.to_thread((target_dir / filename).write_bytes, record_bytes)
             data = f"[RECORD]{filename}"
             accepted = await queue_manager.put_back_queue(

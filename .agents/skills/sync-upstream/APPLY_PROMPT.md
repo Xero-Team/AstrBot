@@ -23,10 +23,16 @@ Read these sources as needed; cite them instead of pasting them:
 - `upstream-decisions.jsonl`: durable decisions and replay authorization.
 - `.agents/skills/sync-upstream/scripts/sync_run_state.py`: ephemeral
   checkpoint and report tool for this interval.
+- `.agents/skills/sync-upstream/scripts/precheck_commit.py`: deterministic
+  per-commit prechecks.
 - `.agents/skills/sync-upstream/REVIEW_PROMPT.md`: paste-ready reviewer prompt.
+- `.agents/skills/sync-upstream/WINDOW_REVIEW_PROMPT.md`: aggregate
+  marker..head reviewer prompt.
 - `.agents/skills/sync-upstream/REVIEW_RULES.md`: path-specific fork checks.
 - `.agents/skills/sync-upstream/scripts/audit_upstream_decisions.py`: read-only
   ledger audit.
+- `.agents/skills/sync-upstream/scripts/review_stats.py`: per-category finding
+  precision.
 
 ## Prepare
 
@@ -65,9 +71,24 @@ ledger record. The actor may be Codex or OpenCode; the reviewer is always
 Codex. The actor's own write-up is not a review. Use `REVIEW_PROMPT.md` as the
 reviewer's prompt, with `REVIEW_RULES.md` applied to the changed paths. The
 reviewer is read-only, reads the upstream patch, the fork diff, `AGENTS.md`,
-this skill, the ledger entry, and the tests, reruns the focused tests itself,
-accounts for every changed file, and returns `pass`, `fix`, or `revisit` as
-JSON. Use a Codex agent spec such as `codex/<model>:<effort>` for the reviewer.
+this skill, the ledger entry, the precheck JSON, and the tests, reruns the
+focused tests itself, accounts for every changed file including fork-only
+files, and returns `pass`, `fix`, or `revisit` as JSON. Every finding carries
+the evidence bar: verbatim `quote`, `scenario`, `actual`, `expected`, and
+`confidence`. Use a Codex agent spec such as `codex/<model>:<effort>` for the
+reviewer.
+
+Before launching the reviewer, run the deterministic precheck:
+
+```bash
+python .agents/skills/sync-upstream/scripts/precheck_commit.py \
+  --commit <full-upstream-sha> --integration-commit <full-fork-sha> \
+  --disposition adapt --json > .tmp/sync-run/precheck.json
+```
+
+`precheck_commit.py` reports fork-only files, the matched `REVIEW_RULES.md`
+rows, gate gaps, provenance problems, and duplicate integration candidates.
+Fix any precheck error in the commit before spending reviewer tokens.
 
 ```bash
 python .agents/skills/sync-upstream/scripts/sync_run_state.py start \
@@ -76,6 +97,7 @@ python .agents/skills/sync-upstream/scripts/sync_run_state.py start \
 python .agents/skills/sync-upstream/scripts/sync_run_state.py review \
   --state "$STATE" --commit <full-upstream-sha> --repo . \
   --changed-files-from <full-upstream-sha> \
+  --integration-commit <full-fork-sha> \
   --reviewer codex/<model>:<effort> --review-json .tmp/sync-run/review.json
 
 python .agents/skills/sync-upstream/scripts/sync_run_state.py complete \
@@ -84,16 +106,37 @@ python .agents/skills/sync-upstream/scripts/sync_run_state.py complete \
   --risk "what remains unverified"
 ```
 
+To keep the actor moving while Codex reviews, launch the review detached in a
+reusable review worktree and collect it later:
+
+```bash
+python .agents/skills/sync-upstream/scripts/sync_run_state.py review-prepare \
+  --state "$STATE" --commit <full-upstream-sha> --repo . \
+  --review-ref <full-fork-sha> --integration-commit <full-fork-sha> \
+  --disposition adapt --source-pr <number> \
+  --precheck .tmp/sync-run/precheck.json \
+  --reviewer codex/<model>:<effort> --json
+
+python .agents/skills/sync-upstream/scripts/sync_run_state.py review-collect \
+  --state "$STATE" --commit <full-upstream-sha> --repo . --wait 60
+```
+
 The `--changed-files-from` check refuses a review that did not account for
-every changed file. `fix` returns findings to the actor; fix and review again.
-After two `fix` rounds without a `pass`, record `revisit`. `complete` refuses
-a non-revisit disposition without a `pass` review. `revisit` requires a
-`revisit` verdict and names no integration commit.
+every changed file from the upstream ref and every `--integration-commit`.
+The checkpoint also refuses a finding whose `quote` does not appear near its
+`path` and `line`. `fix` returns findings to the actor; fix, append a new
+commit with the same `Upstream-Commit` provenance (never amend a reviewed
+SHA), and review again with the fix commit as an additional
+`--integration-commit`. After two `fix` rounds without a `pass`, record
+`revisit`. `complete` refuses a non-revisit disposition without a `pass`
+review. `revisit` requires a `revisit` verdict and names no integration commit.
 
 Run focused tests, then the relevant gates in `AGENTS.md`. Record each final
 disposition in the ledger with `--review-verdict`, `--reviewer`,
-`--review-notes`, `--review-rounds`, and `--reviewed-at-utc`. Audit the interval
-and the whole ledger:
+`--review-notes`, `--review-rounds`, `--reviewed-at-utc`,
+`--review-prompt-version` (from the checkpoint review), and one
+`--review-finding <category>:<outcome>` per finding (`fixed`, `disputed`,
+`minor`). Audit the interval and the whole ledger:
 
 ```bash
 python .agents/skills/sync-upstream/scripts/audit_upstream_decisions.py \
@@ -102,9 +145,11 @@ python .agents/skills/sync-upstream/scripts/audit_upstream_decisions.py \
 python .agents/skills/sync-upstream/scripts/audit_upstream_decisions.py
 ```
 
-Advance the cursor only after every SHA has a disposition, the interval audit
-has no errors, and the interval is complete, using the metadata-only commit
-`chore(sync): record upstream integration`.
+Before opening the pull request, run the aggregate window review with
+`WINDOW_REVIEW_PROMPT.md` over `<marker>..<window-head>`. Advance the cursor
+only after every SHA has a disposition, the interval audit has no errors, the
+window review passes, and the interval is complete, using the metadata-only
+commit `chore(sync): record upstream integration`.
 
 Push a feature branch only when already requested. Follow the conversation's
 PR instructions and target `Xero-Team/AstrBot` with

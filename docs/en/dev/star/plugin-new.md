@@ -69,6 +69,38 @@ For example, `astrbot_plugin_weather` is valid, while
 `astrbot-plugin-weather` and `astrbot/plugin/weather` are not. AstrBot rejects
 a plugin that omits a required field or has an invalid `name`.
 
+### Contributors and Project Links (Optional)
+
+`metadata.yaml` can also credit contributors and declare project links:
+
+```yaml
+# The detail page shows contributors in order and falls back to author if there are no valid entries.
+contributors: # (Optional) May include the plugin author and other contributors
+  - name: Alice # Required for each entry
+    contact: # Public email and HTTPS homepage are both optional
+      email: plugins@example.org
+      homepage: https://alice.example.org
+  - name: Bob
+links: # (Optional) HTTPS project links
+  homepage: https://example.org/plugin
+  issues: https://github.com/your-name/repo/issues
+  documentation: https://example.org/docs
+  community: https://example.org/community
+  funding: # (Optional) One funding URL per platform
+    github: https://github.com/sponsors/your-name
+    afdian: https://afdian.com/a/your-name
+    open_collective: https://opencollective.com/your-project
+    buy_me_a_coffee: https://buymeacoffee.com/your-name
+    patreon: https://www.patreon.com/your-name
+    ko_fi: https://ko-fi.com/your-name
+    custom: # List of additional funding URLs
+      - https://example.org/support
+```
+
+Entries without a non-empty `name` are ignored. Only `email` and `homepage`
+under `contact`, the project link keys shown above, and the listed funding
+platforms are displayed.
+
 ### Display Information (Optional)
 
 `display_name` is the readable name shown in the WebUI and plugin marketplace.
@@ -145,6 +177,29 @@ AstrBot normally blocks the plugin when the running version does not satisfy
 the constraint. The WebUI install flow can explicitly override that warning,
 so plugin code still must not depend on undeclared internal modules.
 
+### Recommended Marketplace Categories
+
+Set the optional `category` field in the `metadata.yaml` file at the root of your plugin. Choose one category ID that fits your plugin's main purpose. For example, a general-purpose utility plugin can use the following value.
+
+```yaml
+category: utility
+```
+
+Once the marketplace index includes this value, users can find your plugin under that category. [Marketplace category format](../plugin-market/2026-11-25.md#_4-1-marketplace-categories)
+
+| ID                 | Label            | Typical plugins                                                                                                               |
+| ------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `utility`          | Utility          | General utilities and everyday information lookup                                                                             |
+| `ai_context`       | AI Conversation  | Plugins that modify model context or support conversations, such as knowledge bases, long-term memory, and proactive replies. |
+| `entertainment`    | Entertainment    | General entertainment and chat minigames                                                                                      |
+| `game`             | Game             | Connections to external games                                                                                                 |
+| `media`            | Media            | Image, audio, and video processing or generation                                                                              |
+| `productivity`     | Productivity     | Tasks, calendars, notes, and personal workflows                                                                               |
+| `integration`      | Integration      | Third-party platforms and services                                                                                            |
+| `platform_adapter` | Platform Adapter | Messaging platforms and protocols                                                                                             |
+| `provider_adapter` | Provider Adapter | Model, voice, and vector services                                                                                             |
+| `other`            | Other            | Plugins the market source explicitly groups under Other                                                                       |
+
 ### Bundle Skills (Optional)
 
 A plugin can provide a `skills/` directory. AstrBot registers valid Skills
@@ -216,8 +271,9 @@ handler signatures, and Telegram/Discord native-command constraints.
 ## Debug the Plugin
 
 After changing plugin code, open the plugin menu in the WebUI and select
-**Reload Plugin**. If loading fails, inspect the startup log or the error shown
-on the management page, fix the code, and use the one-click reload action.
+**Reload Plugin**. If loading fails, the plugin card stays under **Installed**
+marked **Failed to load** with the error on the card; fix the code, then click
+the card's reload action.
 
 The first two handler parameters must be `self` and `event`. Business logic may
 live in other modules in the plugin package, but event handlers themselves must

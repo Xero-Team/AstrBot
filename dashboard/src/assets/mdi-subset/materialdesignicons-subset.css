@@ -1,4 +1,4 @@
-/* Auto-generated MDI subset – 293 icons */
+/* Auto-generated MDI subset – 294 icons */
 /* Do not edit manually. Run: pnpm run subset-icons */
 
 @font-face {
@@ -438,6 +438,10 @@
 
 .mdi-file-code-outline::before {
   content: "\F102B";
+}
+
+.mdi-file-cog-outline::before {
+  content: "\F107C";
 }
 
 .mdi-file-delimited-outline::before {

@@ -1,3 +1,4 @@
+import warnings
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -95,7 +96,13 @@ class StatisticsStoreMixin(DatabaseStoreMixin):
         stats: dict | None = None,
         agent_type: str = "internal",
     ) -> ProviderStat:
-        """Insert a provider stat record for a single agent response."""
+        """Insert a legacy provider statistic for an Agent turn."""
+        warnings.warn(
+            "insert_provider_stat is deprecated; managed Chat Providers record "
+            "request usage automatically.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         stats = stats or {}
         token_usage = stats.get("token_usage", {})
 

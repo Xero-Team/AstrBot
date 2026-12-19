@@ -91,6 +91,8 @@ def _provider() -> ProviderFishAudioTTSAPI:
     provider = ProviderFishAudioTTSAPI.__new__(ProviderFishAudioTTSAPI)
     provider.reference_id = "a" * 32
     provider.character = "test"
+    provider.audio_format = "wav"
+    provider.mp3_bitrate = 128
     provider.api_base = "https://fishaudio.example.test/v1"
     provider.timeout = 1
     provider.proxy = ""
@@ -212,3 +214,104 @@ async def test_fishaudio_tts_hides_transport_exception(
 
     assert caught.value.__cause__ is None
     _assert_no_sensitive_values(caught.value, caplog.text)
+
+
+@pytest.mark.parametrize(
+    ("configured_format", "expected_format"),
+    [
+        (None, "wav"),
+        ("", "wav"),
+        ("wav", "wav"),
+        ("mp3", "mp3"),
+        (" MP3 ", "mp3"),
+        ("ogg", "wav"),
+    ],
+)
+def test_fishaudio_tts_parses_audio_format(
+    configured_format: str | None,
+    expected_format: str,
+) -> None:
+    provider_config = {
+        "type": "fishaudio_tts_api",
+        "fishaudio-tts-reference-id": "a" * 32,
+    }
+    if configured_format is not None:
+        provider_config["fishaudio-tts-format"] = configured_format
+
+    provider = ProviderFishAudioTTSAPI(provider_config, {})
+
+    assert provider.audio_format == expected_format
+
+
+@pytest.mark.parametrize(
+    ("configured_bitrate", "expected_bitrate"),
+    [
+        (None, 128),
+        ("", 128),
+        ("   ", 128),
+        (True, 128),
+        ("bad", 128),
+        (256, 128),
+        (64, 64),
+        ("64", 64),
+        (128, 128),
+        ("192", 192),
+        (192, 192),
+    ],
+)
+def test_fishaudio_tts_parses_mp3_bitrate(
+    configured_bitrate: object,
+    expected_bitrate: int,
+) -> None:
+    provider = ProviderFishAudioTTSAPI(
+        {
+            "type": "fishaudio_tts_api",
+            "fishaudio-tts-reference-id": "a" * 32,
+            "fishaudio-tts-mp3-bitrate": configured_bitrate,
+        },
+        {},
+    )
+
+    assert provider.mp3_bitrate == expected_bitrate
+
+
+@pytest.mark.asyncio
+async def test_fishaudio_tts_sends_selected_format_and_bitrate() -> None:
+    provider = ProviderFishAudioTTSAPI(
+        {
+            "type": "fishaudio_tts_api",
+            "fishaudio-tts-reference-id": "a" * 32,
+            "fishaudio-tts-format": "mp3",
+            "fishaudio-tts-mp3-bitrate": "192",
+        },
+        {},
+    )
+
+    request = await provider._generate_request("hello")
+
+    assert request.format == "mp3"
+    assert request.mp3_bitrate == 192
+    assert request.reference_id == "a" * 32
+
+
+@pytest.mark.asyncio
+async def test_fishaudio_tts_writes_audio_with_selected_format_suffix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_client(
+        monkeypatch,
+        _Response(
+            status_code=200,
+            content_type="audio/mpeg",
+            chunks=(b"audio-bytes",),
+        ),
+        tmp_path,
+    )
+    provider = _provider()
+    provider.audio_format = "mp3"
+    provider.mp3_bitrate = 192
+
+    result = Path(await provider.get_audio("text"))
+
+    assert result.suffix == ".mp3"
+    assert result.read_bytes() == b"audio-bytes"

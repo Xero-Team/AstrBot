@@ -141,7 +141,9 @@ Config profiles still control routed Agent, model, message-processing, and plugi
 
 ### Statistics
 
-The Statistics tab summarizes platform instances, messages, model calls, tokens, and uptime. It also shows message trends, platform rankings, model-call trends, model usage rankings, and session token rankings. You can switch the window between 1 day, 3 days, and 1 week. Session rankings show UMO aliases, can copy the raw UMO, and can open that UMO in the Conversations tab.
+The Statistics tab summarizes platform instances, messages, model calls, tokens, and uptime. It also shows message trends, platform rankings, model-call trends, and token usage by provider and session. Session rankings show UMO aliases, can copy the raw UMO, and can open that UMO in the Conversations tab. Call counts combine historical Agent turns with individual Chat Provider request attempts, including retries and fallbacks. You can switch the window between 1 day, 3 days, and 1 week.
+
+Average cache hit rate is the share of input tokens served from cache in the selected range.
 
 The same page includes a local text-to-image section. It shows the in-process Chromium connection, render successes and failures, active pages, timing, reusable browser contexts, and aggregate output size. These values reset when AstrBot restarts and never include templates, rendered content, file paths, or user data.
 
@@ -150,7 +152,7 @@ The same page includes a local text-to-image section. It shows the in-process Ch
 The Conversations tab searches and manages saved conversation history:
 
 - Filter by keyword, bot ID, private/group type, and UMO, and sort by created or updated time.
-- The list paginates 30 rows at a time. Group-by-session paginates by UMO and expands to every conversation in that session. Full messages load only after you select a conversation.
+- The list shows 30 records per page by default. With **Group by session** enabled, each group counts as one entry. Matching WebChat conversations share a single group, and other platforms group by UMO. Expand a group to see its conversations, then select one to load its full message history in the preview on the right.
 - You can edit titles and bulk-export or bulk-delete. Export requires step-up reauthentication.
 - The `{}` control in the preview opens a read-only Monaco editor for the wrapped raw `history` JSON.
 
@@ -173,6 +175,8 @@ The toolbar also has font-size controls from 8–16px (12px by default, in 2px s
 The Agent execution heading shows chips for recorded model and prompt IDs, plus the number of actual tool calls when nonzero. Hover over a model chip to see its provider ID. These remain visible when the execution chain is collapsed; nested and parallel Agents are counted separately, and unavailable metadata is omitted.
 
 Below the detail title, UMO and sender appear on separate icon-and-value rows. UMO aliases retain their hover tooltip showing the full identifier.
+
+When recorded, the configuration profile selected for the message appears below the sender. The trace keeps the name as it was at dispatch time.
 
 Trace text and tooltips use the system UI font rather than Outfit. Running status is blue; completed and error statuses remain green and red.
 
@@ -231,6 +235,7 @@ ChatUI supports these common workflows:
 
 - The sidebar initially loads the 30 most recent conversations. Scroll near the bottom to automatically load older conversations, with a progress bar while loading. Automatic requests pause after a failure; select **Retry** to continue. If the list does not fill the sidebar, more pages load automatically. Opening an older conversation by URL keeps its title and selected sidebar entry visible before its page loads.
 - Create, rename, and delete conversations, and switch previous conversations from the sidebar.
+- On desktop, drag the chat sidebar's right edge to resize it (200–480 px), or focus the handle and use the arrow keys; double-click the edge to restore the default 280 px width. The width is saved in the current browser and cannot be changed while the sidebar is collapsed to the rail.
 - Select the config profile, model provider, and model on the chat page; if Provider session separation is enabled, you can also choose a model for the current session only.
 - Send text, images, files, and voice input; uploaded attachments show previews and use file signature checks to help identify file types.
 - View model thinking, tool-call status, knowledge-base or web-search references, and per-message token and latency statistics.
@@ -339,7 +344,7 @@ You can also click the + button in the bottom right corner to manually install p
 
 ### Handling Plugin Load Failures
 
-If a plugin fails to load, the admin panel will display the error message and provide a **"Try one-click reload fix"** button. This allows you to quickly reload the plugin after fixing the environment (e.g., installing missing dependencies) or modifying the code, without having to restart the entire application.
+The **Failed to Load Plugins** panel at the top of **Installed** lists failed plugins and their errors with **Reload** and **Uninstall**. Failed plugins also appear as cards marked **Failed to load**; when an update is available, the panel row and card offer **Update**, and a failed update restores the previous files. Reload after fixing the environment or code without restarting the application.
 
 ## Prompts
 

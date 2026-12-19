@@ -238,9 +238,11 @@
       v-else-if="itemMeta?.type === 'string'"
       :model-value="modelValue"
       @update:model-value="emitUpdate"
-      :type="stringInputType"
+      :class="{ 'config-secret-masked': itemMeta?.secret && !secretVisible }"
       :append-inner-icon="secretToggleIcon"
-      :autocomplete="itemMeta?.secret ? 'new-password' : undefined"
+      :autocomplete="itemMeta?.secret ? 'off' : undefined"
+      :autocapitalize="itemMeta?.secret ? 'off' : undefined"
+      :spellcheck="itemMeta?.secret ? false : undefined"
       @click:append-inner="secretVisible = !secretVisible"
       density="compact"
       variant="outlined"
@@ -363,9 +365,11 @@
       v-else
       :model-value="modelValue"
       @update:model-value="emitUpdate"
-      :type="stringInputType"
+      :class="{ 'config-secret-masked': itemMeta?.secret && !secretVisible }"
       :append-inner-icon="secretToggleIcon"
-      :autocomplete="itemMeta?.secret ? 'new-password' : undefined"
+      :autocomplete="itemMeta?.secret ? 'off' : undefined"
+      :autocapitalize="itemMeta?.secret ? 'off' : undefined"
+      :spellcheck="itemMeta?.secret ? false : undefined"
       @click:append-inner="secretVisible = !secretVisible"
       density="compact"
       variant="outlined"
@@ -497,9 +501,6 @@ const listSelectItems = computed(() =>
     : [],
 );
 
-const stringInputType = computed(() =>
-  props.itemMeta?.secret && !secretVisible.value ? 'password' : 'text',
-);
 const secretToggleIcon = computed(() => {
   if (!props.itemMeta?.secret) return undefined;
   return secretVisible.value ? 'mdi-eye-off-outline' : 'mdi-eye-outline';

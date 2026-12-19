@@ -11,6 +11,7 @@ import hashlib
 import json
 import random
 from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
@@ -34,6 +35,8 @@ from astrbot.core.utils.media_utils import resolve_media_ref_to_base64_data
 from astrbot.core.utils.network_utils import create_proxy_client
 
 from ..register import register_provider_adapter
+from .chat_request import ChatAttempt, chat_request
+from .openai_chat_completions_source import ProviderOpenAIChatCompletions
 from .request_extra_headers import extra_headers_kwargs
 from .request_retry import retry_provider_request
 
@@ -433,11 +436,128 @@ class ProviderOpenAIResponses(Provider):
             model,
         )
 
+    @staticmethod
+    def _sanitize_history(
+        messages: list[dict],
+    ) -> tuple[list[dict], dict[int, int]]:
+        """Sanitize a copy of chat history and map original message indexes.
+
+        Args:
+            messages: Chat-format messages to sanitize.
+
+        Returns:
+            A tuple of sanitized messages and a mapping from each surviving
+            message's original index to its index in the sanitized list.
+        """
+        sanitized_messages: list[dict] = []
+        original_index_by_id: dict[int, int] = {}
+        for index, message in enumerate(messages):
+            copied = copy.deepcopy(message)
+            original_index_by_id[id(copied)] = index
+            sanitized_messages.append(copied)
+        payload: dict[str, Any] = {"messages": sanitized_messages}
+        ProviderOpenAIChatCompletions._sanitize_assistant_messages(payload)
+        sanitized: list[dict] = payload["messages"]
+        sanitized_index_by_original: dict[int, int] = {}
+        for sanitized_index, message in enumerate(sanitized):
+            original_index = original_index_by_id.get(id(message))
+            if original_index is not None:
+                sanitized_index_by_original[original_index] = sanitized_index
+        return sanitized, sanitized_index_by_original
+
+    @staticmethod
+    def _state_output_items(
+        output_items: list[dict],
+        tool_calls: list[Any],
+    ) -> list[dict]:
+        """Align replayed state function calls with sanitized assistant calls.
+
+        Args:
+            output_items: Converted items stored in provider state.
+            tool_calls: Sanitized assistant tool calls for the same message.
+
+        Returns:
+            Output items whose function_call entries match the sanitized calls.
+        """
+        normalized_calls: list[dict[str, Any]] = []
+        for call in tool_calls:
+            if hasattr(call, "model_dump"):
+                call = call.model_dump()
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            if not isinstance(function, dict):
+                function = {}
+            normalized_calls.append(
+                {
+                    "call_id": call.get("id"),
+                    "name": function.get("name"),
+                    "arguments": function.get("arguments", "{}"),
+                }
+            )
+        original_call_indexes = [
+            index
+            for index, item in enumerate(output_items)
+            if item.get("type") == "function_call"
+        ]
+        used_indexes: set[int] = set()
+        reconciled_calls: list[dict[str, Any]] = []
+        for call in normalized_calls:
+            matched_index: int | None = None
+            for index in original_call_indexes:
+                if index in used_indexes:
+                    continue
+                if (
+                    call["call_id"]
+                    and output_items[index].get("call_id") == call["call_id"]
+                ):
+                    matched_index = index
+                    break
+            if matched_index is None:
+                for index in original_call_indexes:
+                    if index in used_indexes:
+                        continue
+                    item = output_items[index]
+                    if item.get("name") == call["name"] and (
+                        item.get("arguments") or "{}"
+                    ) == (call["arguments"] or "{}"):
+                        matched_index = index
+                        break
+            if matched_index is None:
+                reconciled_calls.append(
+                    {
+                        "type": "function_call",
+                        "call_id": call["call_id"],
+                        "name": call["name"],
+                        "arguments": call["arguments"] or "{}",
+                    }
+                )
+                continue
+            used_indexes.add(matched_index)
+            matched_item = copy.deepcopy(output_items[matched_index])
+            matched_item["call_id"] = call["call_id"]
+            reconciled_calls.append(matched_item)
+        result: list[dict] = []
+        call_cursor = 0
+        for item in output_items:
+            if item.get("type") != "function_call":
+                result.append(item)
+                continue
+            if call_cursor < len(reconciled_calls):
+                result.append(reconciled_calls[call_cursor])
+                call_cursor += 1
+        result.extend(reconciled_calls[call_cursor:])
+        return result
+
     async def _input_items_from_history(
         self,
         messages: list[dict],
         model: str,
+        *,
+        sanitize: bool = True,
     ) -> tuple[list[dict], str]:
+        if sanitize:
+            messages, _ = self._sanitize_history(messages)
         instructions: list[str] = []
         items: list[dict] = []
         for message in messages:
@@ -457,7 +577,15 @@ class ProviderOpenAIResponses(Provider):
             ):
                 output = state.data.get("output_items")
                 if isinstance(output, list):
-                    items.extend(self._output_item_for_input(item) for item in output)
+                    replayed_items = [
+                        self._output_item_for_input(item) for item in output
+                    ]
+                    items.extend(
+                        self._state_output_items(
+                            replayed_items,
+                            message.get("tool_calls") or [],
+                        )
+                    )
                     continue
             if role == "tool":
                 items.append(
@@ -728,11 +856,7 @@ class ProviderOpenAIResponses(Provider):
             raise ProviderResponseError(
                 f"OpenAI Responses ended with status={status}: {error or 'unknown error'}"
             )
-        usage = _value(response, "usage")
-        input_tokens = _value(usage, "input_tokens", 0) or 0
-        cached = (
-            _value(_value(usage, "input_tokens_details", {}), "cached_tokens", 0) or 0
-        )
+        usage = self._extract_response_usage(response)
         state_data: dict[str, Any] = {
             "response_id": _value(response, "id"),
             "context_fingerprint": "",
@@ -751,11 +875,7 @@ class ProviderOpenAIResponses(Provider):
             reasoning_content="\n".join(reasoning) or None,
             raw_completion=response,
             id=_value(response, "id"),
-            usage=TokenUsage(
-                input_other=input_tokens - cached,
-                input_cached=cached,
-                output=_value(usage, "output_tokens", 0) or 0,
-            ),
+            usage=usage or TokenUsage(),
             finish_reason=status,
             incomplete_details=_value(response, "incomplete_details"),
             refusal="".join(refusal) or None,
@@ -795,26 +915,34 @@ class ProviderOpenAIResponses(Provider):
                 result.append(item)
         return result
 
-    async def _create(
-        self,
-        client: Any,
-        options: dict,
-        retries: int | None,
-        abort_signal: asyncio.Event | None,
-        conversation_id: str | None = None,
-    ) -> Response:
-        task = asyncio.create_task(
-            retry_provider_request(
-                "OpenAI Responses",
-                lambda: client.responses.create(
-                    **options,
-                    **self._request_extra_headers_kwargs(conversation_id),
-                ),
-                max_attempts=retries,
-            )
+    def _extract_response_usage(self, response: Any) -> TokenUsage | None:
+        """Normalize an upstream Responses API usage report.
+
+        Args:
+            response: Upstream response or a snapshot from a stream event.
+
+        Returns:
+            Normalized token counts, or None when usage was not reported.
+        """
+        usage = _value(response, "usage")
+        if usage is None:
+            return None
+        input_details = _value(usage, "input_tokens_details")
+        cached = _value(input_details, "cached_tokens", 0) or 0
+        return TokenUsage(
+            input_other=(_value(usage, "input_tokens", 0) or 0) - cached,
+            input_cached=cached,
+            output=_value(usage, "output_tokens", 0) or 0,
         )
+
+    async def _await_abortable(
+        self,
+        awaitable: Any,
+        abort_signal: asyncio.Event | None,
+    ) -> Any:
         if abort_signal is None:
-            return await task
+            return await awaitable
+        task = asyncio.ensure_future(awaitable)
         abort = asyncio.create_task(abort_signal.wait())
         try:
             done, _ = await asyncio.wait(
@@ -831,17 +959,50 @@ class ProviderOpenAIResponses(Provider):
                     pending.cancel()
             await asyncio.gather(task, abort, return_exceptions=True)
 
+    @asynccontextmanager
+    async def _create(
+        self,
+        client: Any,
+        options: dict,
+        retries: int | None,
+        abort_signal: asyncio.Event | None,
+        conversation_id: str | None = None,
+        *,
+        model: str,
+        streaming: bool = False,
+    ) -> AsyncIterator[tuple[Any, ChatAttempt]]:
+        async with chat_request(
+            self,
+            "OpenAI Responses",
+            model,
+            lambda: self._await_abortable(
+                client.responses.create(
+                    **options,
+                    **self._request_extra_headers_kwargs(conversation_id),
+                ),
+                abort_signal,
+            ),
+            conversation_id=conversation_id,
+            max_attempts=retries,
+            streaming=streaming,
+        ) as result:
+            yield result
+
     async def _prepare_state_continuation(
         self,
         client: Any,
         history: list[dict],
         model: str,
         options: dict,
+        *,
+        sanitized_history: list[dict] | None = None,
+        sanitized_index_map: dict[int, int] | None = None,
     ) -> None:
         """Attach valid stored Responses state and limit input to new history."""
         mode = self.provider_config.get("responses_state_mode", "stateless")
         use_incremental_input = False
         matching_index: int | None = None
+        matching_sanitized_index: int | None = None
         matching_state: ProviderMessageState | None = None
         for index in range(len(history) - 1, -1, -1):
             state = self._matching_state(history[index], model)
@@ -849,12 +1010,17 @@ class ProviderOpenAIResponses(Provider):
                 matching_index = index
                 matching_state = state
                 break
+        if sanitized_history is None or sanitized_index_map is None:
+            sanitized_history, sanitized_index_map = self._sanitize_history(history)
         if matching_state is not None and matching_index is not None:
             if matching_state.data.get("context_fingerprint") != self._fingerprint(
                 history[:matching_index]
             ):
                 matching_state = None
-                matching_index = None
+            else:
+                matching_sanitized_index = sanitized_index_map.get(matching_index)
+                if matching_sanitized_index is None:
+                    matching_state = None
 
         if mode == "previous_response_id" and matching_state is not None:
             response_id = matching_state.data.get("response_id")
@@ -875,10 +1041,11 @@ class ProviderOpenAIResponses(Provider):
             options["store"] = True
             use_incremental_input = matching_state is not None
 
-        if use_incremental_input and matching_index is not None:
+        if use_incremental_input and matching_sanitized_index is not None:
             options["input"], _ = await self._input_items_from_history(
-                history[matching_index + 1 :],
+                sanitized_history[matching_sanitized_index + 1 :],
                 model,
+                sanitize=False,
             )
 
     @staticmethod
@@ -974,7 +1141,12 @@ class ProviderOpenAIResponses(Provider):
             tool_calls_result,
             extra_user_content_parts,
         )
-        items, instructions = await self._input_items_from_history(history, model)
+        sanitized_history, sanitized_index_map = self._sanitize_history(history)
+        items, instructions = await self._input_items_from_history(
+            sanitized_history,
+            model,
+            sanitize=False,
+        )
         if system_prompt:
             instructions = "\n\n".join(filter(None, [system_prompt, instructions]))
         options = self._request_options(
@@ -988,22 +1160,33 @@ class ProviderOpenAIResponses(Provider):
         key = random.choice(self.api_keys or [self.chosen_api_key])  # noqa: S311  # non-cryptographic jitter/identifier selection
         client = self._client_for(key)
         mode = self.provider_config.get("responses_state_mode", "stateless")
-        await self._prepare_state_continuation(client, history, model, options)
-        response = await self._create(
+        await self._prepare_state_continuation(
+            client,
+            history,
+            model,
+            options,
+            sanitized_history=sanitized_history,
+            sanitized_index_map=sanitized_index_map,
+        )
+        async with self._create(
             client,
             options,
             request_max_retries,
             kwargs.get("abort_signal"),
             conversation_id,
-        )
-        if self.provider_config.get("responses_background"):
-            response = await self._poll_background(
-                client,
-                response,
-                kwargs.get("abort_signal"),
-                request_max_retries,
-                conversation_id,
-            )
+            model=model,
+        ) as (response, request):
+            if self.provider_config.get("responses_background"):
+                response = await self._poll_background(
+                    client,
+                    response,
+                    kwargs.get("abort_signal"),
+                    request_max_retries,
+                    conversation_id,
+                )
+            request.usage = self._extract_response_usage(response)
+            if _value(response, "status") == "failed":
+                request.status = "error"
         result = self._parse(response, requested_model=model)
         if result.provider_state:
             result.provider_state.data["context_fingerprint"] = self._fingerprint(
@@ -1126,7 +1309,12 @@ class ProviderOpenAIResponses(Provider):
             kwargs.get("tool_calls_result"),
             kwargs.get("extra_user_content_parts"),
         )
-        items, instructions = await self._input_items_from_history(history, model)
+        sanitized_history, sanitized_index_map = self._sanitize_history(history)
+        items, instructions = await self._input_items_from_history(
+            sanitized_history,
+            model,
+            sanitize=False,
+        )
         if kwargs.get("system_prompt"):
             instructions = "\n\n".join(
                 filter(None, [kwargs["system_prompt"], instructions])
@@ -1142,70 +1330,92 @@ class ProviderOpenAIResponses(Provider):
         options["stream"] = True
         client = self._client_for(random.choice(self.api_keys or [self.chosen_api_key]))  # noqa: S311  # non-cryptographic jitter/identifier selection
         mode = self.provider_config.get("responses_state_mode", "stateless")
-        await self._prepare_state_continuation(client, history, model, options)
-        stream = cast(
-            AsyncIterator[Any],
-            await self._create(
-                client,
-                options,
-                kwargs.get("request_max_retries"),
-                kwargs.get("abort_signal"),
-                conversation_id,
-            ),
+        await self._prepare_state_continuation(
+            client,
+            history,
+            model,
+            options,
+            sanitized_history=sanitized_history,
+            sanitized_index_map=sanitized_index_map,
         )
-        state = _ResponsesStreamState()
-        iterator = stream.__aiter__()
-        while True:
-            try:
-                while True:
-                    event = await self._next_abortable_stream_event(
-                        stream,
-                        iterator,
-                        state,
-                        client,
-                        kwargs.get("abort_signal"),
-                        conversation_id,
-                    )
-                    for delta in _merge_responses_stream_event(state, event):
-                        yield delta
-            except StopAsyncIteration:
-                break
-            except asyncio.CancelledError:
-                raise
-            except ProviderResponseError:
-                raise
-            except Exception as exc:
-                if (
-                    not options.get("background")
-                    or not isinstance(state.response_id, str)
-                    or not state.response_id
-                ):
+        async with self._create(
+            client,
+            options,
+            kwargs.get("request_max_retries"),
+            kwargs.get("abort_signal"),
+            conversation_id,
+            model=model,
+            streaming=True,
+        ) as (raw_stream, request):
+            stream = cast(AsyncIterator[Any], raw_stream)
+            state = _ResponsesStreamState()
+            iterator = stream.__aiter__()
+            while True:
+                try:
+                    while True:
+                        event = await self._next_abortable_stream_event(
+                            stream,
+                            iterator,
+                            state,
+                            client,
+                            kwargs.get("abort_signal"),
+                            conversation_id,
+                        )
+                        event_response = _value(event, "response")
+                        if event_response is not None:
+                            usage = self._extract_response_usage(event_response)
+                            if usage is not None:
+                                request.usage = usage
+                        if _value(event, "type", "") == "response.failed":
+                            request.status = "error"
+                        for delta in _merge_responses_stream_event(state, event):
+                            if (
+                                delta.completion_text
+                                or delta.reasoning_content
+                                or delta.tools_call_args
+                            ):
+                                request.mark_first_token()
+                            yield delta
+                except StopAsyncIteration:
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except ProviderResponseError:
+                    raise
+                except Exception as exc:
+                    if (
+                        not options.get("background")
+                        or not isinstance(state.response_id, str)
+                        or not state.response_id
+                    ):
+                        await self._close_stream(stream)
+                        raise ProviderResponseError(
+                            "OpenAI Responses stream interrupted after output; it was not replayed."
+                        ) from exc
+                    replay_response_id = state.response_id
                     await self._close_stream(stream)
-                    raise ProviderResponseError(
-                        "OpenAI Responses stream interrupted after output; it was not replayed."
-                    ) from exc
-                replay_response_id = state.response_id
-                await self._close_stream(stream)
-                stream = cast(
-                    AsyncIterator[Any],
-                    await retry_provider_request(
-                        "OpenAI Responses",
-                        lambda replay_response_id=replay_response_id: (
-                            client.responses.retrieve(
-                                replay_response_id,
-                                stream=True,
-                                starting_after=(
-                                    state.last_sequence_number
-                                    if state.last_sequence_number is not None
-                                    else 0
-                                ),
-                                **self._request_extra_headers_kwargs(conversation_id),
-                            )
+                    stream = cast(
+                        AsyncIterator[Any],
+                        await retry_provider_request(
+                            "OpenAI Responses",
+                            lambda replay_response_id=replay_response_id: (
+                                client.responses.retrieve(
+                                    replay_response_id,
+                                    stream=True,
+                                    starting_after=(
+                                        state.last_sequence_number
+                                        if state.last_sequence_number is not None
+                                        else 0
+                                    ),
+                                    **self._request_extra_headers_kwargs(
+                                        conversation_id
+                                    ),
+                                )
+                            ),
+                            max_attempts=kwargs.get("request_max_retries"),
                         ),
-                        max_attempts=kwargs.get("request_max_retries"),
-                    ),
-                )
-                iterator = stream.__aiter__()
+                    )
+                    iterator = stream.__aiter__()
         if state.final is None:
             raise ProviderResponseError(
                 "OpenAI Responses stream ended without response.completed"

@@ -6,6 +6,7 @@ import traceback
 from collections.abc import AsyncGenerator
 
 from astrbot import logger
+from astrbot.core.config.default import DEFAULT_CONFIG
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import (
     Image,
@@ -22,6 +23,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.star.session_llm_manager import SessionServiceManager
 from astrbot.core.star.star_handler import EventType
+from astrbot.core.utils.plugin_scope import plugin_scope
 
 from ..context import PipelineContext
 from ..stage import Stage
@@ -201,7 +203,8 @@ class ResultDecorateStage(Stage):
                     logger.warning(
                         "启用流式输出时，依赖发送消息前事件钩子的插件可能无法正常工作"
                     )
-                await handler.handler(event)
+                with plugin_scope(plugin.plugin_id if plugin else None):
+                    await handler.handler(event)
                 if (result := event.get_result()) is None or not result.chain:
                     logger.debug(
                         "hook(on_decorating_result) -> %s - %s 将消息结果清空。",
@@ -270,25 +273,44 @@ class ResultDecorateStage(Stage):
                         traceback.format_exc(),
                     )
                     parts = re.findall(
-                        r".*?[。？！~…]+|.+$", component.text, re.DOTALL | re.MULTILINE
+                        str(
+                            DEFAULT_CONFIG["platform_settings"]["segmented_reply"][
+                                "regex"
+                            ]
+                        ),
+                        component.text,
+                        re.DOTALL | re.MULTILINE,
                     )
             if not parts:
                 chain.append(component)
                 continue
+            cleanup_rule = self.content_cleanup_rule
+            cleaned_parts = []
             for part in parts:
                 if isinstance(part, tuple):
                     part = str(next((item for item in part if item), ""))
-                if self.content_cleanup_rule:
+                if cleanup_rule:
                     try:
-                        part = re.sub(self.content_cleanup_rule, "", part)
+                        part = re.sub(cleanup_rule, "", part)
                     except re.error:
                         logger.error(
                             "分段回复过滤表达式失败，无法成功过滤：%s",
                             traceback.format_exc(),
                         )
                         self.content_cleanup_rule = None
+                        cleanup_rule = None
                 if part := part.strip():
-                    chain.append(Plain(part))
+                    cleaned_parts.append(Plain(part))
+            if cleaned_parts:
+                chain.extend(cleaned_parts)
+            elif (
+                cleanup_rule
+                == DEFAULT_CONFIG["platform_settings"]["segmented_reply"][
+                    "content_cleanup_rule"
+                ]
+                and component.text.strip()
+            ):
+                chain.append(component)
         result.chain = chain
 
     async def _register_generated_file(self, event, file_path: str) -> str:
@@ -354,7 +376,10 @@ class ResultDecorateStage(Stage):
             show_reasoning = bool(enable_reasoning)
         if not show_reasoning or not reasoning:
             return
-        if event.get_platform_name() == "lark":
+        if event.get_platform_name() == "webchat":
+            # Deliver reasoning with the reply, outside its plain-text segments.
+            event.set_extra("_webchat_pending_reasoning", str(reasoning))
+        elif event.get_platform_name() == "lark":
             result.chain.insert(
                 0,
                 Json(

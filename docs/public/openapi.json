@@ -2402,7 +2402,31 @@
         ],
         "responses": {
           "200": {
-            "$ref": "#/components/responses/Ok"
+            "description": "Installed plugins, including plugins that failed to load.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "data"],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "ok"
+                    },
+                    "message": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/InstalledPlugin"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -5163,6 +5187,15 @@
             "description": "Paginate by UMO and return all conversation summaries for each selected session."
           },
           {
+            "name": "group_webchat",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Combine matching WebChat conversations into one group when group_by_session is enabled."
+          },
+          {
             "name": "include_history",
             "in": "query",
             "schema": {
@@ -6554,6 +6587,30 @@
           }
         }
       },
+      "InstalledPlugin": {
+        "type": "object",
+        "required": ["name", "root_dir_name", "activated", "failed"],
+        "properties": {
+          "name": {
+            "type": ["string", "null"]
+          },
+          "root_dir_name": {
+            "type": ["string", "null"]
+          },
+          "activated": {
+            "type": "boolean"
+          },
+          "failed": {
+            "type": "boolean",
+            "description": "Whether the installed plugin failed to load. Disabled plugins can still have failed set to false."
+          },
+          "error": {
+            "type": "string",
+            "description": "The load error for a failed plugin."
+          }
+        },
+        "additionalProperties": true
+      },
       "PluginUpdateRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -6613,7 +6670,9 @@
             "type": "string"
           },
           "ignore_version_check": {
-            "type": "boolean"
+            "type": "boolean",
+            "deprecated": true,
+            "description": "Accepted for compatibility. Installation always checks AstrBot version requirements."
           },
           "install_method": {
             "type": "string"
@@ -6645,7 +6704,9 @@
             "type": "string"
           },
           "ignore_version_check": {
-            "type": "boolean"
+            "type": "boolean",
+            "deprecated": true,
+            "description": "Accepted for compatibility. Installation always checks AstrBot version requirements."
           },
           "install_method": {
             "type": "string"

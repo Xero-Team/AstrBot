@@ -312,9 +312,9 @@ async def require_resource_action(
 def _extract_raw_api_key(request: Request) -> str | None:
     auth_header = request.headers.get("Authorization", "").strip()
     scheme, separator, credentials = auth_header.partition(" ")
-    if separator and scheme.lower() == "bearer":
+    if separator and scheme.lower() == "bearer" and credentials.strip():
         return None
-    if separator and scheme.lower() == "apikey":
+    if separator and scheme.lower() == "apikey" and credentials.strip():
         return credentials.strip()
     if key := request.headers.get("X-API-Key"):
         return key.strip()
@@ -542,8 +542,10 @@ async def require_dashboard_control_plane_principal(
     """Require matching bearer/cookie authentication for iframe control planes."""
 
     auth_header = request.headers.get("Authorization", "").strip()
-    scheme, separator, _credentials = auth_header.partition(" ")
-    if auth_header and (not separator or scheme.lower() != "bearer"):
+    scheme, separator, credentials = auth_header.partition(" ")
+    if auth_header and (
+        not separator or scheme.lower() != "bearer" or not credentials.strip()
+    ):
         raise ApiError("Unauthorized", status_code=401)
     if not request.cookies.get(DASHBOARD_JWT_COOKIE_NAME, "").strip():
         raise ApiError("Unauthorized", status_code=401)
@@ -599,8 +601,8 @@ async def require_scope(
         raise ApiError("Token expired", status_code=401) from exc
     except jwt.InvalidTokenError as exc:
         auth_header = request.headers.get("Authorization", "").strip()
-        scheme, separator, _credentials = auth_header.partition(" ")
-        if separator and scheme.lower() == "bearer":
+        scheme, separator, credentials = auth_header.partition(" ")
+        if separator and scheme.lower() == "bearer" and credentials.strip():
             try:
                 auth = await _require_api_key_scope(request, token, scope)
                 if authorize_action:
@@ -740,9 +742,9 @@ def _auth_service_response(
 
 def _has_auth_credentials(request: Request) -> bool:
     auth_header = request.headers.get("Authorization", "").strip()
-    scheme, separator, _credentials = auth_header.partition(" ")
+    scheme, separator, credentials = auth_header.partition(" ")
     return bool(
-        (separator and scheme.lower() in {"bearer", "apikey"})
+        (separator and scheme.lower() in {"bearer", "apikey"} and credentials.strip())
         or request.headers.get("X-API-Key")
     )
 

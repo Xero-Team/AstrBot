@@ -111,6 +111,7 @@ class SparseRetriever:
                 query=query,
                 kb_ids=fallback_kb_ids,
                 kb_options=kb_options,
+                query_tokens=query_tokens,
             )
         results = fts_results + fallback_results
         results.sort(key=lambda x: x.score, reverse=True)
@@ -169,8 +170,13 @@ class SparseRetriever:
         query: str,
         kb_ids: list[str],
         kb_options: dict,
+        query_tokens: list[str] | None = None,
     ) -> list[SparseResult]:
-        tokenized_query = tokenize_text(query, self.hit_stopwords)
+        tokenized_query = (
+            query_tokens
+            if query_tokens is not None
+            else tokenize_text(query, self.hit_stopwords)
+        )
         if not tokenized_query:
             return []
         results: list[SparseResult] = []

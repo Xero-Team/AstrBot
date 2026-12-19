@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from astrbot.api.message_components import Mention, MentionAll, Plain
+import astrbot.core.utils.media_utils as media_utils
+from astrbot.api.message_components import Mention, MentionAll, Plain, Record
 from astrbot.core.platform.sources.satori.satori_adapter import SatoriPlatformAdapter
 from astrbot.core.platform.sources.satori.satori_event import SatoriPlatformEvent
 
@@ -243,3 +245,17 @@ async def test_satori_unknown_tag_text_is_not_duplicated():
     elements = await adapter.parse_satori_elements("<unknown>abc</unknown>")
 
     assert elements == [Plain(text="abc")]
+
+
+@pytest.mark.asyncio
+async def test_satori_outbound_record_uses_detected_audio_mime_type(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(tmp_path))
+    mp3_bytes = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 32
+    record = Record.fromBase64(base64.b64encode(mp3_bytes).decode())
+
+    payload = await SatoriPlatformEvent._convert_component_to_satori_static(record)
+
+    expected_base64 = base64.b64encode(mp3_bytes).decode()
+    assert payload == f'<audio src="data:audio/mpeg;base64,{expected_base64}"/>'

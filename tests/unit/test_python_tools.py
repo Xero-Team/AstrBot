@@ -225,7 +225,9 @@ async def test_local_python_omits_network_policy_notice(tmp_path, monkeypatch):
                 "computer_use_local_permissions": {
                     "admin": {
                         "allow_execution": True,
-                        "filesystem_scope": "host",
+                        "filesystem_scope": (
+                            "workspace" if platform.system() == "Windows" else "host"
+                        ),
                         "network": {
                             "mode": "off",
                             "allowed_domains": [],

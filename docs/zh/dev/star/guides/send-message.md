@@ -51,6 +51,10 @@ async def remember_me(self, event: AstrMessageEvent):
 `unified_msg_origin` 是 AstrBot 的统一会话标识，包含定位平台实例和会话所需的信息。
 持久化它时应按用户数据处理，不要把它公开到日志或不受信任的客户端。
 
+> [!WARNING]
+> unified_msg_origin 中包含了 `session_id`，而群消息的 `session_id` 会随**隔离对话**（`platform_settings.unique_session`）的开启而改变格式。长期存储 unified_msg_origin 前，请确认插件是否依赖它跨隔离对话开关保持稳定；需要识别群或按群存储数据时，改用 `event.get_group_id()` 获取原始群号。详细格式见[处理消息事件](./listen-message-event)。上述改写仅对支持隔离的渠道生效。
+> `event.get_group_id()` 仅用于识别群，**不能**作为 `PluginContext.messages.send()` 的会话目标；该参数必须是 `unified_msg_origin` 或 `MessageSession` 对象，传入裸群号会抛出 `ValueError`。
+
 ## 跨会话监听与发送
 
 向**另一个**会话转发或投递时，不要自己保存观察者，也不要绕过授权去调用
@@ -121,7 +125,7 @@ yield (
 yield event.make_result().mention_all().message("全体注意")
 ```
 
-`MentionAll` 是独立类型，不要写 `Mention(target="all")`。部分平台会把全体提及降级成文本，例如 LINE、Mattermost；Telegram 没有 Bot API 的全体通知标记，因此投递时会忽略 `MentionAll`；QQ 官方机器人也会忽略 `MentionAll`。出站时 `Mention(target="all")` 也不是全体：OneBot、NapCat、飞书、Satori、KOOK 会把它降级成普通文本 `@all`，不会发平台的全体标记。部分适配器只用 `name` 渲染 `@`，构造 `Mention` 时请同时写 `name` 和 `target`。
+`MentionAll` 是独立类型，不要写 `Mention(target="all")`。部分平台会把全体提及降级成文本，例如 LINE、Mattermost；Telegram 没有 Bot API 的全体通知标记，因此投递时会忽略 `MentionAll`；QQ 官方机器人在支持的群与频道发送中会把 `MentionAll` 映射为其 `@everyone` 标记，在私聊中则忽略它。出站时 `Mention(target="all")` 也不是全体：OneBot、NapCat、飞书、Satori、KOOK 会把它降级成普通文本 `@all`，不会发平台的全体标记。部分适配器只用 `name` 渲染 `@`，构造 `Mention` 时请同时写 `name` 和 `target`。
 
 部分平台会拆分或降级不支持的组件。OneBot 适配器还可能清理纯文本首尾空白；确实
 需要保留时，可以在文本边界加入零宽空格 `\u200b`。OneBot v11 与 NapCat 把文件、

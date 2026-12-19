@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Request, UploadFile
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 
 from astrbot import logger
 from astrbot.core.star.plugin_catalog import PluginCatalog
+from astrbot.core.utils.outbound_http import DEFAULT_PLUGIN_REGISTRY_URL
 from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import ApiError, ok
 from astrbot.dashboard.schemas import (
@@ -30,7 +31,6 @@ from astrbot.dashboard.services.plugin_service import (
     PLUGIN_OPERATION_FAILED_MESSAGE,
     PluginService,
     PluginServiceError,
-    PluginServiceWarning,
 )
 
 from .auth import AuthContext, require_scope
@@ -116,12 +116,6 @@ async def _run_service(operation, *, log_label: str | None = None):
     try:
         result = await run_maybe_async(operation)
         return _service_ok(result)
-    except PluginServiceWarning as exc:
-        return {
-            "status": "warning",
-            "message": exc.public_message,
-            "data": exc.data,
-        }
     except PluginServiceError as exc:
         return {"status": "error", "message": exc.public_message, "data": {}}
     except Exception:
@@ -175,7 +169,6 @@ async def install_plugin_from_github(
     install_payload = {
         "url": repository,
         "proxy": body.get("proxy"),
-        "ignore_version_check": body.get("ignore_version_check", False),
         **{
             key: body[key]
             for key in (
@@ -209,7 +202,6 @@ async def install_plugin_from_url(
                 "url": url or download_url,
                 "download_url": download_url,
                 "proxy": body.get("proxy"),
-                "ignore_version_check": body.get("ignore_version_check", False),
                 **{
                     key: body[key]
                     for key in (
@@ -228,16 +220,12 @@ async def install_plugin_from_url(
 @router.post("/plugins/install/upload")
 async def install_plugin_from_upload(
     file: UploadFile = File(...),
-    ignore_version_check: bool = Form(False),
     _auth: AuthContext = Depends(require_plugin_install_scope),
     service: PluginService = Depends(get_service),
 ):
     try:
         return await _run_service(
-            service.install_plugin_upload(
-                upload_file=file,
-                ignore_version_check=ignore_version_check,
-            ),
+            service.install_plugin_upload(upload_file=file),
             log_label="/api/v1/plugins/install/upload",
         )
     finally:
@@ -252,7 +240,7 @@ async def list_plugin_market(
 ):
     force_refresh = str(request.query_params.get("force_refresh") or "").strip().lower()
     return await _run_service(
-        service.get_online_plugins(
+        service.get_online_plugins_for_dashboard(
             custom_registry=request.query_params.get("custom_registry"),
             force_refresh=force_refresh in {"1", "true", "yes", "on"},
         ),
@@ -272,7 +260,12 @@ async def list_plugin_sources(
     _auth: AuthContext = Depends(require_plugin_scope),
     service: PluginService = Depends(get_service),
 ):
-    return ok({"sources": await service.get_custom_sources()})
+    return ok(
+        {
+            "sources": await service.get_custom_sources(),
+            "default_registry_url": DEFAULT_PLUGIN_REGISTRY_URL,
+        }
+    )
 
 
 @router.post("/plugin-sources")

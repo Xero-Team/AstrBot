@@ -1,7 +1,7 @@
 <template>
-  <div class="reasoning-sidebar-root">
-    <transition name="slide-left">
-      <aside v-if="modelValue" class="reasoning-sidebar">
+  <div class="reasoning-sidebar-root chat-side-panel-host">
+    <transition name="chat-panel">
+      <aside v-if="modelValue" class="reasoning-sidebar chat-side-panel">
         <div class="reasoning-sidebar-header">
           <div class="reasoning-sidebar-title">{{ reasoningTitle }}</div>
           <v-btn
@@ -40,6 +40,7 @@
 </template>
 
 <script setup lang="ts">
+import '@/components/chat/chatPanelTransition.css';
 import { computed, nextTick, ref, watch } from 'vue';
 import {
   reasoningActivityCounts,
@@ -205,13 +206,13 @@ watch(() => [props.reasoning, props.parts], scrollToLatestActivity, {
   overflow: hidden;
 }
 
-.slide-left-enter-active,
-.slide-left-leave-active {
+.chat-panel-enter-active,
+.chat-panel-leave-active {
   transition: all 0.2s ease;
 }
 
-.slide-left-enter-from,
-.slide-left-leave-to {
+.chat-panel-enter-from,
+.chat-panel-leave-to {
   transform: translateX(100%);
   opacity: 0;
 }

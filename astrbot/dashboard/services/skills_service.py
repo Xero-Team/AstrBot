@@ -1,6 +1,7 @@
 import os
 import re
-import shutil
+import uuid
+import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -414,25 +415,26 @@ class SkillsService:
             )
 
         skill_dir = self.resolve_local_skill_dir(skill_name)
-        skills_root = Path(skill_mgr.skills_root).resolve(strict=True)
-        try:
-            archive_base_dir = skill_dir.relative_to(skills_root).as_posix()
-        except ValueError as exc:
-            raise SkillsServiceError("Invalid skill path") from exc
 
         export_dir = Path(get_astrbot_temp_path()) / "skill_exports"
         export_dir.mkdir(parents=True, exist_ok=True)
-        # ``skill_dir.name`` comes from the validated skills-root listing, not
-        # from the request path, so the export path cannot be user-controlled.
-        zip_base = export_dir / skill_dir.name
-        zip_path = zip_base.with_name(f"{zip_base.name}.zip")
+        zip_path = export_dir / f"{uuid.uuid4().hex}.zip"
 
-        shutil.make_archive(
-            str(zip_base),
-            "zip",
-            root_dir=str(skills_root),
-            base_dir=archive_base_dir,
-        )
+        try:
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for path in sorted(skill_dir.rglob("*")):
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    resolved = path.resolve(strict=False)
+                    if not resolved.is_relative_to(skill_dir):
+                        continue
+                    arcname = (
+                        Path(skill_name) / path.relative_to(skill_dir)
+                    ).as_posix()
+                    zf.write(resolved, arcname)
+        except BaseException:
+            zip_path.unlink(missing_ok=True)
+            raise
         return SkillArchive(path=zip_path, filename=f"{skill_name}.zip")
 
     def list_skill_files(self, name: str, relative_path: str | None = "") -> dict:

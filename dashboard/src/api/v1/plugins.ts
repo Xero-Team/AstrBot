@@ -29,6 +29,7 @@ import type {
   PluginConfigFilesData,
   PluginConfigUploadData,
   PluginData,
+  PluginSourcesData,
 } from './types';
 
 const nativeFetch =
@@ -42,9 +43,6 @@ export const pluginApi = {
     return typed<OpenConfig>(
       openApiV1.getPlugin({ path: { plugin_id: pluginId } }),
     );
-  },
-  failed() {
-    return typed<Record<string, OpenConfig>>(openApiV1.listFailedPlugins());
   },
   reloadFailed(pluginId: string) {
     return typed<OpenConfig>(
@@ -201,7 +199,10 @@ export const pluginApi = {
     return typed<OpenConfig>(openApiV1.listPluginMarket({ query: params }));
   },
   sources() {
-    return typed<PluginSourceRequest[]>(openApiV1.listPluginSources());
+    return typed<PluginSourcesData>(openApiV1.listPluginSources());
+  },
+  createSource(body: PluginSourceRequest) {
+    return typed<PluginSourcesData>(openApiV1.createPluginSource({ body }));
   },
   replaceSources(sources: PluginSourceRequest[]) {
     return typed<OpenConfig>(

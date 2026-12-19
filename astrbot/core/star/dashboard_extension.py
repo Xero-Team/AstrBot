@@ -94,6 +94,8 @@ _ALLOWED_METADATA_FIELDS = frozenset(
         "repo",
         "astrbot_version",
         "support_platforms",
+        "contributors",
+        "links",
         "requires",
         "dashboard",
         "authorization",

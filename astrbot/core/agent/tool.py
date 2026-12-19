@@ -1,7 +1,7 @@
 import copy
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from typing import Any, Generic, Literal, TypeVar
+from typing import Any, Literal, TypeVar
 
 import jsonschema
 import mcp
@@ -535,7 +535,7 @@ class ToolSet:
 
 
 @dataclass
-class ContextWrapper(Generic[TContext]):  # noqa: UP046  # public TypeVar is re-exported
+class ContextWrapper[TContext]:
     """A context for running an agent, which can be used to pass additional data or state."""
 
     context: TContext

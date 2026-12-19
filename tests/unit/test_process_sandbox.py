@@ -53,10 +53,10 @@ def test_create_process_sandbox_matches_runtime_probe(
 ) -> None:
     if sys.platform == "win32":
         from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
-            windows_setup,
+            windows_state,
         )
 
-        monkeypatch.setattr(windows_setup, "_ready", True)
+        monkeypatch.setattr(windows_state, "_ready", True)
     info = detect_local_runtime_info()
     if info["sandbox"]["status"] in {"unsupported", "missing"}:
         with pytest.raises(RuntimeError):
@@ -174,10 +174,10 @@ def test_sandbox_prepare_command_rejects_empty_argv(
 ) -> None:
     if sys.platform == "win32":
         from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
-            windows_setup,
+            windows_state,
         )
 
-        monkeypatch.setattr(windows_setup, "_ready", True)
+        monkeypatch.setattr(windows_state, "_ready", True)
     info = detect_local_runtime_info()
     if info["sandbox"]["status"] in {"unsupported", "missing"}:
         pytest.skip("No Local process sandbox backend is available.")

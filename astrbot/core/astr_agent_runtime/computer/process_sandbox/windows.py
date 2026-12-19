@@ -453,7 +453,7 @@ class AppContainerProcessSandbox(ProcessSandbox):
             RuntimeError: If the scope or startup preparation is unsupported.
             OSError: If Windows rejects authorization or process creation.
         """
-        from .windows_setup import require_windows_sandbox_ready, runtime_paths
+        from .windows_state import require_windows_sandbox_ready, runtime_paths
 
         require_windows_sandbox_ready()
         argv, workspace, additions = self._prepare_command(argv, spec, env=env)
@@ -732,7 +732,7 @@ class AppContainerProcessSandbox(ProcessSandbox):
         Returns:
             A managed Windows sandbox process.
         """
-        from .windows_setup import shell_path
+        from .windows_state import shell_path
 
         loop = asyncio.get_running_loop()
         proactor_event_loop = getattr(asyncio, "ProactorEventLoop", None)

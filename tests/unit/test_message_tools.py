@@ -590,3 +590,14 @@ async def test_non_admin_can_send_temp_file(tmp_path, monkeypatch):
 
     assert "Message sent to session" in result
     ctx.context.context.send_message.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_member_cannot_send_to_other_session_when_sandbox_admin_off():
+    tool = SendMessageToUserTool()
+    ctx = _make_context(role="member", require_admin=False)
+    msg = [{"type": "plain", "text": "hello"}]
+    result = await tool.call(ctx, messages=msg, session="feishu:GroupMessage:oc_other")
+    assert result.startswith("error: Permission denied.")
+    ctx.context.context.send_message.assert_not_awaited()
+    assert "Message sent" in await tool.call(ctx, messages=msg, session="oc_xxx")

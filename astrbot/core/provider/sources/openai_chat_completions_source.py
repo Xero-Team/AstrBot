@@ -82,6 +82,29 @@ async def _await_abortable(awaitable: Any) -> Any:
         await asyncio.gather(task, abort_task, return_exceptions=True)
 
 
+def _collect_reserved_tool_call_ids(messages: list) -> set[str]:
+    reserved: set[str] = set()
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "assistant":
+            raw_tool_calls = msg.get("tool_calls")
+            if isinstance(raw_tool_calls, list):
+                for tc in raw_tool_calls:
+                    if (
+                        isinstance(tc, dict)
+                        and isinstance(tc.get("id"), str)
+                        and tc["id"]
+                    ):
+                        reserved.add(tc["id"])
+        elif role == "tool":
+            tool_call_id = msg.get("tool_call_id")
+            if isinstance(tool_call_id, str) and tool_call_id:
+                reserved.add(tool_call_id)
+    return reserved
+
+
 class OpenAIChatStreamAccumulator:
     """Public-SDK-independent accumulator for Chat Completions stream deltas."""
 
@@ -629,25 +652,7 @@ class ProviderOpenAIChatCompletions(Provider):
         # Reserve every existing tool-call ID and tool-message ID upfront so
         # generated replacement IDs can never collide with an orphan or later
         # tool message.
-        reserved_tool_call_ids: set[str] = set()
-        for msg in messages:
-            if not isinstance(msg, dict):
-                continue
-            role = msg.get("role")
-            if role == "assistant":
-                raw_tool_calls = msg.get("tool_calls")
-                if isinstance(raw_tool_calls, list):
-                    for tc in raw_tool_calls:
-                        if (
-                            isinstance(tc, dict)
-                            and isinstance(tc.get("id"), str)
-                            and tc["id"]
-                        ):
-                            reserved_tool_call_ids.add(tc["id"])
-            elif role == "tool":
-                tool_call_id = msg.get("tool_call_id")
-                if isinstance(tool_call_id, str) and tool_call_id:
-                    reserved_tool_call_ids.add(tool_call_id)
+        reserved_tool_call_ids = _collect_reserved_tool_call_ids(messages)
 
         removed_assistant = object()
         ambiguous_ids_by_cleaned_index: dict[int, set[str]] = {}

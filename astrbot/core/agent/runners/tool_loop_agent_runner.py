@@ -221,6 +221,22 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 return "zh-CN"
         return "zh-CN"
 
+    async def _error_response(self, llm_resp: LLMResponse) -> AgentResponse:
+        """Build the terminal error response for a failed model call."""
+        custom_error_message = self._get_prompt_custom_error_message()
+        locale = await self._run_locale()
+        error_text = custom_error_message or translate(
+            "llm_response_error",
+            locale,
+            detail=llm_resp.completion_text or translate("unknown_error", locale),
+        )
+        return AgentResponse(
+            type="err",
+            data=AgentResponseData(
+                chain=MessageChain().message(error_text),
+            ),
+        )
+
     async def _complete_with_assistant_response(self, llm_resp: LLMResponse) -> None:
         """Record a plain reply and continue if accepted steering is still pending.
 
@@ -1331,6 +1347,35 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         response.tools_call_ids = requery_response.tools_call_ids
         return response, True
 
+    async def _fallback_assistant_response(
+        self, resolved_response: LLMResponse
+    ) -> T.AsyncGenerator[AgentResponse]:
+        """Stream a plain assistant fallback after skills-like tool resolution."""
+        logger.warning(
+            "skills_like tool re-query returned no tool calls; fallback to assistant response."
+        )
+        for response_event in self._final_response_events(resolved_response):
+            yield response_event
+        await self._complete_with_assistant_response(resolved_response)
+        if self.streaming:
+            if resolved_response.reasoning_content:
+                yield AgentResponse(
+                    type="streaming_delta",
+                    data=AgentResponseData(
+                        chain=MessageChain(type="reasoning").message(
+                            resolved_response.reasoning_content,
+                        ),
+                    ),
+                )
+            chain = resolved_response.result_chain
+            if not chain and resolved_response.completion_text:
+                chain = MessageChain().message(resolved_response.completion_text)
+            if chain:
+                yield AgentResponse(
+                    type="streaming_delta",
+                    data=AgentResponseData(chain=chain),
+                )
+
     @override
     async def step(self):
         """Process a single step of the agent.
@@ -1421,20 +1466,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 self.stats.end_time = time.time()
                 self._transition_state(AgentState.ERROR)
                 self._resolve_unconsumed_follow_ups()
-                custom_error_message = self._get_prompt_custom_error_message()
-                locale = await self._run_locale()
-                error_text = custom_error_message or translate(
-                    "llm_response_error",
-                    locale,
-                    detail=llm_resp.completion_text
-                    or translate("unknown_error", locale),
-                )
-                yield AgentResponse(
-                    type="err",
-                    data=AgentResponseData(
-                        chain=MessageChain().message(error_text),
-                    ),
-                )
+                yield await self._error_response(llm_resp)
                 return
 
             if not llm_resp.tools_call_name:
@@ -1457,34 +1489,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         yield self._streaming_segment_break()
                     continue
                 if not should_execute_tools:
-                    logger.warning(
-                        "skills_like tool re-query returned no tool calls; fallback to assistant response."
-                    )
-                    for response_event in self._final_response_events(
+                    async for response_event in self._fallback_assistant_response(
                         resolved_response
                     ):
                         yield response_event
-                    await self._complete_with_assistant_response(resolved_response)
-                    if self.streaming:
-                        if resolved_response.reasoning_content:
-                            yield AgentResponse(
-                                type="streaming_delta",
-                                data=AgentResponseData(
-                                    chain=MessageChain(type="reasoning").message(
-                                        resolved_response.reasoning_content,
-                                    ),
-                                ),
-                            )
-                        chain = resolved_response.result_chain
-                        if not chain and resolved_response.completion_text:
-                            chain = MessageChain().message(
-                                resolved_response.completion_text
-                            )
-                        if chain:
-                            yield AgentResponse(
-                                type="streaming_delta",
-                                data=AgentResponseData(chain=chain),
-                            )
                     return
                 llm_resp = resolved_response
 

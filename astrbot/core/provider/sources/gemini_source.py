@@ -83,6 +83,259 @@ def _normalize_gemini_model_name(model: str) -> str:
     return match.group(0) if match else name
 
 
+def _create_text_part(text: str) -> types.Part:
+    content_a = text if text else " "
+    if not text:
+        logger.warning("Text content is empty, added a space as placeholder.")
+    return types.Part.from_text(text=content_a)
+
+
+async def _resolve_image_url(image_url_dict: dict) -> tuple[bytes, str] | None:
+    url = image_url_dict["url"]
+    try:
+        image_data = await resolve_media_ref_to_base64_data(
+            url,
+            media_type="image",
+            strict=True,
+        )
+    except Exception as exc:
+        if not is_recoverable_image_error(exc):
+            raise
+        # Strict resolution exposes the cause. A declared-recoverable
+        # image error drops only this image, not the whole request.
+        logger.warning(
+            "Conversation payload image is unavailable (%s): %s",
+            type(exc).__name__,
+            describe_media_ref(url),
+        )
+        return None
+    if image_data is None:
+        # Strict resolution raises instead of returning None today, so
+        # a future contract change must still skip the image rather
+        # than fail when the data is dereferenced below.
+        logger.warning(
+            "Conversation payload image is unavailable (no data): %s",
+            describe_media_ref(url),
+        )
+        return None
+    return base64.b64decode(image_data.base64_data), image_data.mime_type
+
+
+async def _process_audio_url(audio_url_dict: dict) -> types.Part:
+    url = audio_url_dict["url"]
+    audio_data = await resolve_media_ref_to_base64_data(
+        url,
+        media_type="audio",
+        strict=True,
+    )
+    if audio_data is None:
+        raise ValueError(
+            f"Failed to resolve Gemini history audio: {describe_media_ref(url)}"
+        )
+    return types.Part.from_bytes(
+        data=base64.b64decode(audio_data.base64_data),
+        mime_type=audio_data.mime_type,
+    )
+
+
+def _append_or_extend(
+    contents: list[types.Content],
+    part: list[types.Part],
+    content_cls: type[types.Content],
+) -> None:
+    if contents and isinstance(contents[-1], content_cls):
+        assert contents[-1].parts is not None
+        contents[-1].parts.extend(part)
+    else:
+        contents.append(content_cls(parts=part))
+
+
+async def _append_gemini_user_content(
+    content: Any,
+    gemini_contents: list[types.Content],
+    tool_responses: dict[int, types.FunctionResponse],
+) -> None:
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if item["type"] == "text":
+                parts.append(types.Part.from_text(text=item["text"] or " "))
+            elif item["type"] == "image_url":
+                image_url = item["image_url"]
+                resolved_image = await _resolve_image_url(image_url)
+                if resolved_image is None:
+                    continue
+                data, mime_type = resolved_image
+                response = tool_responses.get(image_url.get("tool_result_index"))
+                if response is not None and mime_type in {
+                    "image/png",
+                    "image/jpeg",
+                    "image/webp",
+                }:
+                    if response.parts is None:
+                        response.parts = []
+                    response.parts.append(
+                        types.FunctionResponsePart.from_bytes(
+                            data=data, mime_type=mime_type
+                        )
+                    )
+                else:
+                    parts.append(types.Part.from_bytes(data=data, mime_type=mime_type))
+            elif item["type"] == "audio_url":
+                parts.append(await _process_audio_url(item["audio_url"]))
+        if not parts and not (
+            gemini_contents
+            and isinstance(gemini_contents[-1], types.UserContent)
+            and gemini_contents[-1].parts
+        ):
+            # An image-only turn whose image was skipped still needs
+            # a non-empty UserContent for a valid request.
+            parts = [types.Part.from_text(text=" ")]
+    else:
+        parts = [_create_text_part(content)]
+    _append_or_extend(gemini_contents, parts, types.UserContent)
+
+
+def _append_gemini_assistant_content(
+    message: dict[str, Any],
+    content: Any,
+    gemini_contents: list[types.Content],
+    tool_call_names: dict[str, str],
+) -> None:
+    parts = []
+    tool_parts: list[types.Part] = []
+    if "tool_calls" in message:
+        for tool in message["tool_calls"]:
+            extra_content = tool.get("extra_content") or {}
+            google_extra = extra_content.get("google") or {}
+            function_name = tool["function"]["name"]
+            tool_id = tool.get("id")
+            if tool_id:
+                tool_call_names[tool_id] = function_name
+            # Replay server-side tool parts unchanged (with their thought signatures).
+            for server_side_part in google_extra.get("server_parts") or []:
+                try:
+                    tool_parts.append(types.Part.model_validate(server_side_part))
+                except Exception as e:
+                    logger.warning(
+                        "Failed to restore Gemini server-side tool part: %s",
+                        e,
+                        exc_info=True,
+                    )
+            part = types.Part.from_function_call(
+                name=function_name,
+                args=json.loads(tool["function"]["arguments"]),
+            )
+            # Official Gemini often omits id (and we fall back to name).
+            # Only emit a distinct id so strict proxies can pair history.
+            if tool_id and tool_id != function_name and part.function_call is not None:
+                part.function_call.id = tool_id
+            # we should set thought_signature back to part if exists
+            # for more info about thought_signature, see:
+            # https://ai.google.dev/gemini-api/docs/thought-signatures
+            ts_bs64 = google_extra.get("thought_signature")
+            if ts_bs64:
+                part.thought_signature = base64.b64decode(ts_bs64)
+            tool_parts.append(part)
+
+    if isinstance(content, str):
+        if content:
+            parts.append(types.Part.from_text(text=content))
+    elif isinstance(content, list):
+        thinking_signature = None
+        text = ""
+        for part in content:
+            # for most cases, assistant content only contains two parts: think and text
+            if part.get("type") == "think":
+                thinking_signature = part.get("encrypted") or None
+            else:
+                text += str(part.get("text"))
+
+        if thinking_signature and isinstance(thinking_signature, str):
+            try:
+                thinking_signature = base64.b64decode(thinking_signature)
+            except Exception as e:
+                logger.warning(
+                    f"Failed to decode google gemini thinking signature: {e}",
+                    exc_info=True,
+                )
+                thinking_signature = None
+
+        has_duplicate_thought_signature = bool(
+            thinking_signature
+            and any(
+                tool_part.thought_signature == thinking_signature
+                for tool_part in tool_parts
+            )
+        )
+        if has_duplicate_thought_signature:
+            # Omit duplicate thought_signature already carried by a tool/server part.
+            if text:
+                parts.append(types.Part(text=text))
+        elif text or thinking_signature:
+            parts.append(
+                types.Part(
+                    text=text,
+                    thought_signature=thinking_signature,
+                )
+            )
+
+    parts.extend(tool_parts)
+
+    if not parts:
+        parts = [types.Part.from_text(text=" ")]
+
+    _append_or_extend(gemini_contents, parts, types.ModelContent)
+
+
+def _append_gemini_tool_content(
+    message: dict[str, Any],
+    message_index: int,
+    messages: list[dict[str, Any]],
+    gemini_contents: list[types.Content],
+    tool_call_names: dict[str, str],
+    tool_responses: dict[int, types.FunctionResponse],
+    native_tool_images: bool,
+) -> None:
+    tool_call_id = message.get("tool_call_id")
+    preceding_name = (
+        tool_call_names.pop(tool_call_id, None)
+        if isinstance(tool_call_id, str)
+        else None
+    )
+    func_name = message.get("name") or preceding_name
+    if not func_name:
+        # Imported histories can place the result before its call.
+        func_name = next(
+            (
+                tool["function"]["name"]
+                for later in messages[message_index + 1 :]
+                if later["role"] == "assistant"
+                for tool in later.get("tool_calls") or []
+                if tool.get("id") == tool_call_id
+            ),
+            tool_call_id,
+        )
+    func_name = str(func_name)
+    response = types.FunctionResponse(
+        name=func_name,
+        response={
+            "name": func_name,
+            "content": message["content"],
+        },
+    )
+    if tool_call_id and tool_call_id != func_name:
+        response.id = tool_call_id
+
+    if native_tool_images:
+        tool_responses[len(tool_responses)] = response
+    _append_or_extend(
+        gemini_contents,
+        [types.Part(function_response=response)],
+        types.UserContent,
+    )
+
+
 class SuppressNonTextPartsWarning(logging.Filter):
     """过滤 Gemini SDK 中的非文本部分警告"""
 
@@ -466,70 +719,6 @@ class ProviderGoogleGenAI(Provider):
 
     async def _prepare_conversation(self, payloads: dict) -> list[types.Content]:
         """准备 Gemini SDK 的 Content 列表"""
-
-        def create_text_part(text: str) -> types.Part:
-            content_a = text if text else " "
-            if not text:
-                logger.warning("Text content is empty, added a space as placeholder.")
-            return types.Part.from_text(text=content_a)
-
-        async def resolve_image_url(image_url_dict: dict) -> tuple[bytes, str] | None:
-            url = image_url_dict["url"]
-            try:
-                image_data = await resolve_media_ref_to_base64_data(
-                    url,
-                    media_type="image",
-                    strict=True,
-                )
-            except Exception as exc:
-                if not is_recoverable_image_error(exc):
-                    raise
-                # Strict resolution exposes the cause. A declared-recoverable
-                # image error drops only this image, not the whole request.
-                logger.warning(
-                    "Conversation payload image is unavailable (%s): %s",
-                    type(exc).__name__,
-                    describe_media_ref(url),
-                )
-                return None
-            if image_data is None:
-                # Strict resolution raises instead of returning None today, so
-                # a future contract change must still skip the image rather
-                # than fail when the data is dereferenced below.
-                logger.warning(
-                    "Conversation payload image is unavailable (no data): %s",
-                    describe_media_ref(url),
-                )
-                return None
-            return base64.b64decode(image_data.base64_data), image_data.mime_type
-
-        async def process_audio_url(audio_url_dict: dict) -> types.Part:
-            url = audio_url_dict["url"]
-            audio_data = await resolve_media_ref_to_base64_data(
-                url,
-                media_type="audio",
-                strict=True,
-            )
-            if audio_data is None:
-                raise ValueError(
-                    f"Failed to resolve Gemini history audio: {describe_media_ref(url)}"
-                )
-            return types.Part.from_bytes(
-                data=base64.b64decode(audio_data.base64_data),
-                mime_type=audio_data.mime_type,
-            )
-
-        def append_or_extend(
-            contents: list[types.Content],
-            part: list[types.Part],
-            content_cls: type[types.Content],
-        ) -> None:
-            if contents and isinstance(contents[-1], content_cls):
-                assert contents[-1].parts is not None
-                contents[-1].parts.extend(part)
-            else:
-                contents.append(content_cls(parts=part))
-
         model = _normalize_gemini_model_name(payloads.get("model", ""))
         version = re.match(r"gemini-(\d+)(?:[.-]|$)", model)
         native_tool_images = version is not None and int(version[1]) >= 3
@@ -539,181 +728,27 @@ class ProviderGoogleGenAI(Provider):
         gemini_contents: list[types.Content] = []
         tool_call_names: dict[str, str] = {}
         messages = payloads["messages"]
+
         for message_index, message in enumerate(messages):
             role, content = message["role"], message.get("content")
 
             if role == "user":
-                if isinstance(content, list):
-                    parts = []
-                    for item in content:
-                        if item["type"] == "text":
-                            parts.append(types.Part.from_text(text=item["text"] or " "))
-                        elif item["type"] == "image_url":
-                            image_url = item["image_url"]
-                            resolved_image = await resolve_image_url(image_url)
-                            if resolved_image is None:
-                                continue
-                            data, mime_type = resolved_image
-                            response = tool_responses.get(
-                                image_url.get("tool_result_index")
-                            )
-                            if response is not None and mime_type in {
-                                "image/png",
-                                "image/jpeg",
-                                "image/webp",
-                            }:
-                                if response.parts is None:
-                                    response.parts = []
-                                response.parts.append(
-                                    types.FunctionResponsePart.from_bytes(
-                                        data=data, mime_type=mime_type
-                                    )
-                                )
-                            else:
-                                parts.append(
-                                    types.Part.from_bytes(
-                                        data=data, mime_type=mime_type
-                                    )
-                                )
-                        elif item["type"] == "audio_url":
-                            parts.append(await process_audio_url(item["audio_url"]))
-                    if not parts and not (
-                        gemini_contents
-                        and isinstance(gemini_contents[-1], types.UserContent)
-                        and gemini_contents[-1].parts
-                    ):
-                        # An image-only turn whose image was skipped still needs
-                        # a non-empty UserContent for a valid request.
-                        parts = [types.Part.from_text(text=" ")]
-                else:
-                    parts = [create_text_part(content)]
-                append_or_extend(gemini_contents, parts, types.UserContent)
-
-            elif role == "assistant":
-                parts = []
-                tool_parts: list[types.Part] = []
-                if "tool_calls" in message:
-                    for tool in message["tool_calls"]:
-                        extra_content = tool.get("extra_content") or {}
-                        google_extra = extra_content.get("google") or {}
-                        function_name = tool["function"]["name"]
-                        tool_id = tool.get("id")
-                        if tool_id:
-                            tool_call_names[tool_id] = function_name
-                        # Replay server-side tool parts unchanged (with their thought signatures).
-                        for server_side_part in google_extra.get("server_parts") or []:
-                            try:
-                                tool_parts.append(
-                                    types.Part.model_validate(server_side_part)
-                                )
-                            except Exception as e:
-                                logger.warning(
-                                    "Failed to restore Gemini server-side tool part: %s",
-                                    e,
-                                    exc_info=True,
-                                )
-                        part = types.Part.from_function_call(
-                            name=function_name,
-                            args=json.loads(tool["function"]["arguments"]),
-                        )
-                        # Official Gemini often omits id (and we fall back to name).
-                        # Only emit a distinct id so strict proxies can pair history.
-                        if (
-                            tool_id
-                            and tool_id != function_name
-                            and part.function_call is not None
-                        ):
-                            part.function_call.id = tool_id
-                        # we should set thought_signature back to part if exists
-                        # for more info about thought_signature, see:
-                        # https://ai.google.dev/gemini-api/docs/thought-signatures
-                        ts_bs64 = google_extra.get("thought_signature")
-                        if ts_bs64:
-                            part.thought_signature = base64.b64decode(ts_bs64)
-                        tool_parts.append(part)
-
-                if isinstance(content, str):
-                    if content:
-                        parts.append(types.Part.from_text(text=content))
-                elif isinstance(content, list):
-                    thinking_signature = None
-                    text = ""
-                    for part in content:
-                        # for most cases, assistant content only contains two parts: think and text
-                        if part.get("type") == "think":
-                            thinking_signature = part.get("encrypted") or None
-                        else:
-                            text += str(part.get("text"))
-
-                    if thinking_signature and isinstance(thinking_signature, str):
-                        try:
-                            thinking_signature = base64.b64decode(thinking_signature)
-                        except Exception as e:
-                            logger.warning(
-                                f"Failed to decode google gemini thinking signature: {e}",
-                                exc_info=True,
-                            )
-                            thinking_signature = None
-
-                    has_duplicate_thought_signature = bool(
-                        thinking_signature
-                        and any(
-                            tool_part.thought_signature == thinking_signature
-                            for tool_part in tool_parts
-                        )
-                    )
-                    if has_duplicate_thought_signature:
-                        # Omit duplicate thought_signature already carried by a tool/server part.
-                        if text:
-                            parts.append(types.Part(text=text))
-                    elif text or thinking_signature:
-                        parts.append(
-                            types.Part(
-                                text=text,
-                                thought_signature=thinking_signature,
-                            )
-                        )
-
-                parts.extend(tool_parts)
-
-                if not parts:
-                    parts = [types.Part.from_text(text=" ")]
-
-                append_or_extend(gemini_contents, parts, types.ModelContent)
-
-            elif role == "tool":
-                tool_call_id = message.get("tool_call_id")
-                preceding_name = tool_call_names.pop(tool_call_id, None)
-                func_name = message.get("name") or preceding_name
-                if not func_name:
-                    # Imported histories can place the result before its call.
-                    func_name = next(
-                        (
-                            tool["function"]["name"]
-                            for later in messages[message_index + 1 :]
-                            if later["role"] == "assistant"
-                            for tool in later.get("tool_calls") or []
-                            if tool.get("id") == tool_call_id
-                        ),
-                        tool_call_id,
-                    )
-                func_name = str(func_name)
-                response = types.FunctionResponse(
-                    name=func_name,
-                    response={
-                        "name": func_name,
-                        "content": message["content"],
-                    },
+                await _append_gemini_user_content(
+                    content, gemini_contents, tool_responses
                 )
-                if tool_call_id and tool_call_id != func_name:
-                    response.id = tool_call_id
-
-                if native_tool_images:
-                    tool_responses[len(tool_responses)] = response
-                append_or_extend(
+            elif role == "assistant":
+                _append_gemini_assistant_content(
+                    message, content, gemini_contents, tool_call_names
+                )
+            elif role == "tool":
+                _append_gemini_tool_content(
+                    message,
+                    message_index,
+                    messages,
                     gemini_contents,
-                    [types.Part(function_response=response)],
-                    types.UserContent,
+                    tool_call_names,
+                    tool_responses,
+                    native_tool_images,
                 )
 
             if role != "tool":

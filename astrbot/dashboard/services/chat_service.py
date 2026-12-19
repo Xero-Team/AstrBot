@@ -1325,6 +1325,7 @@ class ChatService:
                     target_turn_id = result_text.pop("_target_turn_id", None)
                     if target_turn_id and run.user_message_created_at is not None:
                         from sqlalchemy import update
+                        from sqlmodel import col
 
                         from astrbot.core.db.po import PlatformMessageHistory
 
@@ -1337,15 +1338,17 @@ class ChatService:
                             await session.execute(
                                 update(PlatformMessageHistory)
                                 .where(
-                                    PlatformMessageHistory.platform_id
+                                    col(PlatformMessageHistory.platform_id)
                                     == run.platform_history_id,
-                                    PlatformMessageHistory.user_id
+                                    col(PlatformMessageHistory.user_id)
                                     == run.run.session_id,
-                                    PlatformMessageHistory.llm_checkpoint_id
+                                    col(PlatformMessageHistory.llm_checkpoint_id)
                                     == target_turn_id,
-                                    PlatformMessageHistory.content["type"].as_string()
+                                    col(PlatformMessageHistory.content)[
+                                        "type"
+                                    ].as_string()
                                     == "bot",
-                                    PlatformMessageHistory.created_at < display_at,
+                                    col(PlatformMessageHistory.created_at) < display_at,
                                 )
                                 .values(created_at=display_at)
                             )

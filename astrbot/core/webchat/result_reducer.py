@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from astrbot.core.db.po import PlatformMessageHistory
 
 ATTACHMENT_MARKERS = {
     "image": "[IMAGE]",
@@ -90,7 +93,7 @@ class BotMessageAccumulator:
         self._start_new_plain_part = False
         self._pending_plain_new_part = False
         self.pending_tool_calls: dict[str, dict] = {}
-        self.record = None
+        self.record: PlatformMessageHistory | None = None
 
     def has_content(self) -> bool:
         return bool(self.parts or self.pending_text or self.pending_tool_calls)
@@ -223,8 +226,13 @@ class BotMessageAccumulator:
         tool_call = self.pending_tool_calls.pop(tool_call_id, None)
         if tool_call is None:
             # A result without a known call is stored on its own.
-            tool_call = {"id": tool_call_id}
+            tool_call = {
+                "id": tool_call_id,
+                "result": tool_result.get("result"),
+                "finished_ts": tool_result.get("ts"),
+            }
             self.parts.append({"type": "tool_call", "tool_calls": [tool_call]})
+            return
         tool_call["result"] = tool_result.get("result")
         tool_call["finished_ts"] = tool_result.get("ts")
 

@@ -8,11 +8,14 @@ contract and be selected by config.
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import numpy as np
 
 from .result import Result
+
+if TYPE_CHECKING:
+    from astrbot.core.provider.provider import EmbeddingProvider, RerankProvider
 
 
 @runtime_checkable
@@ -35,6 +38,9 @@ class EmbeddingStorageBackend(Protocol):
 @runtime_checkable
 class VectorStore(Protocol):
     """Operations a knowledge-base vector store must provide."""
+
+    embedding_provider: EmbeddingProvider
+    rerank_provider: RerankProvider | None
 
     async def initialize(self) -> None: ...
 

@@ -3,26 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AbstractAsyncContextManager
 from contextvars import Context
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from sqlalchemy import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from astrbot import logger
 from astrbot.core.db.po import ChatRequestStat
-
-if TYPE_CHECKING:
-    from astrbot.core.db.sqlite import SQLiteDatabase
 
 QUEUE_CAPACITY = 1024
 BATCH_SIZE = 64
 
 
+class _ChatUsageDatabase(Protocol):
+    """Database surface needed to persist chat usage batches."""
+
+    def get_db(self) -> AbstractAsyncContextManager[AsyncSession]: ...
+
+
 class ChatUsageWriter:
     """Persist request statistics in bounded batches on the database's event loop."""
 
-    def __init__(self, db: SQLiteDatabase) -> None:
+    def __init__(self, db: _ChatUsageDatabase) -> None:
         self._db = db
         self._queue: asyncio.Queue[ChatRequestStat] = asyncio.Queue(QUEUE_CAPACITY)
         self._task: asyncio.Task[None] | None = None

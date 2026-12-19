@@ -230,7 +230,7 @@ const contributorsDisplay = computed<PluginContributorDisplay[]>(() => {
     const address = contributor.contact?.email;
     const email = typeof address === 'string' ? address.trim() : '';
     const emailHref = /^[^\s@\uD800-\uDFFF]+@[^\s@\uD800-\uDFFF]+$/u.test(email)
-      ? `mailto:${encodeURIComponent(email).replace('%40', '@')}`
+      ? `mailto:${encodeURIComponent(email).replaceAll('%40', '@')}`
       : '';
     const homepageHref = safeHttpsUrl(contributor.contact?.homepage) || '';
     return [{ name: name.trim(), email, emailHref, homepageHref }];

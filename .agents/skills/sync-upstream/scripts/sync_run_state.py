@@ -753,7 +753,7 @@ def render_review_prompt(
             f"- Review prompt version: `{prompt_version()}`",
             "",
             "Run every command from the review worktree. The worktree is at the "
-            "integration commit under review; do not modify its tracked files.",
+            + "integration commit under review; do not modify its tracked files.",
             "",
             "---",
             "",

@@ -20,6 +20,10 @@ STOP_TIMEOUT = 5
 DASHBOARD_SHUTDOWN_TIMEOUT = 3
 
 
+def _ignore_signal() -> None:
+    """Keep repeated signals from interrupting an in-progress shutdown."""
+
+
 class InitialLoader:
     """Start one initialized core runtime and supervise its process tasks."""
 
@@ -140,6 +144,7 @@ class InitialLoader:
                 loop.add_signal_handler(signal.SIGTERM, handle_sigterm)
                 sigterm_installed = True
             except NotImplementedError, RuntimeError:
+                # Signal handlers are unavailable on Windows event loops.
                 pass
 
         lifecycle = AstrBotCoreLifecycle(self.log_broker, self.services)
@@ -190,7 +195,7 @@ class InitialLoader:
                     logger.info("🌈 Shutting down AstrBot...")
         finally:
             if shutdown_for_sigterm and sigterm_installed:
-                loop.add_signal_handler(signal.SIGTERM, lambda: None)
+                loop.add_signal_handler(signal.SIGTERM, _ignore_signal)
             lifecycle_stopped = shutdown_for_sigterm
             try:
                 try:

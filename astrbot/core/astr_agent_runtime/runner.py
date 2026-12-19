@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 from collections.abc import AsyncGenerator
 
 from astrbot import logger
@@ -110,9 +111,10 @@ async def _resolve_agent_locale(agent_runner, astr_event) -> str:
     get_locale = getattr(execution, "get_locale", None)
     if callable(get_locale):
         try:
-            return str(
-                await get_locale(getattr(astr_event, "unified_msg_origin", None))
-            )
+            locale = get_locale(getattr(astr_event, "unified_msg_origin", None))
+            if inspect.isawaitable(locale):
+                locale = await locale
+            return str(locale)
         except Exception:
             return "zh-CN"
     return "zh-CN"

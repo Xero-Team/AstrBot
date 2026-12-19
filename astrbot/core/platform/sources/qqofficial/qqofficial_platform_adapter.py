@@ -883,7 +883,10 @@ class QQOfficialPlatformAdapter(Platform):
                 )
             tag = match.group(0)
             if tag.startswith("<qqbot-at-user"):
-                mention_id = re.search(r'id="([^"]*)"', tag).group(1)
+                id_match = re.search(r'id="([^"]*)"', tag)
+                if id_match is None:
+                    continue
+                mention_id = id_match.group(1)
             else:
                 mention_id = tag[2:].lstrip("!")[:-1]
             components.append(

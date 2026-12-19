@@ -18,7 +18,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Any, Literal, TextIO, cast
+from typing import TYPE_CHECKING, Any, Literal, TextIO, cast
 from urllib.parse import parse_qs, urlparse
 
 import httpx2
@@ -69,7 +69,30 @@ except importlib_metadata.PackageNotFoundError:
 # keeps AstrBot importable and surfaces this message when a server connects.
 _MCP_DEPENDENCY_ERROR = _mcp_dependency_error(_INSTALLED_MCP_VERSION)
 
-if _MCP_DEPENDENCY_ERROR is None:
+if TYPE_CHECKING:
+    from mcp import Client
+    from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
+    from mcp.client.session import ClientRequestContext
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared.auth import (
+        OAuthClientInformationFull,
+        OAuthClientMetadata,
+        OAuthToken,
+    )
+    from mcp.shared.exceptions import MCPError
+    from mcp.types import (
+        ElicitRequest,
+        ElicitRequestFormParams,
+        ElicitRequestParams,
+        ElicitRequestURLParams,
+        ElicitResult,
+        ErrorData,
+        InputRequiredResult,
+        LoggingMessageNotificationParams,
+    )
+    from mcp.types.version import LATEST_PROTOCOL_VERSION
+elif _MCP_DEPENDENCY_ERROR is None:
     from mcp import Client
     from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
     from mcp.client.session import ClientRequestContext
@@ -122,7 +145,7 @@ else:  # pragma: no cover - dependency gate
     ErrorData = _UnavailableMCPDependency
     InputRequiredResult = _UnavailableMCPDependency
     LoggingMessageNotificationParams = _UnavailableMCPDependency
-    LATEST_PROTOCOL_VERSION: str = ""
+    LATEST_PROTOCOL_VERSION = ""
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
 MAX_MCP_LIST_PAGES = 100

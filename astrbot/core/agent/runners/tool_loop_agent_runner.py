@@ -213,7 +213,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if callable(get_locale):
             event = getattr(context, "event", None)
             try:
-                return str(await get_locale(getattr(event, "unified_msg_origin", None)))
+                locale = get_locale(getattr(event, "unified_msg_origin", None))
+                if inspect.isawaitable(locale):
+                    locale = await locale
+                return str(locale)
             except Exception:  # noqa: BLE001
                 return "zh-CN"
         return "zh-CN"

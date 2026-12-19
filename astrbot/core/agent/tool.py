@@ -1,7 +1,7 @@
 import copy
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 import jsonschema
 import mcp
@@ -10,8 +10,7 @@ from pydantic.dataclasses import dataclass
 
 from astrbot.core.message.message_event_result import MessageEventResult
 
-if TYPE_CHECKING:
-    from .run_context import ContextWrapper
+from .message import Message
 
 TContext = TypeVar("TContext", default=Any)
 
@@ -533,3 +532,15 @@ class ToolSet:
 
     def __repr__(self) -> str:
         return f"ToolSet(tools={self.tools})"
+
+
+@dataclass
+class ContextWrapper(Generic[TContext]):  # noqa: UP046  # public TypeVar is re-exported
+    """A context for running an agent, which can be used to pass additional data or state."""
+
+    context: TContext
+    messages: list[Message] = Field(default_factory=list)
+    """This field stores the llm message context for the agent run, agent runners will maintain this field automatically."""
+    tool_call_timeout: int = 120  # Default tool call timeout in seconds
+    tools: ToolSet | None = None
+    """The executable tools available to this run."""

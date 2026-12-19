@@ -10,8 +10,8 @@ from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.quoted_message.chain_parser import ReplyChainParser
 
 if TYPE_CHECKING:
+    from astrbot.core.agent.llm_types import ProviderRequest
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
-    from astrbot.core.provider.entities import ProviderRequest
 
 
 def _event_extra(event: object, key: str) -> object:
@@ -171,4 +171,4 @@ def follow_up_text(event: AstrMessageEvent) -> tuple[str, str | None]:
         return message_str, reminder
     get_outline = getattr(event, "get_message_outline", None)
     outline = get_outline() if callable(get_outline) else ""
-    return outline, reminder
+    return str(outline or ""), reminder

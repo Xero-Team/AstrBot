@@ -835,6 +835,7 @@ class WebChatService:
                     target_turn_id = result_text.pop("_target_turn_id", None)
                     if target_turn_id and saved_user_created_at is not None:
                         from sqlalchemy import update
+                        from sqlmodel import col
 
                         from astrbot.core.db.po import PlatformMessageHistory
 
@@ -845,13 +846,16 @@ class WebChatService:
                             await db_session.execute(
                                 update(PlatformMessageHistory)
                                 .where(
-                                    PlatformMessageHistory.platform_id == "webchat",
-                                    PlatformMessageHistory.user_id == session_id,
-                                    PlatformMessageHistory.llm_checkpoint_id
+                                    col(PlatformMessageHistory.platform_id)
+                                    == "webchat",
+                                    col(PlatformMessageHistory.user_id) == session_id,
+                                    col(PlatformMessageHistory.llm_checkpoint_id)
                                     == target_turn_id,
-                                    PlatformMessageHistory.content["type"].as_string()
+                                    col(PlatformMessageHistory.content)[
+                                        "type"
+                                    ].as_string()
                                     == "bot",
-                                    PlatformMessageHistory.created_at < display_at,
+                                    col(PlatformMessageHistory.created_at) < display_at,
                                 )
                                 .values(created_at=display_at)
                             )

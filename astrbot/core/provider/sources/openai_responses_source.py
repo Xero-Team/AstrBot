@@ -1017,12 +1017,10 @@ class ProviderOpenAIResponses(Provider):
                 history[:matching_index]
             ):
                 matching_state = None
-                matching_index = None
             else:
                 matching_sanitized_index = sanitized_index_map.get(matching_index)
                 if matching_sanitized_index is None:
                     matching_state = None
-                    matching_index = None
 
         if mode == "previous_response_id" and matching_state is not None:
             response_id = matching_state.data.get("response_id")

@@ -27,6 +27,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_path
 from astrbot.core.utils.error_redaction import safe_error
 
 if TYPE_CHECKING:
+    from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
     from astrbot.core.db.chat_usage_writer import ChatUsageWriter
 
 type Providers = "Provider | STTProvider | TTSProvider | EmbeddingProvider | RerankProvider | ClassifierProvider"
@@ -48,6 +49,7 @@ class AbstractProvider(abc.ABC):
             provider_config.get("custom_headers")
         )
         self.chat_usage_writer: ChatUsageWriter | None = None
+        self.astrbot_config_mgr: AstrBotConfigManager | None = None
 
     def set_model(self, model_name: str) -> None:
         """Set the current model name"""

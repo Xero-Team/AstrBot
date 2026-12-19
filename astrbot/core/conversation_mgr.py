@@ -123,10 +123,8 @@ class ConversationManager:
         callbacks.append(callback)
 
         def unregister() -> None:
-            try:
+            if callback in callbacks:
                 callbacks.remove(callback)
-            except ValueError:
-                pass
 
         return unregister
 
@@ -146,10 +144,8 @@ class ConversationManager:
         callbacks.append(callback)
 
         def unregister() -> None:
-            try:
+            if callback in callbacks:
                 callbacks.remove(callback)
-            except ValueError:
-                pass
 
         return unregister
 

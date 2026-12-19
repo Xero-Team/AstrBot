@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -6,6 +7,7 @@ import pytest
 import yaml
 
 from astrbot.core.star.plugin_package_installer import PluginPackageInstaller
+from astrbot.core.star.plugin_runtime_common import PluginVersionUnsupportedError
 from astrbot.core.star.updator import PluginUpdator
 
 
@@ -254,3 +256,71 @@ async def test_failed_plugin_update_repairs_in_place_and_restores_on_failure(
         assert not failed_records
         assert [plugin.root_dir_name for plugin in loaded_plugins] == ["legacy_dir"]
     assert list(store.iterdir()) == [target]
+
+
+@pytest.mark.asyncio
+async def test_failed_plugin_update_rejects_incompatible_version(tmp_path: Path):
+    store = tmp_path / "plugins"
+    target = store / "legacy_dir"
+    target.mkdir(parents=True)
+    (target / "old.txt").write_text("old", encoding="utf-8")
+    staging_root = tmp_path / "staging"
+    staged = staging_root / "plugin"
+    staged.mkdir(parents=True)
+    (staged / "new.txt").write_text("new", encoding="utf-8")
+
+    old_record = {"name": "renamed_demo", "error": "old import failed"}
+    failed_records: dict[str, dict] = {"legacy_dir": old_record}
+
+    class FakeLoader:
+        def plugin_dir_name_from_metadata(self, _path: str) -> str:
+            return "renamed_demo"
+
+        def load_metadata(self, **_kwargs):
+            return SimpleNamespace(astrbot_version=">=999.0")
+
+        def failed_plugin(self, dir_name: str):
+            record = failed_records.get(dir_name)
+            return dict(record) if record is not None else None
+
+        def restore_failed_plugin_record(self, dir_name: str, record):
+            failed_records[dir_name] = dict(record)
+
+        def remove_failed_plugin(self, dir_name: str):
+            failed_records.pop(dir_name, None)
+
+    async def fake_update(_plugin, **kwargs):
+        shutil.copytree(staged, kwargs["target_dir"])
+
+    installer = PluginPackageInstaller.__new__(PluginPackageInstaller)
+    installer._plugin_store_path = str(store)
+    installer._staging_root = lambda: staging_root
+    installer._plugin_config_path = str(tmp_path / "config")
+    installer._background_tasks = set()
+    installer._updator = SimpleNamespace(update=fake_update)
+    installer._catalogs = SimpleNamespace(
+        plugins=SimpleNamespace(
+            get_by_name=lambda _name: None,
+            all=list,
+        )
+    )
+    installer.ensure_requirements = AsyncMock()
+    load_plugin = AsyncMock()
+    reload_plugin = AsyncMock()
+
+    with pytest.raises(PluginVersionUnsupportedError, match=">=999.0"):
+        await installer.update(
+            "renamed_demo",
+            download_url="https://cdn.example/renamed.zip",
+            loader=FakeLoader(),
+            load_plugin=load_plugin,
+            reload_plugin=reload_plugin,
+            failed_dir_name="legacy_dir",
+        )
+
+    assert (target / "old.txt").read_text(encoding="utf-8") == "old"
+    assert not (target / "new.txt").exists()
+    assert failed_records == {"legacy_dir": old_record}
+    load_plugin.assert_not_awaited()
+    reload_plugin.assert_not_awaited()
+    installer.ensure_requirements.assert_not_awaited()

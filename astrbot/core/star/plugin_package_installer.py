@@ -305,11 +305,12 @@ class PluginPackageInstaller:
             target = Path(target_plugin_path)
             if not ignore_version_check:
                 metadata = loader.load_metadata(plugin_path=plugin_path)
-                is_valid, message = validate_astrbot_version_specifier(
-                    metadata.astrbot_version
-                )
-                if not is_valid:
-                    raise PluginVersionUnsupportedError(message)
+                if metadata is not None:
+                    is_valid, message = validate_astrbot_version_specifier(
+                        metadata.astrbot_version
+                    )
+                    if not is_valid:
+                        raise PluginVersionUnsupportedError(message)
             if target.exists():
                 if (
                     target.is_symlink()
@@ -542,7 +543,7 @@ class PluginPackageInstaller:
             )
             await self._install_from_staged_directory(
                 str(staged_plugin_path),
-                ignore_version_check=True,
+                ignore_version_check=False,
                 loader=loader,
                 load_plugin=load_plugin,
                 reload_plugin=reload_plugin,

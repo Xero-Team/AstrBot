@@ -939,7 +939,7 @@ export const useExtensionPage = () => {
       extension_config.metadata =
         res.data.data.metadata && typeof res.data.data.metadata === 'object'
           ? (res.data.data.metadata as Record<string, unknown>)
-          : {};
+          : null;
       extension_config.config =
         res.data.data.config && typeof res.data.data.config === 'object'
           ? (res.data.data.config as Record<string, unknown>)

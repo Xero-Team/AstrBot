@@ -930,6 +930,38 @@ async def test_telegram_topic_standard_and_proactive_sends_restore_thread():
 
 
 @pytest.mark.asyncio
+async def test_telegram_proactive_send_records_instance_platform_metric():
+    TelegramPlatformAdapter = _load_telegram_adapter()
+    adapter = TelegramPlatformAdapter(
+        make_platform_config("telegram"), {}, asyncio.Queue()
+    )
+    adapter.client = MockTelegramBuilder.create_bot()
+    metrics = SimpleNamespace(record_platform_event=AsyncMock())
+    adapter.bind_metrics(metrics)
+
+    result = await adapter.send_by_session(
+        MessageSession(
+            platform_name="test_telegram",
+            message_type=MessageType.FRIEND_MESSAGE,
+            session_id="99",
+        ),
+        MessageChain([Comp.Plain("proactive")]),
+    )
+
+    assert result is not None
+    assert result.success
+    assert result.platform_id == "test_telegram"
+    assert result.target == "99"
+    pending = set(adapter._background_tasks)
+    if pending:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=2)
+    metrics.record_platform_event.assert_awaited_once_with(
+        platform_id="test_telegram",
+        platform_type="telegram",
+    )
+
+
+@pytest.mark.asyncio
 async def test_telegram_private_topic_typing_uses_route_identity():
     TelegramPlatformAdapter = _load_telegram_adapter()
     adapter = TelegramPlatformAdapter(

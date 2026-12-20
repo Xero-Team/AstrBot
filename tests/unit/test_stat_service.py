@@ -245,6 +245,50 @@ async def test_platform_ranking_uses_the_instance_id_recorded_by_message_events(
 
 
 @pytest.mark.asyncio
+async def test_platform_type_uses_last_row_for_same_timestamp_instance(temp_db):
+    timestamp = datetime.now(UTC)
+    await temp_db.insert_platform_stats(
+        "minecraft-bot",
+        "legacy",
+        count=1,
+        timestamp=timestamp,
+    )
+    await temp_db.insert_platform_stats(
+        "minecraft-bot",
+        "minecraft",
+        count=2,
+        timestamp=timestamp,
+    )
+
+    rows = await temp_db.get_platform_stats(offset_sec=86400)
+    assert [(row.platform_type, row.count) for row in rows] == [
+        ("legacy", 1),
+        ("minecraft", 2),
+    ]
+    assert rows[0].id < rows[1].id
+
+    result = await StatService(
+        temp_db,
+        SimpleNamespace(),
+        {},
+        demo_mode=False,
+        start_time=int(time.time()) - 3600,
+        html_renderer=SimpleNamespace(get_runtime_stats=lambda: {}),
+        plugin_catalog=SimpleNamespace(all=lambda: ()),
+        platform_manager=SimpleNamespace(get_platform_count=lambda: 1),
+    ).get_stat(86400, sections="messages")
+
+    assert result["platform"] == [
+        {
+            "name": "minecraft-bot",
+            "platform_type": "minecraft",
+            "count": 3,
+            "timestamp": int(rows[1].timestamp.replace(tzinfo=UTC).timestamp()),
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stat_service_get_stat_selects_daily_usage_and_system_sections(
     temp_db,
     monkeypatch: pytest.MonkeyPatch,

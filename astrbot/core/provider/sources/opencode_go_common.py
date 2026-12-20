@@ -2,10 +2,12 @@ import hashlib
 from collections.abc import AsyncGenerator
 from contextvars import ContextVar
 from typing import Any, cast
+from urllib.parse import urlsplit, urlunsplit
 
 from astrbot.core.config.default import VERSION
 
 OPENCODE_GO_API_BASE = "https://opencode.ai/zen/go/v1"
+OPENCODE_GO_CHAT_API_BASE = "https://opencode.ai/inference/go/openai/v1"
 OPENCODE_GO_AUX_SESSION = "astrbot-aux"
 OPENCODE_GO_USER_AGENT = f"AstrBot/{VERSION}"
 OPENCODE_GO_SESSION_HEADER = "x-opencode-session"
@@ -21,6 +23,17 @@ def opencode_go_session_value(session_id: str | None) -> str:
         return OPENCODE_GO_AUX_SESSION
     digest = hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()[:32]
     return f"astrbot-{digest}"
+
+
+def resolve_opencode_go_models_url(api_base: str) -> str:
+    """Derive the OpenCode Go model catalog URL from an API base."""
+    parts = urlsplit(api_base.strip())
+    path = parts.path.rstrip("/")
+    if path.endswith("/openai/v1"):
+        models_path = f"{path[: -len('/openai/v1')]}/v1/models"
+    else:
+        models_path = f"{path}/models"
+    return urlunsplit((parts.scheme, parts.netloc, models_path, "", ""))
 
 
 def apply_default_user_agent(provider_config: dict, user_agent: str) -> dict:

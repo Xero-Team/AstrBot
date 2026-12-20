@@ -1142,17 +1142,16 @@ class MCPClient:
                 args=stdio_cfg.get("args", []),
                 env=stdio_cfg.get("env"),
             )
+            errlog = LogPipe(
+                level=logging.INFO,
+                logger=logger,
+                identifier=f"MCPServer-{name}",
+                callback=self._stderr_logging_callback,
+            )
+            stack.callback(errlog.close)
             transport = stdio_client(
                 parameters,
-                errlog=cast(
-                    TextIO,
-                    LogPipe(
-                        level=logging.INFO,
-                        logger=logger,
-                        identifier=f"MCPServer-{name}",
-                        callback=self._stderr_logging_callback,
-                    ),
-                ),
+                errlog=cast(TextIO, errlog),
             )
         client = Client(
             transport,

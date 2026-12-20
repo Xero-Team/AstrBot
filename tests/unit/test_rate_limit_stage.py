@@ -1,6 +1,8 @@
 import asyncio
+import logging
 from collections import deque
 from datetime import timedelta
+from time import monotonic
 from unittest.mock import patch
 
 import pytest
@@ -143,18 +145,20 @@ def test_initialize_normalizes_invalid_strategy(caplog):
 
 
 @pytest.mark.asyncio
-async def test_invalid_runtime_strategy_does_not_busy_loop():
+async def test_invalid_runtime_strategy_does_not_busy_loop(caplog):
     limiter = rate_limit_stage.RateLimitStage()
     limiter.rate_limit_count = 1
     limiter.rate_limit_time = timedelta(seconds=60)
     limiter.rl_strategy = "bogus"
     limiter.max_sessions = 10
     event = FakeEvent()
-    limiter.event_timestamps[event.unified_msg_origin].append(0.0)
+    limiter.event_timestamps[event.unified_msg_origin].append(monotonic())
 
-    await asyncio.wait_for(limiter.process(event), timeout=0.5)
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(limiter.process(event), timeout=0.5)
 
     assert event.stopped is False
+    assert "无效的限流策略" in caplog.text
 
 
 def test_idle_session_locks_are_released():

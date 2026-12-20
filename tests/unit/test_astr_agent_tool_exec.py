@@ -1260,6 +1260,78 @@ async def test_execute_background_redacts_failure_text(
 
 
 @pytest.mark.asyncio
+async def test_background_tool_denied_by_authorization_is_not_scheduled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    started = asyncio.Event()
+
+    async def fake_execute_background(cls, tool, run_context, task_id, **tool_args):
+        started.set()
+
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_execute_background",
+        classmethod(fake_execute_background),
+    )
+    handler = AsyncMock(return_value="done")
+    tool = FunctionTool(
+        name="background-tool",
+        description="run in the background",
+        parameters={"type": "object", "properties": {}},
+        handler=handler,
+        is_background_task=True,
+        required_actions=("session.read",),
+    )
+    run_context = _build_run_context()
+    run_context.context.context.authorization = SimpleNamespace(
+        authorize=AsyncMock(return_value=SimpleNamespace(allowed=False))
+    )
+
+    results = [
+        result async for result in FunctionToolExecutor.execute(tool, run_context)
+    ]
+
+    assert "Permission denied" in results[0].content[0].text
+    assert not run_context.context.context.active_event_registry._background_tasks
+    assert not started.is_set()
+    handler.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_background_tool_copies_run_context_before_spawning(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured: dict = {}
+    finished = asyncio.Event()
+
+    async def fake_execute_background(cls, tool, run_context, task_id, **tool_args):
+        captured["run_context"] = run_context
+        finished.set()
+
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_execute_background",
+        classmethod(fake_execute_background),
+    )
+    tool = FunctionTool(
+        name="background-tool",
+        description="run in the background",
+        parameters={"type": "object", "properties": {}},
+        handler=AsyncMock(return_value="done"),
+        is_background_task=True,
+        required_actions=("session.read",),
+    )
+    run_context = _build_run_context()
+    run_context.context.context.background_tasks = set()
+
+    async for _ in FunctionToolExecutor.execute(tool, run_context):
+        pass
+
+    await asyncio.wait_for(finished.wait(), timeout=1)
+    assert captured["run_context"] is not run_context
+
+
+@pytest.mark.asyncio
 async def test_execute_background_accumulates_all_tool_result_fragments(
     monkeypatch: pytest.MonkeyPatch,
 ):

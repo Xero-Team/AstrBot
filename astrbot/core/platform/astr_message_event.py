@@ -47,6 +47,7 @@ from astrbot.core.message.components import (
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
 from astrbot.core.message.qq_face import format_qq_face
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.utils.active_event_registry import ActiveEventRegistry
 from astrbot.core.utils.metrics import MetricsSink
 from astrbot.core.utils.task_utils import create_tracked_task
 from astrbot.core.utils.trace import TraceSpan
@@ -80,7 +81,10 @@ current_message_event: ContextVar[AstrMessageEvent | None] = ContextVar(
 
 
 @contextmanager
-def event_context(event: AstrMessageEvent) -> Iterator[None]:
+def event_context(
+    event: AstrMessageEvent,
+    active_event_registry: ActiveEventRegistry | None = None,
+) -> Iterator[None]:
     """Bind the current event for event-scoped context lookups.
 
     The event keeps ownership of registration and background tasks, while this
@@ -89,6 +93,8 @@ def event_context(event: AstrMessageEvent) -> Iterator[None]:
 
     Args:
         event: Event to expose through ``current_message_event``.
+        active_event_registry: Runtime registry that can defer temp cleanup while
+            the event still owns background tasks.
 
     Yields:
         Control while the event is the current message event.
@@ -105,7 +111,10 @@ def event_context(event: AstrMessageEvent) -> Iterator[None]:
             if not event.get_extra("btw_detached_work"):
                 cleanup = getattr(event, "cleanup_temporary_local_files", None)
                 if cleanup is not None:
-                    cleanup()
+                    if active_event_registry is not None:
+                        active_event_registry.cleanup_or_defer_temp_files(event)
+                    else:
+                        cleanup()
         finally:
             event._execution_active = False
             current_message_event.reset(event_token)

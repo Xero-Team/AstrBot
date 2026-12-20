@@ -527,7 +527,7 @@ class CronJobManager:
 
         with (
             log_context(cron_event.get_platform_id(), cron_event.get_platform_name()),
-            event_context(cron_event),
+            event_context(cron_event, self.ctx.active_event_registry),
             trace_execution(cron_event.trace),
         ):
             umo = cron_event.unified_msg_origin

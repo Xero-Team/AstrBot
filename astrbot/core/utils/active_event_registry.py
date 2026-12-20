@@ -49,8 +49,10 @@ class ActiveEventRegistry:
             defaultdict(dict)
         )
         self._background_cancel_requested: set[asyncio.Task] = set()
+        self._pending_temp_cleanup: set[AstrMessageEvent] = set()
 
     def register(self, event: AstrMessageEvent) -> None:
+        self._pending_temp_cleanup.discard(event)
         self._events[event.unified_msg_origin].add(event)
 
     def unregister(self, event: AstrMessageEvent) -> None:
@@ -109,11 +111,33 @@ class ActiveEventRegistry:
                 if not tasks:
                     del self._background_tasks[umo]
             self._background_cancel_requested.discard(done_task)
+            if event in self._pending_temp_cleanup and not self.has_background_tasks(
+                event
+            ):
+                self._pending_temp_cleanup.discard(event)
+                event.cleanup_temporary_local_files()
 
         task.add_done_callback(remove_task)
         if self.get_background_stop_signal(event).is_set():
             self._background_cancel_requested.add(task)
             task.cancel()
+
+    def has_background_tasks(self, event: AstrMessageEvent) -> bool:
+        """Return whether the event still owns active background tasks."""
+        tasks = self._background_tasks.get(event.unified_msg_origin)
+        return bool(tasks) and any(owner is event for owner in tasks.values())
+
+    def cleanup_or_defer_temp_files(self, event: AstrMessageEvent) -> None:
+        """Clean up event temp files now, or defer until its background tasks finish.
+
+        Args:
+            event: Event exiting its outermost ``event_context()``.
+        """
+        if self.has_background_tasks(event):
+            self._pending_temp_cleanup.add(event)
+            return
+        self._pending_temp_cleanup.discard(event)
+        event.cleanup_temporary_local_files()
 
     def _events_for_umo(self, umo: str) -> set[AstrMessageEvent]:
         events = set(self._events.get(umo, ()))

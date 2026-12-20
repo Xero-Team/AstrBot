@@ -142,7 +142,7 @@ class PipelineScheduler:
         started_at = time()
         with (
             log_context(event.get_platform_id(), event.get_platform_name()),
-            event_context(event),
+            event_context(event, self.ctx.execution_context.active_event_registry),
             trace_execution(event.trace),
         ):
             try:

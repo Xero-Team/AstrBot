@@ -58,10 +58,7 @@ def log_connection_failure(
     error: Exception,
     proxy: str | None = None,
 ) -> None:
-    """Log a connection failure with proxy information.
-
-    If proxy is not provided, will fallback to check os.environ for
-    http_proxy/https_proxy environment variables.
+    """Log a connection failure without inferring the failed request's route.
 
     Args:
         provider_label: The provider name for log prefix (e.g., "OpenAI", "Gemini")
@@ -71,32 +68,26 @@ def log_connection_failure(
     import os
 
     from astrbot.core.utils.error_redaction import safe_error
-    from astrbot.core.utils.proxy_route import redact_proxy_url
 
-    error_type = type(error).__name__
-
-    # Fallback to environment proxy if not configured
-    effective_proxy = proxy
-    if not effective_proxy:
-        effective_proxy = os.environ.get(
-            "http_proxy", os.environ.get("https_proxy", "")
-        )
-
-    if effective_proxy:
-        logger.error(
-            "[%s] 网络/代理连接失败 (%s)。代理地址: %s，错误: %s",
-            provider_label,
-            error_type,
-            redact_proxy_url(effective_proxy),
-            safe_error("", error),
-        )
+    if proxy:
+        proxy_context = "（已配置 Provider 代理）"
     else:
-        logger.error(
-            "[%s] 网络连接失败 (%s)。错误: %s",
-            provider_label,
-            error_type,
-            safe_error("", error),
+        variables = [
+            name
+            for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+            if os.getenv(name) or os.getenv(name.lower())
+        ]
+        proxy_context = (
+            f"（已设置代理环境变量: {', '.join(variables)}）" if variables else ""
         )
+
+    logger.error(
+        "[%s] 网络连接失败 (%s)%s。错误: %s",
+        provider_label,
+        type(error).__name__,
+        proxy_context,
+        safe_error("", error),
+    )
 
 
 def create_proxy_client(

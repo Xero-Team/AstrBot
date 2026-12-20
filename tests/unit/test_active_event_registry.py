@@ -120,6 +120,54 @@ async def test_background_stop_cancels_only_matching_session(stop_method: str) -
 
 
 @pytest.mark.asyncio
+async def test_stop_platform_leaves_targetless_events_and_background_work() -> None:
+    registry = ActiveEventRegistry()
+    targetless = _Event("cron:OtherMessage:job-1")
+    targetless.targetless = True
+    targetless_task = asyncio.create_task(asyncio.Event().wait())
+    registry.register(targetless)
+    registry.register_background_task(targetless, targetless_task)
+
+    real = _Event("cron:GroupMessage:123")
+    real.targetless = False
+    real_task = asyncio.create_task(asyncio.Event().wait())
+    registry.register(real)
+    registry.register_background_task(real, real_task)
+
+    try:
+        await registry.stop_platform("cron")
+
+        assert targetless.stopped is False
+        assert not targetless_task.done()
+        assert real.stopped is True
+        results = await asyncio.gather(real_task, return_exceptions=True)
+        assert len(results) == 1 and isinstance(results[0], asyncio.CancelledError)
+    finally:
+        targetless_task.cancel()
+        real_task.cancel()
+        await asyncio.gather(targetless_task, real_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stop_platform_skips_targetless_only_sessions() -> None:
+    registry = ActiveEventRegistry()
+    targetless = _Event("cron:OtherMessage:job-2")
+    targetless.targetless = True
+    task = asyncio.create_task(asyncio.Event().wait())
+    registry.register(targetless)
+    registry.register_background_task(targetless, task)
+
+    try:
+        await registry.stop_platform("cron")
+
+        assert targetless.stopped is False
+        assert not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_repeated_stop_does_not_interrupt_background_cleanup() -> None:
     registry = ActiveEventRegistry()
     event = _Event("session")

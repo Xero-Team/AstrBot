@@ -179,8 +179,20 @@ class ActiveEventRegistry:
         """
         tasks = []
         for umo in set(self._events) | set(self._background_tasks):
-            if umo.partition(":")[0] == platform_id:
-                tasks.extend(self._background_tasks.get(umo, {}))
+            if umo.partition(":")[0] != platform_id:
+                continue
+            owned_events = [
+                event
+                for event in self._events.get(umo, ())
+                if getattr(event, "targetless", False) is not True
+            ]
+            owned_background = [
+                task
+                for task, event in self._background_tasks.get(umo, {}).items()
+                if getattr(event, "targetless", False) is not True
+            ]
+            if owned_events or owned_background:
+                tasks.extend(owned_background)
                 self.stop_all(umo)
         await asyncio.gather(*tasks, return_exceptions=True)
 

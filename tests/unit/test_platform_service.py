@@ -126,12 +126,19 @@ async def test_platform_registration_uses_catalog_provisioner() -> None:
     catalog = PlatformCatalog()
     observed: dict[str, object] = {}
 
-    async def provisioner(*, action: str, payload: dict, platform_config: dict) -> dict:
+    async def provisioner(
+        *,
+        action: str,
+        payload: dict,
+        platform_config: dict,
+        platform_manager: object | None = None,
+    ) -> dict:
         observed.update(
             {
                 "action": action,
                 "payload": payload,
                 "platform_config": platform_config,
+                "platform_manager": platform_manager,
             }
         )
         return {"status": "pending", "registration_code": "code-1"}
@@ -151,7 +158,8 @@ async def test_platform_registration_uses_catalog_provisioner() -> None:
         ),
         adapter,
     )
-    service = _service(SimpleNamespace(), catalog)
+    platform_manager = SimpleNamespace()
+    service = _service(platform_manager, catalog)
 
     result = await service.handle_platform_registration(
         "provisioned",
@@ -169,6 +177,7 @@ async def test_platform_registration_uses_catalog_provisioner() -> None:
             "platform_config": {"id": "provisioned-main"},
         },
         "platform_config": {"id": "provisioned-main"},
+        "platform_manager": platform_manager,
     }
 
 
@@ -179,7 +188,13 @@ async def test_platform_registration_discovers_descriptor_into_runtime_catalog(
     catalog = PlatformCatalog()
     discovered: list[str] = []
 
-    async def provisioner(*, action: str, payload: dict, platform_config: dict) -> dict:
+    async def provisioner(
+        *,
+        action: str,
+        payload: dict,
+        platform_config: dict,
+        platform_manager: object | None = None,
+    ) -> dict:
         return {"status": action, "id": platform_config.get("id")}
 
     def discover(adapter_type: str, target_catalog: PlatformCatalog) -> type:
@@ -217,7 +232,13 @@ async def test_platform_registration_discovers_descriptor_into_runtime_catalog(
 async def test_platform_registration_maps_provisioning_validation_errors() -> None:
     catalog = PlatformCatalog()
 
-    async def provisioner(*, action: str, payload: dict, platform_config: dict) -> dict:
+    async def provisioner(
+        *,
+        action: str,
+        payload: dict,
+        platform_config: dict,
+        platform_manager: object | None = None,
+    ) -> dict:
         raise PlatformProvisioningValidationError("Missing registration_code")
 
     adapter = type("InvalidProvisioningAdapter", (), {})

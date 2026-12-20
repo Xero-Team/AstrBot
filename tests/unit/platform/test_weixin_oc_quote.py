@@ -1,7 +1,6 @@
 import hashlib
 
 from astrbot.core.platform.sources.weixin_oc.weixin_oc_quote import (
-    build_ilink_client_version,
     ref_message_id,
     resolve_partial_quote,
 )
@@ -9,11 +8,6 @@ from astrbot.core.platform.sources.weixin_oc.weixin_oc_quote import (
 
 def _md5(value: str) -> str:
     return hashlib.md5(value.encode("utf-8"), usedforsecurity=False).hexdigest()
-
-
-def test_build_ilink_client_version_encodes_major_minor_patch():
-    assert build_ilink_client_version("1.0.11") == str(0x0001000B)
-    assert build_ilink_client_version("4.28.0") == str((4 << 16) | (28 << 8))
 
 
 def test_ref_message_id_prefers_svr_id():

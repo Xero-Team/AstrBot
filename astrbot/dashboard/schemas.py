@@ -823,10 +823,11 @@ class BotActionRequest(BaseModel):
 
 
 class BotRegistrationRequest(OpenModel):
-    action: Literal["start", "poll"] | str | None = None
+    action: Literal["start", "poll", "verify"] | str | None = None
     platform_config: dict[str, Any] | None = None
     registration_code: str | None = None
     device_code: str | None = None
+    verify_code: str | None = None
 
 
 class ProviderSourceRequest(BaseModel):

@@ -43,37 +43,23 @@
         </v-icon>
         {{ getStatusText(flow.status) }}
       </div>
-
-      <div
-        v-if="
-          platformConfig?.type === 'weixin_oc' &&
-          flow.status === 'need_verifycode'
-        "
-        class="registration-verify-code mt-3"
-      >
-        <v-text-field
-          v-model="verifyCode"
-          density="compact"
-          hide-details
-          variant="outlined"
-          :placeholder="tm('registrationAction.weixinOc.verifyCodePlaceholder')"
-          :aria-label="tm('registrationAction.weixinOc.verifyCodePlaceholder')"
-          @keyup.enter="submitVerifyCode"
-        ></v-text-field>
-        <v-btn
-          class="mt-2"
-          color="primary"
-          variant="tonal"
-          size="small"
-          block
-          :disabled="!verifyCode.trim()"
-          @click="submitVerifyCode"
-        >
-          {{ tm('registrationAction.weixinOc.verifyCodeSubmit') }}
-        </v-btn>
-      </div>
     </div>
 
+    <WeixinVerificationForm
+      v-if="flow.status === 'verification_required'"
+      :rejected="flow.codeRejected"
+      @submit="submitCode"
+    />
+    <v-btn
+      v-if="
+        platformConfig?.type === 'weixin_oc' &&
+        ['expired', 'verification_blocked'].includes(flow.status)
+      "
+      variant="tonal"
+      @click="startAction"
+    >
+      {{ tm('registrationAction.weixinOc.newQr') }}
+    </v-btn>
     <div v-if="flow.message" class="registration-action-message mt-2">
       {{ flow.message }}
     </div>
@@ -83,6 +69,7 @@
 <script setup lang="ts">
 import { botApi } from '@/api/v1';
 import type { BotRegistrationRequest } from '@/api/generated/openapi-v1';
+import WeixinVerificationForm from '@/components/platform/WeixinVerificationForm.vue';
 import QrCodeViewer from '@/components/shared/QrCodeViewer.vue';
 import { useModuleI18n } from '@/i18n/composables';
 import { resolveErrorMessage } from '@/utils/errorUtils';
@@ -117,9 +104,11 @@ interface RegistrationFlow {
   status: string;
   message?: string;
   interval?: number;
+  codeRejected?: boolean;
   verification_uri_complete?: string;
   qrcode_img_content?: string;
   qrcode?: string;
+  qr_status?: string;
   registration_code?: string;
   task_id?: string;
   bind_key?: string;
@@ -194,7 +183,8 @@ const { tm } = useModuleI18n('features/platform');
 const flow = ref<RegistrationFlow>({ status: 'idle' });
 const loading = ref(false);
 const pollTimer = ref<ReturnType<typeof window.setTimeout> | null>(null);
-const verifyCode = ref('');
+const generation = ref(0);
+const pendingVerifyCode = ref('');
 
 const action = computed<RegistrationAction | null>(
   () => REGISTRATION_ACTIONS[props.platformConfig?.type ?? ''] ?? null,
@@ -220,8 +210,10 @@ function stopPolling(): void {
 }
 
 function resetFlow(): void {
+  generation.value += 1;
+  loading.value = false;
+  pendingVerifyCode.value = '';
   stopPolling();
-  verifyCode.value = '';
   flow.value = { status: 'idle' };
 }
 
@@ -250,7 +242,8 @@ async function startAction(): Promise<void> {
   if (!action.value || loading.value || !props.platformConfig?.type) {
     return;
   }
-  stopPolling();
+  resetFlow();
+  const currentGeneration = generation.value;
   loading.value = true;
   flow.value = { status: 'starting' };
   try {
@@ -258,6 +251,7 @@ async function startAction(): Promise<void> {
       props.platformConfig.type,
       buildPayload('start'),
     );
+    if (currentGeneration !== generation.value) return;
     if (res.data.status !== 'ok') {
       throw new Error(res.data.message || tm('registrationAction.startFailed'));
     }
@@ -269,6 +263,7 @@ async function startAction(): Promise<void> {
       schedulePoll(flow.value.interval || 5);
     }
   } catch (error) {
+    if (currentGeneration !== generation.value) return;
     const errorMessage = resolveErrorMessage(
       error,
       tm('registrationAction.startFailed'),
@@ -279,7 +274,7 @@ async function startAction(): Promise<void> {
     };
     emit('error', errorMessage);
   } finally {
-    loading.value = false;
+    if (currentGeneration === generation.value) loading.value = false;
   }
 }
 
@@ -299,33 +294,47 @@ async function pollAction(): Promise<void> {
   ) {
     return;
   }
+  const currentGeneration = generation.value;
   const pollPayload: Record<string, unknown> = {
     registration_code: flow.value.registration_code,
   };
+  if (pendingVerifyCode.value) {
+    pollPayload.verify_code = pendingVerifyCode.value;
+  }
   if (flow.value.task_id) {
     pollPayload.task_id = flow.value.task_id;
   }
   if (flow.value.bind_key) {
     pollPayload.bind_key = flow.value.bind_key;
   }
-  const trimmedVerifyCode = verifyCode.value.trim();
-  if (trimmedVerifyCode) {
-    pollPayload.verify_code = trimmedVerifyCode;
-  }
   try {
     const res = await botApi.registration(
       props.platformConfig.type,
       buildPayload('poll', pollPayload),
     );
+    if (currentGeneration !== generation.value) return;
     if (res.data.status !== 'ok') {
       throw new Error(res.data.message || tm('registrationAction.pollFailed'));
     }
     const data = (res.data.data || {}) as RegistrationFlow;
+    if (props.platformConfig.type === 'weixin_oc' && data.status === 'retry') {
+      retryWeixinPoll();
+      return;
+    }
     flow.value = {
       ...flow.value,
+      message: '',
       ...data,
       status: data.status || 'error',
     };
+    if (props.platformConfig.type === 'weixin_oc') {
+      flow.value.codeRejected =
+        data.status === 'verification_required' &&
+        Boolean(pendingVerifyCode.value);
+      if (data.status !== 'pending' || data.qr_status === 'scaned') {
+        pendingVerifyCode.value = '';
+      }
+    }
     if (flow.value.status === 'created') {
       applyRegistrationResult(data);
       stopPolling();
@@ -345,12 +354,17 @@ async function pollAction(): Promise<void> {
       schedulePoll(nextInterval);
       return;
     }
-    if (flow.value.status === 'need_verifycode') {
-      stopPolling();
-      return;
-    }
     stopPolling();
   } catch (error) {
+    if (currentGeneration !== generation.value) return;
+    if (
+      props.platformConfig.type === 'weixin_oc' &&
+      isRetryableWeixinPollError(error)
+    ) {
+      retryWeixinPoll();
+      return;
+    }
+    pendingVerifyCode.value = '';
     const errorMessage = resolveErrorMessage(
       error,
       tm('registrationAction.pollFailed'),
@@ -365,10 +379,37 @@ async function pollAction(): Promise<void> {
   }
 }
 
-function submitVerifyCode(): void {
-  if (!verifyCode.value.trim() || flow.value.status !== 'need_verifycode') {
+function isRetryableWeixinPollError(error: unknown): boolean {
+  if (typeof error === 'string') return true;
+  const candidate = error as {
+    isAxiosError?: unknown;
+    response?: { status?: unknown } | null;
+  } | null;
+  if (candidate?.isAxiosError === true && !candidate.response) return true;
+  const status = candidate?.response?.status;
+  return (
+    typeof status === 'number' &&
+    (status === 408 || status === 429 || status >= 500)
+  );
+}
+
+function retryWeixinPoll(): void {
+  flow.value.message = tm('registrationAction.pollFailed');
+  if (pendingVerifyCode.value) {
+    pendingVerifyCode.value = '';
+    flow.value.codeRejected = false;
+    flow.value.status = 'verification_required';
     return;
   }
+  flow.value.status = 'pending';
+  schedulePoll(Math.max(flow.value.interval || 1, 5));
+}
+
+function submitCode(code: string): void {
+  if (flow.value.status !== 'verification_required') return;
+  pendingVerifyCode.value = code;
+  flow.value.message = '';
+  flow.value.status = 'verifying';
   void pollAction();
 }
 
@@ -418,7 +459,6 @@ function getStatusColor(status: string): string {
     case 'starting':
     case 'pending':
     case 'slow_down':
-    case 'need_verifycode':
       return 'warning';
     default:
       return 'grey';
@@ -437,7 +477,6 @@ function getStatusIcon(status: string): string {
       return 'mdi-loading';
     case 'pending':
     case 'slow_down':
-    case 'need_verifycode':
       return 'mdi-timer-sand';
     default:
       return 'mdi-circle-outline';
@@ -450,7 +489,7 @@ watch(
     if (active) {
       ensureStarted();
     } else {
-      stopPolling();
+      resetFlow();
     }
   },
   { immediate: true },
@@ -465,7 +504,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  stopPolling();
+  resetFlow();
 });
 </script>
 

@@ -388,10 +388,14 @@ export type BotActionRequest = {
 };
 
 export type BotRegistrationRequest = {
-  action: 'start' | 'poll';
+  action: 'start' | 'poll' | 'verify';
   platform_config?: DynamicConfig;
   registration_code?: string;
   device_code?: string;
+  /**
+   * Digits shown by WeChat for the current QR challenge.
+   */
+  verify_code?: string;
   qrcode?: string;
   [key: string]: unknown;
 };

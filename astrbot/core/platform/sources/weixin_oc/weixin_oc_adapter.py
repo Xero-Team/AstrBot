@@ -36,13 +36,9 @@ from astrbot.core.utils.media_utils import (
 )
 from astrbot.core.utils.tencent_record_helper import wav_to_tencent_silk
 
+from .login_registration import poll_weixin_oc_login_once, request_weixin_oc_login_qr
 from .provisioning import provision_weixin_oc_registration
-from .weixin_oc_client import (
-    ILINK_FIXED_BASE_URL,
-    WeixinOCClient,
-    build_base_info,
-    resolve_weixin_https_base_url,
-)
+from .weixin_oc_client import ILINK_BASE_INFO, ILINK_FIXED_BASE_URL, WeixinOCClient
 from .weixin_oc_quote import ref_message_id, resolve_partial_quote
 from .weixin_oc_text import (
     TEXT_CHUNK_LIMIT,
@@ -60,13 +56,15 @@ class OpenClawLoginSession:
     qrcode_img_content: str
     started_at: float
     status: str = "wait"
+    login_status: str = "pending"
+    redirect_host: str = ""
+    verify_code: str = field(default="", repr=False)
+    code_rejected: bool = False
     bot_token: str | None = None
     account_id: str | None = None
     base_url: str | None = None
     user_id: str | None = None
     error: str | None = None
-    poll_base_url: str = ILINK_FIXED_BASE_URL
-    pairing_prompted: bool = False
 
 
 @dataclass
@@ -159,7 +157,6 @@ class WeixinOCAdapter(Platform):
         self.base_url = str(
             platform_config.get("weixin_oc_base_url", self.DEFAULT_BASE_URL)
         ).rstrip("/")
-        self.bot_type = str(platform_config.get("weixin_oc_bot_type", "3"))
         self.qr_poll_interval = self._get_int_config(
             "weixin_oc_qr_poll_interval",
             1,
@@ -779,7 +776,7 @@ class WeixinOCAdapter(Platform):
                 "filesize": ciphertext_size,
                 "no_need_thumb": True,
                 "aeskey": aes_key_hex,
-                "base_info": build_base_info(),
+                "base_info": ILINK_BASE_INFO.copy(),
             },
             token_required=True,
             timeout_ms=self.api_timeout_ms,
@@ -1347,14 +1344,11 @@ class WeixinOCAdapter(Platform):
             "weixin_oc(%s): request QR code from ilink/bot/get_bot_qrcode",
             self.meta().id,
         )
-        data = await self.client.get_bot_qrcode(
-            self.bot_type,
-            self._local_bot_tokens(),
+        registration = await request_weixin_oc_login_qr(
+            self.config,
+            local_token_list=self._local_bot_tokens(),
         )
-        qrcode = str(data.get("qrcode", "")).strip()
-        qrcode_url = str(data.get("qrcode_img_content", "")).strip()
-        if not qrcode or not qrcode_url:
-            raise RuntimeError("qrcode response missing qrcode or qrcode_img_content")
+        qrcode_url = registration.qrcode_img_content
         qr_console_url = (
             f"https://api.qrserver.com/v1/create-qr-code/?size=300x300&data="
             f"{quote(qrcode_url)}"
@@ -1383,100 +1377,89 @@ class WeixinOCAdapter(Platform):
             )
         login_session = OpenClawLoginSession(
             session_key=str(uuid.uuid4()),
-            qrcode=qrcode,
+            qrcode=registration.qrcode,
             qrcode_img_content=qrcode_url,
             started_at=time.time(),
-            poll_base_url=self.DEFAULT_BASE_URL,
         )
         self._login_session = login_session
-        self._qr_expired_count = 0
         self._last_inbound_error = ""
         return login_session
 
     async def _poll_qr_status(self, login_session: OpenClawLoginSession) -> None:
-        logger.debug("weixin_oc(%s): poll qrcode status", self.meta().id)
-        data = await self.client.get_qrcode_status(
-            login_session.qrcode,
-            timeout_ms=self.long_poll_timeout_ms,
-            base_url=login_session.poll_base_url,
+        if login_session.login_status == "verification_required":
+            return
+        result = await poll_weixin_oc_login_once(
+            platform_config=self.config,
+            qrcode=login_session.qrcode,
+            redirect_host=login_session.redirect_host,
+            verify_code=login_session.verify_code,
         )
-        status = str(data.get("status", "wait")).strip()
-        login_session.status = status
-        if status == "scaned_but_redirect":
-            redirected_base = resolve_weixin_https_base_url(
-                str(data.get("redirect_host", "")).strip()
+        status = result["status"]
+        if status == "retry":
+            # The server may have consumed the PIN even if the response was lost.
+            login_session.login_status = (
+                "verification_required" if login_session.verify_code else "pending"
             )
-            if redirected_base:
-                login_session.poll_base_url = redirected_base
-                logger.info(
-                    "weixin_oc(%s): QR poll redirected to %s",
-                    self.meta().id,
-                    login_session.poll_base_url,
-                )
-            else:
-                logger.warning(
-                    "weixin_oc(%s): ignored QR redirect host %s",
-                    self.meta().id,
-                    data.get("redirect_host"),
-                )
+            login_session.verify_code = ""
+            login_session.code_rejected = False
+            login_session.error = (
+                "WeChat login temporarily unavailable. Please try again."
+            )
             return
-        if status == "need_verifycode":
-            if not login_session.pairing_prompted:
-                logger.warning(
-                    "weixin_oc(%s): QR login requires a pairing code; complete login from Dashboard.",
-                    self.meta().id,
-                )
-                login_session.pairing_prompted = True
-            return
-        if status == "verify_code_blocked":
-            login_session.error = "配对码多次输入错误，请重新扫码"
-            self._login_session = None
-            return
-        if status == "binded_redirect":
-            if self.token:
-                login_session.status = "confirmed"
-                login_session.bot_token = self.token
-                login_session.account_id = self.account_id
-                login_session.base_url = self.base_url
-                return
-            login_session.error = "该微信已绑定其他实例，无法完成登录"
-            return
-        if status == "expired":
+        login_session.status = result["qr_status"]
+        login_session.login_status = status
+        login_session.error = result.get("message")
+        if "redirect_host" in result:
+            login_session.redirect_host = result["redirect_host"]
+        login_session.code_rejected = status == "verification_required" and bool(
+            login_session.verify_code
+        )
+        if status != "pending" or login_session.status == "scaned":
+            login_session.verify_code = ""
+        if status in {"expired", "verification_blocked"}:
             self._qr_expired_count += 1
-            if self._qr_expired_count > 3:
-                login_session.error = "二维码已过期，超过重试次数，等待下次重试"
-                self._login_session = None
-                return
-            logger.warning(
-                "weixin_oc(%s): qr expired, refreshing (%s/%s)",
-                self.meta().id,
-                self._qr_expired_count,
-                3,
-            )
-            new_session = await self._start_login_session()
-            self._login_session = new_session
-            return
-
-        if status == "confirmed":
-            bot_token = data.get("bot_token")
-            account_id = data.get("ilink_bot_id")
-            base_url = data.get("baseurl")
-            user_id = data.get("ilink_user_id")
-            if not bot_token:
-                login_session.error = "登录返回成功但未返回 bot_token"
-                return
-            login_session.bot_token = str(bot_token)
-            login_session.account_id = str(account_id) if account_id else None
-            resolved_base = (
-                resolve_weixin_https_base_url(str(base_url)) if base_url else None
-            )
-            login_session.base_url = resolved_base or self.base_url
-            login_session.user_id = str(user_id) if user_id else None
+            if self._qr_expired_count <= 3:
+                await self._start_login_session()
+            else:
+                login_session.login_status = "error"
+                login_session.error = (
+                    "QR login retry limit reached. Restart the adapter to try again."
+                )
+        elif status == "created":
+            login_session.bot_token = result["weixin_oc_token"]
+            login_session.account_id = result["weixin_oc_account_id"] or None
+            login_session.base_url = result["weixin_oc_base_url"]
+            login_session.user_id = result["weixin_oc_user_id"] or None
             self.token = login_session.bot_token
             self.account_id = login_session.account_id
-            if login_session.base_url:
-                self.base_url = login_session.base_url.rstrip("/")
+            self.base_url = str(login_session.base_url)
             await self._save_account_state()
+
+    def submit_login_code(self, session_key: str, code: str) -> bool:
+        """Queue a PIN for the current QR challenge.
+
+        Args:
+            session_key: Identifier displayed with the challenged QR code.
+            code: Digits shown on the user's phone, including any leading zero.
+
+        Returns:
+            Whether the active session accepted the submission.
+        """
+        session = self._login_session
+        if (
+            not session
+            or session.session_key != session_key
+            or session.login_status != "verification_required"
+            or not self._is_login_session_valid(session)
+            or not code.isascii()
+            or not code.isdecimal()
+        ):
+            return False
+        session.verify_code = code
+        session.error = None
+        session.login_status = "verifying"
+        session.code_rejected = False
+        return True
 
     def _message_text_from_item_list(
         self,
@@ -2219,6 +2202,21 @@ class WeixinOCAdapter(Platform):
                         current_login.error = str(e)
                         await asyncio.sleep(2)
 
+                    if current_login.login_status in {
+                        "already_bound",
+                        "denied",
+                        "error",
+                    }:
+                        logger.warning(
+                            "weixin_oc(%s): QR login stopped: %s",
+                            self.meta().id,
+                            current_login.status,
+                        )
+                        self.record_error(
+                            current_login.error
+                            or f"WeChat QR login stopped: {current_login.status}"
+                        )
+                        return
                     if self.token:
                         logger.info(
                             "weixin_oc(%s): login confirmed, account=%s",
@@ -2278,6 +2276,8 @@ class WeixinOCAdapter(Platform):
             "configured": bool(self.token),
             "account_id": self.account_id,
             "base_url": self.base_url,
+            "login_status": login_session.login_status if login_session else None,
+            "code_rejected": login_session.code_rejected if login_session else False,
             "qr_session_key": login_session.session_key if login_session else None,
             "qr_status": login_session.status if login_session else None,
             "qrcode": login_session.qrcode if login_session else None,

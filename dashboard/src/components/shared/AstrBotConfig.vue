@@ -57,6 +57,12 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  // The plugin config dialog already names the config in its title, so the root
+  // section header (which only repeats that name) is suppressed there.
+  showSectionHeader: {
+    type: Boolean,
+    default: true,
+  },
 });
 
 const { t } = useI18n();
@@ -258,7 +264,11 @@ const foldStateKey = computed(
 const isFolded = ref(
   readFoldState(foldStateKey.value) ?? metadataMeta.value?.collapsed === true,
 );
-const isSectionCollapsed = computed(() => isFoldable.value && isFolded.value);
+// A hidden header leaves no control to expand the body, so suppression must also
+// force the body visible.
+const isSectionCollapsed = computed(
+  () => props.showSectionHeader && isFoldable.value && isFolded.value,
+);
 
 // This instance is reused when another config is rendered (switching providers, platforms
 // or plugins) and when a reloaded plugin ships a new schema, so both the group identity
@@ -286,7 +296,11 @@ function toggleSection() {
 <template>
   <div class="astrbot-config-root">
     <div
-      v-if="iterable && metadata[metadataKey]?.type === 'object'"
+      v-if="
+        showSectionHeader &&
+        iterable &&
+        metadata[metadataKey]?.type === 'object'
+      "
       class="config-section"
       :class="{ 'config-section--folded': isSectionCollapsed }"
     >

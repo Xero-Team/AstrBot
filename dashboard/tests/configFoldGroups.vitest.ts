@@ -198,6 +198,31 @@ describe('collapsible plugin config groups', () => {
     wrapper.unmount();
   });
 
+  it('hides the root section header without hiding the config body', async () => {
+    const wrapper = mountWithVuetify(AstrBotConfig, {
+      props: {
+        metadata,
+        iterable,
+        metadataKey: 'plugin',
+        pluginName: 'hidden-header',
+        foldable: true,
+        showSectionHeader: false,
+      },
+    });
+    await flushPromises();
+
+    expect(
+      Array.from(wrapper.element.children).some((child) =>
+        child.classList.contains('config-section'),
+      ),
+    ).toBe(false);
+    expect(wrapper.text()).not.toContain('(plugin)');
+    expect(wrapper.text()).toContain('Advanced settings');
+    expect(wrapper.text()).toContain('Basics');
+
+    wrapper.unmount();
+  });
+
   it('never folds the root object even when foldable is enabled', async () => {
     const wrapper = mountWithVuetify(AstrBotConfig, {
       props: {

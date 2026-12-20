@@ -139,6 +139,47 @@ const selectedInstalledPlugin = computed(() => {
   return null;
 });
 
+// The config response may only carry config-scoped translations, while the
+// plugin list carries metadata translations. Merge them per locale so the
+// declared display name is used without dropping config strings.
+const configDialogTitle = computed(() => {
+  const data = Array.isArray(extension_data?.data) ? extension_data.data : [];
+  const plugin =
+    data.find((item) => item.name === curr_namespace.value) || null;
+  const pluginI18n = plugin?.i18n || {};
+  const configI18n = extension_config.i18n || {};
+  const i18n: Record<string, unknown> = {};
+  for (const locale of new Set([
+    ...Object.keys(pluginI18n),
+    ...Object.keys(configI18n),
+  ])) {
+    const pluginLocale = (pluginI18n[locale] || {}) as Record<string, unknown>;
+    const configLocale = (configI18n[locale] || {}) as Record<string, unknown>;
+    i18n[locale] = {
+      ...pluginLocale,
+      ...configLocale,
+      metadata: {
+        ...((pluginLocale.metadata as Record<string, unknown>) || {}),
+        ...((configLocale.metadata as Record<string, unknown>) || {}),
+      },
+    };
+  }
+  const name =
+    pluginName({
+      name: curr_namespace.value,
+      display_name: plugin?.display_name,
+      i18n,
+    }) || curr_namespace.value;
+  return tm('dialogs.config.title', { name });
+});
+
+const hasConfigFields = computed(() => {
+  const metadata = extension_config.metadata?.[curr_namespace.value];
+  if (!metadata || typeof metadata !== 'object') return false;
+  const items = (metadata as { items?: Record<string, unknown> }).items;
+  return Boolean(items && Object.keys(items).length);
+});
+
 const selectedMarketPlugin = computed(() => {
   const market = Array.isArray(pluginMarketData.value)
     ? pluginMarketData.value
@@ -383,11 +424,11 @@ const updateDialogPluginLogo = computed(() => {
     :persistent="configSubmitting"
     max-width="900"
     scrollable
-    :aria-label="tm('dialogs.config.title')"
+    :aria-label="configDialogTitle"
   >
     <v-card class="app-dialog extension-config-dialog__card">
       <v-card-title class="text-headline-medium pa-4 pl-6 pb-0">{{
-        tm('dialogs.config.title')
+        configDialogTitle
       }}</v-card-title>
       <v-card-text
         class="extension-config-dialog__content"
@@ -416,7 +457,7 @@ const updateDialogPluginLogo = computed(() => {
             @update:model-value="updatePluginLogLevel"
           />
         </div>
-        <v-divider class="mb-4" />
+        <v-divider v-if="hasConfigFields" class="mb-4" />
         <div class="extension-config-dialog__panel">
           <v-progress-linear
             v-if="configLoading"
@@ -433,10 +474,10 @@ const updateDialogPluginLogo = computed(() => {
             :metadata-key="curr_namespace"
             :plugin-name="curr_namespace"
             :plugin-i18n="extension_config.i18n"
+            :show-section-header="false"
             enable-default-reset
             foldable
           />
-          <p v-else>{{ tm('dialogs.config.noConfig') }}</p>
         </div>
       </v-card-text>
       <v-card-actions class="extension-config-dialog__actions">

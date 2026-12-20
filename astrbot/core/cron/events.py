@@ -28,6 +28,7 @@ class CronMessageEvent(AstrMessageEvent):
         sender_name: str = "Scheduler",
         extras: dict[str, Any] | None = None,
         message_type: MessageType = MessageType.FRIEND_MESSAGE,
+        targetless: bool = False,
     ) -> None:
         platform_meta = PlatformMetadata(
             name="cron",
@@ -51,13 +52,14 @@ class CronMessageEvent(AstrMessageEvent):
         # Ensure we use the original session for sending messages
         self.session = session
         self.context_obj = context
+        self.targetless = targetless
         self.set_extra("explicit_surface", True)
 
         if extras:
             self._extras.update(extras)
 
     async def send(self, message: MessageChain) -> PlatformSendResult:
-        if message is None:
+        if message is None or self.targetless:
             return self._success_send_result(message_count=0)
         # The outer event.send records delivery; suppress its nested public send.
         token = streaming_response_event.set(self)

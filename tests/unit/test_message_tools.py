@@ -40,6 +40,7 @@ def _make_context(
     require_admin=True,
     runtime="local",
     computer_runtime=None,
+    targetless=False,
 ):
     """Build a minimal ContextWrapper for SendMessageToUserTool."""
     cfg = {
@@ -68,6 +69,7 @@ def _make_context(
             origin_session_resource_id=resource.id,
         ),
         _has_send_oper=False,
+        targetless=targetless,
         get_sender_id=lambda: "user-1",
         get_self_id=lambda: "bot-1",
         trace=MagicMock(),
@@ -448,6 +450,24 @@ async def test_cron_context_current_session_is_target_session():
     assert target_session.platform_id == "feishu"
     assert target_session.message_type.value == "GroupMessage"
     assert target_session.session_id == "oc_cron_target"
+
+
+@pytest.mark.asyncio
+async def test_targetless_cron_rejects_default_session_delivery():
+    """A targetless cron event must require an explicit target session."""
+    tool = SendMessageToUserTool()
+    ctx = _make_context(
+        current_session="cron:OtherMessage:job-1",
+        targetless=True,
+    )
+
+    result = await tool.call(
+        ctx,
+        messages=[{"type": "plain", "text": "hello"}],
+    )
+
+    assert "no default delivery target" in result
+    ctx.context.context.send_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

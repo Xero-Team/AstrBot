@@ -805,6 +805,26 @@ class TestRunActiveAgentJob:
     """Tests for active agent cron job execution."""
 
     @pytest.mark.asyncio
+    async def test_blank_session_job_runs_targetless(self, cron_manager):
+        job = CronJob(
+            job_id="job-1",
+            name="Blank",
+            job_type="active_agent",
+            cron_expression="0 8 * * *",
+            enabled=True,
+            persistent=True,
+            payload={"session": "", "note": "run"},
+        )
+        cron_manager._woke_main_agent = AsyncMock()
+
+        await cron_manager._run_active_agent_job(job, datetime(2026, 1, 1, tzinfo=UTC))
+
+        kwargs = cron_manager._woke_main_agent.await_args.kwargs
+        assert kwargs["session_str"] == "cron:OtherMessage:job-1"
+        assert kwargs["targetless"] is True
+        assert kwargs["delivery_session_str"] == ""
+
+    @pytest.mark.asyncio
     async def test_woke_main_agent_passes_history_and_provider_settings(
         self, cron_manager
     ):

@@ -63,6 +63,24 @@ async def test_failed_send_does_not_record_send_oper(cron_event):
 
 
 @pytest.mark.asyncio
+async def test_targetless_event_does_not_send():
+    send = AsyncMock(return_value=_result(True))
+    event = CronMessageEvent(
+        context=SimpleNamespace(send_message=send),
+        session=MessageSession.from_str("cron:OtherMessage:job-1"),
+        message="scheduled task",
+        targetless=True,
+    )
+
+    result = await event.send(MessageChain().message("result"))
+    await asyncio.sleep(0)
+
+    assert result.success is True
+    assert event._has_send_oper is False
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_none_message_does_not_send(cron_event):
     event, send = cron_event
 

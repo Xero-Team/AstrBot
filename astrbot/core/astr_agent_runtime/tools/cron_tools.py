@@ -227,8 +227,9 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         except Exception:
             return "error: run_at must be ISO datetime, e.g., 2026-02-02T08:00:00+08:00"
         timezone_name, timezone_info = _get_configured_timezone(context)
+        is_targetless = getattr(event, "targetless", False) is True
         payload = {
-            "session": event.unified_msg_origin,
+            "session": "" if is_targetless else event.unified_msg_origin,
             "sender_id": event.get_sender_id(),
             "note": note,
             "origin": "tool",

@@ -481,6 +481,7 @@ class CronJobManager:
             session_str=session_str,
             extras=extras,
             delivery_session_str=delivery_session_str,
+            targetless=not delivery_session_str,
         )
 
     async def _woke_main_agent(
@@ -490,6 +491,7 @@ class CronJobManager:
         session_str: str,
         extras: dict,
         delivery_session_str: str = "",
+        targetless: bool = False,
     ) -> None:
         """Woke the main agent to handle the cron job message."""
         from astrbot.core.astr_agent_runtime.main_agent.builder import (
@@ -523,6 +525,7 @@ class CronJobManager:
             message=message,
             extras=extras or {},
             message_type=session.message_type,
+            targetless=targetless,
         )
 
         with (

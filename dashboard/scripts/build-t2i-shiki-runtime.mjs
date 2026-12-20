@@ -192,7 +192,7 @@ function renderCodeToHtml(code, language, theme) {
   try {
     ensureLanguage(lang);
     if (lang === "markdown") {
-      const fenceRe = /^[ \\t]*(?:\`{3,}|~{3,})[ \\t]*([^\\s\`~]+)/gm;
+      const fenceRe = /^[ \\t]*(?:(?:>[ \\t]*)|(?:(?:[-+*]|\\d+[.)])[ \\t]+))*(?:\`{3,}|~{3,})[ \\t]*([^\\s\`~]+)/gm;
       let match;
       while ((match = fenceRe.exec(text)) !== null) {
         ensureLanguage(normalizeLanguage(match[1]));

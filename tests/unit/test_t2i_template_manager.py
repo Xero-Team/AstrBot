@@ -97,6 +97,14 @@ def test_shiki_runtime_is_supplied_only_when_needed_and_outside_template() -> No
     nested_blockquote = {"text": "> >     indented code"}
     assert prepare(base, nested_blockquote)[0] != base
 
+    for markdown in (
+        "intro\n>     x = 1",
+        "\n>     x = 1",
+        "# heading\n>     x = 1",
+        "- item\n>     x = 1",
+    ):
+        assert prepare(base, {"text": markdown})[0] != base
+
 
 def test_builtin_base_template_stays_offline():
     content = (

@@ -57,4 +57,28 @@ describe('T2I Shiki runtime', () => {
       renderCodeToHtml('<x>', 'text'),
     );
   });
+
+  it('loads languages from fences nested in blockquotes and tight lists on a cold runtime', () => {
+    const bundle = resolve(
+      process.cwd(),
+      '../astrbot/core/utils/t2i/template/shiki_runtime.iife.js',
+    );
+    const sources = [
+      '> ```js\n> const x = 1\n> ```',
+      '- ```js\n  const x = 1\n  ```',
+    ];
+
+    for (const source of sources) {
+      const window = {};
+      runInNewContext(readFileSync(bundle, 'utf8'), { window, JSON });
+
+      const highlighted = window.AstrBotT2IShiki.renderCodeToHtml(
+        source,
+        'markdown',
+        'github-light',
+      );
+
+      expect(highlighted).toMatch(/const<\/span>/);
+    }
+  });
 });

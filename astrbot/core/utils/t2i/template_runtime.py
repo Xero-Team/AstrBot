@@ -28,7 +28,11 @@ SHIKI_RUNTIME_TEMPLATE_PATTERN = re.compile(
 JINJA_RAW_OPEN_PATTERN = re.compile(r"{%-?\s*raw\s*-?%}")
 JINJA_RAW_CLOSE_PATTERN = re.compile(r"{%-?\s*endraw\s*-?%}")
 CODE_BLOCK_PATTERN = re.compile(r"```|~~~|<pre\b|<code\b", re.IGNORECASE)
-INDENTED_CODE_PATTERN = re.compile(r"(?:^|\r?\n[ \t]*\r?\n)(?:>[ \t]*)*(?: {4,}|\t)\S")
+INDENTED_CODE_PATTERN = re.compile(
+    r"(?:\A|\r?\n[ \t]*\r?\n)(?:>[ \t]*)*(?: {4,}|\t)\S"
+    r"|^[ \t]*+(?:>[ \t]?+)*+(?: {4,}|\t)\S",
+    re.MULTILINE,
+)
 
 logger = logging.getLogger("astrbot")
 

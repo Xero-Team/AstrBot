@@ -293,7 +293,10 @@ def test_dashscope_tts_selects_voice_for_model_family() -> None:
     provider.voice = "Cherry-plus"
     assert provider._resolve_voice("qwen3-tts-flash") == "Cherry-plus"
 
+    provider.voice = "longanyang"
+    assert provider._resolve_voice("qwen3-tts-flash") == "Cherry"
+
     provider.voice = ""
-    assert provider._resolve_voice("cosyvoice-v1") == "loongstella"
+    assert provider._resolve_voice("cosyvoice-v1") == "longanyang"
     provider.voice = "longxiaochun"
     assert provider._resolve_voice("cosyvoice-v1") == "longxiaochun"

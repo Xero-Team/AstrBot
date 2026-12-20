@@ -39,7 +39,7 @@ class ProviderDashscopeTTSAPI(TTSProvider):
     ) -> None:
         super().__init__(provider_config, provider_settings)
         self.chosen_api_key: str = provider_config.get("api_key", "")
-        self.voice: str = provider_config.get("dashscope_tts_voice", "") or ""
+        self.voice: str = provider_config.get("dashscope_tts_voice", "longanyang") or ""
         self.websocket_url = (
             provider_config.get("dashscope_tts_websocket_url") or ""
         ).strip() or None
@@ -87,14 +87,15 @@ class ProviderDashscopeTTSAPI(TTSProvider):
                     "No voice specified for Qwen TTS model, using default 'Cherry'.",
                 )
                 return "Cherry"
-            if voice == "loongstella":
+            if voice in {"loongstella", "longanyang"}:
                 logger.warning(
-                    "The CosyVoice default voice 'loongstella' is not valid for "
-                    "Qwen TTS; using default 'Cherry'.",
+                    "The CosyVoice default voice %r is not valid for Qwen TTS; "
+                    "using default 'Cherry'.",
+                    voice,
                 )
                 return "Cherry"
             return voice
-        return voice or "loongstella"
+        return voice or "longanyang"
 
     def _call_qwen_tts(self, model: str, text: str):
         if MultiModalConversation is None:

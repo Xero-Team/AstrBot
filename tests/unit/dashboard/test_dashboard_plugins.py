@@ -270,6 +270,7 @@ def test_dashboard_credentials_display_hints_reset_when_initial_password_is_gone
     assert generated is None
     assert "Username: astrbot" in summary
     assert "--reset-password" in summary
+    assert "uv run astrbot run --reset-password" in summary
 
     server.config = Config(dashboard={"username": "astrbot"})
     fresh_summary, fresh_generated = server._build_dashboard_credentials_display()

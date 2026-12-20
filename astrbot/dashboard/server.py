@@ -519,7 +519,7 @@ class AstrBotDashboard:
                 return (
                     f"   ➜  Username: {username}\n"
                     "   ➜  Initial password unavailable; restart with --reset-password to set a new one\n"
-                    "      (e.g. `uv run main.py --reset-password` or `astrbot run --reset-password`).\n"
+                    "      (e.g. `uv run main.py --reset-password` or `uv run astrbot run --reset-password`).\n"
                     " ✨✨✨\n",
                     None,
                 )

@@ -2808,6 +2808,65 @@ async def test_skills_like_requery_drops_selection_provider_state(tmp_path: Path
     assert "store" not in options
 
 
+@pytest.mark.asyncio
+async def test_skills_like_no_requery_keeps_selection_provider_state(tmp_path: Path):
+    """An unknown selection tool skips the re-query and keeps its provider state."""
+    from astrbot.core.provider.sources.openai_responses_source import (
+        ProviderOpenAIResponses,
+    )
+
+    selection_state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={"response_id": "resp_selection"},
+    )
+    provider = RequeryMetadataProvider(
+        LLMResponse(
+            role="assistant",
+            completion_text="选择未知工具",
+            tools_call_name=["unknown_tool"],
+            tools_call_args=[{"query": "select"}],
+            tools_call_ids=["call_selection"],
+            provider_state=selection_state,
+        ),
+        LLMResponse(role="assistant", completion_text="不应调用 re-query"),
+    )
+    runner = await _run_skills_like_requery_step(provider, ["test_tool"], tmp_path)
+
+    assert provider.call_count == 1
+    turn = _recorded_tool_turn(runner)
+    assert [call.id for call in turn.tool_calls] == ["call_selection"]
+    assert turn.provider_state == selection_state
+
+    responses_provider = ProviderOpenAIResponses.__new__(ProviderOpenAIResponses)
+    responses_provider.provider_config = {
+        "id": "responses",
+        "responses_state_mode": "previous_response_id",
+        "store": True,
+    }
+    history = [msg.model_dump() for msg in runner.run_context.messages]
+    matching_index = next(
+        index
+        for index, message in enumerate(history)
+        if message.get("role") == "assistant" and message.get("tool_calls")
+    )
+    turn.provider_state.data["context_fingerprint"] = responses_provider._fingerprint(
+        history[:matching_index]
+    )
+    history = [msg.model_dump() for msg in runner.run_context.messages]
+    options: dict[str, Any] = {}
+    await responses_provider._prepare_state_continuation(
+        SimpleNamespace(),
+        history,
+        "gpt-test",
+        options,
+    )
+
+    assert options["previous_response_id"] == "resp_selection"
+    assert options["store"] is True
+
+
 def test_skills_like_requery_preserves_existing_context_prefix(tmp_path: Path):
     messages = [
         Message(role="system", content="stable system prompt"),

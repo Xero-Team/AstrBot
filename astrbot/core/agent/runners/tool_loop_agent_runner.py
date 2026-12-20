@@ -1480,6 +1480,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if self.tool_schema_mode != "skills_like":
             return response, True
         requery_response, _ = await self._resolve_tool_exec(response)
+        if requery_response is response:
+            # No re-query ran (for example the selection named an unknown or
+            # inactive tool), so the original response and its replay state stay
+            # intact.
+            return response, True
         if not requery_response.tools_call_name:
             return requery_response, False
         # The re-query produced the tool calls that actually run, so its provider

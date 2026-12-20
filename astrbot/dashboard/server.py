@@ -22,6 +22,7 @@ from astrbot.core.config.astrbot_config import DASHBOARD_INITIAL_PASSWORD_ENV
 from astrbot.core.config.default import VERSION
 from astrbot.core.core_runtime import CoreControl, CoreRuntime
 from astrbot.core.db.sqlite import SQLiteDatabase
+from astrbot.core.log import LogManager
 from astrbot.core.utils.io import get_local_ip_addresses
 from astrbot.dashboard.request_state import DashboardRequestState
 from astrbot.dashboard.responses import error
@@ -686,6 +687,9 @@ class AstrBotDashboard:
         # 配置 Hypercorn
         config = HyperConfig()
         config.bind = [f"{host}:{port}"]
+        # Hypercorn's default handlers write synchronously to the console.
+        # Use AstrBot's bounded writer so console backpressure cannot stall the loop.
+        config.errorlog = LogManager.GetLogger("hypercorn.error")
         if bool(self.config.get("dashboard", {}).get("trust_proxy_headers", False)):
             config.logger_class = _ProxyAwareHypercornLogger
         if ssl_enable:
@@ -699,9 +703,10 @@ class AstrBotDashboard:
         if disable_access_log:
             config.accesslog = None
         else:
-            # 启用访问日志，使用简洁格式
-            config.accesslog = "-"
-            config.access_log_format = "%(h)s %(r)s %(s)s %(b)s %(D)s"
+            # Do not log request targets: file and plugin routes can carry
+            # access tokens in their paths, and queries may contain credentials.
+            config.accesslog = LogManager.GetLogger("hypercorn.access")
+            config.access_log_format = "%(h)s %(m)s %(s)s %(b)s %(D)s"
 
         return serve(
             cast(Any, self.asgi_app), config, shutdown_trigger=self.shutdown_trigger

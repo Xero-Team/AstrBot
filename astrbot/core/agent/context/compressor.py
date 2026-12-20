@@ -79,6 +79,42 @@ def _extract_system_messages(messages: list[Message]) -> list[Message]:
     return result
 
 
+def _is_durable_message(message: Message) -> bool:
+    """Return whether a non-system message has persisted content to summarize."""
+    if message._no_save:
+        return False
+    if isinstance(message.content, list):
+        return bool(message.tool_calls) or any(
+            not getattr(part, "_no_save", False) for part in message.content
+        )
+    return True
+
+
+def _summary_context_messages(rounds: list[list[Message]]) -> list[Message]:
+    """Return the durable summary request messages for the selected rounds."""
+    result: list[Message] = []
+    for rnd in rounds:
+        for message in rnd:
+            if message._no_save:
+                continue
+            if isinstance(message.content, list) and any(
+                getattr(part, "_no_save", False) for part in message.content
+            ):
+                durable_parts = [
+                    part
+                    for part in message.content
+                    if not getattr(part, "_no_save", False)
+                ]
+                if not durable_parts and not message.tool_calls:
+                    continue
+                if not durable_parts:
+                    message = message.model_copy(update={"content": None})
+                else:
+                    message = message.model_copy(update={"content": durable_parts})
+            result.append(message)
+    return result
+
+
 class LLMSummaryCompressor:
     """LLM-based summary compressor.
     Uses LLM to summarize old conversation history while keeping a recent token
@@ -214,7 +250,9 @@ class LLMSummaryCompressor:
             )
 
         def _has_summarizable(rnds: list[list[Message]]) -> bool:
-            return any(m.role != "system" and not m._no_save for r in rnds for m in r)
+            return any(
+                m.role != "system" and _is_durable_message(m) for r in rnds for m in r
+            )
 
         if not _has_summarizable(old_rounds) and len(recent_rounds) > 1:
             old_rounds, recent_rounds = (
@@ -246,18 +284,23 @@ class LLMSummaryCompressor:
                 )
             ]
             if keep and any(
-                m.role not in {"user", "system"} and not m._no_save for m in prefix
+                m.role not in {"user", "system"} and _is_durable_message(m)
+                for m in prefix
             ):
                 old_rounds, recent_rounds = (
                     [*old_rounds, prefix],
                     [[*keep, *active[tail_start:]]],
                 )
+            elif is_tool_loop:
+                return messages
             else:
                 old_rounds, recent_rounds = message_rounds, []
             if not _has_summarizable(old_rounds):
                 return messages
 
-        summary_contexts = [msg for rnd in old_rounds for msg in rnd]
+        summary_contexts = _summary_context_messages(old_rounds)
+        if not any(msg.role != "system" for msg in summary_contexts):
+            return messages
 
         if summary_contexts[-1].role != "assistant":
             summary_contexts.append(

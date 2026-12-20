@@ -196,7 +196,7 @@ class TestContextManager:
         assert result[-1] is messages[-1]
 
     @pytest.mark.asyncio
-    async def test_llm_compressor_summarizes_single_long_round(self):
+    async def test_llm_compressor_preserves_single_long_tool_round(self):
         from astrbot.core.agent.context.compressor import LLMSummaryCompressor
 
         provider = MockProvider()
@@ -223,20 +223,8 @@ class TestContextManager:
 
         result = await compressor(messages)
 
-        summary_contexts = provider.last_text_chat_kwargs["contexts"]
-        assert summary_contexts[0] == {"role": "user", "content": "Run the tool."}
-        assert summary_contexts[1]["role"] == "assistant"
-        assert summary_contexts[1]["tool_calls"]
-        assert summary_contexts[2]["role"] == "tool"
-        assert summary_contexts[2]["tool_call_id"] == "call_1"
-        assert summary_contexts[3]["role"] == "assistant"
-        assert summary_contexts[4]["role"] == "user"
-        assert "Summarize the whole trajectory." in summary_contexts[4]["content"]
-        assert (
-            compressor.TASK_CONTINUATION_INSTRUCTION in summary_contexts[4]["content"]
-        )
-        assert all(original not in result for original in messages)
-        assert len(result) == 2
+        assert result == messages
+        assert provider.last_text_chat_kwargs is None
 
     @pytest.mark.asyncio
     async def test_llm_compressor_preserves_active_user_request(self):
@@ -1270,3 +1258,61 @@ async def test_llm_compressor_preserves_active_tool_round():
     ]
     r2 = await LLMSummaryCompressor(provider=p, keep_recent_ratio=0.3)(m2)  # type: ignore[arg-type]
     assert r2[3:] == m2[3:]
+
+
+@pytest.mark.asyncio
+async def test_llm_compressor_keeps_single_iteration_tool_round():
+    from astrbot.core.agent.context.compressor import LLMSummaryCompressor
+
+    tc = {"type": "function", "function": {"name": "ls", "arguments": "{}"}}
+    p = MockProvider()
+    messages = [
+        Message(role="system", content="System prompt"),
+        Message(role="user", content="Inspect server"),
+        Message(role="assistant", content=None, tool_calls=[{"id": "c1", **tc}]),
+        Message(role="tool", content="x" * 1000, tool_call_id="c1"),
+    ]
+
+    result = await LLMSummaryCompressor(provider=p, keep_recent_ratio=0.15)(messages)  # type: ignore[arg-type]
+
+    assert result == messages
+    assert p.last_text_chat_kwargs is None
+
+
+@pytest.mark.asyncio
+async def test_llm_compressor_excludes_no_save_and_temp_parts_from_summary():
+    from astrbot.core.agent.context.compressor import LLMSummaryCompressor
+
+    p = MockProvider()
+    provider_user = Message(role="user", content="Provider-only turn")
+    provider_user._no_save = True
+    provider_assistant = Message(role="assistant", content="Provider-only answer")
+    provider_assistant._no_save = True
+    messages = [
+        Message(role="system", content="System prompt"),
+        Message(
+            role="user",
+            content=[
+                TextPart(text="Old question"),
+                TextPart(text="Temporary reminder").mark_as_temp(),
+            ],
+        ),
+        Message(role="assistant", content="Old answer"),
+        provider_user,
+        provider_assistant,
+        Message(role="user", content="Current question"),
+        Message(role="assistant", content="Current answer"),
+    ]
+
+    result = await LLMSummaryCompressor(provider=p, keep_recent_ratio=0.15)(messages)  # type: ignore[arg-type]
+
+    summary_contexts = p.last_text_chat_kwargs["contexts"]
+    summary_text = str(summary_contexts)
+    result_text = str([message.model_dump() for message in result])
+    assert "Old question" in summary_text
+    assert "Temporary reminder" not in summary_text
+    assert "Provider-only turn" not in summary_text
+    assert "Provider-only answer" not in summary_text
+    assert "Provider-only turn" not in result_text
+    assert "Provider-only answer" not in result_text
+    assert "Current question" in result_text

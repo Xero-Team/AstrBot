@@ -1,10 +1,12 @@
 import logging
 import re
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
 from markdown_it import MarkdownIt
-from markdown_it.common.utils import escapeHtml
+from markdown_it.rules_core import StateCore
+from markdown_it.token import Token
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 
 try:
@@ -27,9 +29,6 @@ JINJA_RAW_OPEN_PATTERN = re.compile(r"{%-?\s*raw\s*-?%}")
 JINJA_RAW_CLOSE_PATTERN = re.compile(r"{%-?\s*endraw\s*-?%}")
 CODE_BLOCK_PATTERN = re.compile(r"```|~~~|<pre\b|<code\b", re.IGNORECASE)
 INDENTED_CODE_PATTERN = re.compile(r"(?:^|\r?\n[ \t]*\r?\n)(?:>[ \t]*)*(?: {4,}|\t)\S")
-_BOLD_LABEL_PATTERN = re.compile(
-    r"(?<!\*)(\*\*(?![\s*])(?:(?!\*\*).)*?)(?!\*)([^\w\s])\*\*(?=\w)"
-)
 
 logger = logging.getLogger("astrbot")
 
@@ -59,34 +58,99 @@ def get_markdown_renderer() -> MarkdownIt:
 
     markdown_it.add_render_rule("math_inline", render_math_inline)
     markdown_it.add_render_rule("math_block", render_math_block)
+    markdown_it.core.ruler.after(
+        "text_join",
+        "bold_label_punctuation",
+        _rewrite_bold_label_text,
+    )
     return markdown_it
 
 
-def _mask_bold_label_punctuation(text: str) -> tuple[str, list[str], str]:
-    if "**" not in text:
-        return text, [], ""
-    placeholder = next(
-        (chr(code) for code in range(0xE000, 0xF900) if chr(code) not in text),
-        "",
-    )
-    if not placeholder:
-        return text, [], ""
-    label_symbols: list[str] = []
+def _is_punctuation_or_symbol(char: str) -> bool:
+    return unicodedata.category(char)[0] in {"P", "S"}
 
-    def mask(match: re.Match[str]) -> str:
-        label_symbols.append(match.group(2))
-        return f"{match.group(1)}{placeholder}**"
 
-    masked = _BOLD_LABEL_PATTERN.sub(mask, text)
-    return masked, label_symbols, placeholder
+def _find_bold_label_matches(text: str) -> list[tuple[int, int, str]]:
+    matches: list[tuple[int, int, str]] = []
+    index = 0
+    length = len(text)
+    while index + 2 < length:
+        if text[index : index + 2] == "**" and (index == 0 or text[index - 1] != "*"):
+            label_start = index + 2
+            first = text[label_start]
+            if not first.isspace() and first != "*":
+                closing = text.find("**", label_start + 1)
+                if closing > label_start:
+                    symbol = text[closing - 1]
+                    following = closing + 2
+                    if (
+                        symbol != "*"
+                        and _is_punctuation_or_symbol(symbol)
+                        and following < length
+                        and not text[following].isspace()
+                        and not _is_punctuation_or_symbol(text[following])
+                    ):
+                        matches.append((index, following, text[label_start:closing]))
+                        index = following
+                        continue
+        index += 1
+    return matches
+
+
+def _split_bold_label_text(token: Token) -> list[Token]:
+    matches = _find_bold_label_matches(token.content)
+    if not matches:
+        return [token]
+
+    tokens: list[Token] = []
+    cursor = 0
+    for start, end, label in matches:
+        if start > cursor:
+            tokens.append(
+                Token(
+                    "text",
+                    "",
+                    0,
+                    level=token.level,
+                    content=token.content[cursor:start],
+                )
+            )
+        tokens.append(Token("strong_open", "strong", 1, level=token.level, markup="**"))
+        tokens.append(Token("text", "", 0, level=token.level + 1, content=label))
+        tokens.append(
+            Token("strong_close", "strong", -1, level=token.level, markup="**")
+        )
+        cursor = end
+    if cursor < len(token.content):
+        tokens.append(
+            Token(
+                "text",
+                "",
+                0,
+                level=token.level,
+                content=token.content[cursor:],
+            )
+        )
+    return tokens
+
+
+def _rewrite_bold_label_text(state: StateCore) -> None:
+    def rewrite(tokens: list[Token]) -> list[Token]:
+        rewritten: list[Token] = []
+        for token in tokens:
+            if token.children:
+                token.children = rewrite(token.children)
+            if token.type == "text":
+                rewritten.extend(_split_bold_label_text(token))
+            else:
+                rewritten.append(token)
+        return rewritten
+
+    state.tokens = rewrite(state.tokens)
 
 
 def render_markdown(text: str) -> str:
-    masked, label_symbols, placeholder = _mask_bold_label_punctuation(text)
-    rendered = get_markdown_renderer().render(masked)
-    for symbol in label_symbols:
-        rendered = rendered.replace(placeholder, escapeHtml(symbol), 1)
-    return rendered
+    return get_markdown_renderer().render(text)
 
 
 def _render_math(expression: str, *, display_mode: bool) -> str:

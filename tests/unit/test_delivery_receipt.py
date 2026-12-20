@@ -10,6 +10,7 @@ from astrbot.core.assistant_history import (
     build_pending_assistant_history,
     make_projection,
 )
+from astrbot.core.astr_agent_runtime.runner import run_agent
 from astrbot.core.message.components import (
     Face,
     Image,
@@ -366,45 +367,90 @@ async def test_streaming_receipt_captures_accepted_text():
     assert receipt.history_text == "first second"
 
 
-@pytest.mark.asyncio
-async def test_streaming_media_only_acceptance_projects_final_chain_markers():
-    pending = build_pending_assistant_history(
-        unified_msg_origin="test:private:1",
-        conversation_id="conversation-1",
-        history_snapshot=[{"role": "user", "content": "draw"}],
-        token_usage=3,
-        assistant_semantic_output="[Image]",
-        checkpoint_id=None,
-        run_id="run-1",
-        sequence=1,
-    )
+class _FakeAgentRunner:
+    def __init__(self, responses, *, event: _Event) -> None:
+        self._responses = responses
+        self._done = False
+        self.streaming = True
+        self.req = SimpleNamespace(func_tool="toolset")
+        self.run_context = SimpleNamespace(
+            context=SimpleNamespace(event=event),
+            messages=[],
+        )
+        self.provider = SimpleNamespace(get_model=lambda: "fake-model")
+        self.stop_requested = False
 
-    async def stream():
-        # The provider stream finishes before yielding any semantic fragment;
-        # the runner captures the media-only final chain as pending history.
-        event.set_extra("_pending_assistant_history", pending)
-        if False:
-            yield None
+    def done(self) -> bool:
+        return self._done
 
+    def request_stop(self) -> None:
+        self.stop_requested = True
+
+    async def step(self):
+        for response in self._responses:
+            yield response
+        self._done = True
+
+
+def _streaming_event(runner) -> tuple[_Event, list[MessageChain]]:
     event = _Event(
-        MessageEventResult(
-            result_content_type=ResultContentType.STREAMING_RESULT,
-            async_stream=stream(),
-        ),
+        MessageEventResult(result_content_type=ResultContentType.STREAMING_RESULT),
         [],
     )
+    runner.run_context.context.event = event
+    delivered: list[MessageChain] = []
+
+    async def stream():
+        async for chain in run_agent(runner):
+            if chain is None:
+                continue
+            delivered.append(chain)
+            yield chain
 
     async def send_streaming(generator, _fallback):
         async for _ in generator:
             pass
         return _success()
 
+    event._result.async_stream = stream()
     event.send_streaming.side_effect = send_streaming
+    return event, delivered
+
+
+@pytest.mark.asyncio
+async def test_streaming_media_only_acceptance_projects_submitted_markers():
+    pending = build_pending_assistant_history(
+        unified_msg_origin="test:private:1",
+        conversation_id="conversation-1",
+        history_snapshot=[{"role": "user", "content": "draw"}],
+        token_usage=3,
+        assistant_semantic_output="stale snapshot",
+        checkpoint_id=None,
+        run_id="run-1",
+        sequence=1,
+    )
+    event, delivered = _streaming_event(
+        _FakeAgentRunner(
+            [
+                SimpleNamespace(
+                    type="llm_result",
+                    data={
+                        "chain": MessageChain(
+                            chain=[Image(file="file:///tmp/reply.png")],
+                        )
+                    },
+                )
+            ],
+            event=None,  # type: ignore[arg-type]
+        )
+    )
+
     await _stage().process(event)
 
     receipt = event.get_extra("delivery_receipt")
     assert receipt.status == "accepted"
     assert receipt.history_text == "[Image]"
+    assert len(delivered) == 1
     manager = SimpleNamespace(update_conversation=AsyncMock())
     assert await AssistantHistoryCommitter().commit(
         manager,
@@ -413,6 +459,42 @@ async def test_streaming_media_only_acceptance_projects_final_chain_markers():
     )
     history = manager.update_conversation.await_args.kwargs["history"]
     assert history[-1] == {"role": "assistant", "content": "[Image]"}
+
+
+@pytest.mark.asyncio
+async def test_streaming_mixed_text_media_keeps_ordered_markers_without_duplicate_text():
+    event, delivered = _streaming_event(
+        _FakeAgentRunner(
+            [
+                SimpleNamespace(
+                    type="streaming_delta",
+                    data={"chain": MessageChain(chain=[Plain("look ")])},
+                ),
+                SimpleNamespace(
+                    type="llm_result",
+                    data={
+                        "chain": MessageChain(
+                            chain=[
+                                Plain("look "),
+                                Image(file="file:///tmp/reply.png"),
+                            ]
+                        )
+                    },
+                ),
+            ],
+            event=None,  # type: ignore[arg-type]
+        )
+    )
+
+    await _stage().process(event)
+
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
+    assert receipt.history_text == "look [Image]"
+    assert [[type(comp) for comp in chain.chain] for chain in delivered] == [
+        [Plain],
+        [Image],
+    ]
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,12 @@ from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunne
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.i18n import translate
 from astrbot.core.llm_error_messages import LLM_ERROR_CODE_EXTRA_KEY
-from astrbot.core.message.components import Json
+from astrbot.core.message.components import (
+    Json,
+    Markdown,
+    Plain,
+    Unknown,
+)
 from astrbot.core.message.message_event_result import (
     MessageChain,
     MessageEventResult,
@@ -326,6 +331,20 @@ async def _emit_agent_response(
         chain = resp.data["chain"]
         if chain.type != "reasoning" or show_reasoning:
             yield chain
+        return
+
+    if resp.type == "llm_result":
+        final_chain = resp.data.get("chain")
+        if isinstance(final_chain, MessageChain):
+            # Text deltas already reached the stream; only structured
+            # components such as media are still missing from the delivery.
+            unstreamed = [
+                component
+                for component in final_chain.chain
+                if not isinstance(component, (Plain, Unknown, Markdown))
+            ]
+            if unstreamed:
+                yield MessageChain(chain=unstreamed, type=final_chain.type)
 
 
 async def _emit_buffered_llm_result(

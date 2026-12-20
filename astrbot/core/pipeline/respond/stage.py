@@ -241,41 +241,50 @@ class RespondStage(Stage):
 
         return extracted
 
-    def _chain_semantic_text(self, chain: MessageChain) -> str:
-        """Return submitted user-visible text without transport wrappers."""
-        text_parts: list[str] = []
+    def _chain_semantic_segments(self, chain: MessageChain) -> list[tuple[bool, str]]:
+        """Return submitted semantic tokens with a component-marker flag."""
+        segments: list[tuple[bool, str]] = []
         for component in chain.chain:
             if isinstance(component, (Comp.Mention, Comp.MentionAll, Comp.Reply)):
                 continue
             if isinstance(component, (Comp.Plain, Comp.Unknown)):
                 if component.text:
-                    text_parts.append(component.text)
+                    segments.append((False, component.text))
             elif isinstance(component, Comp.Markdown):
                 if component.content:
-                    text_parts.append(component.content)
+                    segments.append((False, component.content))
             elif isinstance(component, Comp.Json):
-                text_parts.append(f"{component.data}")
+                segments.append((False, f"{component.data}"))
             else:
-                text_parts.append(f"[{component.__class__.__name__}]")
-        return " ".join(text_parts)
+                segments.append((True, f"[{component.__class__.__name__}]"))
+        return segments
 
-    def _streaming_semantic_text(
-        self,
-        event: AstrMessageEvent,
-        streamed_text: list[str],
-    ) -> str:
-        """Return accepted semantic text, falling back to the final response chain.
+    def _chain_semantic_text(self, chain: MessageChain) -> str:
+        """Return submitted user-visible text without transport wrappers."""
+        return " ".join(text for _, text in self._chain_semantic_segments(chain))
 
-        Native streaming emits visible text chunks before the provider's final
-        response. A media-only final chain is not replayed as a stream fragment,
-        so derive its component markers from the pending completion snapshot.
+    @staticmethod
+    def _streaming_semantic_text(segments: list[tuple[bool, str]]) -> str:
+        """Combine submitted streaming fragments while preserving markers.
+
+        Consecutive text fragments are stream chunks and concatenate directly;
+        structured component markers stay visible in submission order.
         """
-        text = "".join(streamed_text)
-        if text.strip():
-            return text
-        pending = event.get_extra("_pending_assistant_history")
-        fallback = getattr(pending, "assistant_semantic_output", "")
-        return fallback if isinstance(fallback, str) else ""
+        text = ""
+        previous_marker = False
+        for is_marker, part in segments:
+            if not part:
+                continue
+            if (
+                text
+                and (is_marker or previous_marker)
+                and not text.endswith((" ", "\n"))
+                and not part.startswith((" ", "\n"))
+            ):
+                text += " "
+            text += part
+            previous_marker = is_marker
+        return text
 
     def _receipt_for_attempts(
         self,
@@ -359,7 +368,7 @@ class RespondStage(Stage):
             == "realtime_segmenting"
         )
         logger.info("应用流式输出(%s)", event.get_platform_id())
-        streamed_text: list[str] = []
+        streamed_segments: list[tuple[bool, str]] = []
         stream_outline: list[str] = []
         outline_bytes = 0
         outline_truncated = False
@@ -382,7 +391,7 @@ class RespondStage(Stage):
                         "break",
                         "tool_call",
                     }:
-                        streamed_text.append(self._chain_semantic_text(chain))
+                        streamed_segments.extend(self._chain_semantic_segments(chain))
                     if chain.type not in {
                         "break",
                         "reasoning",
@@ -416,14 +425,14 @@ class RespondStage(Stage):
                 [
                     DeliveryAttempt(
                         status="unknown",
-                        semantic_text="".join(streamed_text),
+                        semantic_text=self._streaming_semantic_text(streamed_segments),
                         error_summary="platform streaming outcome unknown",
                     )
                 ],
             )
         finally:
             streaming_response_event.reset(stream_token)
-        semantic_text = self._streaming_semantic_text(event, streamed_text)
+        semantic_text = self._streaming_semantic_text(streamed_segments)
         if not isinstance(send_result, PlatformSendResult):
             receipt = self._receipt_for_attempts(
                 event,

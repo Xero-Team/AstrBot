@@ -2152,6 +2152,13 @@
           "hint": "宣扬、助长或鼓励有害行为的信息"
         }
       },
+      "gm_thinking_config": {
+        "description": "思考配置",
+        "level": {
+          "description": "思考级别",
+          "hint": "参见 https://ai.google.dev/gemini-api/docs/thinking#thinking-levels"
+        }
+      },
       "anth_thinking_config": {
         "description": "思考配置",
         "type": {

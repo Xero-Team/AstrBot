@@ -1615,7 +1615,13 @@ async def test_gemini_prepare_query_config_no_longer_special_cases_gemini_2_lite
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model",
-    ["gemini-3", "models/gemini-3.5-flash-lite", "gemini-3.7-flash"],
+    [
+        "gemini-3",
+        "models/gemini-3.5-flash-lite",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-3.1-pro-preview",
+    ],
 )
 async def test_gemini_thinking_level_is_serialized_on_every_request(model):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)

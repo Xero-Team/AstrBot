@@ -1474,6 +1474,7 @@ CONFIG_METADATA_2 = {
                             "sexually_explicit": "BLOCK_MEDIUM_AND_ABOVE",
                             "dangerous_content": "BLOCK_MEDIUM_AND_ABOVE",
                         },
+                        "gm_thinking_config": {"level": "AUTO"},
                         "proxy_mode": "inherit",
                         "proxy_url": "",
                     },
@@ -2910,9 +2911,25 @@ CONFIG_METADATA_2 = {
                             },
                         },
                     },
-                    # Keep the removed legacy key invisible so saved Gemini configs
-                    # do not render a raw fallback input in the dashboard.
-                    "gm_thinking_config": {"invisible": True},
+                    "gm_thinking_config": {
+                        "description": "Thinking Config",
+                        "type": "object",
+                        "items": {
+                            "level": {
+                                "description": "Thinking Level",
+                                "type": "string",
+                                "hint": "AUTO uses Google's model default. See https://ai.google.dev/gemini-api/docs/thinking#thinking-levels",
+                                "options": [
+                                    "AUTO",
+                                    "MINIMAL",
+                                    "LOW",
+                                    "MEDIUM",
+                                    "HIGH",
+                                    "XHIGH",
+                                ],
+                            },
+                        },
+                    },
                     "anth_thinking_config": {
                         "description": "思考配置",
                         "type": "object",

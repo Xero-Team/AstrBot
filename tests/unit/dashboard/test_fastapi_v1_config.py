@@ -468,7 +468,18 @@ async def test_v1_safe_provider_routes_accept_slash_ids(
     assert schema_response.status_code == 200
     config_schema = schema_response.json()["data"]["config_schema"]
     provider_fields = config_schema["provider"]["items"]
-    assert provider_fields["gm_thinking_config"] == {"invisible": True}
+    thinking_config = provider_fields["gm_thinking_config"]
+    assert thinking_config["type"] == "object"
+    assert "invisible" not in thinking_config
+    assert "budget" not in thinking_config["items"]
+    assert thinking_config["items"]["level"]["options"] == [
+        "AUTO",
+        "MINIMAL",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "XHIGH",
+    ]
     reasoning_effort_preset = provider_fields["custom_extra_body"]["template_schema"][
         "reasoning_effort"
     ]

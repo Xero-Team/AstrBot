@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import warnings
 import zipfile
 from datetime import datetime
@@ -47,6 +48,7 @@ from astrbot.core.db.po import (
     UmoSender,
 )
 from astrbot.core.db.sqlite import SQLiteDatabase
+from astrbot.dashboard.api.backups import list_backups
 from astrbot.dashboard.services.backup_service import (
     BackupService,
     generate_unique_filename,
@@ -948,6 +950,73 @@ class TestBackupListing:
             ensure_cleanup_task_started=lambda: None
         )
         return service
+
+    @pytest.mark.asyncio
+    async def test_list_backups_reads_zip_manifests_off_the_event_loop(
+        self, temp_backup_dir, monkeypatch
+    ):
+        for filename in ("alpha.zip", "beta.zip"):
+            with zipfile.ZipFile(temp_backup_dir / filename, "w") as archive:
+                archive.writestr(
+                    "manifest.json",
+                    json.dumps({"origin": "exported", "astrbot_version": "4.0.0"}),
+                )
+
+        original_read = zipfile.ZipFile.read
+        manifest_reads: list[tuple[str, int]] = []
+
+        def record_manifest_thread(archive, name, pwd=None):
+            if name == "manifest.json":
+                manifest_reads.append(
+                    (Path(str(archive.filename)).name, threading.get_ident())
+                )
+            return original_read(archive, name, pwd)
+
+        monkeypatch.setattr(zipfile.ZipFile, "read", record_manifest_thread)
+        service = self._listing_service(temp_backup_dir)
+        loop_thread = threading.get_ident()
+        response = await list_backups(
+            page=1, page_size=10, _auth=object(), service=service
+        )
+
+        assert response["status"] == "ok"
+        assert response["data"]["total"] == 2
+        assert sorted(name for name, _ in manifest_reads) == ["alpha.zip", "beta.zip"]
+        assert all(thread != loop_thread for _, thread in manifest_reads)
+
+    @pytest.mark.asyncio
+    async def test_list_backups_starts_upload_cleanup_on_the_event_loop(
+        self, temp_backup_dir
+    ):
+        with zipfile.ZipFile(temp_backup_dir / "delta.zip", "w") as archive:
+            archive.writestr(
+                "manifest.json",
+                json.dumps({"origin": "exported", "astrbot_version": "4.0.0"}),
+            )
+        started_threads: list[int] = []
+
+        async def noop_cleanup() -> None:
+            return None
+
+        def record_cleanup_thread() -> None:
+            started_threads.append(threading.get_ident())
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            loop.create_task(noop_cleanup())
+
+        service = self._listing_service(temp_backup_dir)
+        service.chunked_uploads = SimpleNamespace(
+            ensure_cleanup_task_started=record_cleanup_thread
+        )
+        loop_thread = threading.get_ident()
+        response = await list_backups(
+            page=1, page_size=10, _auth=object(), service=service
+        )
+
+        assert response["status"] == "ok"
+        assert started_threads and started_threads[0] == loop_thread
 
     @pytest.mark.parametrize("valid_zip", [False, True])
     def test_list_backups_skips_archive_without_readable_manifest(

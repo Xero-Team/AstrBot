@@ -3374,3 +3374,34 @@ async def test_transform_content_part_failure_log_redacts_url(caplog, monkeypatc
         assert data_url not in caplog.text
     finally:
         await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_handle_api_error_logs_configured_proxy_route(monkeypatch):
+    provider = _make_provider(
+        {"proxy_mode": "custom", "proxy_url": "http://proxy.test"}
+    )
+    connection_log = []
+
+    monkeypatch.setattr(
+        openai_chat_completions_module, "is_connection_error", lambda e: True
+    )
+    monkeypatch.setattr(
+        openai_chat_completions_module,
+        "log_connection_failure",
+        lambda provider_name, error, proxy: connection_log.append(
+            (provider_name, error, proxy)
+        ),
+    )
+
+    error = OSError("upstream reset")
+    with pytest.raises(OSError) as exc_info:
+        await provider._handle_api_error(
+            error, {}, [], None, "test-key", ["test-key"], 0, 1
+        )
+
+    assert exc_info.value is error
+    assert len(connection_log) == 1
+    assert connection_log[0][0] == "OpenAI"
+    assert connection_log[0][2] == "http://proxy.test"
+    assert isinstance(connection_log[0][1], OSError)

@@ -1044,7 +1044,10 @@ async def test_gemini_handle_api_error_raises_when_no_keys_remain():
 async def test_gemini_handle_api_error_logs_connection_failure(monkeypatch):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.chosen_api_key = "key-a"
-    provider.provider_config = {"proxy": "http://proxy.test"}
+    provider.provider_config = {
+        "proxy_mode": "custom",
+        "proxy_url": "http://proxy.test",
+    }
     connection_log = []
 
     monkeypatch.setattr(gemini_source_module, "is_connection_error", lambda e: True)

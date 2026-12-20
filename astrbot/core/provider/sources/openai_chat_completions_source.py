@@ -1685,8 +1685,7 @@ class ProviderOpenAIChatCompletions(Provider):
         # logger.error(f"发生了错误。Provider 配置如下: {self.provider_config}")
 
         if is_connection_error(e):
-            proxy = self.provider_config.get("proxy", "")
-            log_connection_failure("OpenAI", e, proxy)
+            log_connection_failure("OpenAI", e, self.get_network_route().proxy_url)
 
         raise e
 

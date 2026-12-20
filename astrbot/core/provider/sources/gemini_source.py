@@ -478,8 +478,7 @@ class ProviderGoogleGenAI(Provider):
 
         # 连接错误处理
         if is_connection_error(e):
-            proxy = self.provider_config.get("proxy", "")
-            log_connection_failure("Gemini", e, proxy)
+            log_connection_failure("Gemini", e, self.get_network_route().proxy_url)
 
         raise e
 

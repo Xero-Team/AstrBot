@@ -626,13 +626,13 @@ class ProviderAnthropic(Provider):
                 if isinstance(completion, Message) and completion.usage is not None:
                     request.usage = self._extract_usage(completion.usage)
         except httpx.RequestError as e:
-            proxy = self.provider_config.get("proxy", "")
-            log_connection_failure("Anthropic", e, proxy)
+            log_connection_failure("Anthropic", e, self.get_network_route().proxy_url)
             raise
         except Exception as e:
             if is_connection_error(e):
-                proxy = self.provider_config.get("proxy", "")
-                log_connection_failure("Anthropic", e, proxy)
+                log_connection_failure(
+                    "Anthropic", e, self.get_network_route().proxy_url
+                )
             raise
 
         assert isinstance(completion, Message)

@@ -1,10 +1,12 @@
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from anthropic import _base_client as anthropic_base_client
 from anthropic.types import Message, TextBlock, Usage
 
+import astrbot.core.provider.sources.anthropic_source as anthropic_source_module
 from astrbot.core.agent.llm_types import TokenUsage
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.provider.sources.anthropic_source import ProviderAnthropic
@@ -442,3 +444,46 @@ async def test_anthropic_query_treats_null_content_as_empty_output():
 
     with pytest.raises(EmptyModelOutputError, match="completion_id=msg_null"):
         await provider._query({"model": "claude-test", "messages": []}, None)
+
+
+@pytest.mark.asyncio
+async def test_anthropic_query_logs_configured_proxy_route(monkeypatch):
+    provider = ProviderAnthropic.__new__(ProviderAnthropic)
+    provider.provider_config = {
+        "proxy_mode": "custom",
+        "proxy_url": "http://proxy.test",
+    }
+    provider.model_name = "claude-test"
+    provider.thinking_config = {}
+    connection_log = []
+
+    class _FailingChatRequest:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            raise httpx.ConnectError("upstream reset")
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(
+        anthropic_source_module,
+        "chat_request",
+        lambda *args, **kwargs: _FailingChatRequest(),
+    )
+    monkeypatch.setattr(
+        anthropic_source_module,
+        "log_connection_failure",
+        lambda provider_name, error, proxy: connection_log.append(
+            (provider_name, error, proxy)
+        ),
+    )
+
+    with pytest.raises(httpx.ConnectError):
+        await provider._query({"messages": []}, None)
+
+    assert len(connection_log) == 1
+    assert connection_log[0][0] == "Anthropic"
+    assert connection_log[0][2] == "http://proxy.test"
+    assert isinstance(connection_log[0][1], httpx.ConnectError)

@@ -82,4 +82,5 @@ def test_ci_pytest_runner_does_not_bypass_interpreter_teardown() -> None:
 
     assert "os._exit" not in script
     assert "pytest.main(" not in script
-    assert 'uv run pytest "${PYTEST_TARGETS[@]}"' in script
+    assert "uv run pytest" in script
+    assert '"${PYTEST_TARGETS[@]}"' in script

@@ -75,7 +75,7 @@ Send results with `await next_event.send(...)` instead. The
 `await self.context.messages.wait_for(...)` call remains pending until
 `controller.stop()`, a timeout, or an exception from the callback.
 
-### Registering the Wait Before Setup
+## Registering the Wait Before Setup
 
 `messages.start_wait(...)` registers the same wait immediately and returns a
 handle instead of awaiting it. Use it when asynchronous preparation must happen

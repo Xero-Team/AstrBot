@@ -537,6 +537,56 @@ async def test_empty_mention_replies_localize_to_english():
     assert results == [("plain", "What would you like to ask? 😄")]
 
 
+@pytest.mark.asyncio
+async def test_empty_mention_error_localizes_when_courtesy_reply_disabled():
+    main = _make_empty_mention_main()
+    main.context.config.get.return_value = {
+        "platform_settings": {
+            "empty_mention_waiting": True,
+            "empty_mention_waiting_need_reply": False,
+        },
+        "command_prefixes": ["/"],
+    }
+    main.context.get_locale = AsyncMock(return_value="en-US")
+    main.context.messages.start_wait = MagicMock(
+        return_value=_FakeWait(_RaisingAwaitable(RuntimeError("boom")))
+    )
+    event = MagicMock()
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
+    event.get_messages.return_value = [Plain("/")]
+    event.is_private_chat.return_value = False
+    event.request_llm = MagicMock()
+    event.plain_result = lambda text: ("plain", text)
+
+    results = [item async for item in main.handle_empty_mention(event)]
+
+    assert results == [
+        ("plain", "An error occurred. Please contact an administrator: boom"),
+    ]
+    event.request_llm.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_empty_mention_start_wait_failure_stops_event():
+    main = _make_empty_mention_main()
+    main.context.messages.start_wait = MagicMock(
+        side_effect=RuntimeError("registry unavailable")
+    )
+    event = MagicMock()
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
+    event.get_messages.return_value = [Plain("/")]
+    event.is_private_chat.return_value = False
+    event.request_llm = MagicMock()
+    event.plain_result = lambda text: ("plain", text)
+
+    results = [item async for item in main.handle_empty_mention(event)]
+
+    assert results == [
+        ("plain", "发生错误，请联系管理员: registry unavailable"),
+    ]
+    event.stop_event.assert_called_once()
+
+
 class _MessagesCapability:
     def __init__(self) -> None:
         self.registry = SessionWaiterRegistry()

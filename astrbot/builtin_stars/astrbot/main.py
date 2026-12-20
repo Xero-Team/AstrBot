@@ -78,7 +78,10 @@ class Main(star.Star):
             if mode == "off":
                 return
 
-            messages_i18n = MESSAGES["zh-CN"]
+            messages_i18n = MESSAGES.get(
+                await self.context.get_locale(event.unified_msg_origin),
+                MESSAGES["zh-CN"],
+            )
             should_reply = p_settings.get("empty_mention_waiting_need_reply", True)
             prepare_group_context = (
                 should_reply
@@ -108,19 +111,16 @@ class Main(star.Star):
                 follow_event.stop_event()
                 controller.stop()
 
-            wait = self.context.messages.start_wait(
-                event,
-                prefix_only_waiter,
-                timeout_seconds=60,
-            )
+            wait = None
             try:
+                wait = self.context.messages.start_wait(
+                    event,
+                    prefix_only_waiter,
+                    timeout_seconds=60,
+                )
                 # A queued follow-up can run during greeting preparation.
                 if should_reply:
                     try:
-                        messages_i18n = MESSAGES.get(
-                            await self.context.get_locale(event.unified_msg_origin),
-                            messages_i18n,
-                        )
                         # Record the bare prefix before newer group messages can
                         # be recorded ahead of it.
                         if prepare_group_context and self.group_chat_context:
@@ -173,7 +173,8 @@ class Main(star.Star):
             except Exception as e:
                 yield event.plain_result(messages_i18n["error"].format(detail=str(e)))
             finally:
-                wait.close()
+                if wait is not None:
+                    wait.close()
                 event.stop_event()
         except Exception as e:
             logger.error("handle_empty_mention error: " + str(e))

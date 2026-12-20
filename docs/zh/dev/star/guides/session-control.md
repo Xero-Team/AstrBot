@@ -66,7 +66,7 @@ async def idiom_chain(self, event: AstrMessageEvent):
 `await next_event.send(...)` 发送结果。`await self.context.messages.wait_for(...)`
 会一直等待，直到 `controller.stop()`、超时或回调抛出异常。
 
-### 在准备步骤之前注册等待
+## 在准备步骤之前注册等待
 
 `messages.start_wait(...)` 会立即注册同一种等待并返回句柄，而不是立刻等待。需要在等待已生效后再执行异步准备（例如发送问候语或读取会话）时使用它。等待
 `handle.future`，并务必在 `finally` 块中调用 `handle.close()`，确保任何退出路径都会释放该等待。

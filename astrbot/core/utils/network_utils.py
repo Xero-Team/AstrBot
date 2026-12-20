@@ -21,38 +21,34 @@ def is_connection_error(exc: BaseException) -> bool:
     Returns:
         True if the exception is a connection/network error
     """
-    # Check for httpx network errors
-    if isinstance(
-        exc,
-        (
-            httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.ReadTimeout,
-            httpx.WriteTimeout,
-            httpx.PoolTimeout,
-            httpx.NetworkError,
-            httpx.ProxyError,
-            httpx.RequestError,
-            httpx2.ConnectError,
-            httpx2.ConnectTimeout,
-            httpx2.ReadTimeout,
-            httpx2.WriteTimeout,
-            httpx2.PoolTimeout,
-            httpx2.NetworkError,
-            httpx2.ProxyError,
-            httpx2.RequestError,
-        ),
-    ):
-        return True
-
-    # Check for common Python network errors
-    if isinstance(exc, (TimeoutError, OSError, ConnectionError)):
-        return True
-
-    # Check the __cause__ chain for wrapped connection errors
-    cause = getattr(exc, "__cause__", None)
-    if cause is not None and cause is not exc:
-        return is_connection_error(cause)
+    connection_errors = (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.ReadTimeout,
+        httpx.WriteTimeout,
+        httpx.PoolTimeout,
+        httpx.NetworkError,
+        httpx.ProxyError,
+        httpx.RequestError,
+        httpx2.ConnectError,
+        httpx2.ConnectTimeout,
+        httpx2.ReadTimeout,
+        httpx2.WriteTimeout,
+        httpx2.PoolTimeout,
+        httpx2.NetworkError,
+        httpx2.ProxyError,
+        httpx2.RequestError,
+        TimeoutError,
+        OSError,
+        ConnectionError,
+    )
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, connection_errors):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
 
     return False
 

@@ -82,6 +82,13 @@ class PluginLifecycleControl(Protocol):
 
     async def turn_on_plugin(self, plugin_name: str) -> None: ...
 
+    async def reload(
+        self,
+        specified_plugin_name: str | None = None,
+        *,
+        load_if_missing: bool = False,
+    ) -> tuple[bool, str | None]: ...
+
     async def install_plugin(self, repo_url: str) -> object | None: ...
 
 
@@ -1481,6 +1488,25 @@ class RuntimeInfoCapability:
     async def disable_plugin(self, plugin_name: str) -> None:
         """Disable a plugin through the runtime's lifecycle owner."""
         await self._require_plugin_control().turn_off_plugin(plugin_name)
+
+    async def reload_plugin(self, plugin_name: str) -> tuple[bool, str | None]:
+        """Reload a plugin by metadata name.
+
+        A plugin that is installed under ``data/plugins`` with a directory name
+        matching its metadata name is loaded on the first call.
+
+        Args:
+            plugin_name: Exact metadata name of the plugin.
+
+        Returns:
+            Whether the plugin loaded successfully and an error message on failure.
+        """
+        if not isinstance(plugin_name, str) or not plugin_name.strip():
+            return False, "A plugin name is required."
+        return await self._require_plugin_control().reload(
+            plugin_name,
+            load_if_missing=True,
+        )
 
     async def install_plugin(self, repo_url: str) -> None:
         """Install a plugin through the runtime's lifecycle owner."""

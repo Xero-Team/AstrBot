@@ -609,3 +609,18 @@ def test_model_capability_exposes_rerank_providers():
 
     assert context.get_all_rerank_providers() == [rerank]
     assert plugin_context.models.rerank() == (rerank,)
+
+
+@pytest.mark.asyncio
+async def test_runtime_info_reload_plugin_delegates_to_lifecycle_control():
+    from astrbot.core.star.plugin_context import RuntimeInfoCapability
+
+    control = MagicMock()
+    control.reload = AsyncMock(return_value=(True, None))
+    capability = RuntimeInfoCapability(MagicMock(), MagicMock(), demo_mode=False)
+    capability._bind_plugin_control(control)
+
+    assert await capability.reload_plugin("") == (False, "A plugin name is required.")
+    control.reload.assert_not_awaited()
+    assert await capability.reload_plugin("demo") == (True, None)
+    control.reload.assert_awaited_once_with("demo", load_if_missing=True)

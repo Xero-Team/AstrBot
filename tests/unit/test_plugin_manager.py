@@ -3890,3 +3890,168 @@ async def test_import_plugin_uses_install_import_guard_without_deadlocking_on_in
 
     assert module is sentinel_module
     assert events == ["import-1", "install", "import-2"]
+
+
+@pytest.mark.asyncio
+async def test_reload_loads_named_installed_plugin_from_matching_directory(
+    plugin_manager_pm: PluginManager, monkeypatch
+):
+    store = Path(plugin_manager_pm.loader._plugin_store_path)
+    plugin_name = "reload_new_plugin"
+    plugin_dir = store / plugin_name
+    plugin_dir.mkdir()
+    (plugin_dir / "main.py").write_text(
+        "from astrbot.api.star import Star\n\nclass NewPlugin(Star):\n    pass\n",
+        encoding="utf-8",
+    )
+    (plugin_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": plugin_name,
+                "author": "tester",
+                "desc": "first load test",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def fake_load(**kwargs: Any) -> tuple[bool, str | None]:
+        calls.append(kwargs)
+        plugin_manager_pm.catalog.runtime_catalogs.plugins.publish(
+            StarMetadata(
+                name=plugin_name,
+                root_dir_name=plugin_name,
+                module_path=f"data.plugins.{plugin_name}.main",
+            )
+        )
+        return True, None
+
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
+    try:
+        assert await plugin_manager_pm.lifecycle.reload(
+            plugin_name,
+            load_if_missing=True,
+        ) == (True, None)
+        assert calls == [{"specified_dir_name": plugin_name}]
+        assert (
+            plugin_manager_pm.catalog.runtime_catalogs.plugins.get_by_name(plugin_name)
+            is not None
+        )
+    finally:
+        _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
+async def test_reload_first_load_rejects_unknown_mismatched_and_invalid_plugins(
+    plugin_manager_pm: PluginManager, monkeypatch
+):
+    store = Path(plugin_manager_pm.loader._plugin_store_path)
+    loaded: list[dict[str, Any]] = []
+
+    async def fake_load(**kwargs: Any) -> tuple[bool, str | None]:
+        loaded.append(kwargs)
+        return True, None
+
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
+
+    assert (await plugin_manager_pm.lifecycle.reload("missing", load_if_missing=True))[
+        0
+    ] is False
+
+    mismatch_dir = store / "mismatch_plugin"
+    mismatch_dir.mkdir()
+    (mismatch_dir / "main.py").write_text("", encoding="utf-8")
+    (mismatch_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "other_plugin",
+                "author": "tester",
+                "desc": "mismatch",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        await plugin_manager_pm.lifecycle.reload(
+            "mismatch_plugin",
+            load_if_missing=True,
+        )
+    )[0] is False
+
+    no_entry_dir = store / "no_entry_plugin"
+    no_entry_dir.mkdir()
+    (no_entry_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "no_entry_plugin",
+                "author": "tester",
+                "desc": "missing entry",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        await plugin_manager_pm.lifecycle.reload(
+            "no_entry_plugin",
+            load_if_missing=True,
+        )
+    )[0] is False
+
+    assert (
+        await plugin_manager_pm.lifecycle.reload("../escape", load_if_missing=True)
+    )[0] is False
+    assert loaded == []
+
+
+@pytest.mark.asyncio
+async def test_reload_first_load_reports_missing_star_registration(
+    plugin_manager_pm: PluginManager, monkeypatch
+):
+    store = Path(plugin_manager_pm.loader._plugin_store_path)
+    plugin_name = "unregistered_plugin"
+    plugin_dir = store / plugin_name
+    plugin_dir.mkdir()
+    (plugin_dir / "main.py").write_text("", encoding="utf-8")
+    (plugin_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": plugin_name,
+                "author": "tester",
+                "desc": "no registration",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    async def fake_load(**_kwargs: Any) -> tuple[bool, str | None]:
+        return True, None
+
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
+
+    success, error = await plugin_manager_pm.lifecycle.reload(
+        plugin_name,
+        load_if_missing=True,
+    )
+    assert success is False
+    assert error == f"插件 {plugin_name} 未能注册 Star。"
+
+
+@pytest.mark.asyncio
+async def test_reload_unknown_name_without_load_if_missing_keeps_full_discovery(
+    plugin_manager_pm: PluginManager, monkeypatch
+):
+    calls: list[dict[str, Any]] = []
+
+    async def fake_load(**kwargs: Any) -> tuple[bool, str | None]:
+        calls.append(kwargs)
+        return True, None
+
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
+
+    assert await plugin_manager_pm.lifecycle.reload("missing") == (True, None)
+    assert calls == [{}]

@@ -9,6 +9,7 @@ import sys
 import traceback
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 
@@ -265,10 +266,57 @@ class PluginLifecycle:
     async def reload(
         self,
         specified_plugin_name: str | None = None,
+        *,
+        load_if_missing: bool = False,
     ) -> tuple[bool, str | None]:
-        """Terminate, unpublish, and load one plugin or the complete set."""
+        """Terminate, unpublish, and load one plugin or the complete set.
+
+        Args:
+            specified_plugin_name: Plugin metadata name to reload. ``None``
+                reloads every published plugin.
+            load_if_missing: When the named plugin is not published yet, try to
+                load it from the ``data/plugins`` directory with the same name.
+        """
         async with self._lock:
+            if (
+                specified_plugin_name is not None
+                and load_if_missing
+                and self._catalog.plugins.get_by_name(specified_plugin_name) is None
+            ):
+                return await self._load_installed_plugin(specified_plugin_name)
             return await self._reload_unlocked(specified_plugin_name)
+
+    async def _load_installed_plugin(
+        self,
+        plugin_name: str,
+    ) -> tuple[bool, str | None]:
+        """First-load an installed plugin whose directory matches its name."""
+        try:
+            PluginRuntimeLoader.validate_importable_name(plugin_name)
+        except Exception as exc:
+            return False, str(exc)
+
+        store = Path(self._plugin_store_path).resolve()
+        plugin_dir = store / plugin_name
+        try:
+            resolved = plugin_dir.resolve(strict=True)
+        except OSError:
+            return False, f"插件 {plugin_name} 不存在。"
+        if resolved != plugin_dir or not plugin_dir.is_dir():
+            return False, f"插件 {plugin_name} 不存在。"
+        if not (plugin_dir / "main.py").is_file():
+            return False, f"插件 {plugin_name} 缺少 main.py 入口文件。"
+        try:
+            metadata = PluginRuntimeLoader.load_metadata(str(plugin_dir))
+        except Exception as exc:
+            return False, str(exc)
+        if metadata.name != plugin_name:
+            return False, f"插件元数据名称必须与插件目录名 {plugin_name} 一致。"
+
+        success, error = await self._load_unlocked(specified_dir_name=plugin_name)
+        if success and self._catalog.plugins.get_by_name(plugin_name) is None:
+            return False, f"插件 {plugin_name} 未能注册 Star。"
+        return success, error
 
     async def _reload_unlocked(
         self,

@@ -246,6 +246,33 @@ async def test_finalizer_releases_resources_even_when_completion_delivery_fails(
 
 
 @pytest.mark.asyncio
+async def test_finalizer_defers_temp_cleanup_while_background_task_is_running(
+    tmp_path,
+):
+    scheduler, _, _, _, events = await setup_work(tmp_path)
+    event = events[0]
+    registry = scheduler.ctx.execution_context.active_event_registry
+    registry.register(event)
+    release = asyncio.Event()
+    task = asyncio.create_task(release.wait())
+    registry.register_background_task(event, task)
+    try:
+        await scheduler.finalize_detached_event(event)
+        assert event.cleaned == 0
+        assert event in registry._pending_temp_cleanup
+        release.set()
+        await task
+        await asyncio.sleep(0)
+        assert event.cleaned == 1
+        assert event not in registry._pending_temp_cleanup
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_work_delivery_failure_marks_failed_and_finishes_the_request(tmp_path):
     scheduler, work, executor, _, events = await setup_work(tmp_path)
     event = events[0]

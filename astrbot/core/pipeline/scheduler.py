@@ -82,7 +82,9 @@ class PipelineScheduler:
             ):
                 await cast(_EmptyCompletionEvent, event).send(None)
         finally:
-            event.cleanup_temporary_local_files()
+            self.ctx.execution_context.active_event_registry.cleanup_or_defer_temp_files(
+                event
+            )
             self.ctx.execution_context.active_event_registry.unregister(event)
 
     async def _process_stages(self, event: AstrMessageEvent, from_stage=0) -> None:

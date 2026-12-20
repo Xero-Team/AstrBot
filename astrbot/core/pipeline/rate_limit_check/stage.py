@@ -1,6 +1,9 @@
 import asyncio
-from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from collections import Counter, defaultdict, deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from time import monotonic
 from weakref import WeakValueDictionary
 
 from astrbot import logger
@@ -20,9 +23,11 @@ class RateLimitStage(Stage):
 
     def __init__(self) -> None:
         # 存储每个会话的请求时间队列
-        self.event_timestamps: defaultdict[str, deque[datetime]] = defaultdict(deque)
+        self.event_timestamps: defaultdict[str, deque[float]] = defaultdict(deque)
         # 为每个会话设置一个锁，避免并发冲突
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._in_flight: Counter[str] = Counter()
+        self._next_cleanup: float | None = None
         # 限流参数
         self.rate_limit_count: int = 0
         self.rate_limit_time: timedelta = timedelta(0)
@@ -57,6 +62,34 @@ class RateLimitStage(Stage):
             1,
         )
 
+    @asynccontextmanager
+    async def _session_window(self, umo: str) -> AsyncIterator[deque[float]]:
+        """Retire idle windows and keep one lock per session through handoffs."""
+        now = monotonic()
+        if self._next_cleanup is None or now >= self._next_cleanup:
+            window = self.rate_limit_time.total_seconds()
+            self._next_cleanup = now + window
+            cutoff = now - window
+            expired = [
+                key
+                for key, timestamps in self.event_timestamps.items()
+                if key not in self._in_flight
+                and (not timestamps or timestamps[-1] < cutoff)
+            ]
+            for key in expired:
+                del self.event_timestamps[key]
+                self.locks.pop(key, None)
+
+        # A released lock can still have a waiter that has not resumed yet.
+        self._in_flight[umo] += 1
+        try:
+            async with self._lock_for(umo):
+                yield self.event_timestamps[umo]
+        finally:
+            self._in_flight[umo] -= 1
+            if not self._in_flight[umo]:
+                del self._in_flight[umo]
+
     async def process(
         self,
         event: AstrMessageEvent,
@@ -76,11 +109,10 @@ class RateLimitStage(Stage):
 
         umo = event.unified_msg_origin
 
-        async with self._lock_for(umo):  # 确保同一会话不会并发修改队列
-            now = datetime.now()
+        async with self._session_window(umo) as timestamps:
             # 检查并处理限流，可能需要多次检查直到满足条件
             while True:
-                timestamps = self.event_timestamps[umo]
+                now = monotonic()
                 self._remove_expired_timestamps(timestamps, now)
                 self._prune_idle_sessions(now, active_session_id=umo)
 
@@ -89,8 +121,8 @@ class RateLimitStage(Stage):
                 if len(timestamps) < self.rate_limit_count:
                     timestamps.append(now)
                     break
-                next_window_time = timestamps[0] + self.rate_limit_time
-                stall_duration = (next_window_time - now).total_seconds() + 0.3
+                next_window_time = timestamps[0] + self.rate_limit_time.total_seconds()
+                stall_duration = next_window_time - now + 0.3
 
                 match self.rl_strategy:
                     case RateLimitStrategy.STALL.value:
@@ -98,7 +130,6 @@ class RateLimitStage(Stage):
                             f"会话 {umo} 被限流。根据限流策略，此会话处理将被暂停 {stall_duration:.2f} 秒。",
                         )
                         await asyncio.sleep(stall_duration)
-                        now = datetime.now()
                     case RateLimitStrategy.DISCARD.value:
                         logger.info(
                             f"会话 {umo} 被限流。根据限流策略，此请求已被丢弃，直到限额于 {stall_duration:.2f} 秒后重置。",
@@ -125,17 +156,20 @@ class RateLimitStage(Stage):
 
     def _prune_idle_sessions(
         self,
-        now: datetime,
+        now: float,
         *,
         active_session_id: str | None = None,
     ) -> None:
+        def _busy(session_id: str) -> bool:
+            return session_id in self._in_flight or self._session_is_locked(session_id)
+
         if len(self.event_timestamps) <= self.max_sessions:
             empty_sessions = [
                 session_id
                 for session_id, timestamps in self.event_timestamps.items()
                 if not timestamps
                 and session_id != active_session_id
-                and not self._session_is_locked(session_id)
+                and not _busy(session_id)
             ]
             for session_id in empty_sessions:
                 self.event_timestamps.pop(session_id, None)
@@ -146,7 +180,7 @@ class RateLimitStage(Stage):
             for session_id, timestamps in self.event_timestamps.items()
             if not timestamps
             and session_id != active_session_id
-            and not self._session_is_locked(session_id)
+            and not _busy(session_id)
         ]
         for session_id in idle_sessions:
             self.event_timestamps.pop(session_id, None)
@@ -160,26 +194,21 @@ class RateLimitStage(Stage):
                 if timestamps
             ),
         )
+        window = self.rate_limit_time.total_seconds()
         while len(self.event_timestamps) > self.max_sessions and sessions_by_last_seen:
             _, session_id = sessions_by_last_seen.pop(0)
-            if self._session_is_locked(session_id):
+            if _busy(session_id):
                 continue
             timestamps = self.event_timestamps.get(session_id)
-            if timestamps and now - timestamps[-1] > self.rate_limit_time:
+            if timestamps and now - timestamps[-1] > window:
                 self.event_timestamps.pop(session_id, None)
 
     def _remove_expired_timestamps(
         self,
-        timestamps: deque[datetime],
-        now: datetime,
+        timestamps: deque[float],
+        now: float,
     ) -> None:
-        """移除时间窗口外的时间戳。
-
-        Args:
-            timestamps (Deque[datetime]): 当前会话的时间戳队列。
-            now (datetime): 当前时间，用于计算过期时间。
-
-        """
-        expiry_threshold: datetime = now - self.rate_limit_time
+        """Drop requests older than one window in monotonic seconds."""
+        expiry_threshold = now - self.rate_limit_time.total_seconds()
         while timestamps and timestamps[0] < expiry_threshold:
             timestamps.popleft()

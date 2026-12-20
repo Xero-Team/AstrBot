@@ -399,18 +399,8 @@ class RespondStage(Stage):
             )
         finally:
             streaming_response_event.reset(stream_token)
-        outline = "".join(stream_outline)
-        trace = getattr(event, "trace", None)
-        if outline.strip() and trace is not None:
-            trace.record(
-                "response_sent",
-                kind="response",
-                message=outline,
-                streaming=True,
-                **({"truncated": True} if outline_truncated else {}),
-            )
         if not isinstance(send_result, PlatformSendResult):
-            return self._receipt_for_attempts(
+            receipt = self._receipt_for_attempts(
                 event,
                 [
                     DeliveryAttempt(
@@ -420,26 +410,42 @@ class RespondStage(Stage):
                     )
                 ],
             )
-        self._log_send_result(send_result)
-        logger.info(
-            "Platform streaming message accepted",
-            extra={
-                "category": "platform_send",
-                "privacy": "internal",
-                "platform": event.get_platform_id(),
-                "conversation_id": getattr(event, "unified_msg_origin", ""),
-                "sender_id": str(event.get_sender_id()),
-                "summary": "Platform streaming message accepted",
-            },
-        )
-        return self._receipt_for_attempts(
-            event,
-            list(
-                send_result.to_delivery_attempts(
-                    semantic_text="".join(streamed_text),
+            delivered = True
+        else:
+            self._log_send_result(send_result)
+            receipt = self._receipt_for_attempts(
+                event,
+                list(
+                    send_result.to_delivery_attempts(
+                        semantic_text="".join(streamed_text),
+                    ),
                 ),
-            ),
-        )
+            )
+            delivered = receipt.status in {"accepted", "partial"}
+            if delivered:
+                logger.info(
+                    "Platform streaming message accepted",
+                    extra={
+                        "category": "platform_send",
+                        "privacy": "internal",
+                        "platform": event.get_platform_id(),
+                        "conversation_id": getattr(event, "unified_msg_origin", ""),
+                        "sender_id": str(event.get_sender_id()),
+                        "summary": "Platform streaming message accepted",
+                    },
+                )
+        if delivered:
+            outline = "".join(stream_outline)
+            trace = getattr(event, "trace", None)
+            if outline.strip() and trace is not None:
+                trace.record(
+                    "response_sent",
+                    kind="response",
+                    message=outline,
+                    streaming=True,
+                    **({"truncated": True} if outline_truncated else {}),
+                )
+        return receipt
 
     async def _prepare_result_chain(self, result) -> bool:
         """Map files and remove empty content before ordinary delivery."""
@@ -601,7 +607,7 @@ class RespondStage(Stage):
         self._store_delivery_receipt(event, receipt)
         await self.ctx.execution_context.persist_accepted_group_response(event, receipt)
 
-        if await call_event_hook(
+        if receipt.status in {"accepted", "partial"} and await call_event_hook(
             event,
             EventType.OnAfterMessageSentEvent,
             handler_registry=self.ctx.handlers,

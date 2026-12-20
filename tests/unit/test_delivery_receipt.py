@@ -272,6 +272,28 @@ async def test_send_exception_is_unknown_not_success():
 
 
 @pytest.mark.asyncio
+async def test_after_message_sent_hook_is_skipped_on_total_failure(monkeypatch):
+    hook = AsyncMock(return_value=False)
+    monkeypatch.setattr("astrbot.core.pipeline.respond.stage.call_event_hook", hook)
+    event = _Event(MessageEventResult().message("hello"), [TimeoutError("timeout")])
+
+    await _stage().process(event)
+
+    hook.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_after_message_sent_hook_runs_after_platform_acceptance(monkeypatch):
+    hook = AsyncMock(return_value=False)
+    monkeypatch.setattr("astrbot.core.pipeline.respond.stage.call_event_hook", hook)
+    event = _Event(MessageEventResult(chain=[Plain("hello")]), [_success()])
+
+    await _stage().process(event)
+
+    hook.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_empty_message_is_skipped():
     event = _Event(MessageEventResult(chain=[]), [])
     stage = _stage()

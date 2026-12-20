@@ -25,7 +25,7 @@ from astrbot.core.agent.message import (
 )
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.db.po import ChatRequestStat
-from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.exceptions import EmptyModelOutputError, ProviderResponseError
 from astrbot.core.provider.sources.groq_source import ProviderGroq
 from astrbot.core.provider.sources.openai_chat_completions_source import (
     ProviderOpenAIChatCompletions,
@@ -1997,6 +1997,89 @@ async def test_query_stream_extracts_usage_from_empty_choices_chunk(
         ]
         assert rows[0].token_input_other == 62
         assert rows[0].time_to_first_token is not None
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_stream_ends_with_final_response_when_output_is_cut_off(
+    monkeypatch,
+):
+    """Cut-off streams (including null-delta terminals) emit a final response or raise."""
+    provider = _make_provider()
+
+    async def run(frames, *, tools=None) -> list[LLMResponse]:
+        async def fake_stream():
+            for delta, finish in frames:
+                chunk = ChatCompletionChunk.model_validate(
+                    {
+                        "id": "chatcmpl-stream",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "gpt-4o-mini",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": delta or {},
+                                "finish_reason": finish,
+                            }
+                        ],
+                    }
+                )
+                if delta is None:
+                    chunk.choices[0].delta = None
+                yield chunk
+
+        async def fake_create(**_):
+            return fake_stream()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+        return [
+            r
+            async for r in provider._query_stream(
+                payloads={
+                    "model": "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+                tools=tools,
+            )
+        ]
+
+    try:
+        # Length cut-off with null-delta terminal keeps text and drops truncated tool call.
+        res = await run(
+            [
+                ({"role": "assistant", "content": "partial answer"}, None),
+                (
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c1",
+                                "type": "function",
+                                "function": {"name": "fn", "arguments": '{"k":'},
+                            }
+                        ]
+                    },
+                    None,
+                ),
+                (None, "length"),
+            ],
+            tools=ToolSet(),
+        )
+        assert not res[-1].is_chunk and res[-1].completion_text == "partial answer"
+        assert not res[-1].tools_call_name
+
+        with pytest.raises(ProviderResponseError, match="content filtering"):
+            await run(
+                [
+                    ({"role": "assistant", "content": "bad"}, None),
+                    (None, "content_filter"),
+                ]
+            )
+
+        with pytest.raises(EmptyModelOutputError):
+            await run([({"role": "assistant", "content": "   "}, None), ({}, "stop")])
     finally:
         await provider.terminate()
 

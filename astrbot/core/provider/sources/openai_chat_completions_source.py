@@ -1146,13 +1146,9 @@ class ProviderOpenAIChatCompletions(Provider):
                         tc.id = id_delta
                         if tc.function:
                             tc.function.name = name_delta
-                # 跳过 delta=None 的 chunk，避免 SDK 内部 _convert_initial_chunk_into_snapshot
-                # 第 747 行 choice.delta.to_dict() 抛出 NoneType 错误。
-                # refs: AstrBot#6689 / openai-python#5069 / #5047
-                # 例外：流末尾的 usage chunk（choices=[]，delta=None 但有 usage 数据）
-                # 需要传给 state，否则最终 completion 会丢失 usage 信息
-                if delta is not None or chunk.usage:
-                    state.add(chunk)
+                # The accumulator tolerates null-delta terminal and usage frames, so
+                # pass every chunk to retain finish_reason and usage metadata.
+                state.add(chunk)
                 # logger.debug(f"chunk delta: {delta}")
                 # handle the content delta
                 reasoning = self._extract_reasoning_content(chunk)
@@ -1184,12 +1180,15 @@ class ProviderOpenAIChatCompletions(Provider):
 
         try:
             final_completion = state.completion()
-            llm_response = await self._parse_openai_completion(final_completion, tools)
-            yield llm_response
         except Exception as e:
             raise RuntimeError(
                 "Unable to construct OpenAI Chat Completions stream result"
             ) from e
+        if state.finish_reason in {"length", "max_tokens", "content_filter"}:
+            # The accumulated response is cut off, so its tool calls are incomplete;
+            # keep the text produced so far and let the parser validate the finish reason.
+            tools = None
+        yield await self._parse_openai_completion(final_completion, tools)
 
     def _extract_reasoning_content(
         self,

@@ -22,6 +22,10 @@ class _Section:
     has_body: bool
 
 
+# pending heading-only text, its heading path, and the context prefix for it
+_PendingHeadings = tuple[str, list[str], str]
+
+
 class _Heading(TypedDict):
     level: int
     title: str
@@ -86,11 +90,18 @@ class MarkdownChunker(BaseChunker):
             list[str]: 分块后的文本列表
 
         """
-        if not text or not text.strip():
-            return []
-
         chunk_size = kwargs.get("chunk_size", self.chunk_size)
         chunk_overlap = kwargs.get("chunk_overlap", self.chunk_overlap)
+
+        if chunk_size <= 0:
+            raise ValueError("chunk_size must be greater than 0")
+        if chunk_overlap < 0:
+            raise ValueError("chunk_overlap must be non-negative")
+        if chunk_overlap >= chunk_size:
+            raise ValueError("chunk_overlap must be less than chunk_size")
+
+        if not text or not text.strip():
+            return []
 
         # 解析 Markdown 结构
         sections = self._parse_sections(text)
@@ -123,45 +134,41 @@ class MarkdownChunker(BaseChunker):
 
     async def _sections_to_chunks(
         self, sections: list[_Section], chunk_size: int, chunk_overlap: int
-    ) -> list[tuple[str, bool]]:
-        """将解析后的 sections 转换为 (chunk_text, has_body) 列表"""
-        raw_chunks: list[tuple[str, bool]] = []
+    ) -> list[tuple[str, bool, list[str], bool]]:
+        """Convert parsed sections to (content, has_body, heading_path, is_continuation)."""
+        raw_chunks: list[tuple[str, bool, list[str], bool]] = []
 
         for section in sections:
             section_text = section.text
             heading_path = section.heading_path
             has_body = section.has_body
 
-            # 构建带上下文的文本
-            context_prefix = self._build_context_prefix(heading_path)
-            full_text = context_prefix + section_text
+            if (
+                len(self._build_context_prefix(heading_path) + section_text)
+                <= chunk_size
+            ):
+                raw_chunks.append((section_text.strip(), has_body, heading_path, False))
+                continue
 
-            if len(full_text) <= chunk_size:
-                raw_chunks.append((full_text.strip(), has_body))
-            else:
-                # 章节过长，内部递归分割
-                # 扣除前缀长度，确保添加前缀后不超过 chunk_size
-                prefix_len = self._estimate_prefix_length(heading_path)
-                effective_chunk_size = max(chunk_size // 4, chunk_size - prefix_len)
-                effective_chunk_size = max(effective_chunk_size, 1)
-                effective_overlap = min(
-                    chunk_overlap,
-                    max(0, effective_chunk_size - 1),
+            # Split oversized sections after reserving room for the heading prefix.
+            prefix_len = self._estimate_prefix_length(heading_path)
+            effective_chunk_size = max(1, chunk_size // 4, chunk_size - prefix_len)
+            effective_overlap = (
+                min(
+                    (chunk_overlap * effective_chunk_size) // chunk_size,
+                    effective_chunk_size - 1,
                 )
+                if effective_chunk_size < chunk_size
+                else chunk_overlap
+            )
 
-                sub_chunks = await self._fallback_chunker.chunk(
-                    section_text,
-                    chunk_size=effective_chunk_size,
-                    chunk_overlap=effective_overlap,
-                )
-                for i, sub_chunk in enumerate(sub_chunks):
-                    chunk_text = self._apply_heading_context(
-                        heading_path,
-                        sub_chunk,
-                        is_continuation=(i > 0),
-                        chunk_size=chunk_size,
-                    )
-                    raw_chunks.append((chunk_text, True))
+            sub_chunks = await self._fallback_chunker.chunk(
+                section_text,
+                chunk_size=effective_chunk_size,
+                chunk_overlap=effective_overlap,
+            )
+            for i, sub_chunk in enumerate(sub_chunks):
+                raw_chunks.append((sub_chunk, True, heading_path, i > 0))
 
         return raw_chunks
 
@@ -194,13 +201,15 @@ class MarkdownChunker(BaseChunker):
         return f"{prefix}{content}".strip()
 
     def _merge_heading_only_chunks(
-        self, raw_chunks: list[tuple[str, bool]], chunk_size: int
+        self,
+        raw_chunks: list[tuple[str, bool, list[str], bool]],
+        chunk_size: int,
     ) -> list[str]:
         """合并没有实质正文的 chunk 到下一个有正文的 chunk"""
         merged: list[str] = []
-        pending = ""
+        pending: _PendingHeadings = ("", [], "")
 
-        for chunk_text, has_body in raw_chunks:
+        for chunk_text, has_body, heading_path, is_continuation in raw_chunks:
             if not chunk_text:
                 continue
             if not has_body:
@@ -208,6 +217,7 @@ class MarkdownChunker(BaseChunker):
                     merged,
                     pending,
                     chunk_text,
+                    heading_path,
                     chunk_size,
                 )
                 continue
@@ -215,6 +225,8 @@ class MarkdownChunker(BaseChunker):
                 merged,
                 pending,
                 chunk_text,
+                heading_path,
+                is_continuation,
                 chunk_size,
             )
 
@@ -246,46 +258,73 @@ class MarkdownChunker(BaseChunker):
     def _append_pending_heading_chunk(
         self,
         merged: list[str],
-        pending: str,
+        pending: _PendingHeadings,
         chunk_text: str,
+        heading_path: list[str],
         chunk_size: int,
-    ) -> str:
-        if pending and len(pending) + len(chunk_text) + 2 > chunk_size:
-            merged.append(pending.strip())
-            pending = ""
-        return pending + chunk_text + "\n\n"
+    ) -> _PendingHeadings:
+        pending_text, pending_path, pending_prefix = pending
+        if pending_text and (
+            heading_path[: len(pending_path)] != pending_path
+            or len(pending_prefix) + len(pending_text) + len(chunk_text) > chunk_size
+        ):
+            merged.append((pending_prefix + pending_text).strip())
+            pending_text, pending_path, pending_prefix = "", [], ""
+        if not pending_text:
+            pending_path = heading_path
+            pending_prefix = self._build_context_prefix(heading_path)
+        return pending_text + chunk_text + "\n\n", pending_path, pending_prefix
 
     def _append_chunk_with_pending(
         self,
         merged: list[str],
-        pending: str,
+        pending: _PendingHeadings,
         chunk_text: str,
+        heading_path: list[str],
+        is_continuation: bool,
         chunk_size: int,
-    ) -> str:
-        if not pending:
-            merged.append(chunk_text.strip())
-            return ""
-        combined = pending + chunk_text
-        if len(combined) <= chunk_size:
+    ) -> _PendingHeadings:
+        pending_text, pending_path, pending_prefix = pending
+        if not pending_text:
+            merged.append(
+                self._apply_heading_context(
+                    heading_path, chunk_text, is_continuation, chunk_size=chunk_size
+                )
+            )
+            return "", [], ""
+        combined = pending_prefix + pending_text + chunk_text
+        if (
+            heading_path[: len(pending_path)] == pending_path
+            and len(combined) <= chunk_size
+        ):
             merged.append(combined.strip())
         else:
-            merged.append(pending.strip())
-            merged.append(chunk_text.strip())
-        return ""
+            merged.append((pending_prefix + pending_text).strip())
+            merged.append(
+                self._apply_heading_context(
+                    heading_path, chunk_text, is_continuation, chunk_size=chunk_size
+                )
+            )
+        return "", [], ""
 
     def _flush_pending_heading_chunk(
         self,
         merged: list[str],
-        pending: str,
+        pending: _PendingHeadings,
         chunk_size: int,
     ) -> None:
-        if not pending:
+        pending_text, _, pending_prefix = pending
+        if not pending_text:
             return
-        pending_text = pending.strip()
-        if merged and len(merged[-1] + "\n\n" + pending_text) <= chunk_size:
+        pending_text = pending_text.strip()
+        if (
+            not pending_prefix
+            and merged
+            and len(merged[-1] + "\n\n" + pending_text) <= chunk_size
+        ):
             merged[-1] = merged[-1] + "\n\n" + pending_text
             return
-        merged.append(pending_text)
+        merged.append((pending_prefix + pending_text).strip())
 
     def _merge_buffered_short_chunk(
         self,

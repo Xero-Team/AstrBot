@@ -255,7 +255,11 @@ async def clean_and_rechunk_content(
         logger.warning(
             "启用了内容清洗，但未提供 cleaning_provider_id，跳过清洗并使用默认分块。"
         )
-        return await chunker.chunk(content)
+        return await chunker.chunk(
+            content,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
 
     if progress_callback:
         await progress_callback("cleaning", 0, 100)
@@ -281,7 +285,11 @@ async def clean_and_rechunk_content(
             exc,
             url,
         )
-        return await chunker.chunk(content)
+        return await chunker.chunk(
+            content,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
 
 
 def _extract_repaired_chunks(llm_output: str) -> list[str] | None:

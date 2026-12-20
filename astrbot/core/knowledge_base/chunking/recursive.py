@@ -51,11 +51,18 @@ class RecursiveCharacterChunker(BaseChunker):
             分割后的文本块列表
 
         """
-        if not text:
-            return []
-
         overlap = kwargs.get("chunk_overlap", self.chunk_overlap)
         chunk_size = kwargs.get("chunk_size", self.chunk_size)
+
+        if chunk_size <= 0:
+            raise ValueError("chunk_size must be greater than 0")
+        if overlap < 0:
+            raise ValueError("chunk_overlap must be non-negative")
+        if overlap >= chunk_size:
+            raise ValueError("chunk_overlap must be less than chunk_size")
+
+        if not text:
+            return []
 
         text_length = self.length_function(text)
         if text_length <= chunk_size:
@@ -87,7 +94,7 @@ class RecursiveCharacterChunker(BaseChunker):
         split_length = self.length_function(split)
         overlap = min(overlap, max(0, chunk_size - split_length))
         overlap_start = max(0, len(combined_text) - overlap)
-        if overlap_start <= 0:
+        if overlap <= 0 or overlap_start <= 0:
             return [split], self.length_function(split)
         overlap_text = combined_text[overlap_start:]
         return [overlap_text, split], self.length_function(

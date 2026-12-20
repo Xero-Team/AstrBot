@@ -1482,9 +1482,18 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         requery_response, _ = await self._resolve_tool_exec(response)
         if not requery_response.tools_call_name:
             return requery_response, False
+        # The re-query produced the tool calls that actually run, so its provider
+        # replay state moves as one bundle: call IDs, per-call metadata (e.g. Gemini
+        # thought signatures) and the reasoning/signature pair. Mixing the two
+        # responses replays a missing or stale signature to the provider on the next
+        # turn. Unlike the no-tool-call fallback, which adopts the whole re-query
+        # response, the first response's narration is kept.
         response.tools_call_name = requery_response.tools_call_name
         response.tools_call_args = requery_response.tools_call_args
         response.tools_call_ids = requery_response.tools_call_ids
+        response.tools_call_extra_content = requery_response.tools_call_extra_content
+        response.reasoning_content = requery_response.reasoning_content
+        response.reasoning_signature = requery_response.reasoning_signature
         return response, True
 
     async def _fallback_assistant_response(

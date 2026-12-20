@@ -2092,6 +2092,10 @@ onUnmounted(() => {
   }
 
   .settings-nav__item {
+    /* Let the chips wrap by their content width instead of one full-width row each. */
+    flex: 0 0 auto;
+    width: auto;
+    white-space: nowrap;
     border: 1px solid var(--settings-border);
     background: rgb(var(--v-theme-surface));
     min-height: var(--astrbot-control-size);

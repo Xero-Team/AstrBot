@@ -5,6 +5,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from astrbot.core.assistant_history import (
+    AssistantHistoryCommitter,
+    build_pending_assistant_history,
+    make_projection,
+)
 from astrbot.core.message.components import (
     Face,
     Image,
@@ -359,6 +364,55 @@ async def test_streaming_receipt_captures_accepted_text():
     receipt = event.get_extra("delivery_receipt")
     assert receipt.status == "accepted"
     assert receipt.history_text == "first second"
+
+
+@pytest.mark.asyncio
+async def test_streaming_media_only_acceptance_projects_final_chain_markers():
+    pending = build_pending_assistant_history(
+        unified_msg_origin="test:private:1",
+        conversation_id="conversation-1",
+        history_snapshot=[{"role": "user", "content": "draw"}],
+        token_usage=3,
+        assistant_semantic_output="[Image]",
+        checkpoint_id=None,
+        run_id="run-1",
+        sequence=1,
+    )
+
+    async def stream():
+        # The provider stream finishes before yielding any semantic fragment;
+        # the runner captures the media-only final chain as pending history.
+        event.set_extra("_pending_assistant_history", pending)
+        if False:
+            yield None
+
+    event = _Event(
+        MessageEventResult(
+            result_content_type=ResultContentType.STREAMING_RESULT,
+            async_stream=stream(),
+        ),
+        [],
+    )
+
+    async def send_streaming(generator, _fallback):
+        async for _ in generator:
+            pass
+        return _success()
+
+    event.send_streaming.side_effect = send_streaming
+    await _stage().process(event)
+
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
+    assert receipt.history_text == "[Image]"
+    manager = SimpleNamespace(update_conversation=AsyncMock())
+    assert await AssistantHistoryCommitter().commit(
+        manager,
+        pending,
+        make_projection(receipt),
+    )
+    history = manager.update_conversation.await_args.kwargs["history"]
+    assert history[-1] == {"role": "assistant", "content": "[Image]"}
 
 
 @pytest.mark.asyncio

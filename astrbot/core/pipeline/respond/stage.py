@@ -259,6 +259,24 @@ class RespondStage(Stage):
                 text_parts.append(f"[{component.__class__.__name__}]")
         return " ".join(text_parts)
 
+    def _streaming_semantic_text(
+        self,
+        event: AstrMessageEvent,
+        streamed_text: list[str],
+    ) -> str:
+        """Return accepted semantic text, falling back to the final response chain.
+
+        Native streaming emits visible text chunks before the provider's final
+        response. A media-only final chain is not replayed as a stream fragment,
+        so derive its component markers from the pending completion snapshot.
+        """
+        text = "".join(streamed_text)
+        if text.strip():
+            return text
+        pending = event.get_extra("_pending_assistant_history")
+        fallback = getattr(pending, "assistant_semantic_output", "")
+        return fallback if isinstance(fallback, str) else ""
+
     def _receipt_for_attempts(
         self,
         event: AstrMessageEvent,
@@ -405,13 +423,14 @@ class RespondStage(Stage):
             )
         finally:
             streaming_response_event.reset(stream_token)
+        semantic_text = self._streaming_semantic_text(event, streamed_text)
         if not isinstance(send_result, PlatformSendResult):
             receipt = self._receipt_for_attempts(
                 event,
                 [
                     DeliveryAttempt(
                         status="unknown",
-                        semantic_text="".join(streamed_text),
+                        semantic_text=semantic_text,
                         error_summary="platform did not return an acceptance receipt",
                     )
                 ],
@@ -423,7 +442,7 @@ class RespondStage(Stage):
                 event,
                 list(
                     send_result.to_delivery_attempts(
-                        semantic_text="".join(streamed_text),
+                        semantic_text=semantic_text,
                     ),
                 ),
             )

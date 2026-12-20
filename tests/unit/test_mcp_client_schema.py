@@ -1,3 +1,4 @@
+import copy
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -92,6 +93,31 @@ class TestNormalizeMcpInputSchema:
             "required"
             not in normalized["properties"]["server"]["properties"]["transport"]
         )
+
+    def test_preserves_literal_values_inside_a_property_named_default(self):
+        literal = {"properties": {"mode": {"required": True}}}
+        values = {
+            "const": literal,
+            "enum": [literal],
+            "default": literal,
+            "examples": [literal],
+        }
+        expected = copy.deepcopy(values)
+        schema = {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "type": "object",
+                    "properties": {"payload": {"required": True, **values}},
+                },
+            },
+        }
+
+        normalized = _normalize_mcp_input_schema(schema)
+
+        nested = normalized["properties"]["default"]
+        assert nested["required"] == ["payload"]
+        assert nested["properties"]["payload"] == expected
 
     def test_ignores_non_boolean_required_values_and_non_dict_properties(self):
         schema = {

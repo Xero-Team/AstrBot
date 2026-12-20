@@ -562,7 +562,25 @@ def _normalize_mcp_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
             return [normalize(item) for item in node]
         if not isinstance(node, dict):
             return node
-        result = {key: normalize(value) for key, value in node.items()}
+        result: dict[str, Any] = {}
+        for key, value in node.items():
+            if key in {"const", "enum", "default", "examples"}:
+                # Instance data can itself contain keys like properties and required.
+                result[key] = value
+            elif key in {
+                "properties",
+                "patternProperties",
+                "$defs",
+                "definitions",
+                "dependentSchemas",
+                "dependencies",
+            } and isinstance(value, dict):
+                # The keys here are names, even when a property is called "default".
+                result[key] = {
+                    name: normalize(subschema) for name, subschema in value.items()
+                }
+            else:
+                result[key] = normalize(value)
         properties = result.get("properties")
         if not isinstance(properties, dict):
             return result

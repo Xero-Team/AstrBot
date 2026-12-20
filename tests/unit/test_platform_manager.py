@@ -1335,6 +1335,49 @@ async def test_platform_manager_terminate_retry_finishes_after_cancellation(
 
 @pytest.mark.asyncio
 @pytest.mark.blocking
+@pytest.mark.parametrize("attempt", range(3))
+async def test_platform_manager_early_reload_cancel_keeps_adapter_retryable(
+    monkeypatch,
+    attempt: int,
+):
+    del attempt
+    manager = _make_manager()
+    instances = _install_lifecycle_adapter(monkeypatch)
+    config = {"enable": True, "id": "bot", "type": "lifecycle-fake"}
+    manager.platforms_config.append(config)
+    reload_task: asyncio.Task | None = None
+    try:
+        await manager.load_platform(config)
+        old = instances[0]
+        await old.run_started.wait()
+
+        reload_task = asyncio.create_task(manager.reload(config))
+        await asyncio.sleep(0)
+        reload_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reload_task
+
+        # The cancelled reload must leave the old adapter owned until retried.
+        assert manager._inst_map["bot"]["inst"] is old
+        assert manager._platform_insts == [old]
+
+        await manager.reload(config)
+
+        replacement = instances[1]
+        await replacement.run_started.wait()
+        assert old.run_cancelled.is_set()
+        assert manager._inst_map["bot"]["inst"] is replacement
+        assert manager._platform_insts == [replacement]
+    finally:
+        if reload_task is not None and not reload_task.done():
+            reload_task.cancel()
+        if reload_task is not None:
+            await asyncio.gather(reload_task, return_exceptions=True)
+        await _cleanup_lifecycle_manager(manager, instances)
+
+
+@pytest.mark.asyncio
+@pytest.mark.blocking
 async def test_platform_manager_keeps_task_ownership_by_instance_on_client_id_collision(
     monkeypatch,
 ):

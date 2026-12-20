@@ -216,6 +216,9 @@ class PlatformManager:
         # Leave the adapter available for retry until cleanup actually starts.
         if not self._claim_platform_instance(inst):
             return
+        for platform_id, info in list(self._inst_map.items()):
+            if info.get("inst") is inst:
+                del self._inst_map[platform_id]
         client_id = inst.client_self_id
         try:
             if getattr(inst, "terminate", None):
@@ -493,7 +496,7 @@ class PlatformManager:
     async def _terminate_platform_unlocked(self, platform_id: str) -> None:
         self._platform_limiters.pop(platform_id, None)
         self._platform_limit_settings.pop(platform_id, None)
-        info = self._inst_map.pop(platform_id, None)
+        info = self._inst_map.get(platform_id)
         if info is None:
             return
         logger.info(f"正在尝试终止 {platform_id} 平台适配器 ...")

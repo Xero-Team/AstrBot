@@ -629,7 +629,7 @@ class TestAstrBotCoreLifecycleInitialize:
             return action
 
         def cleanup_action(name: str):
-            async def action(*_args) -> None:
+            async def action(*_args, **_kwargs) -> None:
                 await record_cleanup(name)
 
             return action
@@ -1239,6 +1239,67 @@ class TestAstrBotCoreLifecycleStopAdditional:
 
             # Verify warning was logged about plugin termination failure
             mock_logger.warning.assert_called()
+
+
+class TestAstrBotCoreLifecyclePlatformShutdown:
+    """Tests for bounded platform shutdown during lifecycle stop."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stall", [False, True], ids=["normal", "stalled"])
+    async def test_platform_shutdown_bounds_stalled_cleanup(
+        self,
+        mock_log_broker,
+        mock_db,
+        monkeypatch,
+        stall,
+    ):
+        lifecycle = AstrBotCoreLifecycle(mock_log_broker, mock_db)
+        release = asyncio.Event()
+        finished = asyncio.Event()
+        events: list[str] = []
+        concurrent_args: list[bool] = []
+
+        async def terminate(*, concurrent: bool = False) -> None:
+            concurrent_args.append(concurrent)
+            try:
+                if stall:
+                    await release.wait()
+            except asyncio.CancelledError:
+                events.append("cancelled")
+                await release.wait()
+            finally:
+                finished.set()
+
+        lifecycle.platform_manager = SimpleNamespace(terminate=terminate)
+
+        async def remaining_cleanup() -> None:
+            events.append("remaining")
+
+        lifecycle._register_cleanup("remaining", remaining_cleanup)
+        lifecycle._register_cleanup(
+            "platform manager",
+            lifecycle._terminate_platform_manager,
+        )
+        monkeypatch.setattr(
+            "astrbot.core.core_lifecycle.PLATFORM_SHUTDOWN_TIMEOUT",
+            0.05,
+        )
+
+        started = asyncio.get_running_loop().time()
+        await lifecycle.stop()
+        elapsed = asyncio.get_running_loop().time() - started
+
+        assert concurrent_args == [True]
+        assert "remaining" in events
+        assert elapsed < 1
+        if stall:
+            assert "cancelled" not in events
+            release.set()
+            await asyncio.wait_for(finished.wait(), 1)
+            assert events == ["remaining", "cancelled"]
+        else:
+            assert events == ["remaining"]
+            assert finished.is_set()
 
 
 class TestAstrBotCoreLifecycleRestart:

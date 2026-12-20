@@ -1106,7 +1106,7 @@ async def test_platform_manager_serializes_real_same_id_reload_and_reclaims_old_
 @pytest.mark.asyncio
 @pytest.mark.blocking
 @pytest.mark.parametrize("attempt", range(3))
-async def test_platform_manager_terminate_and_reload_keep_new_instance_owned(
+async def test_platform_manager_shutdown_rejects_reload_started_during_shutdown(
     monkeypatch,
     attempt: int,
 ):
@@ -1128,7 +1128,6 @@ async def test_platform_manager_terminate_and_reload_keep_new_instance_owned(
     )
     config = {"enable": True, "id": "bot", "type": "lifecycle-fake"}
     shutdown: asyncio.Task | None = None
-    reload_task: asyncio.Task | None = None
     try:
         await manager.initialize()
         old, webchat = instances
@@ -1139,37 +1138,198 @@ async def test_platform_manager_terminate_and_reload_keep_new_instance_owned(
         await webchat.terminate_started.wait()
         assert old.run_cancelled.is_set()
 
-        reload_entered = asyncio.Event()
+        await manager.reload(config)
+        await manager.load_platform(config)
 
-        async def reload_after_shutdown_started() -> None:
-            reload_entered.set()
-            await manager.reload(config)
-
-        reload_task = asyncio.create_task(
-            reload_after_shutdown_started(), name="lifecycle-reload-during-shutdown"
-        )
-        await reload_entered.wait()
-
-        # A shutdown in progress must retain exclusive ownership until cleanup ends.
+        # Shutdown rejects late replacements instead of registering new adapters.
         assert instances == [old, webchat]
 
         webchat.allow_terminate.set()
-        await asyncio.gather(shutdown, reload_task)
+        await shutdown
 
-        current = instances[2]
-        await current.run_started.wait()
-        assert manager._inst_map["bot"]["inst"] is current
-        assert manager._platform_insts == [current]
-        assert len(manager._platform_tasks) == 1
-        assert next(iter(manager._platform_tasks.values())).platform is current
+        assert instances == [old, webchat]
+        assert manager._inst_map == {}
+        assert manager._platform_insts == []
+        assert manager._platform_tasks == {}
     finally:
-        for task in (shutdown, reload_task):
+        if shutdown is not None and not shutdown.done():
+            shutdown.cancel()
+        if shutdown is not None:
+            await asyncio.gather(shutdown, return_exceptions=True)
+        await _cleanup_lifecycle_manager(manager, instances)
+
+
+@pytest.mark.asyncio
+@pytest.mark.blocking
+async def test_platform_manager_shutdown_shares_reload_cleanup(monkeypatch):
+    manager = _make_manager()
+    instances = _install_lifecycle_adapter(monkeypatch)
+    config = {"enable": True, "id": "bot", "type": "lifecycle-fake"}
+    manager.platforms_config.append(config)
+    reload_task: asyncio.Task | None = None
+    shutdown_task: asyncio.Task | None = None
+    try:
+        await manager.load_platform(config)
+        old = instances[0]
+        await old.run_started.wait()
+        old.allow_terminate.clear()
+
+        reload_task = asyncio.create_task(manager.reload(config))
+        await old.terminate_started.wait()
+        shutdown_task = asyncio.create_task(manager.terminate(concurrent=True))
+        await asyncio.sleep(0)
+
+        # Shutdown waits for the cleanup a reload already started.
+        assert not shutdown_task.done()
+
+        old.allow_terminate.set()
+        await asyncio.gather(reload_task, shutdown_task)
+
+        assert instances == [old]
+        assert old.run_cancelled.is_set()
+        assert manager._inst_map == {}
+        assert manager._platform_insts == []
+        assert manager._platform_tasks == {}
+    finally:
+        for task in (reload_task, shutdown_task):
             if task is not None and not task.done():
                 task.cancel()
         await asyncio.gather(
-            *(task for task in (shutdown, reload_task) if task is not None),
+            *(task for task in (reload_task, shutdown_task) if task is not None),
             return_exceptions=True,
         )
+        await _cleanup_lifecycle_manager(manager, instances)
+
+
+@pytest.mark.asyncio
+@pytest.mark.blocking
+async def test_platform_manager_in_flight_load_skips_registration_after_shutdown(
+    monkeypatch,
+):
+    manager = _make_manager()
+    instances = _install_lifecycle_adapter(monkeypatch)
+    config = {"enable": True, "id": "bot", "type": "lifecycle-fake"}
+    prepare_started = asyncio.Event()
+    release_prepare = asyncio.Event()
+    load_task: asyncio.Task | None = None
+    try:
+
+        async def prepare(_platform_config: dict) -> bool:
+            prepare_started.set()
+            await release_prepare.wait()
+            return True
+
+        monkeypatch.setattr(manager, "_prepare_platform_id_for_loading", prepare)
+        load_task = asyncio.create_task(manager.load_platform(config))
+        await prepare_started.wait()
+
+        await manager.terminate(concurrent=True)
+        release_prepare.set()
+        await load_task
+
+        assert instances == []
+        assert manager._inst_map == {}
+        assert manager._platform_insts == []
+    finally:
+        release_prepare.set()
+        if load_task is not None and not load_task.done():
+            load_task.cancel()
+        if load_task is not None:
+            await asyncio.gather(load_task, return_exceptions=True)
+        await _cleanup_lifecycle_manager(manager, instances)
+
+
+@pytest.mark.asyncio
+@pytest.mark.blocking
+async def test_platform_manager_overlapping_shutdowns_close_adapters_once(
+    monkeypatch,
+):
+    manager = PlatformManager(
+        {
+            "platform": [{"enable": True, "id": "bot", "type": "lifecycle-fake"}],
+            "platform_settings": {},
+        },
+        asyncio.Queue(),
+        WebChatQueueManager(),
+        PlatformCatalog(),
+        *_make_registries(),
+        metrics=_make_metrics(),
+    )
+    instances = _install_lifecycle_adapter(monkeypatch, client_ids=["bot", "webchat"])
+    shutdowns: list[asyncio.Task] = []
+    try:
+        await manager.initialize()
+        configured, webchat = instances
+        await asyncio.gather(
+            configured.run_started.wait(),
+            webchat.run_started.wait(),
+        )
+        terminate_calls = 0
+        original_terminate = webchat.terminate
+
+        async def counting_terminate() -> None:
+            nonlocal terminate_calls
+            terminate_calls += 1
+            await original_terminate()
+
+        webchat.terminate = counting_terminate
+        shutdowns = [
+            asyncio.create_task(manager.terminate(concurrent=True)),
+            asyncio.create_task(manager.terminate(concurrent=True)),
+        ]
+        await asyncio.gather(*shutdowns)
+
+        assert terminate_calls == 1
+        assert configured.run_cancelled.is_set()
+        assert webchat.run_cancelled.is_set()
+        assert manager._inst_map == {}
+        assert manager._platform_insts == []
+        assert manager._platform_tasks == {}
+    finally:
+        for task in shutdowns:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*shutdowns, return_exceptions=True)
+        await _cleanup_lifecycle_manager(manager, instances)
+
+
+@pytest.mark.asyncio
+@pytest.mark.blocking
+async def test_platform_manager_terminate_retry_finishes_after_cancellation(
+    monkeypatch,
+):
+    manager = _make_manager()
+    instances = _install_lifecycle_adapter(monkeypatch, client_ids=["first", "second"])
+    first_config = {"enable": True, "id": "first", "type": "lifecycle-fake"}
+    second_config = {"enable": True, "id": "second", "type": "lifecycle-fake"}
+    shutdown: asyncio.Task | None = None
+    try:
+        await manager.load_platform(first_config)
+        await manager.load_platform(second_config)
+        first, second = instances
+        await asyncio.gather(first.run_started.wait(), second.run_started.wait())
+        first.allow_terminate.clear()
+
+        shutdown = asyncio.create_task(manager.terminate(concurrent=True))
+        await first.terminate_started.wait()
+        shutdown.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await shutdown
+
+        # The cancelled shutdown released its lock so a retry can finish.
+        first.allow_terminate.set()
+        await manager.terminate(concurrent=True)
+
+        assert first.run_cancelled.is_set()
+        assert second.run_cancelled.is_set()
+        assert manager._inst_map == {}
+        assert manager._platform_insts == []
+        assert manager._platform_tasks == {}
+    finally:
+        if shutdown is not None and not shutdown.done():
+            shutdown.cancel()
+        if shutdown is not None:
+            await asyncio.gather(shutdown, return_exceptions=True)
         await _cleanup_lifecycle_manager(manager, instances)
 
 

@@ -19,6 +19,7 @@ from astrbot.core.agent.message import (
     ImageURLPart,
     Message,
     TextPart,
+    ThinkPart,
     dump_messages_with_checkpoints,
 )
 from astrbot.core.agent.run_context import ContextWrapper
@@ -542,6 +543,55 @@ def provider_request(tool_set):
 def runner(tmp_path):
     """创建ToolLoopAgentRunner实例"""
     return ToolLoopAgentRunner(ToolImageCache(tmp_path / "tool_images"))
+
+
+@pytest.mark.asyncio
+async def test_runner_skips_empty_unsigned_thinking_parts(
+    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
+):
+    """Drop empty unsigned ThinkPart while preserving signed thoughts."""
+    mock_provider.text_chat = AsyncMock(
+        side_effect=[
+            LLMResponse(
+                role="assistant",
+                reasoning_content="",
+                tools_call_name=["test_tool"],
+                tools_call_args=[{"query": "a"}],
+                tools_call_ids=["c1"],
+            ),
+            LLMResponse(
+                role="assistant",
+                reasoning_content="",
+                reasoning_signature="sig",
+                tools_call_name=["test_tool"],
+                tools_call_args=[{"query": "b"}],
+                tools_call_ids=["c2"],
+            ),
+            LLMResponse(
+                role="assistant",
+                completion_text="Answer",
+                reasoning_content="",
+            ),
+        ]
+    )
+    await runner.reset(
+        provider=mock_provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+    async for _ in runner.step_until_done(5):
+        pass
+
+    assert [
+        m.content for m in runner.run_context.messages if m.role == "assistant"
+    ] == [
+        None,
+        [ThinkPart(think="", encrypted="sig")],
+        [TextPart(text="Answer")],
+    ]
 
 
 def _make_large_tool_result_text() -> str:

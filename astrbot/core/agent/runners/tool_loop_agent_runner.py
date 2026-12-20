@@ -247,7 +247,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.stats.end_time = time.time()
 
         parts = []
-        if llm_resp.reasoning_content is not None or llm_resp.reasoning_signature:
+        if llm_resp.reasoning_content or llm_resp.reasoning_signature:
             parts.append(
                 ThinkPart(
                     think=llm_resp.reasoning_content or "",
@@ -1258,7 +1258,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     ) -> None:
         """Record tool calls and their results for the next provider round."""
         parts = []
-        if response.reasoning_content is not None or response.reasoning_signature:
+        if response.reasoning_content or response.reasoning_signature:
             parts.append(
                 ThinkPart(
                     think=response.reasoning_content or "",

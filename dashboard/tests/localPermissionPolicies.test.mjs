@@ -64,7 +64,7 @@ function setup(status, modelValue = {}, os = 'linux') {
     ts.ModuleKind.None,
   );
   const component = vm.runInContext(
-    `${script}\n${setupScript}\n;({ policy, updatePermission, runtime, executionBlockedRoles, isolationFailureReason, permissionLocks })`,
+    `${script}\n${setupScript}\n;({ policy, updatePermission, runtime, executionBlockedRoles, isolationFailureReason, permissionLocks, networkAlwaysOn, networkAlwaysOnHint, isolationUnavailableAlert, executionUnavailableHint })`,
     scope,
   );
   component.runtime.value = {
@@ -133,11 +133,59 @@ test('unavailable isolation disables restricted execution without changing saved
     assert.deepEqual(Array.from(component.executionBlockedRoles.value), [
       'member',
     ]);
+    assert.equal(component.permissionLocks.value.member.execution, false);
+    assert.equal(component.permissionLocks.value.member.network, true);
+    assert.equal(component.networkAlwaysOn('member'), false);
     component.runtime.value.sandbox.error = 'Probe timed out';
     assert.match(component.isolationFailureReason.value, /Probe timed out/);
     component.runtime.value.sandbox.status = 'detected';
     assert.deepEqual(policy('member'), restrictedMember);
   }
+});
+
+test('unavailable isolation locks workspace execution and network control', () => {
+  const { component } = setup('missing', {
+    member: { ...restrictedMember, allow_execution: false },
+    admin: nativeAdmin,
+  });
+  assert.equal(component.permissionLocks.value.member.execution, true);
+  assert.equal(component.permissionLocks.value.member.network, true);
+  assert.deepEqual(Array.from(component.executionBlockedRoles.value), []);
+  assert.equal(component.networkAlwaysOn('member'), false);
+  assert.equal(component.permissionLocks.value.admin.network, true);
+  assert.equal(component.networkAlwaysOn('admin'), true);
+  assert.equal(
+    component.networkAlwaysOnHint.value,
+    'isolationUnavailableNetworkHint',
+  );
+  assert.equal(
+    component.isolationUnavailableAlert.value,
+    'runtime.isolationUnavailableNotice',
+  );
+  assert.equal(
+    component.executionUnavailableHint.value,
+    'runtime.executionUnavailable.missing',
+  );
+});
+
+test('windows host scope keeps networking locked with isolation detected', () => {
+  const { component } = setup('detected', { admin: nativeAdmin }, 'windows');
+  assert.equal(component.permissionLocks.value.admin.network, true);
+  assert.equal(component.networkAlwaysOn('admin'), true);
+  assert.equal(component.networkAlwaysOnHint.value, 'windowsHostNetworkHint');
+});
+
+test('enabling host execution while isolation is unavailable selects the native network tuple', () => {
+  const { component, saved } = setup('unavailable', {
+    member: { ...restrictedMember, allow_execution: false },
+  });
+  component.updatePermission('member', { filesystem_scope: 'host' });
+  component.updatePermission('member', { allow_execution: true });
+  assert.equal(saved().member.allow_execution, true);
+  assert.equal(saved().member.network.mode, 'unrestricted');
+  assert.equal(saved().member.network.allow_private_network, true);
+  assert.equal(saved().member.network.allow_loopback, true);
+  assert.equal(saved().member.unix_sockets.mode, 'allow_all');
 });
 
 test('native policy bypasses unavailable isolation because it needs no sandbox', () => {

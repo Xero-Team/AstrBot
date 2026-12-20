@@ -421,7 +421,9 @@
         "execution": "Allow code execution",
         "network": "Allow execution network access",
         "networkAlwaysOn": "Always on",
+        "requiresIsolation": "Requires isolation",
         "windowsHostNetworkHint": "Windows cannot disable networking while executing code with entire-environment access. Switch to workspace access to disable networking.",
+        "isolationUnavailableNetworkHint": "Network access cannot be disabled during code execution while local isolation is unavailable. Enable local isolation to control networking in Workspace scope.",
         "filesystem": "File access scope",
         "scopes": {
           "workspace": "Workspace",
@@ -464,6 +466,7 @@
           },
           "close": "Close",
           "windowsSetupHint": "Save the configuration and restart AstrBot. If prompted for administrator approval, allow it to initialize the sandbox.",
+          "isolationUnavailableNotice": "{reason} Workspace file access restrictions remain active, while workspace code execution and network restrictions are unavailable. For isolated execution, configure local isolation and restart AstrBot, or use a third-party sandbox.",
           "errorDetails": "View diagnostic details",
           "setupHint": {
             "missing": "Install {dependency} to enable all local isolation features.",

@@ -1,4 +1,3 @@
-import copy
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -28,7 +27,7 @@ def _message_to_dict(message: dict[str, Any] | Message) -> dict[str, Any] | None
     if isinstance(message, Message):
         return dict(message.model_dump())
     if isinstance(message, dict):
-        return dict(copy.deepcopy(message))
+        return dict(message)
     return None
 
 

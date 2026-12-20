@@ -806,7 +806,8 @@ class ProviderOpenAIChatCompletions(Provider):
             if role == "assistant" and msg.get("tool_calls"):
                 pending_assistant = msg
                 pending_tool_call_ids = {}
-                for tc in msg["tool_calls"]:
+                tool_calls_copied = False
+                for tc_idx, tc in enumerate(msg["tool_calls"]):
                     original_id = tc["id"]
                     call_id = original_id
                     if (
@@ -821,7 +822,10 @@ class ProviderOpenAIChatCompletions(Provider):
                         ):
                             suffix += 1
                             call_id = f"call_astrbot_{msg_index}_{suffix}"
-                        tc["id"] = call_id
+                        if not tool_calls_copied:
+                            msg["tool_calls"] = list(msg["tool_calls"])
+                            tool_calls_copied = True
+                        msg["tool_calls"][tc_idx] = {**tc, "id": call_id}
                     used_tool_call_ids.add(call_id)
                     if original_id in unresolved_original_ids:
                         # An earlier call with this original ID went unanswered or
@@ -1465,7 +1469,7 @@ class ProviderOpenAIChatCompletions(Provider):
                 audio_urls,
                 extra_user_content_parts,
             )
-        context_query = copy.deepcopy(self._ensure_message_to_dicts(contexts))
+        context_query = [dict(m) for m in self._ensure_message_to_dicts(contexts)]
         if new_record:
             context_query.append(new_record)
         if system_prompt:

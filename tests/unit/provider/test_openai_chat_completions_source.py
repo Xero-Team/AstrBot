@@ -2131,6 +2131,34 @@ def test_sanitize_assistant_messages_renames_reused_ids_across_rounds():
     assert payloads == sanitized
 
 
+def test_sanitize_assistant_messages_does_not_mutate_shallow_copied_context():
+    def call(call_id):
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "search", "arguments": "{}"},
+        }
+
+    original_message = {
+        "role": "assistant",
+        "tool_calls": [call("search"), call("lookup")],
+    }
+    payloads = {
+        "messages": [
+            dict(original_message),
+            {"role": "tool", "tool_call_id": "search", "content": "first"},
+            dict(original_message),
+            {"role": "tool", "tool_call_id": "search", "content": "second"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    assert original_message["tool_calls"] == [call("search"), call("lookup")]
+    assert payloads["messages"][0]["tool_calls"][0]["id"] == "search"
+    assert payloads["messages"][2]["tool_calls"][0]["id"] != "search"
+
+
 def test_sanitize_assistant_messages_keeps_only_resolved_unambiguous_calls():
     def call(call_id, argument):
         return {

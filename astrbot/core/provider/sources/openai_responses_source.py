@@ -382,9 +382,7 @@ class ProviderOpenAIResponses(Provider):
         extra_user_content_parts: list[ContentPart] | None = None,
     ) -> list[dict]:
         messages = [
-            message.model_dump()
-            if isinstance(message, Message)
-            else copy.deepcopy(message)
+            message.model_dump() if isinstance(message, Message) else dict(message)
             for message in contexts or []
         ]
         if (
@@ -452,7 +450,7 @@ class ProviderOpenAIResponses(Provider):
         sanitized_messages: list[dict] = []
         original_index_by_id: dict[int, int] = {}
         for index, message in enumerate(messages):
-            copied = copy.deepcopy(message)
+            copied = dict(message)
             original_index_by_id[id(copied)] = index
             sanitized_messages.append(copied)
         payload: dict[str, Any] = {"messages": sanitized_messages}

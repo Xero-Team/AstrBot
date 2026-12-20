@@ -2049,9 +2049,12 @@ def test_should_skip_backup_dir_keeps_plugin_python_cache_package(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_kb_restore_preserves_sparse_document_ids(tmp_path):
-    """Restoring sparse KB documents preserves integer IDs for FAISS and FTS."""
-    from astrbot.core.db.vec_db.faiss import FaissVecDB
+@pytest.mark.parametrize("backend", ["exact", "faiss"])
+async def test_kb_restore_preserves_sparse_document_ids(tmp_path, backend):
+    """Restoring sparse KB documents preserves integer IDs for the vector store and FTS."""
+    if backend == "faiss":
+        pytest.importorskip("faiss")
+    from astrbot.core.db.vec_db import create_vector_store, vector_index_filename
 
     orig_dir, rest_dir = tmp_path / "orig", tmp_path / "rest" / "kb1"
     orig_dir.mkdir()
@@ -2059,8 +2062,16 @@ async def test_kb_restore_preserves_sparse_document_ids(tmp_path):
     vecs = {"alpha": [1.0, 0.0], "bravo": [0.5, 0.5], "charlie": [0.0, 1.0]}
     provider = MagicMock(get_dim=MagicMock(return_value=2))
     provider.get_embedding = AsyncMock(side_effect=lambda c: vecs[c])
+    index_filename = vector_index_filename(backend)
+    orig_index = str(orig_dir / index_filename)
+    rest_index = str(rest_dir / index_filename)
 
-    orig = FaissVecDB(str(orig_dir / "doc.db"), str(orig_dir / "index.faiss"), provider)
+    orig = create_vector_store(
+        backend,
+        doc_store_path=str(orig_dir / "doc.db"),
+        index_store_path=orig_index,
+        embedding_provider=provider,
+    )
     await orig.initialize()
     try:
         for name in ("alpha", "bravo", "charlie"):
@@ -2073,9 +2084,14 @@ async def test_kb_restore_preserves_sparse_document_ids(tmp_path):
     await AstrBotImporter(
         MagicMock(), kb_root_dir=str(tmp_path / "rest")
     )._import_kb_documents("kb1", rest_dir, {"documents": docs})
-    shutil.copyfile(orig_dir / "index.faiss", rest_dir / "index.faiss")
+    shutil.copyfile(orig_index, rest_index)
 
-    rest = FaissVecDB(str(rest_dir / "doc.db"), str(rest_dir / "index.faiss"), provider)
+    rest = create_vector_store(
+        backend,
+        doc_store_path=str(rest_dir / "doc.db"),
+        index_store_path=rest_index,
+        embedding_provider=provider,
+    )
     await rest.initialize()
     try:
         assert [r.data["doc_id"] for r in await rest.retrieve("charlie", k=1)] == [

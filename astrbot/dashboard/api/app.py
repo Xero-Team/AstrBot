@@ -286,6 +286,7 @@ def create_dashboard_asgi_app(
             db,
             runtime.astrbot_config,
             runtime.knowledge_base_manager,
+            preferences=runtime.services.preferences,
         ),
         chat=ChatService(
             db,

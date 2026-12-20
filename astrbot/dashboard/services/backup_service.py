@@ -20,6 +20,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_data_path,
 )
 from astrbot.core.utils.error_redaction import safe_error
+from astrbot.core.utils.shared_preferences import SharedPreferences
 from astrbot.core.utils.task_utils import create_tracked_task
 from astrbot.dashboard.services.chunked_upload_service import (
     ChunkedUploadError,
@@ -85,15 +86,19 @@ def generate_unique_filename(original_filename: str) -> str:
 
 
 class BackupService:
+    preferences: SharedPreferences | None = None
+
     def __init__(
         self,
         db: DatabaseSessionStore,
         config: AstrBotConfig,
         knowledge_base_manager: KnowledgeBaseManager,
+        preferences: SharedPreferences | None = None,
     ) -> None:
         self.db = db
         self.config = config
         self.knowledge_base_manager = knowledge_base_manager
+        self.preferences = preferences
         self.backup_dir = get_astrbot_backups_path()
         self.data_dir = get_astrbot_data_path()
         self.chunks_dir = os.path.join(self.backup_dir, ".chunks")
@@ -294,9 +299,28 @@ class BackupService:
             "message": "export task created, processing in background",
         }
 
+    async def _flush_preferences(self) -> None:
+        """Flush pending preference writes before backup export or import."""
+        preferences = self.preferences
+        if (
+            preferences is not None
+            and getattr(preferences, "db_helper", None) is self.db
+        ):
+            await preferences.flush()
+
+    def _invalidate_preferences_cache(self) -> None:
+        """Drop stale preference overlay values after a committed restore."""
+        preferences = self.preferences
+        if (
+            preferences is not None
+            and getattr(preferences, "db_helper", None) is self.db
+        ):
+            preferences.invalidate_cache()
+
     async def background_export_task(self, task_id: str) -> None:
         try:
             self._update_progress(task_id, status="processing", message="正在初始化...")
+            await self._flush_preferences()
             kb_manager = self.knowledge_base_manager
             exporter = AstrBotExporter(
                 main_db=self.db,
@@ -553,6 +577,7 @@ class BackupService:
     async def background_import_task(self, task_id: str, zip_path: str) -> None:
         try:
             self._update_progress(task_id, status="processing", message="正在初始化...")
+            await self._flush_preferences()
             kb_manager = self.knowledge_base_manager
             importer = AstrBotImporter(
                 main_db=self.db,
@@ -563,6 +588,7 @@ class BackupService:
                 zip_path=zip_path,
                 mode="replace",
                 progress_callback=self._make_progress_callback(task_id),
+                on_main_db_imported=self._invalidate_preferences_cache,
             )
 
             if result.success:

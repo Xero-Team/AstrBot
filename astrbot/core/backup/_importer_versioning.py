@@ -71,22 +71,89 @@ def load_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
         raise ManifestLoadError(f"manifest.json 格式错误: {exc}") from exc
 
 
-def build_backup_summary(manifest: dict[str, Any]) -> dict[str, Any]:
-    """Build the summary shown by the pre-check endpoint.
+def build_backup_summary(
+    manifest: dict[str, Any],
+    archive_names: set[str] | None = None,
+) -> dict[str, Any]:
+    """Validate manifest summary fields and build the pre-check summary.
 
     Args:
         manifest: Parsed backup manifest.
+        archive_names: Optional archive member names used to infer content flags
+            for older manifests that predate ``has_config`` and
+            ``has_knowledge_bases``.
 
     Returns:
         A frontend-friendly summary of the backup content.
+
+    Raises:
+        ValueError: If any manifest summary field has an invalid type.
     """
 
-    tables = manifest.get("tables", {})
+    tables = manifest.get("tables")
+    if tables is None:
+        tables = {}
+    statistics = manifest.get("statistics")
+    if statistics is None:
+        statistics = {}
+    directories = manifest.get("directories")
+    if directories is None:
+        directories = []
+
+    if (
+        not isinstance(tables, dict)
+        or not isinstance(statistics, dict)
+        or not isinstance(directories, list)
+        or not all(isinstance(entry, str) for entry in directories)
+        or len(set(directories)) != len(directories)
+    ):
+        raise ValueError("manifest.json summary fields have invalid types")
+
+    if "main_db" in tables and tables["main_db"] is not None:
+        declared_main = tables["main_db"]
+        if not isinstance(declared_main, list) or not all(
+            isinstance(table, str) for table in declared_main
+        ):
+            raise ValueError("manifest.json tables.main_db must be a list of strings")
+
+    raw_has_kb = manifest.get("has_knowledge_bases")
+    raw_has_config = manifest.get("has_config")
+    if raw_has_kb is not None and not isinstance(raw_has_kb, bool):
+        raise ValueError("manifest.json has_knowledge_bases must be boolean")
+    if raw_has_config is not None and not isinstance(raw_has_config, bool):
+        raise ValueError("manifest.json has_config must be boolean")
+
+    names = set(archive_names or ())
+    checksums = manifest.get("checksums")
+    if isinstance(checksums, dict):
+        names.update(name for name in checksums if isinstance(name, str))
+
+    kb_stats = statistics.get("kb_metadata")
+    if raw_has_kb is None:
+        has_knowledge_bases = (
+            bool(tables.get("kb_documents"))
+            or bool(isinstance(kb_stats, dict) and kb_stats.get("knowledge_bases"))
+            or any(
+                name.startswith("databases/kb_")
+                and name != "databases/kb_metadata.json"
+                for name in names
+            )
+        )
+    else:
+        has_knowledge_bases = raw_has_kb
+
+    if raw_has_config is None:
+        has_config = (
+            "config/cmd_config.json" in names or "config/mcp_server.json" in names
+        )
+    else:
+        has_config = raw_has_config
+
     return {
-        "tables": list(tables.keys()) if isinstance(tables, dict) else [],
-        "has_knowledge_bases": bool(manifest.get("has_knowledge_bases", False)),
-        "has_config": bool(manifest.get("has_config", False)),
-        "directories": manifest.get("directories", []),
+        "tables": list(tables.keys()),
+        "has_knowledge_bases": has_knowledge_bases,
+        "has_config": has_config,
+        "directories": directories,
     }
 
 

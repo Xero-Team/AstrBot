@@ -171,3 +171,186 @@ def test_backup_task_history_is_bounded(tmp_path: Path) -> None:
     assert len(service.backup_progress) == 128
     assert "task-0" not in service.backup_tasks
     assert "task-199" in service.backup_tasks
+
+
+@pytest.mark.asyncio
+async def test_background_export_flushes_preferences_before_export(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from astrbot.dashboard.services import backup_service as backup_service_module
+
+    service = _make_service(tmp_path)
+    service.knowledge_base_manager = None
+    service.data_dir = str(tmp_path / "data")
+    events: list[str] = []
+
+    class _Prefs:
+        db_helper = service.db
+
+        async def flush(self) -> None:
+            events.append("flush")
+
+        def invalidate_cache(self) -> None:
+            events.append("invalidate")
+
+    service.preferences = _Prefs()
+
+    class _FakeExporter:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        async def export_all(self, output_dir=None, progress_callback=None):
+            events.append("export")
+            path = Path(output_dir) / "demo.zip"
+            path.write_bytes(b"zip")
+            return str(path)
+
+    monkeypatch.setattr(backup_service_module, "AstrBotExporter", _FakeExporter)
+    service._init_task("export-1", "export", "pending")
+
+    await service.background_export_task("export-1")
+
+    assert events == ["flush", "export"]
+    assert service.backup_tasks["export-1"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_background_import_flushes_and_invalidates_after_commit(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from astrbot.dashboard.services import backup_service as backup_service_module
+
+    service = _make_service(tmp_path)
+    service.knowledge_base_manager = None
+    service.data_dir = str(tmp_path / "data")
+    events: list[str] = []
+
+    class _Prefs:
+        db_helper = service.db
+
+        async def flush(self) -> None:
+            events.append("flush")
+
+        def invalidate_cache(self) -> None:
+            events.append("invalidate")
+
+    service.preferences = _Prefs()
+
+    class _Result:
+        success = True
+
+        def to_dict(self) -> dict:
+            return {"success": True}
+
+    class _FakeImporter:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        async def import_all(self, **kwargs):
+            events.append("import")
+            kwargs["on_main_db_imported"]()
+            events.append("after_commit")
+            return _Result()
+
+    monkeypatch.setattr(backup_service_module, "AstrBotImporter", _FakeImporter)
+    service._init_task("import-1", "import", "pending")
+
+    await service.background_import_task("import-1", str(tmp_path / "demo.zip"))
+
+    assert events == ["flush", "import", "invalidate", "after_commit"]
+    assert service.backup_tasks["import-1"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_background_import_failure_does_not_invalidate_preferences(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from astrbot.dashboard.services import backup_service as backup_service_module
+
+    service = _make_service(tmp_path)
+    service.knowledge_base_manager = None
+    service.data_dir = str(tmp_path / "data")
+    events: list[str] = []
+
+    class _Prefs:
+        db_helper = service.db
+
+        async def flush(self) -> None:
+            events.append("flush")
+
+        def invalidate_cache(self) -> None:
+            events.append("invalidate")
+
+    service.preferences = _Prefs()
+
+    class _FailingImporter:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        async def import_all(self, **_kwargs):
+            events.append("import")
+            raise RuntimeError("restore failed")
+
+    monkeypatch.setattr(backup_service_module, "AstrBotImporter", _FailingImporter)
+    service._init_task("import-2", "import", "pending")
+
+    await service.background_import_task("import-2", str(tmp_path / "demo.zip"))
+
+    assert events == ["flush", "import"]
+    assert service.backup_tasks["import-2"]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_background_import_restores_preferences_and_discards_stale_overlay(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from astrbot.core.backup.exporter import AstrBotExporter
+    from astrbot.core.db.sqlite import SQLiteDatabase
+    from astrbot.core.utils.shared_preferences import SharedPreferences
+
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path / "root"))
+    source = SQLiteDatabase(str(tmp_path / "source.db"))
+    target = SQLiteDatabase(str(tmp_path / "target.db"))
+    await source.initialize()
+    await target.initialize()
+    source_prefs = SharedPreferences(source, tmp_path / "source_prefs.json")
+    target_prefs = SharedPreferences(target, tmp_path / "target_prefs.json")
+    await source_prefs.initialize()
+    await target_prefs.initialize()
+    try:
+        await source_prefs.global_put("theme", "light")
+        await source_prefs.flush()
+        backup_dir = tmp_path / "backups"
+        backup_dir.mkdir()
+        zip_path = await AstrBotExporter(
+            main_db=source,
+            kb_manager=None,
+            config_path=str(tmp_path / "missing-config.json"),
+        ).export_all(output_dir=str(backup_dir))
+
+        await target_prefs.global_put("theme", "dark")
+        completion = asyncio.get_running_loop().create_future()
+        await target_prefs._submit_write(
+            ("put", "global", "global", "stale-queued", "value", completion)
+        )
+        assert not completion.done()
+
+        service = _make_service(tmp_path)
+        service.db = target
+        service.knowledge_base_manager = None
+        service.preferences = target_prefs
+        service.data_dir = str(tmp_path / "root" / "data")
+        Path(service.data_dir).mkdir(parents=True)
+        service._init_task("import-1", "import", "pending")
+
+        await service.background_import_task("import-1", zip_path)
+
+        assert service.backup_tasks["import-1"]["status"] == "completed"
+        assert completion.done() and completion.exception() is None
+        assert await target_prefs.get_async("global", "global", "theme") == "light"
+        assert await target_prefs.get_async("global", "global", "stale-queued") is None
+    finally:
+        await target_prefs.terminate()
+        await source_prefs.terminate()
+        await source.close()
+        await target.close()

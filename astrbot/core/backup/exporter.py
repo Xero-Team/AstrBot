@@ -32,6 +32,8 @@ from .constants import (
     KB_VECTOR_INDEX_FILENAMES,
     MAIN_DB_MODELS,
     get_backup_directories,
+    resolve_kb_root,
+    resolve_safe_kb_dir,
 )
 
 if TYPE_CHECKING:
@@ -107,6 +109,7 @@ class AstrBotExporter:
         self.kb_manager = kb_manager
         self.config_path = config_path
         self._checksums: dict[str, str] = {}
+        self._exported_kb_dirs: dict[str, Path] = {}
 
     async def _report_progress(
         self,
@@ -171,25 +174,65 @@ class AstrBotExporter:
         )
 
         kb_insts = self.kb_manager.kb_insts
-        total_kbs = len(kb_insts)
-        for idx, (kb_id, kb_helper) in enumerate(kb_insts.items()):
+        kb_targets: list[tuple[str, Any | None, str, Path]] = []
+        seen_kb_ids: set[str] = set()
+        for kb_id, kb_helper in kb_insts.items():
+            seen_kb_ids.add(kb_id)
+            kb_name = getattr(getattr(kb_helper, "kb", None), "kb_name", kb_id)
+            kb_targets.append((kb_id, kb_helper, kb_name, Path(kb_helper.kb_dir)))
+
+        kb_root = resolve_kb_root(None, getattr(self.kb_manager, "kb_db", None))
+        kb_records = kb_meta_data.get("knowledge_bases", [])
+        if not isinstance(kb_records, list):
+            raise ValueError("Invalid KB metadata: knowledge_bases must be a list")
+        for kb_record in kb_records:
+            if not isinstance(kb_record, dict):
+                raise ValueError("Invalid KB metadata: row must be an object")
+            kb_id = kb_record.get("kb_id")
+            if not kb_id or kb_id in seen_kb_ids:
+                continue
+            kb_dir = resolve_safe_kb_dir(kb_root, kb_id)
+            if kb_dir is None:
+                raise ValueError(f"Unsafe knowledge base ID in metadata: {kb_id!r}")
+            seen_kb_ids.add(kb_id)
+            kb_name = kb_record.get("kb_name") or kb_id
+            kb_targets.append((kb_id, None, kb_name, kb_dir))
+
+        kb_document_rows = kb_meta_data.get("kb_documents", [])
+        kbs_with_chunks = {
+            doc.get("kb_id")
+            for doc in (kb_document_rows if isinstance(kb_document_rows, list) else [])
+            if isinstance(doc, dict) and (doc.get("chunk_count") or 0) > 0
+        }
+
+        self._exported_kb_dirs = {}
+        total_kbs = len(kb_targets)
+        for idx, (kb_id, kb_helper, kb_name, kb_dir) in enumerate(kb_targets):
+            self._exported_kb_dirs[kb_id] = kb_dir
             await self._report_progress(
                 progress_callback,
                 "kb_documents",
                 idx,
                 total_kbs,
-                f"正在导出知识库 {kb_helper.kb.kb_name} 的文档数据...",
+                f"正在导出知识库 {kb_name} 的文档数据...",
             )
-            doc_data = await self._export_kb_documents(kb_helper)
+            expect_documents = kb_id in kbs_with_chunks or any(
+                (kb_dir / filename).exists() for filename in KB_VECTOR_INDEX_FILENAMES
+            )
+            doc_data = await self._export_kb_documents(
+                kb_helper,
+                kb_dir=kb_dir,
+                expect_documents=expect_documents,
+            )
             await asyncio.to_thread(
                 self._write_json_entry,
                 zf,
                 f"databases/kb_{kb_id}/documents.json",
                 doc_data,
             )
-            await self._export_kb_vector_index(zf, kb_helper, kb_id)
-            await self._export_kb_media_files(zf, kb_helper, kb_id)
-            await self._export_kb_source_files(zf, kb_helper, kb_id)
+            await self._export_kb_vector_index(zf, kb_helper, kb_id, kb_dir=kb_dir)
+            await self._export_kb_media_files(zf, kb_helper, kb_id, kb_dir=kb_dir)
+            await self._export_kb_source_files(zf, kb_helper, kb_id, kb_dir=kb_dir)
 
         await self._report_progress(
             progress_callback,
@@ -263,7 +306,12 @@ class AstrBotExporter:
         await self._report_progress(
             progress_callback, "manifest", 0, 100, "正在生成清单..."
         )
-        manifest = self._generate_manifest(main_data, kb_meta_data, dir_stats)
+        manifest = self._generate_manifest(
+            main_data,
+            kb_meta_data,
+            dir_stats,
+            exported_kb_dirs=self._exported_kb_dirs,
+        )
         await asyncio.to_thread(
             zf.writestr,
             "manifest.json",
@@ -301,6 +349,8 @@ class AstrBotExporter:
         os.close(fd)
 
         logger.info("开始导出备份")
+        self._checksums = {}
+        self._exported_kb_dirs = {}
 
         try:
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -395,39 +445,98 @@ class AstrBotExporter:
 
         return export_data
 
-    async def _export_kb_documents(self, kb_helper: Any) -> dict[str, Any]:
-        """导出知识库的文档块数据"""
+    async def _export_kb_documents(
+        self,
+        kb_helper: Any | None,
+        kb_dir: Path | None = None,
+        *,
+        expect_documents: bool = False,
+    ) -> dict[str, Any]:
+        """Export document chunks for a knowledge base.
+
+        Uses the initialized ``vec_db.document_storage`` when available and
+        falls back to opening ``doc.db`` directly when a knowledge base failed
+        to initialize (for example, when its embedding provider is
+        unavailable). Read failures propagate so export does not silently write
+        an empty document list alongside an existing vector index.
+
+        Args:
+            kb_helper: Loaded ``KBHelper`` instance, or ``None`` if unloaded.
+            kb_dir: Optional knowledge base directory override.
+            expect_documents: Whether metadata or an existing vector index
+                indicates that ``doc.db`` must be present.
+
+        Returns:
+            Dictionary containing the exported ``documents`` list.
+        """
+        vec_db = getattr(kb_helper, "vec_db", None) if kb_helper is not None else None
+        document_storage = getattr(vec_db, "document_storage", None)
+        if (
+            document_storage is not None
+            and getattr(document_storage, "engine", True) is not None
+        ):
+            try:
+                docs = await document_storage.get_documents(
+                    metadata_filters={},
+                    offset=0,
+                    limit=None,
+                )
+                return {"documents": docs}
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("导出知识库文档失败: %s", safe_error("", exc))
+                raise RuntimeError("导出知识库文档失败") from exc
+
+        resolved_kb_dir = kb_dir or (
+            Path(kb_helper.kb_dir)
+            if kb_helper is not None
+            and isinstance(getattr(kb_helper, "kb_dir", None), (str, Path))
+            else None
+        )
+        doc_db_path = resolved_kb_dir / "doc.db" if resolved_kb_dir else None
+        if doc_db_path is None or not doc_db_path.is_file():
+            if expect_documents:
+                raise FileNotFoundError(
+                    f"Missing knowledge base document store: {doc_db_path}"
+                )
+            return {"documents": []}
+
+        from astrbot.core.db.vec_db.document_storage import DocumentStorage
+
+        temp_storage = DocumentStorage(str(doc_db_path))
         try:
-            from astrbot.core.db.vec_db.faiss import FaissVecDB
-
-            vec_db: FaissVecDB = kb_helper.vec_db
-            if not vec_db or not vec_db.document_storage:
-                return {"documents": []}
-
-            # 获取所有文档
-            docs = await vec_db.document_storage.get_documents(
+            await temp_storage.connect()
+            docs = await temp_storage.get_documents(
                 metadata_filters={},
                 offset=0,
-                limit=None,  # 获取全部
+                limit=None,
             )
-
             return {"documents": docs}
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.warning("导出知识库文档失败: %s", safe_error("", exc))
             raise RuntimeError("导出知识库文档失败") from exc
+        finally:
+            await temp_storage.close()
 
     async def _export_kb_vector_index(
         self,
         zf: zipfile.ZipFile,
-        kb_helper: Any,
+        kb_helper: Any | None,
         kb_id: str,
+        kb_dir: Path | None = None,
     ) -> None:
         """Export the vector index file of whichever backend is in use."""
+        resolved_kb_dir = kb_dir or (
+            Path(kb_helper.kb_dir) if kb_helper is not None else None
+        )
+        if resolved_kb_dir is None:
+            return
         try:
             for filename in KB_VECTOR_INDEX_FILENAMES:
-                index_path = kb_helper.kb_dir / filename
+                index_path = resolved_kb_dir / filename
                 if not index_path.exists():
                     continue
                 archive_path = f"databases/kb_{kb_id}/{filename}"
@@ -440,11 +549,24 @@ class AstrBotExporter:
             raise RuntimeError("导出知识库向量索引失败") from exc
 
     async def _export_kb_media_files(
-        self, zf: zipfile.ZipFile, kb_helper: Any, kb_id: str
+        self,
+        zf: zipfile.ZipFile,
+        kb_helper: Any | None,
+        kb_id: str,
+        kb_dir: Path | None = None,
     ) -> None:
         """导出知识库的多媒体文件"""
+        resolved_kb_dir = kb_dir or (
+            Path(kb_helper.kb_dir) if kb_helper is not None else None
+        )
+        if resolved_kb_dir is None:
+            return
+        media_dir = (
+            Path(kb_helper.kb_medias_dir)
+            if kb_helper is not None
+            else resolved_kb_dir / "medias" / kb_id
+        )
         try:
-            media_dir = kb_helper.kb_medias_dir
             if not media_dir.exists():
                 return
 
@@ -452,8 +574,8 @@ class AstrBotExporter:
                 for file in files:
                     file_path = Path(root) / file
                     # 计算相对路径
-                    rel_path = file_path.relative_to(kb_helper.kb_dir)
-                    archive_path = f"files/kb_media/{kb_id}/{rel_path}"
+                    rel_path = file_path.relative_to(resolved_kb_dir)
+                    archive_path = f"files/kb_media/{kb_id}/{rel_path.as_posix()}"
                     await asyncio.to_thread(zf.write, str(file_path), archive_path)
         except asyncio.CancelledError:
             raise
@@ -462,11 +584,24 @@ class AstrBotExporter:
             raise RuntimeError("导出知识库媒体文件失败") from exc
 
     async def _export_kb_source_files(
-        self, zf: zipfile.ZipFile, kb_helper: Any, kb_id: str
+        self,
+        zf: zipfile.ZipFile,
+        kb_helper: Any | None,
+        kb_id: str,
+        kb_dir: Path | None = None,
     ) -> None:
         """Export stored knowledge-base source blobs."""
+        resolved_kb_dir = kb_dir or (
+            Path(kb_helper.kb_dir) if kb_helper is not None else None
+        )
+        if resolved_kb_dir is None:
+            return
+        files_dir = (
+            Path(kb_helper.kb_files_dir)
+            if kb_helper is not None
+            else resolved_kb_dir / "files" / kb_id
+        )
         try:
-            files_dir = kb_helper.kb_files_dir
             if not files_dir.exists():
                 return
             for root, _, files in os.walk(files_dir):
@@ -625,19 +760,32 @@ class AstrBotExporter:
         main_data: dict[str, list[dict]],
         kb_meta_data: dict[str, list[dict]],
         dir_stats: dict[str, dict[str, int]] | None = None,
+        *,
+        exported_kb_dirs: dict[str, Path] | None = None,
     ) -> dict:
         """生成备份清单"""
         if dir_stats is None:
             dir_stats = {}
-        kb_document_tables = self._collect_kb_document_tables()
+        exported_kb_dirs = exported_kb_dirs or {}
+        kb_insts = self.kb_manager.kb_insts if self.kb_manager else {}
+        kb_ids = list(dict.fromkeys([*kb_insts.keys(), *exported_kb_dirs]))
+        kb_document_tables = dict.fromkeys(kb_ids, "documents")
         attachment_files = self._collect_attachment_files(main_data)
-        kb_media_files = self._collect_kb_media_files()
+        kb_media_files = self._collect_kb_media_files(kb_ids, exported_kb_dirs)
+        kb_records = kb_meta_data.get("knowledge_bases", [])
+        has_knowledge_bases = bool(kb_records) or bool(kb_document_tables)
+        has_config = (
+            "config/cmd_config.json" in self._checksums
+            or "config/mcp_server.json" in self._checksums
+        )
 
         manifest = {
             "version": BACKUP_MANIFEST_VERSION,
             "astrbot_version": VERSION,
             "exported_at": datetime.now(UTC).isoformat(),
             "origin": "exported",  # 标记备份来源：exported=本实例导出, uploaded=用户上传
+            "has_knowledge_bases": has_knowledge_bases,
+            "has_config": has_config,
             "schema_version": {
                 "main_db": "v4",
                 "kb_db": "v1",
@@ -666,11 +814,6 @@ class AstrBotExporter:
 
         return manifest
 
-    def _collect_kb_document_tables(self) -> dict[str, str]:
-        if not self.kb_manager:
-            return {}
-        return dict.fromkeys(self.kb_manager.kb_insts, "documents")
-
     def _collect_attachment_files(self, main_data: dict[str, list[dict]]) -> list[str]:
         attachment_files: list[str] = []
         for attachment in main_data.get("attachments", []):
@@ -680,14 +823,24 @@ class AstrBotExporter:
                 attachment_files.append(f"{attachment_id}{os.path.splitext(path)[1]}")
         return attachment_files
 
-    def _collect_kb_media_files(self) -> dict[str, list[str]]:
+    def _collect_kb_media_files(
+        self,
+        kb_ids: list[str],
+        exported_kb_dirs: dict[str, Path],
+    ) -> dict[str, list[str]]:
         if not self.kb_manager:
             return {}
 
+        kb_insts = self.kb_manager.kb_insts
         kb_media_files: dict[str, list[str]] = {}
-        for kb_id, kb_helper in self.kb_manager.kb_insts.items():
+        for kb_id in kb_ids:
+            if kb_id in kb_insts:
+                media_dir = Path(kb_insts[kb_id].kb_medias_dir)
+            elif kb_id in exported_kb_dirs:
+                media_dir = exported_kb_dirs[kb_id] / "medias" / kb_id
+            else:
+                continue
             media_files: list[str] = []
-            media_dir = kb_helper.kb_medias_dir
             if media_dir.exists():
                 for _, _, files in os.walk(media_dir):
                     media_files.extend(files)

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import zipfile
 from pathlib import Path
@@ -256,7 +257,7 @@ async def test_importer_database_clear_failure_hides_internal_cause(
     backup_path = tmp_path / "backup.zip"
     with zipfile.ZipFile(backup_path, "w") as archive:
         archive.writestr("manifest.json", f'{{"astrbot_version": "{VERSION}"}}')
-        archive.writestr("databases/main_db.json", "{}")
+        archive.writestr("databases/main_db.json", json.dumps({"umo_aliases": []}))
     session = MagicMock()
     session.begin.return_value = _AsyncContext(None)
     main_db = MagicMock()

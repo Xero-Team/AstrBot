@@ -194,6 +194,17 @@ class SharedPreferences:
         if self._writer_task is not None:
             await self._writer_task
 
+    def invalidate_cache(self) -> None:
+        """Clear the in-memory preference overlay and temporary cache.
+
+        Call after external replacement of the ``preferences`` table (such as
+        backup restore) so subsequent reads load the restored rows from the
+        database instead of returning stale process-local overlay values.
+        """
+        with self._cache_lock:
+            self._cache.clear()
+            self.temporary_cache.clear()
+
     async def terminate(self) -> None:
         """Flush preference writes and stop the runtime-owned cache scheduler."""
         if self._terminated:

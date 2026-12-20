@@ -69,7 +69,7 @@ _SET_COOKIE_RESPONSE: dict[int | str, dict[str, Any]] = {
 _STATIC_FILE_SERVICE = StaticFileService()
 
 
-def get_service(request: Request) -> PluginDashboardService:
+async def get_service(request: Request) -> PluginDashboardService:
     return request.app.state.services.plugin_dashboard
 
 

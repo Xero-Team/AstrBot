@@ -27,19 +27,19 @@ async def require_config_scope(request: Request) -> AuthContext:
     return await require_scope(request, "config", authorize_action=False)
 
 
-def get_service(request: Request) -> ConfigProfileService:
+async def get_service(request: Request) -> ConfigProfileService:
     return request.app.state.services.config_profiles
 
 
-def get_routing_service(request: Request) -> ConfigRoutingService:
+async def get_routing_service(request: Request) -> ConfigRoutingService:
     return request.app.state.services.config_routes
 
 
-def get_display_service(request: Request) -> ConfigDisplayService:
+async def get_display_service(request: Request) -> ConfigDisplayService:
     return request.app.state.services.config_display
 
 
-def get_file_service(request: Request) -> ConfigFileService:
+async def get_file_service(request: Request) -> ConfigFileService:
     return request.app.state.services.config_files
 
 

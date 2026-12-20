@@ -20,7 +20,7 @@ from .auth import AuthContext, require_resource_action, require_scope
 router = APIRouter(tags=["Updates"])
 
 
-def get_service(request: Request) -> PipInstallService:
+async def get_service(request: Request) -> PipInstallService:
     return request.app.state.services.pip_install
 
 

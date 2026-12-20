@@ -24,7 +24,7 @@ async def require_btw_scope(request: Request) -> AuthContext:
     return auth
 
 
-def get_service(request: Request) -> BtwService:
+async def get_service(request: Request) -> BtwService:
     return request.app.state.services.btw
 
 

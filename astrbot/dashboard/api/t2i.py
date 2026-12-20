@@ -11,7 +11,7 @@ from .auth import AuthContext, require_scope
 router = APIRouter(tags=["Text To Image"])
 
 
-def get_service(request: Request) -> T2iService:
+async def get_service(request: Request) -> T2iService:
     return request.app.state.services.t2i
 
 

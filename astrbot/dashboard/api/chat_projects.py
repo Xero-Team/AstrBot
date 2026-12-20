@@ -19,7 +19,7 @@ from .auth import AuthContext, require_scope
 router = APIRouter(tags=["Chat Projects"])
 
 
-def get_service(request: Request) -> ChatUIProjectService:
+async def get_service(request: Request) -> ChatUIProjectService:
     return request.app.state.services.chat_projects
 
 

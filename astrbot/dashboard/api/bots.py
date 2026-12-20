@@ -48,11 +48,11 @@ async def require_bot_scope(request: Request) -> AuthContext:
     return auth
 
 
-def get_service(request: Request) -> BotConfigService:
+async def get_service(request: Request) -> BotConfigService:
     return request.app.state.services.bots
 
 
-def get_platform_service(request: Request) -> PlatformService:
+async def get_platform_service(request: Request) -> PlatformService:
     return request.app.state.services.platforms
 
 

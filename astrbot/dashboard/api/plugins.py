@@ -64,19 +64,19 @@ async def require_plugin_install_scope(request: Request) -> AuthContext:
     )
 
 
-def get_service(request: Request) -> PluginService:
+async def get_service(request: Request) -> PluginService:
     return request.app.state.services.plugins
 
 
-def get_config_display_service(request: Request) -> ConfigDisplayService:
+async def get_config_display_service(request: Request) -> ConfigDisplayService:
     return request.app.state.services.config_display
 
 
-def get_config_file_service(request: Request) -> ConfigFileService:
+async def get_config_file_service(request: Request) -> ConfigFileService:
     return request.app.state.services.config_files
 
 
-def get_plugin_catalog(request: Request) -> PluginCatalog:
+async def get_plugin_catalog(request: Request) -> PluginCatalog:
     return request.app.state.runtime.plugin_manager.catalog
 
 

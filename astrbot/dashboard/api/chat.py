@@ -33,7 +33,7 @@ _SSE_RESPONSE: dict[int | str, dict[str, Any]] = {
 }
 
 
-def get_service(request: Request) -> ChatService:
+async def get_service(request: Request) -> ChatService:
     return request.app.state.services.chat
 
 

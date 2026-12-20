@@ -31,7 +31,7 @@ _ARCHIVE_RESPONSE: dict[int | str, dict[str, Any]] = {
 }
 
 
-def get_service(request: Request) -> SkillsService:
+async def get_service(request: Request) -> SkillsService:
     return request.app.state.services.skills
 
 

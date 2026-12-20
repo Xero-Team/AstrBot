@@ -21,7 +21,7 @@ from .auth import AuthContext, require_scope
 router = APIRouter(tags=["Platforms"])
 
 
-def get_service(request: Request) -> PlatformService:
+async def get_service(request: Request) -> PlatformService:
     return request.app.state.services.platforms
 
 

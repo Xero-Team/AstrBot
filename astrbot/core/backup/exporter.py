@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import os
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -293,8 +294,11 @@ class AstrBotExporter:
         Path(output_dir).mkdir(parents=True, exist_ok=True)
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        zip_filename = f"astrbot_backup_{timestamp}.zip"
-        zip_path = os.path.join(output_dir, zip_filename)
+        # Allocate a unique ZIP per export so failure cleanup cannot remove a concurrent export.
+        fd, zip_path = tempfile.mkstemp(
+            prefix=f"astrbot_backup_{timestamp}_", suffix=".zip", dir=output_dir
+        )
+        os.close(fd)
 
         logger.info("开始导出备份")
 

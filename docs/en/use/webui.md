@@ -11,6 +11,7 @@ These entries match the default WebUI sidebar. If you customized the sidebar, ch
 | Previous entry point                            | Current entry point                                                                 |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Welcome / Welcome page                          | Overview (the `/welcome` URL remains available)                                     |
+| Embedded ChatBox (`/#/chatbox`)                 | Open ChatUI in the WebUI (`/#/chat`)                                                |
 | Providers → Add Provider → Agent Runner         | Config → Select a profile → AI → `…` next to the AI heading → Change execution mode |
 | Data / Dashboard                                | More Features → Data and Logs → Statistics                                          |
 | Conversation Management / Conversations         | More Features → Data and Logs → Conversations                                       |

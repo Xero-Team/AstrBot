@@ -38,7 +38,6 @@ import MainRoutes, {
   resolveDashboardWorkspaceRedirect,
 } from '@/router/MainRoutes';
 import AuthRoutes from '@/router/AuthRoutes';
-import ChatBoxRoutes from '@/router/ChatBoxRoutes';
 
 describe('final coverage push', () => {
   beforeEach(() => {
@@ -48,7 +47,6 @@ describe('final coverage push', () => {
   it('keeps route modules importable', async () => {
     expect(AuthRoutes.path).toBe('/auth');
     expect(AuthRoutes.meta).toEqual({ requiresAuth: false });
-    expect(ChatBoxRoutes.path).toBe('/chatbox');
     expect(MainRoutes.redirect).toBe('/welcome');
     expect(MainRoutes.meta).toEqual({ requiresAuth: true });
     expect(MainRoutes.children.map((route) => route.path)).not.toEqual(
@@ -65,8 +63,6 @@ describe('final coverage push', () => {
     const loaders = [
       MainRoutes.component,
       AuthRoutes.component,
-      ChatBoxRoutes.component,
-      ChatBoxRoutes.children[0]?.children?.[0]?.component,
       MainRoutes.children.find((route) => route.name === 'NativeKnowledgeBase')
         ?.children,
       MainRoutes.children.find((route) => route.name === 'Alkaid')?.children,

@@ -1,7 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router';
 import MainRoutes from './MainRoutes';
 import AuthRoutes from './AuthRoutes';
-import ChatBoxRoutes from './ChatBoxRoutes';
 import SharedRoutes from './SharedRoutes';
 import { useRouterLoadingStore } from '@/stores/routerLoading';
 import {
@@ -11,7 +10,7 @@ import {
 
 export const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
-  routes: [MainRoutes, AuthRoutes, ChatBoxRoutes, SharedRoutes],
+  routes: [MainRoutes, AuthRoutes, SharedRoutes],
 });
 
 interface AuthStore {

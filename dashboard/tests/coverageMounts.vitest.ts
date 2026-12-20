@@ -131,7 +131,6 @@ import { useCommonStore } from '@/stores/common';
 import { useCustomizerStore } from '@/stores/customizer';
 import MainRoutes from '@/router/MainRoutes';
 import AuthRoutes from '@/router/AuthRoutes';
-import ChatBoxRoutes from '@/router/ChatBoxRoutes';
 import KBDetail from '@/views/knowledge-base/KBDetail.vue';
 import DocumentsTab from '@/views/knowledge-base/components/DocumentsTab.vue';
 import T2ITemplateEditor from '@/components/shared/T2ITemplateEditor.vue';
@@ -183,11 +182,6 @@ describe('high-value coverage mounts', () => {
       }>),
       ...((
         AuthRoutes as {
-          children?: Array<{ component?: () => Promise<unknown> }>;
-        }
-      ).children || []),
-      ...((
-        ChatBoxRoutes as {
           children?: Array<{ component?: () => Promise<unknown> }>;
         }
       ).children || []),

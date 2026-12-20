@@ -19,15 +19,7 @@ export interface Session {
   created_at: string;
 }
 
-function hasStatusCode(error: unknown, statusCode: number): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  const response = (error as { response?: { status?: number } }).response;
-  return response?.status === statusCode;
-}
-
-export function useSessions(chatboxMode: boolean = false) {
+export function useSessions() {
   const router = useRouter();
   const toast = useToast();
   const { tm } = useModuleI18n('features/chat');
@@ -123,9 +115,6 @@ export function useSessions(chatboxMode: boolean = false) {
     } catch (err) {
       if (requestId !== sessionsRequestId) return;
       sessionsPagination.error = true;
-      if (hasStatusCode(err, 401)) {
-        void router.push('/auth/login?redirect=/chatbox');
-      }
       console.error(err);
     } finally {
       if (requestId === sessionsRequestId) sessionsPagination.loading = false;
@@ -170,8 +159,7 @@ export function useSessions(chatboxMode: boolean = false) {
       }
 
       // 更新 URL
-      const basePath = chatboxMode ? '/chatbox' : '/chat';
-      void router.push(`${basePath}/${sessionId}`);
+      void router.push(`/chat/${sessionId}`);
 
       // 确保新创建的会话被选中高亮
       selectedSessions.value = [sessionId];
@@ -327,8 +315,7 @@ export function useSessions(chatboxMode: boolean = false) {
     currSessionId.value = '';
     selectedSessions.value = [];
 
-    const basePath = chatboxMode ? '/chatbox' : '/chat';
-    void router.push(basePath);
+    void router.push('/chat');
 
     if (closeMobileSidebar) {
       closeMobileSidebar();

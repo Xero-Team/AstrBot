@@ -52,7 +52,7 @@ from astrbot.core.star.star_handler import (
 )
 from astrbot.core.star.star_manager import PluginManager
 from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
-from astrbot.core.utils.pip_installer import PipInstallError
+from astrbot.core.utils.pip_installer import PipInstaller, PipInstallError
 from astrbot.core.utils.requirements_utils import MissingRequirementsPlan
 from astrbot.core.utils.task_utils import cancel_tracked_tasks
 
@@ -3832,3 +3832,61 @@ async def test_install_plugin_staging_root_does_not_shadow_the_marker_file(
 
     assert marker.is_file()
     assert events[-1] == ("load", TEST_PLUGIN_DIR)
+
+
+@pytest.mark.asyncio
+async def test_import_plugin_uses_install_import_guard_without_deadlocking_on_install(
+    plugin_manager_pm: PluginManager, local_updator: Path, monkeypatch
+):
+    requirements_path = local_updator / "requirements.txt"
+    requirements_path.write_text("networkx\n", encoding="utf-8")
+    sentinel_module = object()
+    attempts = {"count": 0}
+    events = []
+    pip_installer = PipInstaller("")
+    monkeypatch.setattr(plugin_manager_pm.packages, "_pip_installer", pip_installer)
+    install_lock = pip_installer._install_lock
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(
+        loader_module,
+        "plan_missing_requirements_install",
+        lambda requirements_path: MissingRequirementsPlan(
+            missing_names=frozenset({"networkx"}),
+            install_lines=("networkx>=3",),
+            version_mismatch_names=frozenset({"networkx"}),
+        ),
+    )
+
+    async def mock_ensure_requirements(plugin_dir_path, plugin_label):
+        del plugin_dir_path, plugin_label
+        assert not install_lock.locked()
+        async with install_lock:
+            events.append("install")
+
+    monkeypatch.setattr(
+        plugin_manager_pm.packages,
+        "ensure_requirements",
+        mock_ensure_requirements,
+    )
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        del name, globals, locals, fromlist, level
+        assert install_lock.locked()
+        attempts["count"] += 1
+        events.append(f"import-{attempts['count']}")
+        if attempts["count"] == 1:
+            raise ModuleNotFoundError("networkx")
+        return sentinel_module
+
+    monkeypatch.setattr(loader_module, "import_module", fake_import)
+
+    module = await plugin_manager_pm.loader.import_with_dependency_recovery(
+        path="data.plugins.helloworld.main",
+        module_str="main",
+        root_dir_name=TEST_PLUGIN_DIR,
+        requirements_path=str(requirements_path),
+    )
+
+    assert module is sentinel_module
+    assert events == ["import-1", "install", "import-2"]

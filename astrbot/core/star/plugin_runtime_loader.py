@@ -458,11 +458,13 @@ class PluginRuntimeLoader:
         recovery_state = self._recovery_state(requirements_path, reserved=reserved)
         if recovery_state.mode is ImportDependencyRecoveryMode.PRELOAD_AND_RECOVER:
             try:
-                self._packages.prefer_installed_dependencies(requirements_path)
+                async with self._packages.install_import_guard():
+                    self._packages.prefer_installed_dependencies(requirements_path)
             except Exception as exc:
                 logger.info("插件 %s 预加载已安装依赖失败: %s", root_dir_name, exc)
         try:
-            module = module_importer(path, fromlist=[module_str])
+            async with self._packages.install_import_guard():
+                module = module_importer(path, fromlist=[module_str])
             if (
                 recovery_state.install_plan is not None
                 and recovery_state.install_plan.missing_names
@@ -481,14 +483,15 @@ class PluginRuntimeLoader:
                 ImportDependencyRecoveryMode.PRELOAD_AND_RECOVER,
                 ImportDependencyRecoveryMode.RECOVER_ON_FAILURE,
             }:
-                recovered_module = self._try_import_from_installed_dependencies(
-                    path=path,
-                    module_str=module_str,
-                    root_dir_name=root_dir_name,
-                    requirements_path=requirements_path,
-                    import_exc=import_exc,
-                    module_importer=module_importer,
-                )
+                async with self._packages.install_import_guard():
+                    recovered_module = self._try_import_from_installed_dependencies(
+                        path=path,
+                        module_str=module_str,
+                        root_dir_name=root_dir_name,
+                        requirements_path=requirements_path,
+                        import_exc=import_exc,
+                        module_importer=module_importer,
+                    )
                 if recovered_module is not None:
                     return recovered_module
             elif (
@@ -502,7 +505,8 @@ class PluginRuntimeLoader:
                 )
             plugin_dir_path = os.path.dirname(requirements_path)
             await self._packages.ensure_requirements(plugin_dir_path, root_dir_name)
-            return module_importer(path, fromlist=[module_str])
+            async with self._packages.install_import_guard():
+                return module_importer(path, fromlist=[module_str])
 
     @staticmethod
     def related_modules(plugin_root_dir: str, *, reserved: bool) -> list[str]:

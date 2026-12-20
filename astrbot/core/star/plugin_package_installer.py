@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -113,6 +114,10 @@ class PluginPackageInstaller:
         self._pip_installer.prefer_installed_dependencies(
             requirements_path=requirements_path,
         )
+
+    def install_import_guard(self) -> AbstractAsyncContextManager[None]:
+        """Serialize plugin imports with active package installation subprocesses."""
+        return self._pip_installer.install_import_guard()
 
     @staticmethod
     def _read_plugin_info(plugin_path: str, plugin) -> dict[str, str | None] | None:

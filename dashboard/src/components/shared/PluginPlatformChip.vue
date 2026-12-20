@@ -55,23 +55,23 @@ const platformDetails = computed(() => {
               v-if="platformDetails.some((p) => p.icon)"
               class="d-flex align-center mr-1"
             >
-              <v-avatar
+              <span
                 v-for="(platform, index) in platformDetails.slice(0, 5)"
                 :key="index"
-                :size="size === 'x-small' ? 12 : 14"
                 class="platform-mini-icon"
+                :class="{ 'platform-mini-icon--x-small': size === 'x-small' }"
                 :style="{
                   marginLeft: index > 0 ? '-4px' : '0',
                   zIndex: 10 - index,
                 }"
               >
-                <v-img v-if="platform.icon" :src="platform.icon"></v-img>
+                <img v-if="platform.icon" :src="platform.icon" alt="" />
                 <v-icon
                   v-else
                   icon="mdi-circle-small"
                   :size="size === 'x-small' ? 8 : 10"
                 ></v-icon>
-              </v-avatar>
+              </span>
             </div>
 
             <span class="text-caption font-weight-bold">
@@ -98,9 +98,12 @@ const platformDetails = computed(() => {
           class="px-2"
         >
           <template #prepend>
-            <v-avatar v-if="platform.icon" size="14" class="mr-2">
-              <v-img :src="platform.icon"></v-img>
-            </v-avatar>
+            <span
+              v-if="platform.icon"
+              class="platform-mini-icon platform-mini-icon--list mr-2"
+            >
+              <img :src="platform.icon" alt="" />
+            </span>
             <v-icon v-else icon="mdi-apps" size="12" class="mr-2"></v-icon>
           </template>
           <v-list-item-title class="plugin-platform-menu__title">
@@ -124,8 +127,30 @@ const platformDetails = computed(() => {
 }
 
 .platform-mini-icon {
-  border: 1px solid rgba(var(--v-theme-info), 0.3);
-  background: rgba(var(--v-theme-surface));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.platform-mini-icon--x-small {
+  width: 10px;
+  height: 10px;
+}
+
+.platform-mini-icon--list {
+  width: 15px;
+  height: 15px;
+}
+
+/* Keep the whole logo visible: platform logos are not square, cropping them to the
+   icon box cuts off edges, so scale to fit instead of filling. */
+.platform-mini-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .plugin-platform-chip:hover {

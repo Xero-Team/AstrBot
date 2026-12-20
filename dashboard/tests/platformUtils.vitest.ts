@@ -12,7 +12,7 @@ describe('platformUtils', () => {
     expect(getTutorialLink('napcat', 'en-US')).toBe(
       '/help/en/platform/napcat.html',
     );
-    expect(getPlatformDisplayName('napcat')).toBe('napcat (NapCat WebSocket)');
+    expect(getPlatformDisplayName('napcat')).toBe('NapCat (OneBot v11)');
     expect(getPlatformIcon('napcat')).toBeTruthy();
     expect(getPlatformColor('napcat')).toBe('blue');
   });

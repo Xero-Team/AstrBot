@@ -450,7 +450,7 @@ CONFIG_METADATA_2 = {
                 "description": "消息平台适配器",
                 "type": "list",
                 "config_template": {
-                    "QQ 官方机器人(Websocket, 推荐)": {
+                    "QQ 官方机器人（Websocket, 推荐）": {
                         "id": "default",
                         "type": "qq_official",
                         "enable": True,
@@ -459,7 +459,7 @@ CONFIG_METADATA_2 = {
                         "enable_group_c2c": True,
                         "enable_guild_direct_message": True,
                     },
-                    "QQ 官方机器人(Webhook)": {
+                    "QQ 官方机器人（Webhook）": {
                         "id": "default",
                         "type": "qq_official_webhook",
                         "enable": True,
@@ -481,7 +481,7 @@ CONFIG_METADATA_2 = {
                         "forward_message_max_retries": 3,
                         "forward_message_fallback_enabled": True,
                     },
-                    "飞书(Lark)": {
+                    "飞书（Lark）": {
                         "id": "lark",
                         "type": "lark",
                         "enable": True,
@@ -525,7 +525,7 @@ CONFIG_METADATA_2 = {
                         "callback_server_host": "127.0.0.1",
                         "port": 6198,
                     },
-                    "企业微信(含微信客服)": {
+                    "企业微信（含微信客服）": {
                         "id": "wecom",
                         "type": "wecom",
                         "enable": True,
@@ -555,7 +555,7 @@ CONFIG_METADATA_2 = {
                         "port": 6194,
                         "active_send_mode": False,
                     },
-                    "钉钉(DingTalk)": {
+                    "钉钉（DingTalk）": {
                         "id": "dingtalk",
                         "type": "dingtalk",
                         "enable": True,

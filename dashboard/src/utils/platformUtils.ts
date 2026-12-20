@@ -1,9 +1,14 @@
 import { reactive } from 'vue';
 import { botApi, fileApi } from '@/api/v1';
+import { useModuleI18n } from '@/i18n/composables';
 // ?no-inline keeps the asset URL matchable by the dark mode CSS rules.
 import matrixIcon from '@/assets/images/platform_logos/matrix.svg?no-inline';
 import mattermostIcon from '@/assets/images/platform_logos/mattermost.svg?no-inline';
 import { docsHref } from '@/utils/docsHref';
+
+// Platform display names live in the extension locale bundle so the plugin card
+// shows the same wording as the platform templates in the "create bot" dialog.
+const { getRaw: getModuleValue } = useModuleI18n('features/extension');
 
 const PLATFORM_ICON_URLS: Record<string, string> = {
   aiocqhttp: new URL(
@@ -85,26 +90,6 @@ const TUTORIAL_PATHS: Record<string, string> = {
   line: 'platform/line.html',
   matrix: 'platform/matrix.html',
   mattermost: 'platform/mattermost.html',
-};
-
-const PLATFORM_DISPLAY_NAMES: Record<string, string> = {
-  aiocqhttp: 'aiocqhttp (OneBot v11)',
-  napcat: 'napcat (NapCat WebSocket)',
-  qq_official: 'qq_official (QQ 官方机器人平台)',
-  weixin_official_account: 'weixin_official_account (微信公众号)',
-  wecom: 'wecom (企业微信应用)',
-  wecom_ai_bot: 'wecom_ai_bot (企业微信智能机器人)',
-  lark: 'lark (飞书)',
-  dingtalk: 'dingtalk (钉钉)',
-  telegram: 'telegram (Telegram)',
-  discord: 'discord (Discord)',
-  misskey: 'misskey (Misskey)',
-  slack: 'slack (Slack)',
-  kook: 'kook (KOOK)',
-  vocechat: 'vocechat (VoceChat)',
-  satori: 'satori (Satori)',
-  line: 'line (LINE)',
-  matrix: 'matrix (Matrix)',
 };
 
 const PLATFORM_COLORS: Record<string, string> = {
@@ -227,7 +212,8 @@ export function getPlatformDescription(
 }
 
 export function getPlatformDisplayName(platformId: string): string {
-  return PLATFORM_DISPLAY_NAMES[platformId] || platformId;
+  const localized = getModuleValue(`platformTypes.${platformId}`);
+  return typeof localized === 'string' && localized ? localized : platformId;
 }
 
 export function getPlatformColor(platformId: string): string {

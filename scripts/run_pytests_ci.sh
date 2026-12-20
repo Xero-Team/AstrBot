@@ -23,4 +23,4 @@ if ((${#PYTEST_TARGETS[@]} > 0)); then
 else
   echo "[ci] running tests: <pytest testpaths>"
 fi
-uv run pytest "${PYTEST_TARGETS[@]}"
+uv run pytest --durations=25 "${PYTEST_TARGETS[@]}"

@@ -599,3 +599,13 @@ async def test_tool_loop_agent_forwards_extra_user_content_parts(monkeypatch):
 
     request = runner.reset.await_args.kwargs["request"]
     assert request.extra_user_content_parts == parts
+
+
+def test_model_capability_exposes_rerank_providers():
+    context = make_initialized_context()
+    rerank = SimpleNamespace(name="rerank")
+    context.provider_manager.rerank_provider_insts = [rerank]
+    plugin_context = PluginContext.from_execution_context(context)
+
+    assert context.get_all_rerank_providers() == [rerank]
+    assert plugin_context.models.rerank() == (rerank,)

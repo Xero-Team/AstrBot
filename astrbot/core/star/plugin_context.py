@@ -42,6 +42,7 @@ from astrbot.core.provider.provider import (
     EmbeddingProvider,
     Provider,
     Providers,
+    RerankProvider,
     STTProvider,
     TTSProvider,
 )
@@ -410,6 +411,10 @@ class ModelCapability:
     def embeddings(self) -> tuple[EmbeddingProvider, ...]:
         """Return configured embedding providers."""
         return tuple(self._execution.get_all_embedding_providers())
+
+    def rerank(self) -> tuple[RerankProvider, ...]:
+        """Return configured rerank providers."""
+        return tuple(self._execution.get_all_rerank_providers())
 
     def classifiers(self) -> tuple[ClassifierProvider, ...]:
         """Return configured typed classifier providers."""

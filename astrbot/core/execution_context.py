@@ -655,6 +655,10 @@ class CoreExecutionContext:
         """获取所有用于 Embedding 任务的 Provider。"""
         return self.provider_manager.embedding_provider_insts
 
+    def get_all_rerank_providers(self) -> list[RerankProvider]:
+        """Return all configured rerank providers."""
+        return self.provider_manager.rerank_provider_insts
+
     def get_all_classifier_providers(self) -> list[ClassifierProvider]:
         """Return all providers that expose typed classifier decisions."""
         return self.provider_manager.classifier_provider_insts

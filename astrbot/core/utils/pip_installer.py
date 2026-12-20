@@ -192,19 +192,23 @@ async def _run_subprocess_streaming(
     Returns:
         Tuple of the process exit code and the bounded tail of decoded output lines.
     """
-    subprocess_kwargs: dict[str, object] = {
-        "stdout": asyncio.subprocess.PIPE,
-        "stderr": asyncio.subprocess.STDOUT,
-        "env": dict(env) if env is not None else None,
-    }
+    child_env = dict(env) if env is not None else None
     if sys.platform == "win32":
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        if creationflags:
-            subprocess_kwargs["creationflags"] = creationflags
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=child_env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     else:
-        subprocess_kwargs["start_new_session"] = True
-
-    process = await asyncio.create_subprocess_exec(*cmd, **subprocess_kwargs)
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=child_env,
+            start_new_session=True,
+        )
     output_lines: deque[str] = deque(maxlen=_MAX_PIP_OUTPUT_LINES)
     try:
         native_decoder = codecs.getincrementaldecoder(locale.getencoding())

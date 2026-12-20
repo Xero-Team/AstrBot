@@ -64,7 +64,7 @@ function setup(status, modelValue = {}, os = 'linux') {
     ts.ModuleKind.None,
   );
   const component = vm.runInContext(
-    `${script}\n${setupScript}\n;({ policy, updatePermission, runtime, executionBlockedRoles, isolationFailureReason, permissionLocks, networkAlwaysOn, networkAlwaysOnHint, isolationUnavailableAlert, executionUnavailableHint })`,
+    `${script}\n${setupScript}\n;({ policy, updatePermission, runtime, executionBlockedRoles, isolationFailureReason, permissionLocks, networkAlwaysOn, networkAlwaysOnHint, isolationUnavailableAlert, executionUnavailableHint, canEditNetworkRules, openNetworkDialog, saveNetworkDialog, networkDialog, dialogRole, draft })`,
     scope,
   );
   component.runtime.value = {
@@ -77,6 +77,7 @@ function setup(status, modelValue = {}, os = 'linux') {
     configured: (role) =>
       JSON.parse(JSON.stringify(component.policy(role, false))),
     saved: () => JSON.parse(JSON.stringify(saved)),
+    hasSaved: () => saved !== undefined,
   };
 }
 
@@ -186,6 +187,61 @@ test('enabling host execution while isolation is unavailable selects the native 
   assert.equal(saved().member.network.allow_private_network, true);
   assert.equal(saved().member.network.allow_loopback, true);
   assert.equal(saved().member.unix_sockets.mode, 'allow_all');
+});
+
+test('host execution grant clears sandbox-only rules while isolation is unavailable', () => {
+  const blockedHost = {
+    ...restrictedMember,
+    filesystem_scope: 'host',
+    allow_execution: false,
+    network: {
+      ...restrictedMember.network,
+      mode: 'unrestricted',
+      allowed_domains: ['allowed.example'],
+      denied_domains: ['blocked.example'],
+      allow_private_network: true,
+      allow_loopback: true,
+    },
+    filesystem: { deny_read: ['/etc/secret'], deny_write: ['/var/tmp'] },
+    unix_sockets: { mode: 'deny', allowed_paths: ['/tmp/agent.sock'] },
+  };
+  const { component, policy, configured, saved } = setup('unavailable', {
+    member: blockedHost,
+  });
+  assert.equal(policy('member').allow_execution, false);
+  component.updatePermission('member', { allow_execution: true });
+  assert.equal(saved().member.allow_execution, true);
+  assert.deepEqual(saved().member.network, {
+    mode: 'unrestricted',
+    allowed_domains: [],
+    denied_domains: [],
+    allow_private_network: true,
+    allow_loopback: true,
+  });
+  assert.deepEqual(saved().member.filesystem, {
+    deny_read: [],
+    deny_write: [],
+  });
+  assert.deepEqual(saved().member.unix_sockets, {
+    mode: 'allow_all',
+    allowed_paths: [],
+  });
+  assert.deepEqual(configured('member'), saved().member);
+  assert.equal(policy('member').allow_execution, true);
+});
+
+test('network rules stay locked while the network control is locked', () => {
+  const { component, hasSaved } = setup('missing', { admin: nativeAdmin });
+  assert.equal(component.canEditNetworkRules('admin'), false);
+  component.openNetworkDialog('admin');
+  assert.equal(component.networkDialog.value, false);
+  component.dialogRole.value = 'admin';
+  component.draft.allowed_domains = 'example.com';
+  component.saveNetworkDialog();
+  assert.equal(hasSaved(), false);
+
+  const detected = setup('detected', { admin: nativeAdmin });
+  assert.equal(detected.component.canEditNetworkRules('admin'), true);
 });
 
 test('native policy bypasses unavailable isolation because it needs no sandbox', () => {

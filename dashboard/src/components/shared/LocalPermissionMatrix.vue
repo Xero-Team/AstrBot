@@ -125,11 +125,7 @@
               <v-btn
                 variant="text"
                 size="small"
-                :disabled="
-                  !runtime ||
-                  !policy(role, false).allow_execution ||
-                  policy(role, false).network.mode === 'off'
-                "
+                :disabled="!canEditNetworkRules(role)"
                 @click="openNetworkDialog(role)"
               >
                 {{ tm('networkRules') }}
@@ -262,7 +258,9 @@
           </v-btn>
           <v-btn
             color="primary"
-            :disabled="dialogErrors.length > 0"
+            :disabled="
+              dialogErrors.length > 0 || !canEditNetworkRules(dialogRole)
+            "
             @click="saveNetworkDialog"
           >
             {{ tm('dialog.save') }}
@@ -645,13 +643,16 @@ function updatePermission(
     updated.filesystem_scope === 'host'
   ) {
     // Enabling execution on a host-scoped policy while isolation is
-    // unavailable selects the native execution tuple.
+    // unavailable selects the complete native execution tuple.
     updated.network = {
       ...updated.network,
       mode: 'unrestricted',
+      allowed_domains: [],
+      denied_domains: [],
       allow_private_network: true,
       allow_loopback: true,
     };
+    updated.filesystem = { deny_read: [], deny_write: [] };
     updated.unix_sockets = { mode: 'allow_all', allowed_paths: [] };
   }
   if (
@@ -709,7 +710,17 @@ function socketPathFieldRules(value: string): true | string {
   return result.errors[0] ?? true;
 }
 
+function canEditNetworkRules(role: PermissionRole): boolean {
+  return (
+    !permissionLocks.value[role].network &&
+    Boolean(runtime.value) &&
+    policy(role, false).allow_execution &&
+    policy(role, false).network.mode !== 'off'
+  );
+}
+
 function openNetworkDialog(role: PermissionRole): void {
+  if (!canEditNetworkRules(role)) return;
   dialogRole.value = role;
   fillDraft(role);
   validateNetworkDraft();
@@ -775,6 +786,7 @@ function validateSocketDraft(): void {
 }
 
 function saveNetworkDialog(): void {
+  if (permissionLocks.value[dialogRole.value].network) return;
   validateNetworkDraft();
   if (dialogErrors.value.length > 0) return;
   updatePermission(dialogRole.value, {

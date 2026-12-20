@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -10,14 +10,15 @@ from astrbot.core.backup.importer import AstrBotImporter
 async def test_export_failure_removes_partial_archive(tmp_path):
     exporter = AstrBotExporter(
         main_db=MagicMock(),
-        kb_manager=MagicMock(),
+        kb_manager=None,
         config_path=str(tmp_path / "cmd_config.json"),
     )
+    exporter._export_main_database = AsyncMock(return_value={})
 
-    async def fail_stage(*_args, **_kwargs):
+    def fail_sync(*_args, **_kwargs):
         raise RuntimeError("database unavailable")
 
-    exporter._export_main_database_stage = fail_stage  # type: ignore[method-assign]
+    exporter._export_all_sync = fail_sync  # type: ignore[method-assign]
     output_dir = tmp_path / "backups"
 
     with pytest.raises(RuntimeError, match="database unavailable"):

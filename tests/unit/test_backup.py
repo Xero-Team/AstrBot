@@ -296,6 +296,188 @@ class TestAstrBotExporter:
             Path(ok_res)
         ]
 
+    @pytest.mark.asyncio
+    async def test_export_all_streams_sqlite_off_event_loop(
+        self, temp_backup_dir, tmp_path, monkeypatch
+    ):
+        """SQLite streaming runs off the event loop with consistent WAL snapshot."""
+        import threading
+        from datetime import UTC
+
+        source, target = (
+            SQLiteDatabase(str(tmp_path / "source.db")),
+            SQLiteDatabase(str(tmp_path / "target.db")),
+        )
+        monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+        monkeypatch.setattr("astrbot.core.backup.exporter.MAIN_DB_STREAM_BATCH_SIZE", 5)
+        monkeypatch.setattr(
+            "astrbot.core.backup.exporter.get_backup_directories", lambda: {}
+        )
+        monkeypatch.setattr(
+            "astrbot.core.backup._importer_files.get_backup_directories", lambda: {}
+        )
+        try:
+            now = datetime.now(UTC)
+            async with source.get_db() as s, s.begin():
+                for i in range(12):
+                    s.add(
+                        po.PlatformStat(
+                            timestamp=now,
+                            platform_id=f"p{i}",
+                            platform_type="qq",
+                            count=i,
+                        )
+                    )
+                s.add(
+                    po.Preference(
+                        scope="global",
+                        scope_id="global",
+                        key="before",
+                        value={"label": "中文"},
+                    )
+                )
+
+            exporter = AstrBotExporter(
+                source, config_path=str(tmp_path / "missing.json")
+            )
+            loop, loop_tid = asyncio.get_running_loop(), threading.get_ident()
+            worker_tids, reached, allow, orig = (
+                set(),
+                asyncio.Event(),
+                threading.Event(),
+                exporter._model_to_dict,
+            )
+
+            def gated(record):
+                worker_tids.add(threading.get_ident())
+                if not reached.is_set():
+                    loop.call_soon_threadsafe(reached.set)
+                    assert allow.wait(timeout=5.0), "Event loop was blocked"
+                return orig(record)
+
+            monkeypatch.setattr(exporter, "_model_to_dict", gated)
+            stages: list[str] = []
+
+            async def on_progress(stage, *_):
+                stages.append(stage)
+
+            task = asyncio.create_task(
+                exporter.export_all(str(temp_backup_dir), on_progress)
+            )
+            try:
+                await asyncio.wait_for(reached.wait(), timeout=5.0)
+                async with source.get_db() as s, s.begin():
+                    s.add(
+                        po.Preference(
+                            scope="global",
+                            scope_id="global",
+                            key="after",
+                            value={"v": 2},
+                        )
+                    )
+                allow.set()
+                zip_path = await task
+            finally:
+                allow.set()
+                if not task.done():
+                    await asyncio.gather(task, return_exceptions=True)
+
+            assert worker_tids and loop_tid not in worker_tids
+            assert "main_db" in stages and "manifest" in stages
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                manifest = json.loads(zf.read("manifest.json"))
+                raw = zf.read("databases/main_db.json")
+                assert manifest["statistics"]["main_db"]["platform_stats"] == 12
+                assert manifest["statistics"]["main_db"]["preferences"] == 1
+                assert (
+                    manifest["checksums"]["databases/main_db.json"]
+                    == "sha256:" + hashlib.sha256(raw).hexdigest()
+                )
+
+            res = await AstrBotImporter(
+                target, config_path=str(tmp_path / "missing.json")
+            ).import_all(zip_path)
+            assert res.success, res.errors
+            async with target.get_db() as s:
+                assert (
+                    len((await s.execute(select(po.PlatformStat))).scalars().all())
+                    == 12
+                )
+                prefs = (await s.execute(select(po.Preference))).scalars().all()
+                assert {r.key: r.value for r in prefs} == {"before": {"label": "中文"}}
+        finally:
+            await source.engine.dispose()
+            await target.engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_export_all_cancellation_cleans_up_partial_zip(
+        self, temp_backup_dir, tmp_path, monkeypatch
+    ):
+        """Cancelling an in-flight export waits for worker exit and removes partial ZIP."""
+        import threading
+
+        source = SQLiteDatabase(str(tmp_path / "source.db"))
+        monkeypatch.setattr("astrbot.core.backup.exporter.MAIN_DB_STREAM_BATCH_SIZE", 2)
+        monkeypatch.setattr(
+            "astrbot.core.backup.exporter.get_backup_directories", lambda: {}
+        )
+        try:
+            async with source.get_db() as s, s.begin():
+                for i in range(6):
+                    s.add(
+                        po.Preference(
+                            scope="global",
+                            scope_id="global",
+                            key=f"c{i}",
+                            value={"i": i},
+                        )
+                    )
+
+            exporter = AstrBotExporter(
+                source, config_path=str(tmp_path / "missing.json")
+            )
+            loop = asyncio.get_running_loop()
+            reached, allow, exited = (
+                asyncio.Event(),
+                threading.Event(),
+                threading.Event(),
+            )
+            orig_dump, orig_sync = exporter._model_to_dict, exporter._export_all_sync
+
+            def tracked_sync(*args, **kwargs):
+                try:
+                    return orig_sync(*args, **kwargs)
+                finally:
+                    exited.set()
+
+            def gated(record):
+                if not reached.is_set():
+                    loop.call_soon_threadsafe(reached.set)
+                    allow.wait(timeout=5.0)
+                return orig_dump(record)
+
+            monkeypatch.setattr(exporter, "_export_all_sync", tracked_sync)
+            monkeypatch.setattr(exporter, "_model_to_dict", gated)
+
+            task = asyncio.create_task(exporter.export_all(str(temp_backup_dir)))
+            try:
+                await asyncio.wait_for(reached.wait(), timeout=5.0)
+                task.cancel()
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert not task.done() and not exited.is_set()
+                allow.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert exited.is_set()
+                assert list(temp_backup_dir.glob("*.zip")) == []
+            finally:
+                allow.set()
+                if not task.done():
+                    await asyncio.gather(task, return_exceptions=True)
+        finally:
+            await source.engine.dispose()
+
 
 class TestAstrBotImporter:
     """AstrBotImporter 类测试"""
@@ -1594,12 +1776,10 @@ async def test_kb_source_blobs_export_import_roundtrip(tmp_path):
     (files_dir / "doc-1").write_bytes(b"stored source unique")
     (files_dir / "doc-1.staging").write_bytes(b"staging leftover")
     (files_dir / "doc-1.bak").write_bytes(b"bak leftover")
-    helper = MagicMock()
-    helper.kb_files_dir = files_dir
     exporter = AstrBotExporter.__new__(AstrBotExporter)
     zip_path = tmp_path / "backup.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
-        await exporter._export_kb_source_files(zf, helper, kb_id)
+        exporter._export_kb_source_files(zf, kb_id, files_dir)
         names = zf.namelist()
         assert f"files/kb_files/{kb_id}/doc-1" in names
         assert f"files/kb_files/{kb_id}/doc-1.staging" not in names
@@ -1689,7 +1869,7 @@ async def test_restored_source_blob_can_reindex(tmp_path):
         exporter = AstrBotExporter.__new__(AstrBotExporter)
         zip_path = tmp_path / "kb.zip"
         with zipfile.ZipFile(zip_path, "w") as zf:
-            await exporter._export_kb_source_files(zf, helper, helper.kb.kb_id)
+            exporter._export_kb_source_files(zf, helper.kb.kb_id, helper.kb_files_dir)
         blob = helper.kb_files_dir / uploaded.document.doc_id
         blob.unlink()
         importer = AstrBotImporter.__new__(AstrBotImporter)
@@ -1719,10 +1899,11 @@ async def test_backup_round_trips_backend_vector_index(tmp_path, filename):
     (kb_dir / filename).write_bytes(b"vector-index")
 
     zip_path = tmp_path / "kb-index.zip"
+    snapshot = tmp_path / f"snapshot-{filename}"
+    snapshot.write_bytes(b"vector-index")
     exporter = AstrBotExporter.__new__(AstrBotExporter)
-    helper = SimpleNamespace(kb_dir=kb_dir)
     with zipfile.ZipFile(zip_path, "w") as zf:
-        await exporter._export_kb_vector_index(zf, helper, kb_id)
+        exporter._export_kb_vector_index(zf, kb_id, [(filename, snapshot)])
     with zipfile.ZipFile(zip_path) as zf:
         assert f"databases/kb_{kb_id}/{filename}" in zf.namelist()
 
@@ -1919,7 +2100,7 @@ async def test_export_kb_metadata_fails_the_backup_on_table_error():
             return None
 
     session = MagicMock()
-    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+    session.execute = AsyncMock(side_effect=[None, RuntimeError("db down")])
     kb_manager = SimpleNamespace(
         kb_db=SimpleNamespace(get_db=lambda: _Context()),
     )
@@ -2109,7 +2290,7 @@ async def test_export_directories_skips_rebuildable_cache_dirs(tmp_path, monkeyp
     exporter = AstrBotExporter(main_db=MagicMock())
     zip_path = tmp_path / "backup.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
-        stats = await exporter._export_directories(zf)
+        stats = exporter._export_directories(zf)
         names = set(zf.namelist())
 
     assert "directories/plugins/demo/main.py" in names
@@ -2157,7 +2338,7 @@ async def test_export_directories_aggregates_unreadable_file_skips(
     )
     exporter = AstrBotExporter(main_db=MagicMock())
     with patch("astrbot.core.backup.exporter.logger.warning") as warning_mock:
-        stats = await exporter._export_directories(_FailingZip())
+        stats = exporter._export_directories(_FailingZip())
 
     assert stats["plugins"] == {"files": 0, "size": 0}
     warning_mock.assert_called_once()
@@ -2436,14 +2617,18 @@ async def test_replace_restore_rolls_back_real_delete_when_import_fails(
 
 
 @pytest.mark.asyncio
-async def test_export_kb_stage_includes_unloaded_doc_db_index_media_and_sources(
-    tmp_path,
+async def test_export_all_includes_unloaded_doc_db_index_media_and_sources(
+    tmp_path, monkeypatch
 ):
     """Unloaded or failed KBs still export their on-disk state and manifest files."""
     from astrbot.core.db.vec_db.document_storage import DocumentStorage
     from astrbot.core.knowledge_base.kb_db_sqlite import KBSQLiteDatabase
     from astrbot.core.knowledge_base.models import KnowledgeBase
 
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        "astrbot.core.backup.exporter.get_backup_directories", lambda: {}
+    )
     kb_id = "unloaded-kb"
     kb_root = tmp_path / "kb_root"
     kb_root.mkdir()
@@ -2477,25 +2662,19 @@ async def test_export_kb_stage_includes_unloaded_doc_db_index_media_and_sources(
         exporter = AstrBotExporter(
             main_db=MagicMock(),
             kb_manager=SimpleNamespace(kb_insts={}, kb_db=db),
+            config_path=str(tmp_path / "missing-config.json"),
         )
-        zip_path = tmp_path / "backup.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            kb_meta = await exporter._export_kb_stage(zf, None)
+        exporter._export_main_database = AsyncMock(return_value={})
+        zip_path = await exporter.export_all(output_dir=str(tmp_path / "backups"))
         with zipfile.ZipFile(zip_path) as zf:
             names = set(zf.namelist())
             documents = json.loads(zf.read(f"databases/kb_{kb_id}/documents.json"))
+            manifest = json.loads(zf.read("manifest.json"))
         assert f"databases/kb_{kb_id}/documents.json" in names
         assert f"databases/kb_{kb_id}/index.npz" in names
         assert f"files/kb_media/{kb_id}/medias/{kb_id}/doc-1/image.png" in names
         assert f"files/kb_files/{kb_id}/doc-1" in names
         assert [doc["doc_id"] for doc in documents["documents"]] == ["doc-1"]
-
-        manifest = exporter._generate_manifest(
-            {},
-            kb_meta,
-            {},
-            exported_kb_dirs=exporter._exported_kb_dirs,
-        )
         assert manifest["has_knowledge_bases"] is True
         assert manifest["tables"]["kb_documents"] == {kb_id: "documents"}
         assert manifest["files"]["kb_media"] == {kb_id: ["image.png"]}

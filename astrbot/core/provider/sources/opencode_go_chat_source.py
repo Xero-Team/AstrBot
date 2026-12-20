@@ -23,7 +23,9 @@ class ProviderOpenCodeGoChat(OpenCodeGoSessionMixin, ProviderOpenAIChatCompletio
         provider_settings: dict,
     ) -> None:
         merged_provider_config = dict(provider_config)
-        merged_provider_config.setdefault("api_base", OPENCODE_GO_CHAT_API_BASE)
+        merged_provider_config["api_base"] = (
+            merged_provider_config.get("api_base") or ""
+        ).strip() or OPENCODE_GO_CHAT_API_BASE
         raw_keys = merged_provider_config.get("key")
         if isinstance(raw_keys, list):
             merged_provider_config["key"] = [

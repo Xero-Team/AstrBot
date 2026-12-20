@@ -134,6 +134,29 @@ def test_opencode_go_chat_defaults_api_base_and_user_agent():
     assert issubclass(ProviderOpenCodeGoChat, ProviderOpenAIChatCompletions)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_base", [None, "", "   "])
+async def test_opencode_go_chat_blank_api_base_uses_go_gateway(api_base):
+    provider = _make_go_chat({"api_base": api_base})
+    captured = {}
+
+    async def fake_get(url, **kwargs):
+        captured["url"] = url
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": []})
+
+    async def fake_aclose():
+        return None
+
+    provider.client._client = SimpleNamespace(get=fake_get, aclose=fake_aclose)
+    try:
+        assert provider.provider_config["api_base"] == OPENCODE_GO_CHAT_API_BASE
+        assert str(provider.client.base_url).rstrip("/") == OPENCODE_GO_CHAT_API_BASE
+        await provider.get_models()
+        assert captured["url"] == "https://opencode.ai/inference/go/v1/models"
+    finally:
+        await provider.terminate()
+
+
 def test_opencode_go_models_url_derivation():
     assert (
         resolve_opencode_go_models_url(

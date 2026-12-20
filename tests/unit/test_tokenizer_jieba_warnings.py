@@ -11,7 +11,12 @@ def test_tokenizer_import_suppresses_jieba_syntax_warnings():
             "-W",
             "error::SyntaxWarning",
             "-c",
-            "import astrbot.core.knowledge_base.retrieval.tokenizer",
+            (
+                "import sys; "
+                "from astrbot.core.knowledge_base.retrieval.tokenizer import tokenize_text; "
+                "assert 'jieba' not in sys.modules; "
+                "assert tokenize_text('中文分词测试', set())"
+            ),
         ],
         capture_output=True,
         cwd=repo_root,

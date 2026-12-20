@@ -189,7 +189,12 @@ async def test_initialize_uses_internal_stage_for_local_runner():
 
 
 @pytest.mark.asyncio
-async def test_initialize_uses_third_party_stage_for_non_local_runner():
+async def test_initialize_uses_third_party_stage_for_non_local_runner(monkeypatch):
+    monkeypatch.setitem(
+        sys.modules,
+        "astrbot.core.pipeline.process_stage.method.agent_sub_stages.third_party",
+        _stub_third_party_module,
+    )
     stage = agent_request.AgentRequestSubStage()
     ctx = _ctx(agent_runner_type="dify")
 

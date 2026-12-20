@@ -3305,6 +3305,11 @@ async def test_unwrap_nested_extra_body_never_promotes_protected_fields():
         await provider.terminate()
 
 
+def test_normalize_content_keeps_text_when_literal_eval_raises_type_error():
+    raw = '[ {{"topic": "a"}} ]'
+    assert ProviderOpenAIChatCompletions._normalize_content(raw) == raw
+
+
 @pytest.mark.asyncio
 async def test_transform_content_part_failure_log_redacts_url(caplog, monkeypatch):
     provider = _make_provider()

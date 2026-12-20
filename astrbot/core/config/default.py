@@ -298,6 +298,7 @@ DEFAULT_CONFIG = {
         "group_message_history_max_cnt": 700,
         "image_caption": False,
         "image_caption_provider_id": "",
+        "image_caption_prompt": "",
         "image_caption_scope": "all",
         "image_caption_groups": [],
         "image_caption_min_interval": 0,
@@ -5000,6 +5001,15 @@ CONFIG_METADATA_3 = {
                         "_special": "select_provider",
                         "hint": "用于群聊上下文感知的图片理解，与图片转述模型分开配置。",
                         "condition": {
+                            "provider_ltm_settings.image_caption": True,
+                        },
+                    },
+                    "provider_ltm_settings.image_caption_prompt": {
+                        "description": "群聊图片转述提示词",
+                        "type": "text",
+                        "hint": "仅用于自动描述群聊记录中的图片。默认跟随通用图片转述提示词，清空后恢复跟随。",
+                        "condition": {
+                            "provider_ltm_settings.group_icl_enable": True,
                             "provider_ltm_settings.image_caption": True,
                         },
                     },

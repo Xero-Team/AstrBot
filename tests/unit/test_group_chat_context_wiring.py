@@ -4,12 +4,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from astrbot.api.message_components import Face, Json, Mention, Plain, Reply
+from astrbot.api.message_components import Face, Image, Json, Mention, Plain, Reply
 from astrbot.api.platform import MessageType
-from astrbot.api.provider import Provider
+from astrbot.api.provider import LLMResponse, Provider
 from astrbot.builtin_stars.astrbot.group_chat_context import GroupChatContext
 from astrbot.builtin_stars.astrbot.i18n import MESSAGES as ASTRBOT_MESSAGES
 from astrbot.builtin_stars.astrbot.main import Main
+from astrbot.core.config.default import DEFAULT_CONFIG
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.platform_metadata import PlatformMetadata
@@ -44,6 +45,55 @@ def make_event(
     event.get_extra.side_effect = get_extra
     event.set_extra.side_effect = set_extra
     return event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("group_prompt", "expected_caption"),
+    [
+        ("  \n", "A blue star on a white background"),
+        (True, "A blue star on a white background"),
+        ("brief\ncaption", "A blue star"),
+    ],
+)
+async def test_group_image_caption_prompt(
+    group_prompt: str | bool, expected_caption: str
+) -> None:
+    settings = {
+        **DEFAULT_CONFIG["provider_ltm_settings"],
+        "group_icl_enable": True,
+        "image_caption": True,
+        "image_caption_provider_id": "vision",
+        "image_caption_prompt": group_prompt,
+    }
+
+    async def caption_image(prompt: str, **kwargs: object) -> LLMResponse:
+        captions = {
+            "detailed": "A blue star on a white background",
+            "brief\ncaption": "A blue star",
+        }
+        return LLMResponse(role="assistant", completion_text=captions[prompt])
+
+    provider = MagicMock(spec=Provider)
+    provider.text_chat = AsyncMock(side_effect=caption_image)
+    config = {
+        "provider_ltm_settings": settings,
+        "provider_settings": {"image_caption_prompt": "detailed"},
+    }
+    context = SimpleNamespace(
+        config=SimpleNamespace(get=lambda *, umo: config),
+        models=SimpleNamespace(get=lambda provider_id: provider),
+    )
+    event = make_event()
+    event.get_message_type.return_value = MessageType.GROUP_MESSAGE
+    event.message_obj.sender = SimpleNamespace(nickname="Alice")
+    event.get_messages.return_value = [Image.fromURL("https://example.com/image.png")]
+    group_chat = GroupChatContext(context)
+
+    await group_chat.handle_message(event)
+
+    (record,) = group_chat.raw_records[event.unified_msg_origin]
+    assert f"[Image: {expected_caption}]" in record
 
 
 @pytest.mark.asyncio

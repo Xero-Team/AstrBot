@@ -1545,6 +1545,10 @@
           "description": "Group Chat Image Caption Model",
           "hint": "Used for image understanding in group chat context awareness, configured separately from the default image caption model."
         },
+        "image_caption_prompt": {
+          "description": "Group Chat Image Caption Prompt",
+          "hint": "Only affects image captions in group chat history. This field follows the default image caption prompt until edited. Clear it to use the default again."
+        },
         "image_caption_scope": {
           "description": "Group Chat Image Caption Scope",
           "hint": "all allows every group; allowlist only full UMOs in the list; denylist rejects full UMOs in the list."

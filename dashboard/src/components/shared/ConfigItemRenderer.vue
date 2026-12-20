@@ -292,8 +292,8 @@
 
     <v-textarea
       v-else-if="itemMeta?.type === 'text'"
-      :model-value="modelValue"
-      @update:model-value="emitUpdate"
+      v-model="textValue"
+      @blur="textEdited = false"
       variant="outlined"
       rows="3"
       class="config-field"
@@ -471,6 +471,37 @@ const singleProviderType = computed(() => {
     return null;
   }
   return SINGLE_PROVIDER_SPECIALS[special];
+});
+
+function inheritedImageCaptionPrompt(
+  root: Record<string, unknown> | null | undefined,
+): string {
+  const settings = root?.provider_settings;
+  if (!settings || typeof settings !== 'object') return '';
+  const value = (settings as Record<string, unknown>).image_caption_prompt;
+  return typeof value === 'string' ? value : '';
+}
+
+// Keep the inherited prompt editable without saving it as a group override.
+const textEdited = ref(false);
+const textValue = computed<string>({
+  get() {
+    if (
+      props.configKey === 'provider_ltm_settings.image_caption_prompt' &&
+      !textEdited.value &&
+      (typeof props.modelValue !== 'string' || !props.modelValue.trim())
+    ) {
+      return inheritedImageCaptionPrompt(props.configRoot);
+    }
+    if (typeof props.modelValue === 'string') return props.modelValue;
+    return props.modelValue === null || props.modelValue === undefined
+      ? ''
+      : String(props.modelValue);
+  },
+  set(value: string) {
+    textEdited.value = true;
+    emitUpdate(value);
+  },
 });
 
 function emitUpdate(val: unknown): void {

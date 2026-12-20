@@ -1539,6 +1539,10 @@
           "description": "群聊图片转述模型",
           "hint": "用于群聊上下文感知的图片理解，与图片转述模型分开配置。"
         },
+        "image_caption_prompt": {
+          "description": "群聊图片转述提示词",
+          "hint": "仅用于自动描述群聊记录中的图片。默认跟随通用图片转述提示词，清空后恢复跟随。"
+        },
         "image_caption_scope": {
           "description": "群聊图片转述范围",
           "hint": "all 允许全部群；allowlist 仅完整 UMO 列表；denylist 拒绝列表中的完整 UMO。"

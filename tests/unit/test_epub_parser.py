@@ -3,7 +3,11 @@ import zipfile
 
 import pytest
 
-from astrbot.core.knowledge_base.parsers.epub_parser import EpubParser, _strip_links
+from astrbot.core.knowledge_base.parsers.epub_parser import (
+    EpubParser,
+    _strip_head,
+    _strip_links,
+)
 from astrbot.core.knowledge_base.parsers.markitdown_parser import MarkitdownParser
 from astrbot.core.knowledge_base.parsers.util import select_parser
 
@@ -230,3 +234,17 @@ async def test_epub_parser_preserves_generic_container_text():
 )
 def test_epub_link_cleanup_removes_footnotes(link):
     assert _strip_links(f"Before {link} after") == "Before  after"
+
+
+def test_strip_head_consumes_toc_with_external_html_links():
+    text = (
+        "1. [Alpha](a.xhtml)\n"
+        "2. [Web](https://example.com/web.html)\n"
+        "3. [Gamma](g.xhtml)\n"
+        "4. [Delta](//example.com/d.xhtml)\n"
+        "\n"
+        "# First\n"
+        "Body text."
+    )
+
+    assert _strip_head(text) == "# First\nBody text."

@@ -49,10 +49,8 @@ def _n(s: str) -> str:
     )
 
 
-def _is_internal(href: str) -> bool:
+def _has_epub_link_target(href: str) -> bool:
     href = html.unescape(href).strip().lower()
-    if href.startswith("//") or re.match(r"^[a-z][a-z0-9+.-]*:", href):
-        return False
     return (
         href.startswith("#")
         or href.endswith(".html")
@@ -62,13 +60,20 @@ def _is_internal(href: str) -> bool:
     )
 
 
+def _is_internal(href: str) -> bool:
+    href = html.unescape(href).strip().lower()
+    if href.startswith("//") or re.match(r"^[a-z][a-z0-9+.-]*:", href):
+        return False
+    return _has_epub_link_target(href)
+
+
 def _is_toc_line(s: str) -> bool:
     s = s.strip()
     if not s:
         return False
     s = re.sub(r"^\s*(?:[-*+]|\d+\.)\s+", "", s)
     m = re.fullmatch(r"\[([^\]]+)\]\(([^)]+)\)", s)
-    return bool((m and _is_internal(m.group(2))) or _DOTTED_TOC_RE.match(s))
+    return bool((m and _has_epub_link_target(m.group(2))) or _DOTTED_TOC_RE.match(s))
 
 
 def _skip_blank_lines(lines: list[str], index: int) -> int:

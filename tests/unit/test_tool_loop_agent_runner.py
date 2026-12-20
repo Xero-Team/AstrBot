@@ -3449,3 +3449,100 @@ async def test_tool_result_images_over_input_limit_are_omitted(
     assert not any(isinstance(part, ImageURLPart) for part in parts)
     texts = [part.text for part in parts if isinstance(part, TextPart)]
     assert any("exceeds input size limit" in text for text in texts)
+
+
+async def _strict_demo_handler(event, target: str):
+    return target
+
+
+async def _dynamic_demo_handler(event, target: str, **kwargs):
+    return target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "wrapped_handler", "schema_extra", "expected_args"),
+    [
+        (_strict_demo_handler, None, {"additionalProperties": True}, {"target": "x"}),
+        (
+            _dynamic_demo_handler,
+            None,
+            {"additionalProperties": {}},
+            {"target": "x", "_": True},
+        ),
+        (
+            _dynamic_demo_handler,
+            None,
+            {"additionalProperties": False},
+            {"target": "x"},
+        ),
+        (None, None, {}, {"target": "x", "_": True}),
+        (None, _strict_demo_handler, {"additionalProperties": True}, {"target": "x"}),
+        (None, _dynamic_demo_handler, {}, {"target": "x", "_": True}),
+    ],
+    ids=[
+        "strict_filtered",
+        "kwargs_open",
+        "kwargs_closed",
+        "mcp_passthrough",
+        "wrapped_strict_filtered",
+        "wrapped_kwargs_open",
+    ],
+)
+async def test_tool_args_filtered_by_handler_signature(
+    runner, mock_hooks, handler, wrapped_handler, schema_extra, expected_args
+):
+    parameters = {
+        "type": "object",
+        "properties": {"target": {"type": "string"}},
+        **schema_extra,
+    }
+    tool = FunctionTool(
+        name="demo_tool",
+        description="demo",
+        parameters=parameters,
+        handler=handler,
+    )
+    if wrapped_handler is not None:
+        wrapped = FunctionTool(
+            name="demo_tool",
+            description="demo",
+            parameters=parameters,
+            handler=wrapped_handler,
+        )
+        object.__setattr__(tool, "_wrapped", wrapped)
+
+    captured: list[dict[str, Any]] = []
+
+    class CapturingExecutor:
+        def execute(self, tool, run_context, **tool_args):
+            captured.append(dict(tool_args))
+
+            async def generator():
+                from mcp.types import CallToolResult, TextContent
+
+                yield CallToolResult(
+                    content=[TextContent(type="text", text="工具执行结果")]
+                )
+
+            return generator()
+
+    provider = MockToolCallProvider("demo_tool", {"target": "x", "_": True})
+    request = ProviderRequest(
+        prompt="hi",
+        func_tool=ToolSet(tools=[tool]),
+        contexts=[],
+    )
+    await runner.reset(
+        provider=provider,
+        request=request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=CapturingExecutor(),
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    events = [event async for event in runner.step()]
+
+    assert any(event.type == "tool_call" for event in events)
+    assert captured == [expected_args]

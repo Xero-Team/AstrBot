@@ -1739,13 +1739,42 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         function_tool = tool_set.get_tool(tool_name)
         available_tools = tool_set.names()
-        if not function_tool or not function_tool.handler:
+        if not function_tool:
             return function_tool, tool_args, available_tools
 
-        properties = (function_tool.parameters or {}).get("properties", {})
-        valid_params = {
-            key: value for key, value in tool_args.items() if key in properties
-        }
+        real_handler = function_tool.handler or getattr(
+            getattr(function_tool, "_wrapped", None), "handler", None
+        )
+        if not real_handler:
+            return function_tool, tool_args, available_tools
+
+        params_schema = (
+            function_tool.parameters
+            if isinstance(function_tool.parameters, dict)
+            else {}
+        )
+        accepts_var_kwargs = False
+        try:
+            accepts_var_kwargs = any(
+                param.kind is inspect.Parameter.VAR_KEYWORD
+                for param in inspect.signature(real_handler).parameters.values()
+            )
+        except TypeError, ValueError:
+            accepts_var_kwargs = False
+
+        valid_params: dict[str, T.Any]
+        if (
+            accepts_var_kwargs
+            and params_schema.get("additionalProperties") is not False
+        ):
+            valid_params = tool_args
+        elif params_schema.get("properties"):
+            expected_params = set(params_schema["properties"].keys())
+            valid_params = {
+                key: value for key, value in tool_args.items() if key in expected_params
+            }
+        else:
+            valid_params = {}
         ignored_params = set(tool_args) - set(valid_params)
         if ignored_params:
             logger.warning("工具 %s 忽略非期望参数: %s", tool_name, ignored_params)

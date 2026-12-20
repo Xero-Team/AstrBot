@@ -467,9 +467,11 @@ async def test_v1_safe_provider_routes_accept_slash_ids(
     assert get_response.json()["data"]["provider"]["id"] == provider_id
     assert schema_response.status_code == 200
     config_schema = schema_response.json()["data"]["config_schema"]
-    reasoning_effort_preset = config_schema["provider"]["items"]["custom_extra_body"][
-        "template_schema"
-    ]["reasoning_effort"]
+    provider_fields = config_schema["provider"]["items"]
+    assert provider_fields["gm_thinking_config"] == {"invisible": True}
+    reasoning_effort_preset = provider_fields["custom_extra_body"]["template_schema"][
+        "reasoning_effort"
+    ]
     assert reasoning_effort_preset["type"] == "string"
     assert reasoning_effort_preset["default"] == "high"
     assert path_test_response.status_code == 200

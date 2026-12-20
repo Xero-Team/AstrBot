@@ -3321,7 +3321,7 @@ async def test_query_unwraps_double_wrapped_extra_body_on_wire(monkeypatch, stre
                         "id": "chatcmpl-stream",
                         "object": "chat.completion.chunk",
                         "created": 0,
-                        "model": "gemini-3-pro-preview",
+                        "model": "gemini-3.8-flash",
                         "choices": [
                             {
                                 "index": 0,
@@ -3333,7 +3333,7 @@ async def test_query_unwraps_double_wrapped_extra_body_on_wire(monkeypatch, stre
                 )
 
             return fake_stream()
-        return _completion_ok("gemini-3-pro-preview")
+        return _completion_ok("gemini-3.8-flash")
 
     raw_custom = {
         "temperature": 0.4,
@@ -3346,14 +3346,14 @@ async def test_query_unwraps_double_wrapped_extra_body_on_wire(monkeypatch, stre
     provider = _make_provider(
         {
             "provider": "google",
-            "model": "gemini-3-pro-preview",
+            "model": "gemini-3.8-flash",
             "custom_extra_body": raw_custom,
         }
     )
     monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
     try:
         payloads = {
-            "model": "gemini-3-pro-preview",
+            "model": "gemini-3.8-flash",
             "messages": [{"role": "user", "content": "hi"}],
         }
         if streaming:

@@ -96,7 +96,7 @@ def import_directories(
         return dir_stats
 
     backup_directories = get_backup_directories()
-    for dir_name in manifest.get("directories", []):
+    for dir_name in manifest.get("directories") or []:
         target_dir_str = backup_directories.get(dir_name)
         if target_dir_str is None:
             add_warning(f"未知的目录类型: {redact_sensitive_text(str(dir_name))}")

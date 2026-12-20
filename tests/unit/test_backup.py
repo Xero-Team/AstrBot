@@ -2575,3 +2575,81 @@ async def test_pre_check_infers_content_flags_for_older_manifests(
     invalid = AstrBotImporter(main_db=mock_main_db).pre_check(str(invalid_zip))
     assert invalid.valid is False
     assert "boolean" in invalid.error
+
+
+@pytest.mark.asyncio
+async def test_replace_rejects_payload_missing_manifest_declared_tables(
+    tmp_path, monkeypatch
+):
+    """A payload missing manifest-declared tables must not wipe existing rows."""
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    db = SQLiteDatabase(str(tmp_path / "main.db"))
+    await db.initialize()
+    try:
+        async with db.get_db() as session, session.begin():
+            session.add(
+                UmoAlias(
+                    umo="aiocqhttp:GroupMessage:1",
+                    creator_sender_id="sender-1",
+                )
+            )
+
+        zip_path = tmp_path / "missing-declared-table.zip"
+        manifest = {
+            "version": BACKUP_MANIFEST_VERSION,
+            "astrbot_version": VERSION,
+            "tables": {"main_db": ["umo_aliases", "preferences"]},
+        }
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+            zf.writestr("databases/main_db.json", json.dumps({"preferences": []}))
+
+        importer = AstrBotImporter(
+            main_db=db, config_path=str(tmp_path / "cmd_config.json")
+        )
+        result = await importer.import_all(str(zip_path))
+
+        assert result.success is False
+        assert "导入主数据库失败" in result.errors
+        async with db.get_db() as session:
+            rows = (await session.execute(select(UmoAlias))).scalars().all()
+        assert [row.umo for row in rows] == ["aiocqhttp:GroupMessage:1"]
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_accepts_null_directories_manifest_field(
+    tmp_path, monkeypatch, mock_main_db
+):
+    """An explicit null directories field is treated as an empty directory list."""
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    zip_path = tmp_path / "null-directories.zip"
+    manifest = {
+        "version": BACKUP_MANIFEST_VERSION,
+        "astrbot_version": VERSION,
+        "tables": {"main_db": ["umo_aliases"]},
+        "directories": None,
+    }
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("databases/main_db.json", json.dumps({"umo_aliases": []}))
+
+    importer = AstrBotImporter(
+        main_db=mock_main_db, config_path=str(tmp_path / "cmd_config.json")
+    )
+    pre = importer.pre_check(str(zip_path))
+    assert pre.valid is True
+    assert pre.backup_summary["directories"] == []
+
+    result = await importer.import_all(str(zip_path))
+    assert result.success is True
+    assert result.imported_directories == {}
+
+    invalid_zip = tmp_path / "invalid-directories.zip"
+    invalid_manifest = {**manifest, "directories": "plugins"}
+    with zipfile.ZipFile(invalid_zip, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(invalid_manifest))
+        zf.writestr("databases/main_db.json", json.dumps({"umo_aliases": []}))
+    invalid = importer.pre_check(str(invalid_zip))
+    assert invalid.valid is False

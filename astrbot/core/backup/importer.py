@@ -254,6 +254,7 @@ class AstrBotImporter:
         zf: zipfile.ZipFile,
         mode: str,
         result: ImportResult,
+        manifest: dict[str, Any],
     ) -> dict[str, list[dict]] | None:
         try:
             main_data = json.loads(zf.read("databases/main_db.json"))
@@ -261,6 +262,22 @@ class AstrBotImporter:
                 main_data,
                 require_recognized=(mode == "replace"),
             )
+            declared_tables = (
+                manifest.get("tables", {}).get("main_db")
+                if isinstance(manifest.get("tables"), dict)
+                else None
+            )
+            if mode == "replace" and isinstance(declared_tables, list):
+                missing = [
+                    table_name
+                    for table_name in declared_tables
+                    if (table_name == "conversations" or table_name in MAIN_DB_MODELS)
+                    and (not isinstance(main_data, dict) or table_name not in main_data)
+                ]
+                if missing:
+                    raise ValueError(
+                        f"main_db.json is missing manifest-declared tables: {missing}"
+                    )
             if mode == "replace":
                 async with self.main_db.get_db() as session:
                     async with session.begin():
@@ -369,6 +386,8 @@ class AstrBotImporter:
             self._validate_version(manifest)
             self._validate_checksums(zf, manifest)
             build_backup_summary(manifest, set(zf.namelist()))
+            if manifest.get("directories") is None:
+                manifest["directories"] = []
             self._validate_archive_kb_metadata(zf)
         except ValueError as exc:
             result.add_error(str(exc))
@@ -602,7 +621,9 @@ class AstrBotImporter:
                     "main_db",
                     "正在导入主数据库...",
                     "主数据库导入完成",
-                    lambda: self._import_main_database_stage(zf, mode, result),
+                    lambda: self._import_main_database_stage(
+                        zf, mode, result, manifest
+                    ),
                 )
                 if main_data is None:
                     return result

@@ -24,6 +24,7 @@ After injection, records already sent to the model are dropped; only later messa
 
 `image_caption` only describes images in group-chat context and requires its own `image_caption_provider_id`. Captions for the current main-agent request and quoted images still use `provider_settings.default_image_caption_provider_id`.
 
+- `image_caption_prompt`: optional group-chat caption prompt; empty by default and falls back to `provider_settings.image_caption_prompt`, and clearing it restores the fallback
 - `image_caption_scope`: `all` / `allowlist` / `denylist`
 - `image_caption_groups`: full UMOs only
 - `image_caption_min_interval` and `image_caption_max_concurrency`: rate limits

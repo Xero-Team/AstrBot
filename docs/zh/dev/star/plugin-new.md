@@ -162,6 +162,18 @@ astrbot_version: '>=4.26,<5'
 legacy API。当当前 AstrBot 版本不满足约束时，插件默认不会加载。WebUI 安装流程可以
 显式选择忽略该警告，因此插件代码仍不能依赖未声明的内部模块。
 
+#### 获取当前 AstrBot 版本
+
+如果插件需要在运行时读取当前 AstrBot 版本，例如写日志、展示状态或附带诊断信息，可以调用 `astrbot.api.get_astrbot_version()`：
+
+```python
+from astrbot.api import get_astrbot_version
+
+version = get_astrbot_version()  # 例如 "4.30.4"
+```
+
+该函数返回 AstrBot Core 的版本字符串，格式为 PEP 440，不带 `v` 前缀；预发布版本会包含对应的标签，例如 `4.30.0-beta.1`。它不包含 WebUI 版本。
+
 ### 推荐的插件市场分类
 
 在插件根目录的 `metadata.yaml` 中，可以用可选的 `category` 字段指定插件的市场分类。按插件的主要用途选择一个分类 ID。例如，提供通用工具的插件可以这样填写：

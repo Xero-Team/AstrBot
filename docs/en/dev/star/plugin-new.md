@@ -177,6 +177,18 @@ AstrBot normally blocks the plugin when the running version does not satisfy
 the constraint. The WebUI install flow can explicitly override that warning,
 so plugin code still must not depend on undeclared internal modules.
 
+#### Get the Current AstrBot Version
+
+If your plugin needs the running AstrBot version at runtime, for example to log it, display it in a status command, or include it in diagnostics, call `astrbot.api.get_astrbot_version()`:
+
+```python
+from astrbot.api import get_astrbot_version
+
+version = get_astrbot_version()  # e.g. "4.30.4"
+```
+
+The function returns the AstrBot Core version as a PEP 440 string without a leading `v` prefix; pre-release builds include their usual tag, for example `4.30.0-beta.1`. The WebUI version is not included.
+
 ### Recommended Marketplace Categories
 
 Set the optional `category` field in the `metadata.yaml` file at the root of your plugin. Choose one category ID that fits your plugin's main purpose. For example, a general-purpose utility plugin can use the following value.

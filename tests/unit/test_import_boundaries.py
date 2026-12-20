@@ -560,11 +560,15 @@ def test_public_sdk_and_core_leaf_imports_remain_available() -> None:
     session_llm = importlib.import_module("astrbot.core.star.session_llm_manager")
     admission = importlib.import_module("astrbot.core.auth.admission")
 
+    import astrbot
+
     assert sdk.FunctionTool is not None
     assert sdk.sender_service_config is session_llm.sender_service_config
     assert sdk.overlay_flag_enabled is admission.overlay_flag_enabled
+    assert sdk.get_astrbot_version() == astrbot.__version__
     assert "overlay_flag_enabled" in sdk.__all__
     assert "sender_service_config" in sdk.__all__
+    assert "get_astrbot_version" in sdk.__all__
     assert dashboard_sdk.DashboardJsonAction is not None
     assert leaf.AstrMessageEvent is not None
 

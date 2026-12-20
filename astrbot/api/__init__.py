@@ -3,6 +3,8 @@ import sys
 from importlib import import_module
 from typing import TYPE_CHECKING
 
+from astrbot import __version__ as _ASTRBOT_VERSION
+
 if TYPE_CHECKING:
     from astrbot.core.agent.btw.runtime_registry import (
         latest_status as btw_work_latest_status,
@@ -96,6 +98,16 @@ def __getattr__(name: str):
     return value
 
 
+def get_astrbot_version() -> str:
+    """Return the running AstrBot core version for plugins.
+
+    Returns:
+        A PEP 440 version string such as ``4.30.4`` or ``4.30.0-beta.1``,
+        without a leading ``v``.
+    """
+    return _ASTRBOT_VERSION
+
+
 _fallback_logger = logging.getLogger("astrbot")
 _PLUGIN_LOGGER_NAME_ATTR = "__astrbot_plugin_logger_name__"
 
@@ -137,6 +149,7 @@ __all__ = [
     "btw_work_loop_enabled",
     "btw_work_latest_status",
     "btw_work_latest_snapshot",
+    "get_astrbot_version",
     "llm_tool",
     "logger",
     "overlay_flag_enabled",

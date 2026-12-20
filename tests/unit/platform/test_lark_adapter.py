@@ -992,8 +992,7 @@ async def test_lark_streaming_sends_non_plain_components():
     event.message_obj = SimpleNamespace(message_id="msg-1")
     event._metrics = None
     event._has_send_oper = False
-    event.send = AsyncMock()
-    event.send.return_value = event._success_send_result()
+    event._send_reply = AsyncMock()
 
     async def generator():
         yield MessageChain([Comp.Image(file="https://example.com/a.png")])
@@ -1001,7 +1000,7 @@ async def test_lark_streaming_sends_non_plain_components():
     result = await event.send_streaming(generator())
 
     assert result is not None and result.success
-    event.send.assert_awaited_once()
+    event._send_reply.assert_awaited_once()
 
 
 @pytest.mark.asyncio

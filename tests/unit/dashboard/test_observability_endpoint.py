@@ -43,5 +43,8 @@ async def test_metrics_render_backlog_gauge(
     assert "astrbot_event_bus_backlog 3" in response.text
 
 
-def test_metrics_route_stays_out_of_the_versioned_schema(asgi_app: FastAPI) -> None:
+@pytest.mark.asyncio
+async def test_metrics_route_stays_out_of_the_versioned_schema(
+    asgi_app: FastAPI,
+) -> None:
     assert "/metrics" not in asgi_app.openapi().get("paths", {})

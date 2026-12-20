@@ -520,6 +520,7 @@ def create_dashboard_asgi_app(
 
     async def shutdown_plugin_dashboard_services() -> None:
         await app.state.services.knowledge_bases.shutdown()
+        await app.state.services.backups.shutdown()
         await plugin_page_sessions.shutdown()
         await plugin_file_tickets.shutdown()
 

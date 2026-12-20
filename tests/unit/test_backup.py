@@ -1018,6 +1018,23 @@ class TestBackupListing:
         assert response["status"] == "ok"
         assert started_threads and started_threads[0] == loop_thread
 
+    @pytest.mark.asyncio
+    async def test_shutdown_stops_owned_upload_cleanup_task(self, tmp_path):
+        from astrbot.dashboard.services.chunked_upload_service import (
+            ChunkedUploadService,
+        )
+
+        service = BackupService.__new__(BackupService)
+        service.chunked_uploads = ChunkedUploadService(tmp_path / ".chunks")
+        service.chunked_uploads.ensure_cleanup_task_started()
+        task = service.chunked_uploads._cleanup_task
+        assert task is not None and not task.done()
+
+        await service.shutdown()
+
+        assert task.done()
+        assert service.chunked_uploads._cleanup_task is None
+
     @pytest.mark.parametrize("valid_zip", [False, True])
     def test_list_backups_skips_archive_without_readable_manifest(
         self, temp_backup_dir, valid_zip

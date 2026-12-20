@@ -951,8 +951,8 @@ def fake_core_lifecycle(fake_db: FakeDb):
     )
 
 
-@pytest.fixture
-def asgi_app(fake_core_lifecycle, fake_db: FakeDb):
+@pytest_asyncio.fixture
+async def asgi_app(fake_core_lifecycle, fake_db: FakeDb):
     app = create_dashboard_asgi_app(
         runtime=fake_core_lifecycle,
         core_control=fake_core_lifecycle,
@@ -964,7 +964,10 @@ def asgi_app(fake_core_lifecycle, fake_db: FakeDb):
         return principal.account_id == TEST_DASHBOARD_ACCOUNT_ID
 
     app.state.services.auth.validate_dashboard_principal = validate_dashboard_principal
-    return app
+    yield app
+
+    for handler in app.router.on_shutdown:
+        await handler()
 
 
 @pytest_asyncio.fixture

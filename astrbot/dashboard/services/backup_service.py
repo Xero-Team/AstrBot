@@ -109,6 +109,10 @@ class BackupService:
         self._active_data_task: str | None = None
         self._active_import_path: str | None = None
 
+    async def shutdown(self) -> None:
+        """Stop background cleanup owned by the backup service."""
+        await self.chunked_uploads.shutdown()
+
     @staticmethod
     def _payload(data: object) -> dict[str, Any]:
         return data if isinstance(data, dict) else {}

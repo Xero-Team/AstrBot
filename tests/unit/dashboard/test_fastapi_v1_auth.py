@@ -24,8 +24,14 @@ def test_dashboard_uses_the_runtime_log_broker(
 async def test_dashboard_shutdown_owns_plugin_dashboard_services(
     asgi_app: FastAPI, monkeypatch
 ):
+    backup_shutdown = AsyncMock()
     page_shutdown = AsyncMock()
     ticket_shutdown = AsyncMock()
+    monkeypatch.setattr(
+        asgi_app.state.services.backups,
+        "shutdown",
+        backup_shutdown,
+    )
     monkeypatch.setattr(
         asgi_app.state.services.plugin_page_sessions,
         "shutdown",
@@ -40,6 +46,7 @@ async def test_dashboard_shutdown_owns_plugin_dashboard_services(
     for handler in asgi_app.router.on_shutdown:
         await handler()
 
+    backup_shutdown.assert_awaited_once()
     page_shutdown.assert_awaited_once()
     ticket_shutdown.assert_awaited_once()
 
@@ -211,7 +218,8 @@ async def test_dashboard_session_missing_required_claim_is_rejected(
     assert response.status_code == 401
 
 
-def test_each_dashboard_login_token_has_a_distinct_session_id(asgi_app: FastAPI):
+@pytest.mark.asyncio
+async def test_each_dashboard_login_token_has_a_distinct_session_id(asgi_app: FastAPI):
     validator = asgi_app.state.dashboard_token_validator
 
     first = validator.validate(

@@ -460,7 +460,8 @@ async def test_plugin_service_bind_market_source_rejects_repo_mismatch(
     assert "插件仓库地址与所选插件源不一致" in str(exc_info.value)
 
 
-def test_plugin_service_repo_identifier_accepts_github_url_without_scheme(
+@pytest.mark.asyncio
+async def test_plugin_service_repo_identifier_accepts_github_url_without_scheme(
     asgi_app: FastAPI,
 ):
     plugin_service = asgi_app.state.services.plugins
@@ -471,7 +472,8 @@ def test_plugin_service_repo_identifier_accepts_github_url_without_scheme(
     )
 
 
-def test_plugin_service_resolves_market_entry_by_repo_identifier(
+@pytest.mark.asyncio
+async def test_plugin_service_resolves_market_entry_by_repo_identifier(
     asgi_app: FastAPI,
 ):
     plugin_service = asgi_app.state.services.plugins
@@ -558,7 +560,8 @@ async def test_plugin_service_persist_install_source_resolves_registry_before_re
     assert record["registry_name"] == "Custom"
 
 
-def test_plugin_service_missing_install_source_returns_none(
+@pytest.mark.asyncio
+async def test_plugin_service_missing_install_source_returns_none(
     asgi_app: FastAPI,
 ):
     plugin_service = asgi_app.state.services.plugins
@@ -1135,7 +1138,8 @@ async def test_v1_token_file_is_public(
     assert response.headers["content-type"].startswith("text/plain")
 
 
-def test_v1_openapi_websocket_routes_are_mounted(asgi_app):
+@pytest.mark.asyncio
+async def test_v1_openapi_websocket_routes_are_mounted(asgi_app):
     assert str(asgi_app.url_path_for("chat_ws")) == "/api/v1/chat/ws"
     assert str(asgi_app.url_path_for("unified_chat_ws")) == "/api/v1/unified-chat/ws"
 

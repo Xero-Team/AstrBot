@@ -20,10 +20,13 @@ except ImportError:  # pragma: no cover - fallback depends on runtime setup
     katex_render_to_string = None
 
 SHIKI_RUNTIME_SCRIPT_ID = "astrbot-t2i-shiki-runtime"
-SHIKI_RUNTIME_TEMPLATE_PATTERN = re.compile(r"\{\{\s*shiki_runtime\s*\|\s*safe\s*\}\}")
-JINJA_SYNTAX_PATTERN = re.compile(r"\{[{%#]")
+SHIKI_RUNTIME_TEMPLATE_PATTERN = re.compile(
+    r"\{\{-?\s*shiki_runtime\s*\|\s*safe\s*-?\}\}"
+)
 JINJA_RAW_OPEN_PATTERN = re.compile(r"{%-?\s*raw\s*-?%}")
 JINJA_RAW_CLOSE_PATTERN = re.compile(r"{%-?\s*endraw\s*-?%}")
+CODE_BLOCK_PATTERN = re.compile(r"```|~~~|<pre\b|<code\b", re.IGNORECASE)
+INDENTED_CODE_PATTERN = re.compile(r"(?:^|\r?\n[ \t]*\r?\n)(?:>[ \t]*)*(?: {4,}|\t)\S")
 _BOLD_LABEL_PATTERN = re.compile(
     r"(?<!\*)(\*\*(?![\s*])(?:(?!\*\*).)*?)(?!\*)([^\w\s])\*\*(?=\w)"
 )
@@ -145,43 +148,62 @@ def get_shiki_runtime() -> str:
     return re.sub(r"</(script)", r"<\/\1", runtime, flags=re.IGNORECASE)
 
 
-def _is_inside_jinja_raw_block(tmpl_str: str, index: int) -> bool:
-    raw_open_index = -1
-    for match in JINJA_RAW_OPEN_PATTERN.finditer(tmpl_str, 0, index):
-        raw_open_index = match.start()
+def _has_code_marker(root: object) -> bool:
+    stack = [root]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if CODE_BLOCK_PATTERN.search(item) or INDENTED_CODE_PATTERN.search(item):
+                return True
+            continue
+        item_id = id(item)
+        if item_id in seen:
+            continue
+        if isinstance(item, dict):
+            seen.add(item_id)
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            seen.add(item_id)
+            stack.extend(item)
+    return False
 
-    raw_close_index = -1
-    for match in JINJA_RAW_CLOSE_PATTERN.finditer(tmpl_str, 0, index):
-        raw_close_index = match.start()
 
-    return raw_open_index > raw_close_index
+def prepare_shiki_runtime(tmpl_str: str, tmpl_data: dict) -> tuple[str, dict]:
+    """Inject the Shiki runtime placeholder only for code-capable templates."""
+    if SHIKI_RUNTIME_TEMPLATE_PATTERN.search(tmpl_str):
+        return tmpl_str, tmpl_data | {"shiki_runtime": get_shiki_runtime()}
 
+    if SHIKI_RUNTIME_SCRIPT_ID in tmpl_str or "AstrBotT2IShiki" not in tmpl_str:
+        return tmpl_str, tmpl_data
 
-def _wrap_runtime_for_jinja(tmpl_str: str, script: str, index: int) -> str:
-    if not JINJA_SYNTAX_PATTERN.search(script) or _is_inside_jinja_raw_block(
-        tmpl_str,
-        index,
+    if not (
+        "renderCodeToHtml" in tmpl_str
+        or "normalizeLanguage" in tmpl_str
+        or _has_code_marker(tmpl_data)
+        or CODE_BLOCK_PATTERN.search(tmpl_str)
     ):
-        return script
-
-    return f"{{% raw %}}{script}{{% endraw %}}"
-
-
-def inject_shiki_runtime(tmpl_str: str) -> str:
-    if SHIKI_RUNTIME_SCRIPT_ID in tmpl_str or SHIKI_RUNTIME_TEMPLATE_PATTERN.search(
-        tmpl_str,
-    ):
-        return tmpl_str
+        return tmpl_str, tmpl_data
 
     runtime = get_shiki_runtime()
     if not runtime:
-        return tmpl_str
+        return tmpl_str, tmpl_data
 
-    script = f'<script id="{SHIKI_RUNTIME_SCRIPT_ID}">{runtime}</script>'
-    head_close = re.search(r"</head\s*>", tmpl_str, flags=re.IGNORECASE)
-    if head_close:
-        script = _wrap_runtime_for_jinja(tmpl_str, script, head_close.start())
-        return f"{tmpl_str[: head_close.start()]}  {script}\n{tmpl_str[head_close.start() :]}"
-
-    script = _wrap_runtime_for_jinja(tmpl_str, script, 0)
-    return f"{script}\n{tmpl_str}"
+    script = (
+        f'<script id="{SHIKI_RUNTIME_SCRIPT_ID}">'
+        "{{ shiki_runtime | safe }}</script>"
+    )
+    head = re.search(r"</head\s*>", tmpl_str, re.IGNORECASE)
+    index = head.start() if head else 0
+    last_open = max(
+        (m.start() for m in JINJA_RAW_OPEN_PATTERN.finditer(tmpl_str, 0, index)),
+        default=-1,
+    )
+    last_close = max(
+        (m.start() for m in JINJA_RAW_CLOSE_PATTERN.finditer(tmpl_str, 0, index)),
+        default=-1,
+    )
+    if last_open > last_close:
+        script = f"{{% endraw %}}{script}{{% raw %}}"
+    tmpl_str = tmpl_str[:index] + script + tmpl_str[index:]
+    return tmpl_str, tmpl_data | {"shiki_runtime": runtime}

@@ -10,7 +10,6 @@ from astrbot.core.utils.error_redaction import safe_error
 from ...context import PipelineContext
 from ...stage import Stage
 from .agent_sub_stages.internal import InternalAgentSubStage
-from .agent_sub_stages.third_party import ThirdPartyAgentSubStage
 
 
 class AgentRequestSubStage(Stage):
@@ -27,6 +26,8 @@ class AgentRequestSubStage(Stage):
         if agent_runner_type == "local":
             self.agent_sub_stage = InternalAgentSubStage()
         else:
+            from .agent_sub_stages.third_party import ThirdPartyAgentSubStage
+
             self.agent_sub_stage = ThirdPartyAgentSubStage()
         await self.agent_sub_stage.initialize(ctx)
 

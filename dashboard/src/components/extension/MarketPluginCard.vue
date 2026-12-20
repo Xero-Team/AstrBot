@@ -203,7 +203,7 @@ const handleOpen = () => {
         disabled
         class="market-action-btn"
       >
-        ✓ {{ tm('status.installed') }}
+        <span aria-hidden="true">✓</span> {{ tm('status.installed') }}
       </v-btn>
     </v-card-actions>
   </v-card>

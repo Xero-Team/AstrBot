@@ -171,7 +171,10 @@
               @click="applyStrConfig()"
               >{{ tm('editor.applyConfig') }}</v-btn
             >
-            <small class="ms-4">💡 {{ tm('editor.applyTip') }}</small>
+            <small class="ms-4"
+              ><span aria-hidden="true">💡</span>
+              {{ tm('editor.applyTip') }}</small
+            >
           </v-toolbar-items>
         </v-toolbar>
         <v-card-text class="pa-0">

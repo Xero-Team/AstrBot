@@ -4,7 +4,9 @@
       <div class="page-header__copy">
         <h1 class="page-header__title">
           {{ greetingText }}
-          <span class="overview-greeting__emoji">{{ greetingEmoji }}</span>
+          <span class="overview-greeting__emoji" aria-hidden="true">{{
+            greetingEmoji
+          }}</span>
         </h1>
         <p class="page-header__subtitle">{{ tm('subtitle') }}</p>
       </div>

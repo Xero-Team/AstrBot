@@ -50,7 +50,9 @@
           @keydown.enter="$emit('selectProject', project.project_id)"
           @keydown.space.prevent="$emit('selectProject', project.project_id)"
         >
-          <span class="project-emoji">{{ project.emoji || '📁' }}</span>
+          <span class="project-emoji" aria-hidden="true">{{
+            project.emoji || '📁'
+          }}</span>
           <span class="project-title">{{ project.title }}</span>
           <span class="project-actions">
             <v-btn

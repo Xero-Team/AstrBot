@@ -397,25 +397,35 @@ class QQOfficialPlatformAdapter(Platform):
                 session.message_type,
                 session.session_id.rsplit("_", 1)[-1],
             )
+        msg_id = self._session_last_message_id.get(session.session_id)
         message_chains = QQOfficialMessageEvent._split_message_chain_by_media(
             message_chain
         )
-        if len(message_chains) > 1:
-            results = []
-            for split_message_chain in message_chains:
-                results.append(
-                    await self._send_by_session_common(session, split_message_chain)
+        results = []
+        for split_message_chain in message_chains:
+            results.append(
+                await QQOfficialPlatformAdapter._send_session_chunk(
+                    self, session, split_message_chain, msg_id
                 )
-            return PlatformSendResult.from_delivery_attempts(
-                tuple(
-                    attempt
-                    for result in results
-                    for attempt in result.to_delivery_attempts()
-                ),
-                platform_id=self.meta().id,
-                target=session.session_id,
             )
+        if len(results) == 1:
+            return results[0]
+        return PlatformSendResult.from_delivery_attempts(
+            tuple(
+                attempt
+                for result in results
+                for attempt in result.to_delivery_attempts()
+            ),
+            platform_id=self.meta().id,
+            target=session.session_id,
+        )
 
+    async def _send_session_chunk(
+        self,
+        session: MessageSession,
+        message_chain: MessageChain,
+        msg_id: str | None,
+    ) -> PlatformSendResult:
         (
             plain_text,
             image_base64,
@@ -444,7 +454,6 @@ class QQOfficialPlatformAdapter(Platform):
             )
 
         # 主动推送不需要 msg_id，见 https://github.com/AstrBotDevs/AstrBot/issues/7904
-        msg_id = self._session_last_message_id.get(session.session_id)
         scene = self._session_scene.get(session.session_id)
         allow_group_proactive_send = (
             session.message_type == MessageType.GROUP_MESSAGE

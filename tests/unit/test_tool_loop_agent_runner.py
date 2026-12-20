@@ -31,6 +31,8 @@ from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
 from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.message.components import Face, Image, Plain
+from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.provider.provider import Provider
 from tests.fixtures.auth import attach_authorized_tool_context
 
@@ -594,6 +596,38 @@ async def test_runner_skips_empty_unsigned_thinking_parts(
         None,
         [ThinkPart(think="", encrypted="sig")],
         [TextPart(text="Answer")],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runner_records_media_markers_in_assistant_history(
+    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
+):
+    mock_provider.text_chat = AsyncMock(
+        return_value=LLMResponse(
+            role="assistant",
+            result_chain=MessageChain(
+                chain=[
+                    Plain("look"),
+                    Image(file="file:///tmp/reply.png"),
+                    Face(id=1),
+                ]
+            ),
+        )
+    )
+    await runner.reset(
+        provider=mock_provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+    async for _ in runner.step_until_done(5):
+        pass
+
+    assert runner.run_context.messages[-1].content == [
+        TextPart(text="look [Image] [Face]")
     ]
 
 

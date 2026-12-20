@@ -286,8 +286,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     encrypted=llm_resp.reasoning_signature,
                 )
             )
-        if llm_resp.completion_text:
-            parts.append(TextPart(text=llm_resp.completion_text))
+        history_text = (
+            llm_resp.result_chain.get_plain_text(with_other_comps_mark=True)
+            if llm_resp.result_chain
+            else llm_resp.completion_text
+        )
+        if history_text:
+            parts.append(TextPart(text=history_text))
         if len(parts) == 0:
             logger.warning("LLM returned empty assistant message with no tool calls.")
         self.run_context.messages.append(

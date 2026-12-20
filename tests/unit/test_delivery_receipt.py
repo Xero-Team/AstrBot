@@ -5,7 +5,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from astrbot.core.message.components import Mention, MentionAll, Plain, Record, Reply
+from astrbot.core.message.components import (
+    Face,
+    Image,
+    Mention,
+    MentionAll,
+    Plain,
+    Record,
+    Reply,
+)
 from astrbot.core.message.message_event_result import (
     MessageChain,
     MessageEventResult,
@@ -148,7 +156,27 @@ async def test_standard_record_and_text_failures_aggregate_to_partial():
 
     receipt = event.get_extra("delivery_receipt")
     assert receipt.status == "partial"
-    assert receipt.history_text == ""
+    assert receipt.history_text == "[Record]"
+
+
+@pytest.mark.asyncio
+async def test_standard_receipt_preserves_media_markers_in_order():
+    event = _Event(
+        MessageEventResult(
+            chain=[
+                Plain("hello"),
+                Image(file="file:///tmp/image.png"),
+                Face(id=1),
+            ]
+        ),
+        [_success()],
+    )
+
+    await _stage().process(event)
+
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
+    assert receipt.history_text == "hello [Image] [Face]"
 
 
 @pytest.mark.asyncio

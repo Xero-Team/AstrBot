@@ -713,7 +713,12 @@ class InternalAgentSubStage:
                 completion_text=_STOP_HISTORY_ASSISTANT_TEXT,
             )
 
-        if not llm_response.completion_text:
+        history_text = (
+            llm_response.result_chain.get_plain_text(with_other_comps_mark=True)
+            if llm_response.result_chain
+            else llm_response.completion_text
+        )
+        if not history_text:
             logger.debug("LLM 响应为空，不保存记录。")
             return None
 
@@ -782,7 +787,7 @@ class InternalAgentSubStage:
             conversation_id=req.conversation.cid,
             history_snapshot=message_to_save,
             token_usage=token_usage,
-            assistant_semantic_output=llm_response.completion_text,
+            assistant_semantic_output=history_text,
             checkpoint_id=checkpoint_id,
             run_id=str(run_id) if run_id is not None else None,
             sequence=event.get_extra("_assistant_history_sequence") or 0,

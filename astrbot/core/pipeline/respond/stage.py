@@ -247,11 +247,17 @@ class RespondStage(Stage):
         for component in chain.chain:
             if isinstance(component, (Comp.Mention, Comp.MentionAll, Comp.Reply)):
                 continue
-            if isinstance(component, (Comp.Plain, Comp.Unknown)) and component.text:
-                text_parts.append(component.text)
-            elif isinstance(component, Comp.Markdown) and component.content:
-                text_parts.append(component.content)
-        return "".join(text_parts)
+            if isinstance(component, (Comp.Plain, Comp.Unknown)):
+                if component.text:
+                    text_parts.append(component.text)
+            elif isinstance(component, Comp.Markdown):
+                if component.content:
+                    text_parts.append(component.content)
+            elif isinstance(component, Comp.Json):
+                text_parts.append(f"{component.data}")
+            else:
+                text_parts.append(f"[{component.__class__.__name__}]")
+        return " ".join(text_parts)
 
     def _receipt_for_attempts(
         self,

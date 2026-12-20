@@ -40,6 +40,7 @@ from astrbot.core.message.components import (
     Reply,
     Shake,
     Share,
+    Unknown,
     Video,
     Xml,
 )
@@ -597,11 +598,17 @@ class AstrMessageEvent(abc.ABC):
         for component in chain.chain:
             if isinstance(component, (Mention, MentionAll, Reply)):
                 continue
-            if isinstance(component, Plain) and component.text:
-                text_parts.append(component.text)
-            elif isinstance(component, Markdown) and component.content:
-                text_parts.append(component.content)
-        return "".join(text_parts)
+            if isinstance(component, (Plain, Unknown)):
+                if component.text:
+                    text_parts.append(component.text)
+            elif isinstance(component, Markdown):
+                if component.content:
+                    text_parts.append(component.content)
+            elif isinstance(component, Json):
+                text_parts.append(f"{component.data}")
+            else:
+                text_parts.append(f"[{component.__class__.__name__}]")
+        return " ".join(text_parts)
 
     async def _send_streaming_fragment(
         self,

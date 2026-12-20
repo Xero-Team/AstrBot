@@ -141,6 +141,36 @@ async def test_internal_save_to_history_skips_empty_non_aborted_response():
 
 
 @pytest.mark.asyncio
+async def test_internal_save_to_history_keeps_media_only_response():
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(SimpleNamespace())
+
+    pending = await stage._save_to_history(
+        FakeEvent(),
+        ProviderRequest(conversation=SimpleNamespace(cid="conv-media")),
+        LLMResponse(
+            role="assistant",
+            result_chain=MessageChain(
+                chain=[
+                    Image(file="file:///tmp/reply.png"),
+                    Face(id=1),
+                ]
+            ),
+        ),
+        [Message(role="user", content="draw")],
+        runner_stats=None,
+        user_aborted=False,
+    )
+
+    assert pending is not None
+    assert pending.assistant_semantic_output == "[Image] [Face]"
+    assert list(pending.history_snapshot) == [
+        {"role": "user", "content": "draw"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_internal_save_to_history_keeps_tool_only_turn_without_text():
     stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
     stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())

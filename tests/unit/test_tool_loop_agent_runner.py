@@ -20,6 +20,7 @@ from astrbot.core.agent.llm_types import LLMResponse, ProviderRequest, TokenUsag
 from astrbot.core.agent.message import (
     ImageURLPart,
     Message,
+    ProviderMessageState,
     TextPart,
     ThinkPart,
     dump_messages_with_checkpoints,
@@ -2739,6 +2740,72 @@ async def test_skills_like_requery_signature_round_trips_to_gemini(tmp_path: Pat
     assert call.function_call.id == "call_actual"
     assert call.function_call.args == {"query": "actual"}
     assert call.thought_signature == b"actual-call"
+
+
+@pytest.mark.asyncio
+async def test_skills_like_requery_drops_selection_provider_state(tmp_path: Path):
+    """Replay metadata from the discarded selection response must not survive."""
+    from astrbot.core.provider.sources.openai_responses_source import (
+        ProviderOpenAIResponses,
+    )
+
+    selection_state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={"response_id": "resp_selection"},
+    )
+    requery_state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={"response_id": "resp_requery"},
+    )
+    provider = RequeryMetadataProvider(
+        LLMResponse(
+            role="assistant",
+            completion_text="选择工具",
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "select"}],
+            tools_call_ids=["call_selection"],
+            provider_state=selection_state,
+        ),
+        LLMResponse(
+            role="assistant",
+            completion_text="调用工具",
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "actual"}],
+            tools_call_ids=["call_actual"],
+            provider_state=requery_state,
+        ),
+    )
+    runner = await _run_skills_like_requery_step(provider, ["test_tool"], tmp_path)
+
+    turn = _recorded_tool_turn(runner)
+    assert [call.id for call in turn.tool_calls] == ["call_actual"]
+    assert all(
+        msg.provider_state is None
+        for msg in runner.run_context.messages
+        if msg.role == "assistant"
+    )
+
+    responses_provider = ProviderOpenAIResponses.__new__(ProviderOpenAIResponses)
+    responses_provider.provider_config = {
+        "id": "responses",
+        "responses_state_mode": "previous_response_id",
+        "store": True,
+    }
+    options: dict[str, Any] = {}
+    await responses_provider._prepare_state_continuation(
+        SimpleNamespace(),
+        [msg.model_dump() for msg in runner.run_context.messages],
+        "gpt-test",
+        options,
+    )
+
+    assert "previous_response_id" not in options
+    assert "conversation" not in options
+    assert "store" not in options
 
 
 def test_skills_like_requery_preserves_existing_context_prefix(tmp_path: Path):

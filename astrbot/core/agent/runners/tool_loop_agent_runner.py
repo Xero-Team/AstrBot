@@ -1494,6 +1494,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         response.tools_call_extra_content = requery_response.tools_call_extra_content
         response.reasoning_content = requery_response.reasoning_content
         response.reasoning_signature = requery_response.reasoning_signature
+        # The merged assistant turn keeps the selection response's narration but
+        # replays the re-query's calls, so neither response's provider state matches
+        # it. Drop the selection state instead of continuing from discarded calls.
+        response.provider_state = None
         return response, True
 
     async def _fallback_assistant_response(

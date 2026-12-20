@@ -1047,11 +1047,12 @@ async def test_gemini_tool_responses_own_their_images(
 
     provider = CapturingProvider(modalities=["image"])
     colors = ("red", "blue")
+    sizes = {"red": (8, 8), "blue": (16, 8)}
     images = {}
 
     async def execute(tool, run_context, query):
         output = BytesIO()
-        Image.new("RGB", (1, 1), query).save(output, format="PNG")
+        Image.new("RGB", sizes[query], query).save(output, format="PNG")
         images[query] = output.getvalue()
         image = ImageContent(
             type="image", mimeType="image/png", data=b64encode(images[query]).decode()
@@ -1084,10 +1085,13 @@ async def test_gemini_tool_responses_own_their_images(
     )
     parts = contents[-1].parts
     responses = [p.function_response for p in parts if p.function_response]
+    attached = []
     for color, response in zip(colors, responses, strict=True):
         (attachment,) = response.parts
-        assert attachment.inline_data.mime_type == "image/png"
-        assert attachment.inline_data.data == images[color]
+        assert attachment.inline_data.mime_type == "image/jpeg"
+        attached.append(attachment.inline_data.data)
+        with Image.open(BytesIO(attachment.inline_data.data)) as preview:
+            assert preview.size == sizes[color]
     assert all(p.inline_data is None for p in parts)
 
     legacy_contents = await gemini._prepare_conversation(
@@ -1099,9 +1103,7 @@ async def test_gemini_tool_responses_own_their_images(
     ]
     assert all(response.parts is None for response in legacy_responses)
     legacy_images = [p.inline_data for p in legacy_parts if p.inline_data is not None]
-    assert [image.data for image in legacy_images] == [
-        images[color] for color in colors
-    ]
+    assert [image.data for image in legacy_images] == attached
 
 
 @pytest.mark.asyncio
@@ -2922,3 +2924,151 @@ async def test_llm_response_error_localizes_to_english(
         responses[-1].data["chain"].get_plain_text()
         == "LLM response error: No messages remain for the LLM request."
     )
+
+
+def _configure_tool_image_context(runner, provider, max_size: int = 128) -> None:
+    provider.provider_config["modalities"] = ["image"]
+    runner.provider = provider
+    runner.run_context = ContextWrapper(
+        context=SimpleNamespace(
+            context=SimpleNamespace(
+                get_config=lambda umo=None: {
+                    "provider_settings": {
+                        "image_compress_options": {"max_size": max_size}
+                    }
+                }
+            ),
+            event=SimpleNamespace(unified_msg_origin="umo"),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_result_images_are_bounded_and_keep_original(runner, mock_provider):
+    from base64 import b64decode, b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    _configure_tool_image_context(runner, mock_provider)
+    buf = BytesIO()
+    Image.new("RGB", (2000, 400), "red").save(buf, format="PNG")
+    big = runner.tool_image_cache.save_image(
+        b64encode(buf.getvalue()).decode(), "c1", "t", 0
+    )
+    bad = runner.tool_image_cache.save_image(b64encode(b"bad").decode(), "c2", "t", 1)
+
+    parts, used_bytes = await runner._build_tool_result_image_parts([big, bad])
+
+    assert used_bytes > 0
+    with Image.open(big.file_path) as original:
+        assert original.size == (2000, 400)
+    (image_part,) = [part for part in parts if isinstance(part, ImageURLPart)]
+    assert image_part.image_url.url.startswith("data:image/jpeg;base64,")
+    with Image.open(
+        BytesIO(b64decode(image_part.image_url.url.split(",", 1)[1]))
+    ) as preview:
+        assert max(preview.size) <= 128
+    texts = [part.text for part in parts if isinstance(part, TextPart)]
+    assert any(
+        "preview resized to" in text
+        and "original 2000x400" in text
+        and "multiply coordinates by" in text
+        for text in texts
+    )
+    assert any(
+        bad.file_path in text
+        and "(omitted: could not be prepared within limits)" in text
+        for text in texts
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_result_image_batch_budget_omits_later_images(runner, mock_provider):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    _configure_tool_image_context(runner, mock_provider)
+    buf = BytesIO()
+    Image.new("RGB", (64, 64), "green").save(buf, format="PNG")
+    cached = runner.tool_image_cache.save_image(
+        b64encode(buf.getvalue()).decode(), "batch", "t", 0
+    )
+    single_parts, single_bytes = await runner._build_tool_result_image_parts([cached])
+
+    parts, used_bytes = await runner._build_tool_result_image_parts(
+        [cached, cached],
+        tool_result_index=7,
+        max_bytes=single_bytes,
+    )
+
+    assert used_bytes == single_bytes
+    images = [part for part in parts if isinstance(part, ImageURLPart)]
+    assert len(images) == 1
+    assert images[0].image_url.tool_result_index == 7
+    texts = [part.text for part in parts if isinstance(part, TextPart)]
+    assert any("batch size limit reached" in text for text in texts)
+    assert len(single_parts) == 2
+
+
+@pytest.mark.asyncio
+async def test_tool_result_image_preparation_cleans_up_temporary_files(
+    runner, mock_provider, tmp_path, monkeypatch
+):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    import astrbot.core.utils.media_utils as media_utils
+
+    _configure_tool_image_context(runner, mock_provider)
+    source_buf = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(source_buf, format="PNG")
+    cached = runner.tool_image_cache.save_image(
+        b64encode(source_buf.getvalue()).decode(), "cleanup", "t", 0
+    )
+    prepared_path = tmp_path / "prepared.jpg"
+    preview_buf = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(preview_buf, format="JPEG")
+    prepared_path.write_bytes(preview_buf.getvalue())
+
+    async def fake_prepare(*args, **kwargs):
+        return [str(prepared_path)]
+
+    monkeypatch.setattr(media_utils, "prepare_images_for_provider", fake_prepare)
+
+    parts, used_bytes = await runner._build_tool_result_image_parts([cached])
+
+    assert used_bytes == len(preview_buf.getvalue())
+    assert any(isinstance(part, ImageURLPart) for part in parts)
+    assert not prepared_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_images_over_input_limit_are_omitted(
+    runner, mock_provider, monkeypatch
+):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    import astrbot.core.utils.media_utils as media_utils
+
+    _configure_tool_image_context(runner, mock_provider)
+    buf = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(buf, format="PNG")
+    cached = runner.tool_image_cache.save_image(
+        b64encode(buf.getvalue()).decode(), "oversized", "t", 0
+    )
+    monkeypatch.setattr(media_utils, "MODEL_IMAGE_MAX_INPUT_BYTES", 1)
+
+    parts, used_bytes = await runner._build_tool_result_image_parts([cached])
+
+    assert used_bytes == 0
+    assert not any(isinstance(part, ImageURLPart) for part in parts)
+    texts = [part.text for part in parts if isinstance(part, TextPart)]
+    assert any("exceeds input size limit" in text for text in texts)

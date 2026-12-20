@@ -199,7 +199,7 @@ API Key 属于敏感配置。不要把真实 `cmd_config.json`、截图、日志
 
 `web_search`、`websearch_route`（有序来源列表）、`websearch_oversample` 及各 Provider Key 控制内置网页搜索；`websearch_searxng_url` 指向自托管 SearXNG；`web_search_link` 控制是否附加链接。密钥应在 WebUI 中填写。
 
-`image_compress_enabled` 和 `image_compress_options.max_size/quality` 控制请求准备卡口 `prepare_provider_request` 中的图片处理，主智能体聊天路径、SDK `llm_generate` 与 `tool_loop_agent` 共用该卡口。送给模型的图片在此处转为 JPEG，最长边只缩小、从不放大；每张 JPEG 在 Base64 编码前严格小于 512 KiB（524,288 字节）。超过 64 MiB 的原图会在解码前跳过。动画 GIF/WebP 会按 dhash 抽帧，最多 8 帧。关闭压缩时仍会转 JPEG，但不按配置的最长边缩放，仍可能为满足 512 KiB 上限而缩小。主智能体只把适配器引用物化为本地路径，不在组装附件时预编码 JPEG。`max_quoted_fallback_images` 与 `quoted_message_parser` 限制引用消息和转发消息展开深度，避免无限抓取。对 `quoted_message_parser` 而言，`0` 是有效边界：深度限制会保留根层并停止子层递归，`max_forward_fetch=0` 会禁止递归调用 `get_forward_msg`。负数或无效值会回退为默认值；该设置不会全局禁止引用消息回退路径中的直接 `get_msg` 调用。
+`image_compress_enabled` 和 `image_compress_options.max_size/quality` 控制请求准备卡口 `prepare_provider_request` 中的图片处理，主智能体聊天路径、SDK `llm_generate` 与 `tool_loop_agent` 共用该卡口。送给模型的图片在此处转为 JPEG，最长边只缩小、从不放大；每张 JPEG 在 Base64 编码前严格小于 512 KiB（524,288 字节）。超过 64 MiB 的原图会在解码前跳过。动画 GIF/WebP 会按 dhash 抽帧，最多 8 帧。关闭压缩时仍会转 JPEG，但不按配置的最长边缩放，仍可能为满足 512 KiB 上限而缩小。缓存的工具返回图片在写入上下文时沿用相同的缩放与质量设置：磁盘上的原图保持不变，同样受 64 MiB 输入上限约束，每张预览 JPEG 仍严格小于 512 KiB，且每批工具结果最多附带 2 MiB 解码后图片字节；被省略的图片会在上下文中保留原路径说明。主智能体只把适配器引用物化为本地路径，不在组装附件时预编码 JPEG。`max_quoted_fallback_images` 与 `quoted_message_parser` 限制引用消息和转发消息展开深度，避免无限抓取。对 `quoted_message_parser` 而言，`0` 是有效边界：深度限制会保留根层并停止子层递归，`max_forward_fetch=0` 会禁止递归调用 `get_forward_msg`。负数或无效值会回退为默认值；该设置不会全局禁止引用消息回退路径中的直接 `get_msg` 调用。
 
 ## BTW 模型选择
 

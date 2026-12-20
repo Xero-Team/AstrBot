@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import copy
 import inspect
 import json
@@ -122,16 +123,47 @@ class _ParallelToolOutcome:
     tool_call_id: str
     tool_call_streak: int
     content: str
-    image_parts: list[ContentPart] = field(default_factory=list)
+    cached_images: list[T.Any] = field(default_factory=list)
     final_response: CallToolResult | None = None
 
 
 ToolExecutorResultT = T.TypeVar("ToolExecutorResultT")
 
 
+def _tool_image_preview_note(
+    source_path: Path,
+    preview_bytes: bytes,
+    frame_count: int,
+) -> str:
+    """Describe how a prepared tool-result preview maps back to its original."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    try:
+        with Image.open(source_path) as original:
+            original_size = original.size
+        with Image.open(BytesIO(preview_bytes)) as preview:
+            preview_size = preview.size
+    except Exception:  # noqa: BLE001 - preview note is best-effort metadata
+        return ""
+    notes: list[str] = []
+    if preview_size != original_size:
+        scale = max(original_size) / max(preview_size)
+        notes.append(
+            f"preview resized to {preview_size[0]}x{preview_size[1]} "
+            f"from original {original_size[0]}x{original_size[1]} "
+            f"(multiply coordinates by {scale:.2f} for original)"
+        )
+    if frame_count > 1:
+        notes.append(f"preview {frame_count} sampled frames")
+    return "".join(f", {note}" for note in notes)
+
+
 class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     TOOL_RESULT_MAX_ESTIMATED_TOKENS = 27_500
     TOOL_RESULT_PREVIEW_MAX_ESTIMATED_TOKENS = 7000
+    TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES = 2 * 1024 * 1024
     EMPTY_OUTPUT_RETRY_ATTEMPTS = 3
     EMPTY_OUTPUT_RETRY_WAIT_MIN_S = 1
     EMPTY_OUTPUT_RETRY_WAIT_MAX_S = 4
@@ -1282,44 +1314,152 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if result_blocks:
             self._append_pending_follow_ups()
 
-    def _build_tool_result_image_parts(
+    def _tool_result_image_settings(self) -> tuple[bool, int, int]:
+        from astrbot.core.agent.request_preparation import (
+            image_compress_args_from_settings,
+        )
+
+        agent_ctx = getattr(self.run_context, "context", None)
+        execution_ctx = getattr(agent_ctx, "context", None)
+        get_config = getattr(execution_ctx, "get_config", None)
+        provider_settings: dict[str, object] | None = None
+        if callable(get_config):
+            event = getattr(agent_ctx, "event", None)
+            umo = getattr(event, "unified_msg_origin", None)
+            try:
+                config = get_config(umo=umo)
+            except TypeError:
+                config = get_config()
+            except Exception as exc:
+                logger.warning(
+                    "Failed to read image compression config: %s",
+                    safe_error("", exc),
+                )
+                config = None
+            if isinstance(config, dict):
+                raw = config.get("provider_settings")
+                if isinstance(raw, dict):
+                    provider_settings = raw
+        return image_compress_args_from_settings(provider_settings)
+
+    async def _build_tool_result_image_parts(
         self,
         cached_images: list[T.Any],
         *,
         tool_result_index: int | None = None,
-    ) -> list[ContentPart]:
+        max_bytes: int | None = None,
+    ) -> tuple[list[ContentPart], int]:
         if not cached_images:
-            return []
+            return [], 0
         modalities = self.provider.provider_config.get("modalities", [])
         if not isinstance(modalities, list) or "image" not in modalities:
-            return []
+            return [], 0
+
+        from astrbot.core.utils.media_utils import (
+            MODEL_IMAGE_MAX_INPUT_BYTES,
+            prepare_images_for_provider,
+        )
+
+        compress_enabled, max_size, quality = self._tool_result_image_settings()
         image_parts: list[ContentPart] = []
+        batch_bytes = 0
+        limit = (
+            self.TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES
+            if max_bytes is None
+            else max_bytes
+        )
         for cached_image in cached_images:
-            image_data = self.tool_image_cache.get_image_base64_by_path(
-                cached_image.file_path,
-                cached_image.mime_type,
-            )
-            if image_data is None:
+            file_path = getattr(cached_image, "file_path", "")
+            tool_name = getattr(cached_image, "tool_name", "unknown")
+            omit_reason: str | None = None
+            prepared_paths: list[str] = []
+            prepared_frames: list[bytes] = []
+            preview_note = ""
+            frame_bytes = 0
+            try:
+                source_path = self.tool_image_cache.resolve_image_path(file_path)
+                if source_path is None or not source_path.is_file():
+                    omit_reason = "cached image unavailable"
+                else:
+                    try:
+                        input_size = source_path.stat().st_size
+                    except OSError:
+                        omit_reason = "cached image unavailable"
+                    else:
+                        if input_size > MODEL_IMAGE_MAX_INPUT_BYTES:
+                            omit_reason = "exceeds input size limit"
+                        else:
+                            prepared_paths = await prepare_images_for_provider(
+                                str(source_path),
+                                max_size=max_size,
+                                quality=quality,
+                                resize=compress_enabled,
+                            )
+                            if not prepared_paths:
+                                omit_reason = "could not be prepared within limits"
+                            else:
+                                try:
+                                    prepared_frames = [
+                                        Path(path).read_bytes()
+                                        for path in prepared_paths
+                                    ]
+                                except OSError:
+                                    omit_reason = "could not be prepared within limits"
+                                    prepared_frames = []
+                                else:
+                                    frame_bytes = sum(
+                                        len(frame) for frame in prepared_frames
+                                    )
+                                    if batch_bytes + frame_bytes > limit:
+                                        omit_reason = "batch size limit reached"
+                                        prepared_frames = []
+                                        frame_bytes = 0
+                                    else:
+                                        preview_note = await asyncio.to_thread(
+                                            _tool_image_preview_note,
+                                            source_path,
+                                            prepared_frames[0],
+                                            len(prepared_frames),
+                                        )
+            finally:
+                for prepared_path in prepared_paths:
+                    with suppress(OSError):
+                        Path(prepared_path).unlink(missing_ok=True)
+
+            if omit_reason:
+                logger.warning("Omitting tool image %s: %s", file_path, omit_reason)
+                image_parts.append(
+                    TextPart(
+                        text=(
+                            f"[Image from tool '{tool_name}', path='{file_path}' "
+                            f"(omitted: {omit_reason})]"
+                        )
+                    )
+                )
                 continue
-            base64_data, mime_type = image_data
+            if not prepared_frames:
+                continue
+            batch_bytes += frame_bytes
             image_parts.append(
                 TextPart(
                     text=(
-                        f"[Image from tool '{cached_image.tool_name}', "
-                        f"path='{cached_image.file_path}']"
+                        f"[Image from tool '{tool_name}', path='{file_path}'"
+                        f"{preview_note}]"
                     )
                 )
             )
-            image_parts.append(
-                ImageURLPart(
-                    image_url=ImageURLPart.ImageURL(
-                        url=f"data:{mime_type};base64,{base64_data}",
-                        id=cached_image.file_path,
-                        tool_result_index=tool_result_index,
+            for frame in prepared_frames:
+                encoded = base64.b64encode(frame).decode("ascii")
+                image_parts.append(
+                    ImageURLPart(
+                        image_url=ImageURLPart.ImageURL(
+                            url=f"data:image/jpeg;base64,{encoded}",
+                            id=file_path,
+                            tool_result_index=tool_result_index,
+                        )
                     )
                 )
-            )
-        return image_parts
+        return image_parts, batch_bytes
 
     def _append_tool_result_images(self, image_parts: list[ContentPart]) -> None:
         if not image_parts:
@@ -1329,7 +1469,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.run_context.messages.append(image_message)
         logger.debug(
             "Appended %d cached image(s) to context for LLM review",
-            len(image_parts) // 2,
+            sum(isinstance(part, ImageURLPart) for part in image_parts),
         )
 
     async def _resolve_skills_like_tool_call(
@@ -1797,7 +1937,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         final_response: CallToolResult | None = None
         result_parts: list[str] = []
-        image_parts: list[ContentPart] = []
+        cached_images: list[T.Any] = []
         hook_started = False
         try:
             try:
@@ -1858,7 +1998,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         tool_call_id=tool_call_id,
                         tool_name=tool_name,
                     )
-                    image_parts.extend(self._build_tool_result_image_parts(images))
+                    cached_images.extend(images)
                     if inline_result:
                         if bool(
                             getattr(resp, "is_error", False)
@@ -1911,7 +2051,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             tool_call_id,
             tool_call_streak,
             content + guidance,
-            image_parts,
+            cached_images,
             final_response,
         )
 
@@ -1995,14 +2135,19 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             raise AgentStopRequested("Parallel tool execution interrupted.")
 
         result_blocks: list[ToolCallMessageSegment] = []
+        remaining_image_bytes = self.TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES
         for outcome in outcomes:
             if outcome is None:
                 continue
-            for image_part in outcome.image_parts:
-                if isinstance(image_part, ImageURLPart):
-                    image_part.image_url.tool_result_index = len(result_blocks)
-            if outcome.image_parts:
-                yield _HandleFunctionToolsResult.from_image_parts(outcome.image_parts)
+            if outcome.cached_images:
+                image_parts, used_bytes = await self._build_tool_result_image_parts(
+                    outcome.cached_images,
+                    tool_result_index=len(result_blocks),
+                    max_bytes=remaining_image_bytes,
+                )
+                remaining_image_bytes -= used_bytes
+                if image_parts:
+                    yield _HandleFunctionToolsResult.from_image_parts(image_parts)
             block = ToolCallMessageSegment(
                 role="tool",
                 tool_call_id=outcome.tool_call_id,
@@ -2042,6 +2187,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             return
 
         tool_call_result_blocks: list[ToolCallMessageSegment] = []
+        remaining_image_bytes = self.TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES
         logger.info(f"Agent 使用工具: {llm_response.tools_call_name}")
 
         def _append_tool_call_result(tool_call_id: str, content: str) -> None:
@@ -2155,10 +2301,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             tool_call_id=func_tool_id,
                             tool_name=func_tool_name,
                         )
-                        image_parts = self._build_tool_result_image_parts(
+                        (
+                            image_parts,
+                            used_bytes,
+                        ) = await self._build_tool_result_image_parts(
                             cached_images,
                             tool_result_index=len(tool_call_result_blocks),
+                            max_bytes=remaining_image_bytes,
                         )
+                        remaining_image_bytes -= used_bytes
                         if image_parts:
                             yield _HandleFunctionToolsResult.from_image_parts(
                                 image_parts

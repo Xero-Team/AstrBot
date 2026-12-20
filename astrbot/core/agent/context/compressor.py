@@ -1,3 +1,4 @@
+import asyncio
 from typing import TYPE_CHECKING
 
 from ..chat_model import ChatModel
@@ -237,16 +238,35 @@ class LLMSummaryCompressor:
         )
         log_context_sanitize_stats(sanitize_stats)
 
-        # A failed summary falls back to truncation, so retries only delay the
-        # active request without improving the result.
-        try:
-            response = await self.provider.text_chat(
-                contexts=sanitized_summary_contexts,
-                request_max_retries=1,
-            )
-            summary_content = (response.completion_text or "").strip()
-        except Exception as e:
-            logger.error("Failed to generate summary: %s", safe_error("", e))
+        # A failed summary falls back to truncation. Retry at most once
+        # text-only when multimodal context fails and media blocks were removed.
+        attempts = [sanitized_summary_contexts]
+        response = None
+        summary_content = ""
+        for idx, attempt_contexts in enumerate(attempts):
+            try:
+                response = await self.provider.text_chat(
+                    contexts=attempt_contexts,
+                    request_max_retries=1,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                response = None
+                logger.error("Failed to generate summary: %s", safe_error("", e))
+            if response is not None and response.role != "err":
+                summary_content = (response.completion_text or "").strip()
+                break
+            if idx == 0:
+                text_only, stats = sanitize_contexts_by_modalities(
+                    sanitized_summary_contexts, ["text", "tool_use"]
+                )
+                if stats.fixed_image_blocks or stats.fixed_audio_blocks:
+                    logger.warning(
+                        "LLM context compression failed with media; retrying text-only."
+                    )
+                    attempts.append(text_only)
+        else:
             return messages
 
         if not summary_content:

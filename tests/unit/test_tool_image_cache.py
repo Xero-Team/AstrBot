@@ -1,5 +1,6 @@
 import base64
 import os
+from pathlib import Path
 
 import pytest
 
@@ -18,9 +19,24 @@ def test_save_image_recreates_cache_directory_after_storage_cleanup(tmp_path):
 
     image = cache.save_image(_encoded(), "tool-call", "tool")
 
+    saved_path = Path(image.file_path)
     assert cache_dir.is_dir()
-    assert (cache_dir / "tool-call_0.png").read_bytes() == b"image-bytes"
-    assert image.file_path == str(cache_dir / "tool-call_0.png")
+    assert saved_path.parent == cache_dir
+    assert saved_path.name.startswith("tool-call_0_")
+    assert saved_path.suffix == ".png"
+    assert saved_path.read_bytes() == b"image-bytes"
+
+
+def test_save_image_uses_a_unique_name_for_the_same_call_and_index(tmp_path):
+    cache_dir = tmp_path / "tool_images"
+    cache = ToolImageCache(cache_dir)
+
+    first = cache.save_image(_encoded(b"first"), "tool-call", "tool")
+    second = cache.save_image(_encoded(b"second"), "tool-call", "tool")
+
+    assert first.file_path != second.file_path
+    assert Path(first.file_path).read_bytes() == b"first"
+    assert Path(second.file_path).read_bytes() == b"second"
 
 
 def test_save_image_retries_when_cleaner_removes_directory_mid_write(
@@ -47,8 +63,11 @@ def test_save_image_retries_when_cleaner_removes_directory_mid_write(
 
     image = cache.save_image(_encoded(), "tool-call", "tool")
 
-    assert (cache_dir / "tool-call_0.png").read_bytes() == b"image-bytes"
-    assert image.file_path == str(cache_dir / "tool-call_0.png")
+    saved_path = Path(image.file_path)
+    assert saved_path.parent == cache_dir
+    assert saved_path.name.startswith("tool-call_0_")
+    assert saved_path.suffix == ".png"
+    assert saved_path.read_bytes() == b"image-bytes"
 
 
 def test_tool_image_cache_rejects_path_escape(tmp_path):

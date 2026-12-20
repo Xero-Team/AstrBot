@@ -421,6 +421,7 @@ DEFAULT_CONFIG = {
     "knowledge_base": {
         "names": [],  # 默认知识库名称列表
         "fusion_top_k": 20,  # 知识库检索融合阶段返回结果数量
+        "dense_weight": 0.9,  # 知识库检索稠密权重, 稀疏权重为 1 - 该值
         "final_top_k": 5,  # 知识库检索最终返回结果数量
         "agentic_mode": False,
         "extraction": {
@@ -3583,6 +3584,7 @@ CONFIG_METADATA_2 = {
                 "items": {
                     "names": {"type": "list", "items": {"type": "string"}},
                     "fusion_top_k": {"type": "int", "default": 20},
+                    "dense_weight": {"type": "float", "default": 0.9},
                     "final_top_k": {"type": "int", "default": 5},
                     "agentic_mode": {"type": "bool"},
                 },
@@ -4029,6 +4031,12 @@ CONFIG_METADATA_3 = {
                         "description": "融合检索结果数",
                         "type": "int",
                         "hint": "多个知识库检索结果融合后的返回结果数量",
+                    },
+                    "knowledge_base.dense_weight": {
+                        "description": "稠密检索权重",
+                        "type": "float",
+                        "slider": {"min": 0, "max": 1, "step": 0.05},
+                        "hint": "稠密与稀疏检索结果的融合权重，取值 0~1，默认 0.9。知识库以精确专名（人名、技能名、型号）为主时，可调低至 0.4~0.5 以提升关键词精确命中率。",
                     },
                     "knowledge_base.final_top_k": {
                         "description": "最终返回结果数",

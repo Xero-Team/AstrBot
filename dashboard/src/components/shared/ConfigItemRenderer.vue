@@ -467,7 +467,10 @@ const SINGLE_PROVIDER_SPECIALS: Record<string, string> = {
 
 const singleProviderType = computed(() => {
   const special = props.itemMeta?._special;
-  return special ? (SINGLE_PROVIDER_SPECIALS[special] ?? null) : null;
+  if (!special || !Object.hasOwn(SINGLE_PROVIDER_SPECIALS, special)) {
+    return null;
+  }
+  return SINGLE_PROVIDER_SPECIALS[special];
 });
 
 function emitUpdate(val: unknown): void {

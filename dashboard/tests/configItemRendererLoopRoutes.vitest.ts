@@ -66,6 +66,20 @@ describe('ConfigItemRenderer loop-route specials', () => {
       wrapper.unmount();
     }
   });
+  it('falls back to the generic editor for unknown or prototype-named specials', () => {
+    for (const special of [
+      'select_provider_unknown',
+      'constructor',
+      'toString',
+      '__proto__',
+    ]) {
+      const wrapper = mountRenderer(special);
+      expect(wrapper.find('.provider-stub').exists()).toBe(false);
+      expect(wrapper.find('.list-config-stub').exists()).toBe(true);
+      wrapper.unmount();
+    }
+  });
+
   it('renders PluginLoopSelector for plugin loop assignments', () => {
     const wrapper = mountRenderer('select_plugin_loop_routes');
     expect(wrapper.find('.plugin-loop-stub').exists()).toBe(true);

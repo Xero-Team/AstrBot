@@ -1316,3 +1316,40 @@ async def test_llm_compressor_excludes_no_save_and_temp_parts_from_summary():
     assert "Provider-only turn" not in result_text
     assert "Provider-only answer" not in result_text
     assert "Current question" in result_text
+
+
+@pytest.mark.asyncio
+async def test_compression_failure_falls_back_proportionally_without_losing_latest():
+    """LLM summary 413 and raising/mutating compressors drop only needed old rounds."""
+    provider = MagicMock()
+    provider.provider_config = {"id": "p"}
+    provider.get_model.return_value = "m"
+    provider.text_chat = AsyncMock(side_effect=RuntimeError("413 payload too large"))
+    messages = [
+        Message(role=role, content=f"{role[0] * 10}{i}")
+        for i in range(5)
+        for role in ("user", "assistant")
+    ]
+
+    res = await ContextManager(
+        ContextConfig(max_context_tokens=50, llm_compress_provider=provider)
+    ).process(messages, trusted_token_usage=100)
+    assert provider.text_chat.await_count == 1
+    assert res == messages[-4:]
+
+    class MutatingFailingCompressor:
+        calls = 0
+
+        async def __call__(self, msgs):
+            self.calls += 1
+            msgs.pop()
+            raise RuntimeError("boom")
+
+        def should_compress(self, msgs, tokens, max_tokens):
+            return tokens > max_tokens
+
+    comp = MutatingFailingCompressor()
+    manager = ContextManager(ContextConfig(max_context_tokens=50))
+    manager.compressor = comp  # type: ignore[assignment]
+    res2 = await manager.process(messages, trusted_token_usage=100)
+    assert comp.calls == 1 and res2 == messages[-4:]

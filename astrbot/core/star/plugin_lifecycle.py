@@ -280,10 +280,11 @@ class PluginLifecycle:
         async with self._lock:
             if (
                 specified_plugin_name is not None
-                and load_if_missing
                 and self._catalog.plugins.get_by_name(specified_plugin_name) is None
             ):
-                return await self._load_installed_plugin(specified_plugin_name)
+                if load_if_missing:
+                    return await self._load_installed_plugin(specified_plugin_name)
+                return False, f"Plugin {specified_plugin_name} was not found."
             return await self._reload_unlocked(specified_plugin_name)
 
     async def _load_installed_plugin(
@@ -337,8 +338,8 @@ class PluginLifecycle:
             selected = [plugin] if plugin is not None else []
 
         if not selected:
-            # Preserve the established behavior for an unknown name: perform
-            # regular discovery rather than silently treating it as success.
+            # Reloading every plugin with an empty catalog still performs a
+            # regular discovery pass.
             return await self._load_unlocked()
 
         staged_generations: list[_StagedPlugin] = []

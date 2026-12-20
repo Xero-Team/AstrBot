@@ -4042,7 +4042,7 @@ async def test_reload_first_load_reports_missing_star_registration(
 
 
 @pytest.mark.asyncio
-async def test_reload_unknown_name_without_load_if_missing_keeps_full_discovery(
+async def test_reload_unknown_name_without_load_if_missing_reports_not_found(
     plugin_manager_pm: PluginManager, monkeypatch
 ):
     calls: list[dict[str, Any]] = []
@@ -4053,5 +4053,8 @@ async def test_reload_unknown_name_without_load_if_missing_keeps_full_discovery(
 
     monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
 
-    assert await plugin_manager_pm.lifecycle.reload("missing") == (True, None)
-    assert calls == [{}]
+    assert await plugin_manager_pm.lifecycle.reload("missing") == (
+        False,
+        "Plugin missing was not found.",
+    )
+    assert calls == []

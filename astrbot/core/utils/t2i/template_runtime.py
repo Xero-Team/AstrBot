@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from markdown_it import MarkdownIt
+from markdown_it.common.utils import escapeHtml
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 
 try:
@@ -23,6 +24,9 @@ SHIKI_RUNTIME_TEMPLATE_PATTERN = re.compile(r"\{\{\s*shiki_runtime\s*\|\s*safe\s
 JINJA_SYNTAX_PATTERN = re.compile(r"\{[{%#]")
 JINJA_RAW_OPEN_PATTERN = re.compile(r"{%-?\s*raw\s*-?%}")
 JINJA_RAW_CLOSE_PATTERN = re.compile(r"{%-?\s*endraw\s*-?%}")
+_BOLD_LABEL_PATTERN = re.compile(
+    r"(?<!\*)(\*\*(?![\s*])(?:(?!\*\*).)*?)(?!\*)([^\w\s])\*\*(?=\w)"
+)
 
 logger = logging.getLogger("astrbot")
 
@@ -55,8 +59,31 @@ def get_markdown_renderer() -> MarkdownIt:
     return markdown_it
 
 
+def _mask_bold_label_punctuation(text: str) -> tuple[str, list[str], str]:
+    if "**" not in text:
+        return text, [], ""
+    placeholder = next(
+        (chr(code) for code in range(0xE000, 0xF900) if chr(code) not in text),
+        "",
+    )
+    if not placeholder:
+        return text, [], ""
+    label_symbols: list[str] = []
+
+    def mask(match: re.Match[str]) -> str:
+        label_symbols.append(match.group(2))
+        return f"{match.group(1)}{placeholder}**"
+
+    masked = _BOLD_LABEL_PATTERN.sub(mask, text)
+    return masked, label_symbols, placeholder
+
+
 def render_markdown(text: str) -> str:
-    return get_markdown_renderer().render(text)
+    masked, label_symbols, placeholder = _mask_bold_label_punctuation(text)
+    rendered = get_markdown_renderer().render(masked)
+    for symbol in label_symbols:
+        rendered = rendered.replace(placeholder, escapeHtml(symbol), 1)
+    return rendered
 
 
 def _render_math(expression: str, *, display_mode: bool) -> str:

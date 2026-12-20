@@ -316,6 +316,15 @@ def test_render_markdown_escapes_raw_html():
     assert "&lt;script&gt;" in rendered
 
 
+def test_render_markdown_renders_bold_labels_directly_followed_by_text():
+    assert render_markdown("**Note:**text") == "<p><strong>Note:</strong>text</p>\n"
+    assert render_markdown("**标签：**正文") == "<p><strong>标签：</strong>正文</p>\n"
+    assert (
+        render_markdown("**A:**<script>")
+        == "<p><strong>A:</strong>&lt;script&gt;</p>\n"
+    )
+
+
 def test_render_markdown_renders_math_locally():
     rendered = render_markdown("Inline $a+b$ and block:\n\n$$\\frac{1}{2}$$")
 

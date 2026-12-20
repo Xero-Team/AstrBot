@@ -2006,6 +2006,60 @@ async def test_import_plugin_prefers_installed_dependencies_before_first_import(
 
 
 @pytest.mark.asyncio
+async def test_import_plugin_logs_error_when_missing_requirements_are_skipped_on_import(
+    plugin_manager_pm: PluginManager, local_updator: Path, monkeypatch
+):
+    requirements_path = local_updator / "requirements.txt"
+    requirements_path.write_text("melon-lua>=5.3.0\n", encoding="utf-8")
+    events = []
+    errors = []
+    sentinel_module = object()
+
+    monkeypatch.setattr(
+        plugin_manager_pm.packages,
+        "prefer_installed_dependencies",
+        lambda requirements_path: events.append(("prefer", requirements_path)),
+    )
+    monkeypatch.setattr(
+        loader_module,
+        "plan_missing_requirements_install",
+        lambda requirements_path: MissingRequirementsPlan(
+            missing_names=frozenset({"melon-lua"}),
+            install_lines=("melon-lua>=5.3.0",),
+            version_mismatch_names=frozenset(),
+        ),
+    )
+    monkeypatch.setattr(
+        loader_module.logger,
+        "error",
+        lambda msg, *args, **kwargs: errors.append(msg % args if args else msg),
+    )
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        del globals, locals, level
+        events.append(("import", name, tuple(fromlist)))
+        return sentinel_module
+
+    monkeypatch.setattr(loader_module, "import_module", fake_import)
+
+    imported_module = await plugin_manager_pm.loader.import_with_dependency_recovery(
+        path="data.plugins.helloworld.main",
+        module_str="main",
+        root_dir_name=TEST_PLUGIN_DIR,
+        requirements_path=str(requirements_path),
+    )
+
+    assert imported_module is sentinel_module
+    assert events == [
+        ("prefer", str(requirements_path)),
+        ("import", "data.plugins.helloworld.main", ("main",)),
+    ]
+    assert len(errors) == 1
+    assert TEST_PLUGIN_DIR in errors[0]
+    assert "melon-lua" in errors[0]
+
+
+@pytest.mark.asyncio
 async def test_import_reserved_plugin_skips_preloading_user_site_dependencies(
     plugin_manager_pm: PluginManager, local_updator: Path, monkeypatch
 ):

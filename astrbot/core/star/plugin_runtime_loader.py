@@ -462,7 +462,20 @@ class PluginRuntimeLoader:
             except Exception as exc:
                 logger.info("插件 %s 预加载已安装依赖失败: %s", root_dir_name, exc)
         try:
-            return module_importer(path, fromlist=[module_str])
+            module = module_importer(path, fromlist=[module_str])
+            if (
+                recovery_state.install_plan is not None
+                and recovery_state.install_plan.missing_names
+            ):
+                logger.error(
+                    "Plugin %s loaded, but some dependencies declared in %s are "
+                    "missing or mismatched (%s) and were not automatically installed "
+                    "because importing did not raise ModuleNotFoundError.",
+                    root_dir_name,
+                    requirements_path,
+                    sorted(recovery_state.install_plan.missing_names),
+                )
+            return module
         except ModuleNotFoundError as import_exc:
             if recovery_state.mode in {
                 ImportDependencyRecoveryMode.PRELOAD_AND_RECOVER,

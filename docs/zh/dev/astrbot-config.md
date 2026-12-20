@@ -325,6 +325,7 @@ uv run python scripts/evaluate_btw_classifier.py \
 - `provider_stt_settings`：STT 总开关和默认模型。
 - `provider_tts_settings`：TTS 模型、双输出、文件服务和 `0`–`1` 触发概率。
 - `knowledge_base.names`、`knowledge_base.fusion_top_k`、`knowledge_base.final_top_k`：默认知识库和检索数量。
+- `knowledge_base.dense_weight`（`0`–`1`，默认 `0.9`）：稠密与稀疏检索在融合结果中的权重。
 - `knowledge_base.agentic_mode`：将知识库检索作为工具交给模型自主调用。
 
 Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置；不要把 `provider_ltm_settings` 当作长期记忆开关。群聊近期消息注入见 [群聊上下文感知](../use/group-chat-context)。

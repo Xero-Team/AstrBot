@@ -339,6 +339,7 @@ Loop assignments narrow the enabled Skills before the request's Skill snapshot i
 - `provider_stt_settings` controls STT and its default model.
 - `provider_tts_settings` controls the TTS model, dual output, file service, and a `0`–`1` trigger probability.
 - `knowledge_base.names`, `knowledge_base.fusion_top_k`, and `knowledge_base.final_top_k` select default knowledge bases and retrieval counts.
+- `knowledge_base.dense_weight` (`0`–`1`, default `0.9`) sets how strongly dense retrieval dominates dense/sparse fusion.
 - `knowledge_base.agentic_mode` exposes knowledge-base retrieval as a model-controlled tool.
 
 Alkaid [Long-term Memory](../use/long-term-memory) currently has no enable/disable configuration. Do not treat `provider_ltm_settings` as its switch. For recent group-message injection, see [Group Chat Context Awareness](../use/group-chat-context).

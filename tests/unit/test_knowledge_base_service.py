@@ -44,10 +44,11 @@ def _ingest(
     )
 
 
-def _make_service(*, kb_manager=None) -> KnowledgeBaseService:
+def _make_service(*, kb_manager=None, config=None) -> KnowledgeBaseService:
     service = KnowledgeBaseService.__new__(KnowledgeBaseService)
     service.knowledge_base_manager = kb_manager or MagicMock()
     service.task_store = InMemoryKnowledgeBaseTaskStore()
+    service.config = config if config is not None else {"knowledge_base": {}}
     service._initialized = True
     service._background_tasks = set()
     return service
@@ -892,6 +893,7 @@ async def test_retrieve_uses_path_kb_id_and_ignores_body_kb_names():
         query="astrbot",
         kb_names=["kb-a-name"],
         top_m_final=5,
+        dense_weight=0.9,
     )
 
 
@@ -910,6 +912,29 @@ async def test_retrieve_clamps_top_k():
         query="astrbot",
         kb_names=["demo"],
         top_m_final=50,
+        dense_weight=0.9,
+    )
+
+
+@pytest.mark.asyncio
+async def test_retrieve_forwards_configured_dense_weight():
+    kb_manager = MagicMock()
+    kb_manager.get_kb = AsyncMock(
+        return_value=SimpleNamespace(kb=SimpleNamespace(kb_name="demo"))
+    )
+    kb_manager.retrieve = AsyncMock(return_value=None)
+    service = _make_service(
+        kb_manager=kb_manager,
+        config={"knowledge_base": {"dense_weight": 0.2}},
+    )
+
+    await service.retrieve({"query": "astrbot", "kb_id": "kb-1"})
+
+    kb_manager.retrieve.assert_awaited_once_with(
+        query="astrbot",
+        kb_names=["demo"],
+        top_m_final=5,
+        dense_weight=0.2,
     )
 
 
@@ -968,6 +993,7 @@ async def test_retrieve_redacts_debug_visualization_errors(monkeypatch):
         query="astrbot",
         kb_names=["demo"],
         top_m_final=3,
+        dense_weight=0.9,
     )
 
 

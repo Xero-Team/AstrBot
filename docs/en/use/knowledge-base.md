@@ -86,12 +86,13 @@ Chat does not search every knowledge base you created. You must name them on the
 
 **Config → select a profile → AI → Knowledge Base**:
 
-| Field                         | Default | Notes                                                       |
-| ----------------------------- | ------- | ----------------------------------------------------------- |
-| `knowledge_base.names`        | Empty   | Default knowledge-base names for this profile. Multi-select |
-| `knowledge_base.fusion_top_k` | `20`    | Rows kept after multi-base fusion                           |
-| `knowledge_base.final_top_k`  | `5`     | Rows injected or returned                                   |
-| `knowledge_base.agentic_mode` | Off     | Next section                                                |
+| Field                         | Default | Notes                                                           |
+| ----------------------------- | ------- | --------------------------------------------------------------- |
+| `knowledge_base.names`        | Empty   | Default knowledge-base names for this profile. Multi-select     |
+| `knowledge_base.fusion_top_k` | `20`    | Rows kept after multi-base fusion                               |
+| `knowledge_base.final_top_k`  | `5`     | Rows injected or returned                                       |
+| `knowledge_base.dense_weight` | `0.9`   | Dense-vs-sparse weight in fusion (`0`–`1`; higher favors dense) |
+| `knowledge_base.agentic_mode` | Off     | Next section                                                    |
 
 Empty `knowledge_base.names` means this profile does not retrieve. Different profiles can bind different lists. See [Configuration profiles](./config-profiles).
 

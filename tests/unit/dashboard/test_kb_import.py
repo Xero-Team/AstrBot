@@ -45,7 +45,9 @@ def knowledge_base_route_service(kb_helper: AsyncMock) -> KnowledgeBaseService:
     """Return a service wired only to the controlled KB helper."""
     kb_manager = MagicMock()
     kb_manager.get_kb = AsyncMock(return_value=kb_helper)
-    return KnowledgeBaseService(kb_manager, InMemoryKnowledgeBaseTaskStore())
+    return KnowledgeBaseService(
+        kb_manager, InMemoryKnowledgeBaseTaskStore(), MagicMock()
+    )
 
 
 @pytest.fixture
@@ -346,7 +348,9 @@ async def test_list_documents_route_forwards_search_query(
 
 @pytest.mark.asyncio
 async def test_get_upload_progress_reports_processing_completed_and_failed_states():
-    service = KnowledgeBaseService(MagicMock(), InMemoryKnowledgeBaseTaskStore())
+    service = KnowledgeBaseService(
+        MagicMock(), InMemoryKnowledgeBaseTaskStore(), MagicMock()
+    )
     service._initialized = True
     for task_id in ("task-processing", "task-completed", "task-failed"):
         await service.task_store.create_knowledge_base_task(
@@ -383,7 +387,9 @@ async def test_get_upload_progress_reports_processing_completed_and_failed_state
 
 @pytest.mark.asyncio
 async def test_get_upload_progress_rejects_missing_or_unknown_task():
-    service = KnowledgeBaseService(MagicMock(), InMemoryKnowledgeBaseTaskStore())
+    service = KnowledgeBaseService(
+        MagicMock(), InMemoryKnowledgeBaseTaskStore(), MagicMock()
+    )
 
     with pytest.raises(KnowledgeBaseServiceError, match="缺少参数 task_id"):
         await service.get_upload_progress(None)
@@ -631,6 +637,7 @@ async def test_retrieve_reports_visualization_error_without_dropping_results(
     service = KnowledgeBaseService.__new__(KnowledgeBaseService)
     service.knowledge_base_manager = kb_manager
     service.task_store = InMemoryKnowledgeBaseTaskStore()
+    service.config = {"knowledge_base": {}}
     service._initialized = True
     service._background_tasks = set()
 
@@ -656,6 +663,7 @@ async def test_retrieve_reports_visualization_error_without_dropping_results(
         query="astrbot",
         kb_names=["kb-1"],
         top_m_final=2,
+        dense_weight=0.9,
     )
 
 

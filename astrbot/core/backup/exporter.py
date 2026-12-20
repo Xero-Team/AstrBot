@@ -52,6 +52,8 @@ EXCLUDED_CACHE_DIR_NAMES = frozenset(
 )
 # Temporary/media cache directory names under plugins and plugin_data
 EXCLUDED_PLUGIN_CACHE_DIR_NAMES = frozenset({"cache", ".cache"})
+# Bytecode and transient runtime PID files skipped during directory export
+EXCLUDED_TRANSIENT_FILE_SUFFIXES = (".pyc", ".pyo", ".pid")
 # Maximum number of skipped-file samples included in the summary warning
 SKIPPED_FILE_SAMPLE_LIMIT = 5
 # Batch size for streaming main SQLite tables into the backup archive
@@ -896,8 +898,8 @@ class AstrBotExporter:
                     for file in files:
                         if cancel_event is not None and cancel_event.is_set():
                             raise asyncio.CancelledError()
-                        # Skip .pyc / .pyo bytecode files
-                        if file.endswith((".pyc", ".pyo")):
+                        # Skip bytecode and transient runtime PID files
+                        if file.endswith(EXCLUDED_TRANSIENT_FILE_SUFFIXES):
                             continue
 
                         file_path = root_path / file
@@ -910,6 +912,13 @@ class AstrBotExporter:
                         except asyncio.CancelledError:
                             raise
                         except Exception as exc:
+                            if isinstance(exc, PermissionError) and file.endswith(
+                                ".lock"
+                            ):
+                                logger.debug(
+                                    f"Skipped locked runtime file during backup export {file_path}: {safe_error('', exc)}"
+                                )
+                                continue
                             skipped_files += 1
                             if len(skipped_samples) < SKIPPED_FILE_SAMPLE_LIMIT:
                                 skipped_samples.append(

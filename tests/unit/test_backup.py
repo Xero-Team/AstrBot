@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import warnings
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -2345,6 +2346,49 @@ async def test_export_directories_aggregates_unreadable_file_skips(
     message = warning_mock.call_args.args[0]
     assert "skipped 7" in message
     assert message.count("file-") == 5
+
+
+@pytest.mark.asyncio
+async def test_export_directories_skips_transient_and_locked_runtime_files(
+    tmp_path, monkeypatch
+):
+    for name in ("uv.lock", "runtime.lock", "runtime.pid", "module.pyc"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(
+        "astrbot.core.backup.exporter.get_backup_directories",
+        lambda: {"test": tmp_path},
+    )
+
+    def write(path, _):
+        if str(path).endswith("runtime.lock"):
+            raise PermissionError("locked")
+
+    zf = MagicMock(write=MagicMock(side_effect=write))
+    with patch("astrbot.core.backup.exporter.logger.debug") as debug_mock:
+        stats = AstrBotExporter(MagicMock())._export_directories(zf)
+    written = {Path(call.args[0]).name for call in zf.write.call_args_list}
+    assert written == {"uv.lock", "runtime.lock"}
+    assert stats["test"] == {"files": 1, "size": len("uv.lock")}
+    assert any(
+        "Skipped locked runtime file" in call.args[0]
+        for call in debug_mock.call_args_list
+    )
+
+
+def test_platform_message_history_list_content_serialization():
+    content = [{"type": "Plain", "text": "hello"}]
+    record = po.PlatformMessageHistory(
+        platform_id="test", user_id="user", content=content
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        dumped = record.model_dump(mode="python")
+    assert dumped["content"] == content
+    assert not any(
+        issubclass(warning.category, UserWarning)
+        and "PydanticSerializationUnexpectedValue" in str(warning.message)
+        for warning in caught
+    )
 
 
 def test_should_skip_backup_dir_keeps_plugin_python_cache_package(tmp_path):

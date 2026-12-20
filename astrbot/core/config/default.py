@@ -2915,6 +2915,9 @@ CONFIG_METADATA_2 = {
                         "description": "Thinking Config",
                         "type": "object",
                         "items": {
+                            "budget": {
+                                "invisible": True,
+                            },
                             "level": {
                                 "description": "Thinking Level",
                                 "type": "string",

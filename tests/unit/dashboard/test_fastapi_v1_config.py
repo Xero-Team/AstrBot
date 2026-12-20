@@ -471,7 +471,7 @@ async def test_v1_safe_provider_routes_accept_slash_ids(
     thinking_config = provider_fields["gm_thinking_config"]
     assert thinking_config["type"] == "object"
     assert "invisible" not in thinking_config
-    assert "budget" not in thinking_config["items"]
+    assert thinking_config["items"]["budget"]["invisible"] is True
     assert thinking_config["items"]["level"]["options"] == [
         "AUTO",
         "MINIMAL",

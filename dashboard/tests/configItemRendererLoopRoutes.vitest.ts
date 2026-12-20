@@ -22,7 +22,8 @@ function mountRenderer(special: string) {
         ProviderSelector: {
           props: ['providerType', 'modelValue'],
           emits: ['update:modelValue'],
-          template: '<button class="provider-stub" @click="$emit(\'update:modelValue\', \'jev\')">{{ providerType }}</button>',
+          template:
+            '<button class="provider-stub" @click="$emit(\'update:modelValue\', \'jev\')">{{ providerType }}</button>',
         },
         PluginLoopSelector: {
           template: '<div class="plugin-loop-stub"></div>',
@@ -49,6 +50,21 @@ describe('ConfigItemRenderer loop-route specials', () => {
     await wrapper.find('.provider-stub').trigger('click');
     expect(wrapper.emitted('update:modelValue')).toEqual([['jev']]);
     wrapper.unmount();
+  });
+
+  it('maps single provider specials to their provider type', () => {
+    const cases: Array<[string, string]> = [
+      ['select_provider', 'chat_completion'],
+      ['select_provider_stt', 'speech_to_text'],
+      ['select_provider_tts', 'text_to_speech'],
+      ['select_provider_embedding', 'embedding'],
+      ['select_provider_rerank', 'rerank'],
+    ];
+    for (const [special, expected] of cases) {
+      const wrapper = mountRenderer(special);
+      expect(wrapper.find('.provider-stub').text()).toBe(expected);
+      wrapper.unmount();
+    }
   });
   it('renders PluginLoopSelector for plugin loop assignments', () => {
     const wrapper = mountRenderer('select_plugin_loop_routes');

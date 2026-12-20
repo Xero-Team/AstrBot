@@ -111,7 +111,7 @@ Groups without `collapsed` are still collapsible, they just start expanded. Note
 
 Common stable `_special` values for plugins include:
 
-- `select_provider`, `select_provider_tts`, and `select_provider_stt`, returning a Provider ID string;
+- `select_provider` (chat), `select_provider_stt`, `select_provider_tts`, `select_provider_classifier`, `select_provider_embedding`, and `select_provider_rerank`, returning a Provider ID string;
 - `select_prompt`, returning a Prompt ID string;
 - `select_knowledgebase`, returning a list of knowledge-base IDs, so the field should be `list`;
 - `sender_id`, opening a searchable user picker and returning user IDs; use `type: list` with `default: []`;

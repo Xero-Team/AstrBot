@@ -715,9 +715,7 @@ class TestAstrBotImporter:
         assert any("主版本不兼容" in err for err in result.errors)
 
     @pytest.mark.asyncio
-    async def test_import_replace_fails_when_clear_main_db_fails(
-        self, mock_main_db, tmp_path
-    ):
+    async def test_import_replace_fails_when_clear_main_db_fails(self, tmp_path):
         """测试 replace 模式下主库清空失败会直接终止导入"""
         zip_path = tmp_path / "valid_backup.zip"
         manifest = {
@@ -730,17 +728,29 @@ class TestAstrBotImporter:
             zf.writestr("manifest.json", json.dumps(manifest))
             zf.writestr("databases/main_db.json", json.dumps(main_data))
 
-        importer = AstrBotImporter(main_db=mock_main_db)
-        importer._clear_main_db = AsyncMock(
-            side_effect=DatabaseClearError("清空表 platform_stats 失败: db locked")
-        )
-        importer._import_main_database = AsyncMock(return_value={})
+        db = SQLiteDatabase(str(tmp_path / "main.db"))
+        await db.initialize()
+        try:
+            async with db.get_db() as session, session.begin():
+                session.add(UmoAlias(umo="keep", creator_sender_id="u1"))
+            importer = AstrBotImporter(
+                main_db=db, config_path=str(tmp_path / "cmd_config.json")
+            )
+            importer._clear_main_db = AsyncMock(
+                side_effect=DatabaseClearError("清空表 platform_stats 失败: db locked")
+            )
+            importer._import_main_database = AsyncMock(return_value={})
 
-        result = await importer.import_all(str(zip_path), mode="replace")
+            result = await importer.import_all(str(zip_path), mode="replace")
 
-        assert result.success is False
-        assert result.errors == ["清空主数据库失败"]
-        importer._import_main_database.assert_not_awaited()
+            assert result.success is False
+            assert result.errors == ["清空主数据库失败"]
+            importer._import_main_database.assert_not_awaited()
+            async with db.get_db() as session:
+                rows = (await session.execute(select(UmoAlias))).scalars().all()
+            assert [row.umo for row in rows] == ["keep"]
+        finally:
+            await db.engine.dispose()
 
 
 class TestSecureFilename:
@@ -2285,6 +2295,52 @@ async def test_replace_rejects_empty_or_unknown_payload_without_clearing(
         async with db.get_db() as session:
             rows = (await session.execute(select(UmoAlias))).scalars().all()
         assert [row.umo for row in rows] == ["aiocqhttp:GroupMessage:1"]
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_replace_restore_rolls_back_real_delete_when_import_fails(
+    tmp_path, monkeypatch
+):
+    """A failure after real DELETEs inside the replace transaction rolls back."""
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    db = SQLiteDatabase(str(tmp_path / "main.db"))
+    await db.initialize()
+    try:
+        async with db.get_db() as session, session.begin():
+            session.add(UmoAlias(umo="keep", creator_sender_id="u1"))
+
+        zip_path = tmp_path / "main.zip"
+        manifest = {
+            "version": BACKUP_MANIFEST_VERSION,
+            "astrbot_version": VERSION,
+            "tables": {"main_db": ["umo_aliases"]},
+        }
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+            zf.writestr("databases/main_db.json", json.dumps({"umo_aliases": []}))
+
+        importer = AstrBotImporter(
+            main_db=db, config_path=str(tmp_path / "cmd_config.json")
+        )
+        rows_after_clear = []
+
+        async def fail_import(main_data, *, session=None, result=None):
+            rows_after_clear.extend(
+                (await session.execute(select(UmoAlias))).scalars().all()
+            )
+            raise RuntimeError("import write failed")
+
+        monkeypatch.setattr(importer, "_import_main_database", fail_import)
+        result = await importer.import_all(str(zip_path), mode="replace")
+
+        assert result.success is False
+        assert result.errors == ["导入主数据库失败"]
+        assert rows_after_clear == []
+        async with db.get_db() as session:
+            rows = (await session.execute(select(UmoAlias))).scalars().all()
+        assert [row.umo for row in rows] == ["keep"]
     finally:
         await db.engine.dispose()
 

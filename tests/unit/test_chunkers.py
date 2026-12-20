@@ -48,6 +48,33 @@ Body
 
 
 @pytest.mark.asyncio
+async def test_markdown_chunker_handles_multiple_fenced_code_blocks():
+    chunker = MarkdownChunker(chunk_size=200)
+    text = """# Title
+
+```python
+# Not a heading
+```
+
+## Section
+
+~~~
+# Also not a heading
+~~~
+
+### Subsection
+Body
+"""
+
+    chunks = await chunker.chunk(text)
+
+    assert len(chunks) == 3
+    assert "# Not a heading" in chunks[0]
+    assert "# Also not a heading" in chunks[1]
+    assert chunks[2].startswith("Title > Section\n\n### Subsection")
+
+
+@pytest.mark.asyncio
 async def test_recursive_chunker_never_exceeds_chunk_size_with_overlap():
     from astrbot.core.knowledge_base.chunking.recursive import (
         RecursiveCharacterChunker,

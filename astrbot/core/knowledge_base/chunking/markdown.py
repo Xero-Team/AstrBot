@@ -5,6 +5,7 @@
 """
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TypedDict
 
@@ -326,7 +327,7 @@ class MarkdownChunker(BaseChunker):
 
         """
         # 先标记围栏代码块的范围，解析时跳过
-        fenced_ranges = self._find_fenced_code_ranges(text)
+        fenced_ranges = iter(self._find_fenced_code_ranges(text))
 
         headings = self._collect_headings(text, fenced_ranges)
 
@@ -360,21 +361,25 @@ class MarkdownChunker(BaseChunker):
     def _collect_headings(
         self,
         text: str,
-        fenced_ranges: list[tuple[int, int]],
+        fenced_ranges: Iterator[tuple[int, int]],
     ) -> list[_Heading]:
         heading_pattern = re.compile(
             r"^(#{1," + str(self.max_heading_depth) + r"})(?:[ \t]+(.+))?[ \t]*$",
             re.MULTILINE,
         )
         headings: list[_Heading] = []
+        fence = next(fenced_ranges, None)
         for match in heading_pattern.finditer(text):
-            if self._is_in_fenced_block(match.start(), fenced_ranges):
+            start = match.start()
+            while fence is not None and fence[1] <= start:
+                fence = next(fenced_ranges, None)
+            if fence is not None and fence[0] <= start:
                 continue
             headings.append(
                 {
                     "level": len(match.group(1)),
                     "title": (match.group(2) or "").strip(),
-                    "start": match.start(),
+                    "start": start,
                     "end": match.end(),
                 }
             )
@@ -439,11 +444,3 @@ class MarkdownChunker(BaseChunker):
             continue
 
         return ranges
-
-    @staticmethod
-    def _is_in_fenced_block(pos: int, ranges: list[tuple[int, int]]) -> bool:
-        """判断给定位置是否在围栏代码块内"""
-        for start, end in ranges:
-            if start <= pos < end:
-                return True
-        return False

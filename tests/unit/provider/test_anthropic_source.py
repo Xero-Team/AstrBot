@@ -409,3 +409,36 @@ async def test_anthropic_query_accumulates_text_blocks_and_honors_max_tokens():
 
     assert response.completion_text == "first second"
     assert captured["max_tokens"] == 1234
+
+
+@pytest.mark.asyncio
+async def test_anthropic_query_treats_null_content_as_empty_output():
+    from astrbot.core.exceptions import EmptyModelOutputError
+
+    provider = ProviderAnthropic(
+        provider_config={
+            "id": "anthropic-test",
+            "type": "anthropic_chat_completion",
+            "model": "claude-test",
+            "key": ["test-key"],
+        },
+        provider_settings={},
+    )
+
+    class FakeMessages:
+        async def create(self, **kwargs):
+            return Message.model_construct(
+                id="msg_null",
+                content=None,
+                model="claude-test",
+                role="assistant",
+                stop_reason="end_turn",
+                stop_sequence=None,
+                type="message",
+                usage=None,
+            )
+
+    provider.client = SimpleNamespace(messages=FakeMessages())
+
+    with pytest.raises(EmptyModelOutputError, match="completion_id=msg_null"):
+        await provider._query({"model": "claude-test", "messages": []}, None)

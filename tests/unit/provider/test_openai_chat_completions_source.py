@@ -16,7 +16,7 @@ from sqlmodel import select
 import astrbot.core.provider.sources.openai_chat_completions_source as openai_chat_completions_module
 import astrbot.core.provider.sources.request_retry as request_retry
 from astrbot.core.agent.history_sanitizer import IMAGE_HISTORY_PLACEHOLDER
-from astrbot.core.agent.llm_types import LLMResponse, ToolCallsResult
+from astrbot.core.agent.llm_types import LLMResponse, ProviderRequest, ToolCallsResult
 from astrbot.core.agent.message import (
     AssistantMessageSegment,
     ProviderMessageState,
@@ -859,6 +859,34 @@ async def test_handle_api_error_invalid_attachment_after_fallback_raises():
                 max_retries=10,
                 image_fallback_used=True,
             )
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_inline_image_history_reuses_only_normalized_data_urls():
+    """Keep one copy of a valid image while correcting MIME and base64 variants."""
+    buffer = BytesIO()
+    PILImage.new("RGB", (2, 2), "red").save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode()
+    url = f"data:image/png;base64,{encoded}"
+    request = ProviderRequest(
+        prompt="look",
+        image_urls=[
+            url,
+            url.replace("image/png", "image/jpeg"),
+            url.rstrip("=") + "\n",
+        ],
+    )
+    message = await request.assemble_context()
+    assert message["content"][1]["image_url"]["url"] is url
+    provider = _make_provider()
+    try:
+        assert await provider.encode_image_bs64(url) is url
+        payload, _ = await provider._prepare_chat_payload(None, contexts=[message])
+        parts = payload["messages"][0]["content"][1:]
+        assert [part["image_url"]["url"] for part in parts] == [url] * 3
+        assert parts[0]["image_url"]["url"] is url
     finally:
         await provider.terminate()
 

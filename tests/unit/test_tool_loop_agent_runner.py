@@ -3546,3 +3546,83 @@ async def test_tool_args_filtered_by_handler_signature(
 
     assert any(event.type == "tool_call" for event in events)
     assert captured == [expected_args]
+
+
+async def _custom_event_name_demo_handler(evt, target: str, **kwargs):
+    return target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "tool_args", "expected_args"),
+    [
+        (
+            _dynamic_demo_handler,
+            {
+                "target": "x",
+                "tool": "override",
+                "run_context": "override",
+                "event": "override",
+                "task_id": "override",
+                "tool_call_timeout": 1,
+                "_": True,
+            },
+            {"target": "x", "_": True},
+        ),
+        (
+            _custom_event_name_demo_handler,
+            {"target": "x", "evt": "override", "_": True},
+            {"target": "x", "_": True},
+        ),
+    ],
+    ids=["reserved_dispatch_names", "handler_positional_name"],
+)
+async def test_kwargs_tool_args_exclude_reserved_dispatch_names(
+    runner, mock_hooks, handler, tool_args, expected_args
+):
+    parameters = {
+        "type": "object",
+        "properties": {"target": {"type": "string"}},
+        "additionalProperties": True,
+    }
+    tool = FunctionTool(
+        name="demo_tool",
+        description="demo",
+        parameters=parameters,
+        handler=handler,
+    )
+
+    captured: list[dict[str, Any]] = []
+
+    class CapturingExecutor:
+        def execute(self, tool, run_context, **tool_args):
+            captured.append(dict(tool_args))
+
+            async def generator():
+                from mcp.types import CallToolResult, TextContent
+
+                yield CallToolResult(
+                    content=[TextContent(type="text", text="工具执行结果")]
+                )
+
+            return generator()
+
+    provider = MockToolCallProvider("demo_tool", tool_args)
+    request = ProviderRequest(
+        prompt="hi",
+        func_tool=ToolSet(tools=[tool]),
+        contexts=[],
+    )
+    await runner.reset(
+        provider=provider,
+        request=request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=CapturingExecutor(),
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    events = [event async for event in runner.step()]
+
+    assert any(event.type == "tool_call" for event in events)
+    assert captured == [expected_args]

@@ -71,6 +71,18 @@ from ..tool_executor import BaseFunctionToolExecutor
 from ..tool_history_compactor import compact_consumed_tool_history
 from .base import AgentResponse, AgentState, BaseAgentRunner
 
+_RESERVED_TOOL_ARG_NAMES = frozenset(
+    {
+        "tool",
+        "run_context",
+        "context",
+        "handler",
+        "method_name",
+        "task_id",
+        "tool_call_timeout",
+    }
+)
+
 
 @dataclass(slots=True)
 class _HandleFunctionToolsResult:
@@ -1754,20 +1766,33 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             else {}
         )
         accepts_var_kwargs = False
+        first_positional_name: str | None = None
         try:
-            accepts_var_kwargs = any(
-                param.kind is inspect.Parameter.VAR_KEYWORD
-                for param in inspect.signature(real_handler).parameters.values()
-            )
+            handler_params = inspect.signature(real_handler).parameters.values()
         except TypeError, ValueError:
-            accepts_var_kwargs = False
+            handler_params = ()
+        for param in handler_params:
+            if param.kind is inspect.Parameter.VAR_KEYWORD:
+                accepts_var_kwargs = True
+            elif first_positional_name is None and param.kind in {
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            }:
+                first_positional_name = param.name
 
         valid_params: dict[str, T.Any]
         if (
             accepts_var_kwargs
             and params_schema.get("additionalProperties") is not False
         ):
-            valid_params = tool_args
+            reserved_names = _RESERVED_TOOL_ARG_NAMES
+            if first_positional_name:
+                reserved_names = reserved_names | {first_positional_name}
+            valid_params = {
+                key: value
+                for key, value in tool_args.items()
+                if key not in reserved_names
+            }
         elif params_schema.get("properties"):
             expected_params = set(params_schema["properties"].keys())
             valid_params = {

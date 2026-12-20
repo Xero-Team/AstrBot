@@ -2855,6 +2855,58 @@ class TestBuildMainAgent:
         assert mock_runner.reset.await_args.kwargs["enforce_max_turns"] == 7
 
     @pytest.mark.asyncio
+    async def test_build_main_agent_resolves_fallback_context_limits(
+        self, mock_event, mock_context
+    ):
+        text_provider = MagicMock(spec=Provider)
+        text_provider.provider_config = {
+            "id": "text-provider",
+            "modalities": ["text", "tool_use"],
+            "max_context_tokens": 128000,
+        }
+        text_provider.get_model.return_value = "text-model"
+
+        fb_meta = MagicMock(spec=Provider)
+        fb_meta.provider_config = {"id": "fb-meta", "max_context_tokens": 0}
+        fb_meta.get_model.return_value = "meta-model"
+
+        mock_context.get_provider_by_id.side_effect = {
+            "fb-meta": fb_meta,
+        }.get
+        mock_context.llm_metadata_catalog.get.side_effect = {
+            "meta-model": {"limit": {"context": 163840}},
+        }.get
+        mock_context.get_using_provider.return_value = text_provider
+        mock_context.get_config.return_value = {}
+        _setup_conversation_for_build(mock_context.conversation_manager)
+
+        with (
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
+        ):
+            mock_runner = MagicMock()
+            mock_runner.reset = AsyncMock()
+            mock_runner_cls.return_value = mock_runner
+
+            result = await ma_builder.build_main_agent(
+                event=mock_event,
+                plugin_context=mock_context,
+                config=ma_config.MainAgentBuildConfig(
+                    tool_call_timeout=60,
+                    fallback_provider_ids=["fb-meta"],
+                    provider_settings={},
+                ),
+                provider=text_provider,
+            )
+
+        assert result is not None
+        assert mock_runner.reset.call_args.kwargs["fallback_context_limits"] == {
+            "fb-meta": 163840
+        }
+
+    @pytest.mark.asyncio
     async def test_build_main_agent_falls_back_from_unloaded_loop_model(
         self, mock_event, mock_context, mock_provider
     ):

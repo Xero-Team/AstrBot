@@ -213,6 +213,23 @@ async def _handle_webchat(
         )
 
 
+def _resolve_max_context_tokens(
+    candidate: ChatModel,
+    plugin_context: CoreExecutionContext,
+    config: config.MainAgentBuildConfig,
+) -> int:
+    model_info = plugin_context.llm_metadata_catalog.get(candidate.get_model())
+    limit = model_info.get("limit") if isinstance(model_info, dict) else None
+    for value in (
+        candidate.provider_config.get("max_context_tokens"),
+        limit.get("context") if isinstance(limit, dict) else None,
+        config.fallback_max_context_tokens,
+    ):
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return 0
+
+
 def _create_main_runner_reset(
     event: AstrMessageEvent,
     req: ProviderRequest,
@@ -221,6 +238,14 @@ def _create_main_runner_reset(
     config: config.MainAgentBuildConfig,
     fallback_providers: list[ChatModel],
 ) -> tuple[AgentRunner, Coroutine]:
+    fallback_context_limits: dict[str, int] = {}
+    for fallback_provider in fallback_providers:
+        fallback_id = str(fallback_provider.provider_config.get("id", ""))
+        if fallback_id:
+            fallback_context_limits.setdefault(
+                fallback_id,
+                _resolve_max_context_tokens(fallback_provider, plugin_context, config),
+            )
     agent_runner = AgentRunner(plugin_context.tool_image_cache)
     read_tool = (
         req.func_tool.get_tool("astrbot_file_read_tool") if req.func_tool else None
@@ -244,6 +269,7 @@ def _create_main_runner_reset(
         enforce_max_turns=config.max_context_length,
         tool_schema_mode=config.tool_schema_mode,
         fallback_providers=fallback_providers,
+        fallback_context_limits=fallback_context_limits,
         request_max_retries=config.request_max_retries,
         tool_result_overflow_dir=(
             get_astrbot_system_tmp_path() if read_tool is not None else None
@@ -369,17 +395,9 @@ async def build_main_agent(
         )
     event.set_extra("provider_request", req)
 
-    if provider.provider_config.get("max_context_tokens", 0) <= 0:
-        model = provider.get_model()
-        if model_info := plugin_context.llm_metadata_catalog.get(model):
-            provider.provider_config["max_context_tokens"] = model_info["limit"][
-                "context"
-            ]
-        else:
-            # fallback: default to configured fallback value
-            provider.provider_config["max_context_tokens"] = (
-                config.fallback_max_context_tokens
-            )
+    provider.provider_config["max_context_tokens"] = _resolve_max_context_tokens(
+        provider, plugin_context, config
+    )
 
     if event.get_platform_name() == "webchat":
         create_tracked_task(

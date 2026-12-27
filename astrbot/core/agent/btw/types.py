@@ -1,6 +1,6 @@
 """Types shared by the BTW conversation and work loops."""
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -146,8 +146,15 @@ class WorkDelegation:
         self.finished_at = datetime.now(UTC)
         self.updated_at = self.finished_at
 
-    def as_dict(self) -> dict[str, Any]:
-        payload = asdict(self)
+    def as_dict(self, *, summary: bool = False) -> dict[str, Any]:
+        # Exclude the expensive timeline before asdict recursively copies it.
+        payload = asdict(
+            replace(
+                self,
+                recent_events=[] if summary else self.recent_events,
+                tool_call_ids=set(),
+            )
+        )
         payload.pop("tool_call_ids", None)
         for key in ("started_at", "updated_at", "finished_at"):
             value = payload.get(key)

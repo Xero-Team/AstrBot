@@ -33,6 +33,8 @@ The BTW dual-loop settings moved out of the AI panel on the configuration page t
 
 If enabling a provider, restoring the configuration, or reading its status opens a reauthentication dialog, verify your current Dashboard account as prompted. After verification, the page automatically retries that operation. The credential is bound to this operation on the running default profile and can be used only once.
 
+In **More Features → BTW Delegated Runs** (`/btw/runs`), filter tasks by profile and review recent actions, usage and artifacts. Expand a delegation to load its recent events. Open timelines refresh as the session changes. The page refreshes every three seconds during active work. When idle or after errors, the interval increases to at most 30 seconds. Refreshes pause while the page is hidden and resume immediately on return.
+
 ## Accessing the Admin Panel
 
 After starting AstrBot, the local machine can open the admin panel at `http://localhost:6185`.

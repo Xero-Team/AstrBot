@@ -15,7 +15,9 @@ def _safe_text(value: str, limit: int) -> str:
     return redact_sensitive_text(value)[:limit]
 
 
-def _session_payload(config_id: str, session: WorkSession) -> dict[str, Any]:
+def _session_payload(
+    config_id: str, session: WorkSession, *, summary: bool
+) -> dict[str, Any]:
     return {
         "id": session.id,
         "config_id": config_id,
@@ -27,7 +29,9 @@ def _session_payload(config_id: str, session: WorkSession) -> dict[str, Any]:
         "updated_at": session.updated_at.isoformat(),
         "error": _safe_text(session.error, MAX_ERROR_CHARS) if session.error else None,
         "artifacts": list(session.artifacts),
-        "delegations": [delegation.as_dict() for delegation in session.delegations],
+        "delegations": [
+            delegation.as_dict(summary=summary) for delegation in session.delegations
+        ],
     }
 
 
@@ -38,16 +42,15 @@ class BtwService:
         self,
         *,
         config_id: str | None = None,
+        session_id: str | None = None,
+        summary: bool = False,
     ) -> list[dict[str, Any]]:
         """Return retained work sessions, optionally scoped to one profile."""
-        sessions = await runtime_registry.list_work_sessions()
-        if config_id is not None:
-            sessions = [
-                (session_config_id, session)
-                for session_config_id, session in sessions
-                if session_config_id == config_id
-            ]
+        sessions = await runtime_registry.list_work_sessions(
+            config_id=config_id,
+            session_id=session_id,
+        )
         return [
-            _session_payload(session_config_id, session)
+            _session_payload(session_config_id, session, summary=summary)
             for session_config_id, session in sessions
         ]

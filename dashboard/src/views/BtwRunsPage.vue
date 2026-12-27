@@ -11,11 +11,24 @@
         variant="tonal"
         prepend-icon="mdi-refresh"
         :loading="loading"
-        @click="load"
+        @click="refresh"
       >
         {{ tm('btwRuns.refresh') }}
       </v-btn>
     </header>
+
+    <v-select
+      v-if="profiles.length > 1 || profile"
+      class="btw-runs-page__profile mb-4"
+      :label="tm('btwRuns.profile')"
+      :placeholder="tm('btwRuns.allProfiles')"
+      :model-value="profile"
+      :items="profiles"
+      clearable
+      persistent-placeholder
+      hide-details
+      @update:model-value="selectProfile"
+    />
 
     <v-alert
       v-if="loadError"
@@ -26,7 +39,7 @@
     >
       {{ tm('btwRuns.loadError') }}
       <template #append>
-        <v-btn size="small" variant="text" @click="load">
+        <v-btn size="small" variant="text" @click="refresh">
           {{ tm('btwRuns.retry') }}
         </v-btn>
       </template>
@@ -52,7 +65,7 @@
 
     <v-card
       v-for="session in sessions"
-      :key="session.id"
+      :key="sessionKey(session)"
       class="btw-runs-page__session mb-4"
       variant="outlined"
     >
@@ -168,23 +181,43 @@
               size="small"
               variant="text"
               :prepend-icon="
-                timelineOpen.has(delegation.run_id)
+                timeline(session)?.expanded.has(delegation.run_id)
                   ? 'mdi-chevron-up'
                   : 'mdi-chevron-down'
               "
-              @click="toggleTimeline(delegation.run_id)"
+              @click="toggleTimeline(session, delegation.run_id)"
             >
               {{
-                timelineOpen.has(delegation.run_id)
+                timeline(session)?.expanded.has(delegation.run_id)
                   ? tm('btwRuns.hideTimeline')
                   : tm('btwRuns.showTimeline')
               }}
             </v-btn>
 
             <v-expand-transition>
-              <div v-if="timelineOpen.has(delegation.run_id)">
+              <div v-if="timeline(session)?.expanded.has(delegation.run_id)">
+                <v-progress-linear
+                  v-if="timeline(session)?.request"
+                  indeterminate
+                />
                 <v-alert
-                  v-if="!delegation.recent_events.length"
+                  v-else-if="timeline(session)?.error"
+                  density="compact"
+                  variant="tonal"
+                  type="error"
+                >
+                  {{ tm('btwRuns.timelineError') }}
+                  <v-btn
+                    class="btw-runs-page__retry-timeline"
+                    size="small"
+                    variant="text"
+                    @click="loadTimeline(session)"
+                  >
+                    {{ tm('btwRuns.retry') }}
+                  </v-btn>
+                </v-alert>
+                <v-alert
+                  v-else-if="!eventsFor(session, delegation.run_id).length"
                   density="compact"
                   variant="tonal"
                   type="info"
@@ -193,8 +226,11 @@
                 </v-alert>
                 <ol class="btw-runs-page__timeline">
                   <li
-                    v-for="event in delegation.recent_events"
-                    :key="`${delegation.run_id}-${event.timestamp}-${event.type}-${event.summary}`"
+                    v-for="(event, index) in eventsFor(
+                      session,
+                      delegation.run_id,
+                    )"
+                    :key="`${event.timestamp}-${index}`"
                   >
                     <span class="text-caption text-medium-emphasis">
                       {{ formatDate(event.timestamp) }}
@@ -215,19 +251,27 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
-import { btwApi, type BtwWorkSession } from '@/api/v1';
+import { useBtwRuns } from '@/composables/useBtwRuns';
 import { useModuleI18n } from '@/i18n/composables';
 
 defineOptions({ name: 'BtwRunsPage' });
 
 const { tm } = useModuleI18n('features/config');
-const sessions = ref<BtwWorkSession[]>([]);
-const loading = ref(false);
-const loaded = ref(false);
-const loadError = ref(false);
-const timelineOpen = ref(new Set<string>());
-let refreshTimer: number | undefined;
+const {
+  sessions,
+  profiles,
+  profile,
+  loading,
+  loaded,
+  loadError,
+  refresh,
+  selectProfile,
+  sessionKey,
+  timeline,
+  eventsFor,
+  toggleTimeline,
+  loadTimeline,
+} = useBtwRuns();
 
 function statusLabel(status: string) {
   return tm(`btwRuns.status.${status}`);
@@ -252,44 +296,6 @@ function usageText(usage: Record<string, number>) {
     .map(([key, value]) => `${key}=${value}`)
     .join(', ');
 }
-
-function toggleTimeline(runId: string) {
-  const next = new Set(timelineOpen.value);
-  if (next.has(runId)) next.delete(runId);
-  else next.add(runId);
-  timelineOpen.value = next;
-}
-
-async function load() {
-  if (loading.value) return;
-  loading.value = true;
-  try {
-    const response = await btwApi.listWorkSessions();
-    sessions.value = response.data.data.sessions;
-    loadError.value = false;
-  } catch {
-    loadError.value = true;
-  } finally {
-    loading.value = false;
-    loaded.value = true;
-  }
-}
-
-function scheduleRefresh() {
-  window.clearInterval(refreshTimer);
-  refreshTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void load();
-  }, 3000);
-}
-
-onMounted(() => {
-  void load();
-  scheduleRefresh();
-});
-
-onUnmounted(() => {
-  window.clearInterval(refreshTimer);
-});
 </script>
 
 <style scoped>

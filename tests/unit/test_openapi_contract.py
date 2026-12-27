@@ -290,3 +290,25 @@ def test_conversation_export_response_uses_declared_ndjson_media_type() -> None:
     )
 
     assert response.media_type == "application/x-ndjson"
+
+
+def test_btw_runs_use_dashboard_auth_and_support_summary_and_detail() -> None:
+    path = "/api/v1/btw/work-sessions"
+    operation = _load_source()["paths"][path]["get"]
+    assert operation["security"] == [
+        {"DashboardBearerAuth": []},
+        {"DashboardCookieAuth": []},
+    ]
+    assert {param["name"] for param in operation["parameters"]} == {
+        "config_id",
+        "session_id",
+        "summary",
+    }
+    sdk = next(
+        match["body"]
+        for match in _SDK_BLOCK.finditer(GENERATED_SDK.read_text(encoding="utf-8"))
+        if match["operation_id"] == operation["operationId"]
+    )
+    assert "DashboardBearerAuth" in sdk
+    assert "astrbot_dashboard_jwt" in sdk
+    assert "X-API-Key" not in sdk

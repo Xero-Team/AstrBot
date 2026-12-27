@@ -340,6 +340,8 @@
     "actions": "Third-party agent configuration actions"
   },
   "btwRuns": {
+    "allProfiles": "All profiles",
+    "timelineError": "Could not load the event timeline.",
     "title": "BTW Delegated Runs",
     "subtitle": "Live and retained work sessions, including each coding-agent delegation, its latest action, normalized event timeline, usage, and artifacts.",
     "refresh": "Refresh",

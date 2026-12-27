@@ -41,6 +41,7 @@ class PendingAssistantHistory:
     base_history: tuple[Mapping[str, Any], ...] | None = None
     unit_start: int | None = None
     expected_total: int | None = None
+    append_turn: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +93,9 @@ class AssistantHistoryCommitter:
 
     def __init__(self) -> None:
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        self._latest_sequence_by_conversation: OrderedDict[str, int] = OrderedDict()
+        self._latest_sequence_by_conversation: OrderedDict[str, tuple[int, int]] = (
+            OrderedDict()
+        )
         self._structure_receipts: OrderedDict[str, tuple[tuple[Any, ...], ...]] = (
             OrderedDict()
         )
@@ -129,11 +132,13 @@ class AssistantHistoryCommitter:
         lock = self._locks.setdefault(pending.conversation_id, asyncio.Lock())
         self._prune_latest_sequences()
         async with lock:
-            previous = self._latest_sequence_by_conversation.get(
-                pending.conversation_id,
-                0,
+            # A selected work conversation can receive an independent chat
+            # snapshot while a work turn is waiting for its receipt.
+            chat_sequence, work_sequence = self._latest_sequence_by_conversation.get(
+                pending.conversation_id, (0, 0)
             )
-            if pending.sequence and pending.sequence < previous:
+            previous = work_sequence if pending.append_turn else chat_sequence
+            if pending.sequence and pending.sequence <= previous:
                 logger.info(
                     "Skip stale assistant history projection for conversation %s",
                     pending.conversation_id,
@@ -147,7 +152,18 @@ class AssistantHistoryCommitter:
                     {"role": "_checkpoint", "content": {"id": pending.checkpoint_id}},
                 )
             token_usage = pending.token_usage
-            if pending.base_history is not None:
+            if pending.append_turn:
+                # Work inference starts empty. Append only the new, accepted
+                # turn to storage as it stands now, including after a clear.
+                latest = await _load_latest_history(
+                    conversation_manager,
+                    pending.unified_msg_origin,
+                    pending.conversation_id,
+                )
+                if latest is None:
+                    return False
+                history = latest + history
+            elif pending.base_history is not None:
                 history, token_usage = await _merge_concurrent_history(
                     conversation_manager,
                     pending,
@@ -171,8 +187,13 @@ class AssistantHistoryCommitter:
                 )
                 return False
             if pending.sequence:
+                if pending.append_turn:
+                    work_sequence = pending.sequence
+                else:
+                    chat_sequence = pending.sequence
                 self._latest_sequence_by_conversation[pending.conversation_id] = (
-                    pending.sequence
+                    chat_sequence,
+                    work_sequence,
                 )
                 self._latest_sequence_by_conversation.move_to_end(
                     pending.conversation_id
@@ -199,6 +220,7 @@ def build_pending_assistant_history(
     base_history: Sequence[Mapping[str, Any]] | None = None,
     unit_start: int | None = None,
     expected_total: int | None = None,
+    append_turn: bool = False,
 ) -> PendingAssistantHistory:
     """Freeze an agent-completion snapshot without writing conversation storage."""
     return PendingAssistantHistory(
@@ -218,6 +240,7 @@ def build_pending_assistant_history(
         ),
         unit_start=unit_start,
         expected_total=expected_total,
+        append_turn=append_turn,
     )
 
 
@@ -354,11 +377,16 @@ async def _load_latest_history(
     if conversation is None:
         return None
     history = getattr(conversation, "history", None)
-    if isinstance(history, list):
-        return [dict(item) if isinstance(item, Mapping) else item for item in history]
     if isinstance(history, str):
-        return load_sanitized_history(history)
-    return None
+        try:
+            history = load_sanitized_history(history)
+        except TypeError, ValueError:
+            return None
+    if not isinstance(history, list) or any(
+        not isinstance(item, Mapping) for item in history
+    ):
+        return None
+    return [dict(item) for item in history]
 
 
 def _thaw(value: Any) -> Any:

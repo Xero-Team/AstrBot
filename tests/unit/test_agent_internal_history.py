@@ -12,6 +12,67 @@ from tests.unit.agent_sub_stage_support import *  # noqa: F403
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prefilled", [False, True])
+async def test_work_history_appends_accepted_turns_without_replaying_snapshots(
+    prefilled,
+):
+    stage = internal.InternalAgentSubStage()
+    committer = AssistantHistoryCommitter()
+    stored = []
+
+    async def read(_origin, _cid):
+        return SimpleNamespace(history=list(stored))
+
+    async def write(_origin, _cid, *, history, token_usage):
+        stored[:] = history
+
+    stage.conv_manager = manager = SimpleNamespace(
+        get_conversation=read, update_conversation=write
+    )
+    for index in range(1, 5):
+        event = FakeEvent(
+            extras={
+                "btw_loop": "work",
+                "_assistant_history_sequence": committer.next_sequence(),
+            }
+        )
+        req = ProviderRequest(
+            conversation=SimpleNamespace(
+                cid="work",
+                history=list(stored),
+                token_usage=0,
+            )
+        )
+        previous = [Message(**message) for message in stored] if prefilled else []
+        pending = await stage._save_to_history(
+            event,
+            req,
+            LLMResponse(role="assistant", completion_text="raw"),
+            [
+                *previous,
+                Message(role="user", content=f"task{index}"),
+                Message(role="assistant", content="raw"),
+            ],
+            runner_stats=None,
+        )
+        assert pending is not None
+        assert not await committer.commit(manager, pending, None)
+        if index == 4:
+            stored.clear()  # An operator cleared the conversation before delivery.
+        receipt = DeliveryReceipt.aggregate(
+            [DeliveryAttempt(status="accepted", semantic_text=f"sent{index}")]
+        )
+        projection = make_projection(receipt)
+        assert await committer.commit(manager, pending, projection)
+        assert not await committer.commit(manager, pending, projection)
+        assert [message["content"] for message in stored] == [
+            text
+            for n in range(4 if index == 4 else 1, index + 1)
+            for text in (f"task{n}", f"sent{n}")
+        ]
+
+
+@pytest.mark.asyncio
 async def test_internal_save_to_history_filters_messages_and_appends_checkpoints():
     stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
     stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())

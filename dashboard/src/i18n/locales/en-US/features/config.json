@@ -258,6 +258,7 @@
     "envHint": "Added to the child process only. One NAME=value per entry.",
     "addEnv": "Add variable",
     "timeoutSeconds": "Timeout (seconds)",
+    "timeoutHint": "Local tools have {effective} seconds. The shorter limit applies between this setting (default 1800 seconds) and agent_runner.config.misc.tool_call_timeout ({tool} seconds, default 120).",
     "maxOutputChars": "Output limit (characters)"
   },
   "btwPage": {

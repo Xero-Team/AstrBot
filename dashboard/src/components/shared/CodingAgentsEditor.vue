@@ -235,9 +235,15 @@
               type="number"
               :min="MIN_TIMEOUT_SECONDS"
               :label="tm('codingAgentsEditor.timeoutSeconds')"
+              :hint="
+                tm('codingAgentsEditor.timeoutHint', {
+                  tool: toolTimeout,
+                  effective: Math.min(toolTimeout, entry.timeout_seconds),
+                })
+              "
+              persistent-hint
               density="compact"
               variant="outlined"
-              hide-details
               @blur="
                 commitNumber(
                   index,
@@ -368,6 +374,7 @@ const MIN_MAX_OUTPUT_CHARS = 200;
 
 const props = defineProps<{
   modelValue?: unknown;
+  configRoot?: Record<string, unknown> | null;
 }>();
 
 const emit = defineEmits<{
@@ -410,6 +417,14 @@ function countOr(value: unknown, fallback: number, minimum: number): number {
   const parsed = Math.trunc(Number(value));
   return Number.isFinite(parsed) && parsed >= minimum ? parsed : fallback;
 }
+
+const toolTimeout = computed(() => {
+  const runner = props.configRoot?.agent_runner;
+  const config = isRecord(runner) ? runner.config : null;
+  const misc = isRecord(config) ? config.misc : null;
+  const value = isRecord(misc) ? misc.tool_call_timeout : undefined;
+  return countOr(value, 120, 1);
+});
 
 /**
  * Project one stored entry onto the shape the backend would actually use.

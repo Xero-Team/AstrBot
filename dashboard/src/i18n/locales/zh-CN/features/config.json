@@ -258,6 +258,7 @@
     "envHint": "仅注入子进程。每一条写成 名称=值。",
     "addEnv": "添加变量",
     "timeoutSeconds": "超时（秒）",
+    "timeoutHint": "本地委派实际时限为 {effective} 秒，取此值（默认 1800 秒）与 agent_runner.config.misc.tool_call_timeout（当前 {tool} 秒，默认 120 秒）中的较小值。",
     "maxOutputChars": "输出上限（字符）"
   },
   "btwPage": {

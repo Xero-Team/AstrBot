@@ -127,6 +127,28 @@ describe('CodingAgentsEditor', () => {
     wrapper.unmount();
   });
 
+  it('shows the effective delegation timeout when either limit is shorter', async () => {
+    const wrapper = mountEditor([claudeAgent]);
+    expect(wrapper.get('.coding-agents-editor__timeout').text()).toContain(
+      '120 seconds',
+    );
+    await wrapper.setProps({
+      configRoot: {
+        agent_runner: { config: { misc: { tool_call_timeout: 45 } } },
+      },
+    });
+    expect(wrapper.get('.coding-agents-editor__timeout').text()).toContain(
+      '45 seconds',
+    );
+    await wrapper.setProps({
+      modelValue: [{ ...claudeAgent, timeout_seconds: 20 }],
+    });
+    expect(wrapper.get('.coding-agents-editor__timeout').text()).toContain(
+      '20 seconds',
+    );
+    wrapper.unmount();
+  });
+
   it('emits the whole normalized list once, and only after an edit', async () => {
     const wrapper = mountEditor([claudeAgent]);
     expect(wrapper.emitted('update:modelValue')).toBeFalsy();

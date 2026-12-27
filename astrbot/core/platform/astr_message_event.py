@@ -48,6 +48,7 @@ from astrbot.core.message.message_event_result import MessageChain, MessageEvent
 from astrbot.core.message.qq_face import format_qq_face
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.active_event_registry import ActiveEventRegistry
+from astrbot.core.utils.media_utils import EventMediaStore
 from astrbot.core.utils.metrics import MetricsSink
 from astrbot.core.utils.task_utils import create_tracked_task
 from astrbot.core.utils.trace import TraceSpan
@@ -228,6 +229,7 @@ class AstrMessageEvent(abc.ABC):
         """是否在此消息事件中禁止默认的 LLM 请求"""
         self._temporary_local_files: list[str] = []
         """Temporary local files created during this event and safe to delete when it finishes."""
+        self._media = EventMediaStore()
         self._background_tasks: set[asyncio.Task] = set()
         """Tasks retained by this event until its owning platform binds them."""
         self._metrics: MetricsSink | None = None
@@ -489,6 +491,8 @@ class AstrMessageEvent(abc.ABC):
             self._temporary_local_files.remove(path)
 
     def cleanup_temporary_local_files(self) -> None:
+        if media := getattr(self, "_media", None):
+            media.clear()
         for path in getattr(self.message_obj, "temporary_file_paths", []):
             self.track_temporary_local_file(path)
         paths = list(self._temporary_local_files)

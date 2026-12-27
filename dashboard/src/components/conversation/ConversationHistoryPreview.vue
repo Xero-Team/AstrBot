@@ -4,10 +4,13 @@ import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
 import { useModuleI18n } from '@/i18n/composables';
 
+const PREVIEW_PAGE_SIZE = 30;
+
 const props = defineProps<{ messages: unknown[] }>();
 const { tm } = useModuleI18n('features/conversation');
 const markdownEnabled = ref(true);
 const fontSize = ref(13);
+const visibleLimit = ref(PREVIEW_PAGE_SIZE);
 const settingsKey = 'conversation.preview.reading';
 
 try {
@@ -253,13 +256,28 @@ function buildPreviewRecord(entry: unknown) {
   };
 }
 
+const previewMessages = computed(() =>
+  props.messages.filter((entry) => {
+    const record = asRecord(entry);
+    return record?.role !== '_checkpoint';
+  }),
+);
+const windowStart = computed(() =>
+  Math.max(0, previewMessages.value.length - visibleLimit.value),
+);
+const visibleMessages = computed(() =>
+  previewMessages.value.slice(windowStart.value),
+);
+const earlierCount = computed(() =>
+  Math.min(windowStart.value, PREVIEW_PAGE_SIZE),
+);
+
+watch([() => props.messages, () => props.messages.length], () => {
+  visibleLimit.value = PREVIEW_PAGE_SIZE;
+});
+
 const records = computed(() =>
-  props.messages
-    .filter((entry) => {
-      const record = asRecord(entry);
-      return record?.role !== '_checkpoint';
-    })
-    .map((entry) => buildPreviewRecord(entry)),
+  visibleMessages.value.map((entry) => buildPreviewRecord(entry)),
 );
 </script>
 
@@ -267,7 +285,7 @@ const records = computed(() =>
   <div class="history-preview" :data-font-size="String(fontSize)">
     <div class="reading-toolbar">
       <span class="record-count">{{
-        tm('workspace.preview.messageCount', { count: records.length })
+        tm('workspace.preview.messageCount', { count: previewMessages.length })
       }}</span>
       <div class="reading-controls">
         <button
@@ -323,15 +341,23 @@ const records = computed(() =>
       <div v-if="!records.length" class="history-empty">
         {{ tm('workspace.preview.empty') }}
       </div>
+      <button
+        v-if="windowStart > 0"
+        type="button"
+        class="show-earlier"
+        @click="visibleLimit += PREVIEW_PAGE_SIZE"
+      >
+        {{ tm('workspace.preview.showEarlier', { count: earlierCount }) }}
+      </button>
       <article
         v-for="(record, index) in records"
-        :key="index"
+        :key="windowStart + index"
         class="history-record"
         :class="{ 'history-record--user': record.role === 'user' }"
       >
         <header class="record-header">
           <span class="record-index">{{
-            String(index + 1).padStart(2, '0')
+            String(windowStart + index + 1).padStart(2, '0')
           }}</span>
           <span
             class="record-role"
@@ -520,6 +546,23 @@ const records = computed(() =>
   padding: 48px 16px;
   text-align: center;
   font-size: 13px;
+}
+.show-earlier {
+  display: block;
+  width: 100%;
+  padding: 12px 18px;
+  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.07);
+  color: rgb(var(--v-theme-primary));
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+}
+.show-earlier:hover {
+  background: rgba(var(--v-theme-on-surface), 0.05);
+}
+.show-earlier:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: -2px;
 }
 .history-record {
   padding: 16px 18px;

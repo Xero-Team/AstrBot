@@ -1646,7 +1646,13 @@ async def test_gemini_thinking_level_is_serialized_on_every_request(model):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model",
-    ["gemini-helium", "models/gemini-helium", "gemini-4-helium"],
+    [
+        "gemini-helium",
+        "models/gemini-helium",
+        "gemini-4-helium",
+        "[AN]gemini-helium",
+        "【中转】gemini-helium",
+    ],
 )
 async def test_gemini_helium_ids_accept_minimal_reasoning_effort(model):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
@@ -1799,6 +1805,8 @@ async def test_gemini_prepare_query_config_ignores_invalid_thinking_level(caplog
         ("models/gemini-2.5-flash", "gemini-2.5-flash"),
         ("[AN]gemini-4-hydrogen", "gemini-4-hydrogen"),
         ("【中转】gemini-4-hydrogen", "gemini-4-hydrogen"),
+        ("[AN]gemini-helium", "gemini-helium"),
+        ("【中转】gemini-helium", "gemini-helium"),
         ("projects/example/models/Gemini-4-Carbon", "gemini-4-carbon"),
         ("non-gemini-model", "non-gemini-model"),
         ("abcgemini-4-hydrogen", "abcgemini-4-hydrogen"),

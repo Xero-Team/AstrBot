@@ -59,7 +59,7 @@ _SERVER_SIDE_PART_ATTRS = (
     "code_execution_result",
 )
 
-_GEMINI_MODEL_ID_RE = re.compile(r"(?<![a-z0-9])gemini-\d.*")
+_GEMINI_MODEL_ID_RE = re.compile(r"(?<![a-z0-9])gemini-(?:\d.*|helium(?![a-z0-9]))")
 
 
 def _normalize_gemini_model_name(model: str) -> str:

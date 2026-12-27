@@ -30,6 +30,9 @@ class EstimateTokenCounter:
     def count_tokens(
         self, messages: list[Message], trusted_token_usage: int = 0
     ) -> int:
+        if trusted_token_usage > 0:
+            return trusted_token_usage
+
         total = 0
         for msg in messages:
             content = msg.content
@@ -54,7 +57,7 @@ class EstimateTokenCounter:
                     )
                     total += self._estimate_tokens(tc_str)
 
-        return max(total, trusted_token_usage)
+        return total
 
     def _estimate_tokens(self, text: str) -> int:
         if text.isascii():

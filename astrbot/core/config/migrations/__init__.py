@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
-CONFIG_SCHEMA_REVISION = 8
+CONFIG_SCHEMA_REVISION = 9
 
 
 class ConfigMigrationError(RuntimeError):
@@ -235,6 +235,26 @@ def _migrate_removed_platform_logo_token(conf: dict) -> bool:
     return changed
 
 
+def _migrate_removed_runner_compression_options(conf: dict) -> bool:
+    """Drop retired local agent-runner compression options from saved configs."""
+    agent_runner = conf.get("agent_runner")
+    if not isinstance(agent_runner, dict):
+        return False
+    runner_config = agent_runner.get("config")
+    if not isinstance(runner_config, dict):
+        return False
+    compression = runner_config.get("compression")
+    if not isinstance(compression, dict):
+        return False
+
+    changed = False
+    for key in ("max_turns", "trim_turns", "overflow_strategy"):
+        if key in compression:
+            compression.pop(key)
+            changed = True
+    return changed
+
+
 def migrate_config_dict(conf: dict) -> bool:
     """Bring a raw configuration document to the current revision.
 
@@ -283,6 +303,8 @@ def migrate_config_dict(conf: dict) -> bool:
             changed |= _migrate_removed_qqofficial_use_markdown(conf)
         elif revision == 7:
             changed |= _migrate_removed_platform_logo_token(conf)
+        elif revision == 8:
+            changed |= _migrate_removed_runner_compression_options(conf)
         revision += 1
         changed = True
 

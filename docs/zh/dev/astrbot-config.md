@@ -131,6 +131,9 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 | `instruction`         | 内置五点指令        | 摘要提示词。                                            |
 | `fallback_max_tokens` | 运行时默认 `128000` | 模型未配置窗口且内置元数据无法识别时的兜底值。          |
 
+配置 schema revision 9 会从已保存的 `agent_runner.config.compression` 对象中移除
+已废弃的 `max_turns`、`trim_turns` 和 `overflow_strategy`，其余压缩设置保持不变。
+
 完整行为见 [自动上下文压缩](../use/context-compress)。
 
 ### 步数、工具与代理

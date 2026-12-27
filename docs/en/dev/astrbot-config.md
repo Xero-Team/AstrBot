@@ -129,6 +129,10 @@ These fields live under `agent_runner.config.compression`:
 | `instruction`         | Built-in five-point instruction | Summary prompt.                                                               |
 | `fallback_max_tokens` | Runtime default `128000`        | Fallback window when neither model config nor built-in metadata supplies one. |
 
+Configuration schema revision 9 removes the retired `max_turns`, `trim_turns`, and
+`overflow_strategy` keys from saved `agent_runner.config.compression` objects while
+preserving the remaining compression settings.
+
 See [Automatic Context Compression](../use/context-compress) for the full behavior.
 
 ### Steps, tools, and proxy

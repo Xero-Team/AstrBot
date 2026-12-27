@@ -13,6 +13,7 @@ environment layer.  Switching a provider therefore never rewrites the CLI
 configuration the user runs interactively.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -281,15 +282,18 @@ def _profile_home() -> Path:
     return Path(configured) if configured else Path.home() / ".codex"
 
 
-def agent_id_slug(agent_id: object) -> str:
-    """Return the filesystem-safe form of an agent id.
-
-    The id comes from a profile, so it is sanitized rather than trusted: it
-    names generated files, and a configured id must not be able to place them
-    outside the directory they belong in.
-    """
-    safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(agent_id or "agent")).strip("-.")
-    return safe[:64] or "agent"
+def agent_id_slug(agent_id: object, *, environment: bool = False) -> str:
+    """Name an agent's layer consistently even on case-insensitive filesystems."""
+    raw = str(agent_id or "agent")
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw).strip("-.").lower() or "agent"
+    if environment:
+        safe = safe.replace("-", "_").replace(".", "_")
+    # Preserve ordinary ids. Reserve the suffix so even an id copied from a
+    # generated filename cannot select a different agent's settings.
+    if raw == safe and len(safe) <= 64 and not re.search(r"__[0-9a-f]{24}$", safe):
+        return safe
+    suffix = "__" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    return safe[: 64 - len(suffix)] + suffix
 
 
 def codex_profile_path(agent: Mapping) -> Path:
@@ -299,8 +303,7 @@ def codex_profile_path(agent: Mapping) -> Path:
     running at once overwrite each other's provider, because the settings are
     written before the run and read by the CLI while it runs.
     """
-    name = f"{CODEX_PROFILE_NAME}-{agent_id_slug(agent.get('id'))}"
-    return _profile_home() / f"{name}.config.toml"
+    return _profile_home() / f"{codex_profile_name(agent)}.config.toml"
 
 
 def codex_profile_name(agent: Mapping) -> str:
@@ -315,7 +318,8 @@ def codex_credential_env_name(agent: Mapping) -> str:
     two agents started together hold different keys, and a shared variable name
     would let the later child's export decide which key the earlier one uses.
     """
-    return f"ASTRBOT_BTW_CODEX_KEY_{agent_id_slug(agent.get('id')).upper().replace('-', '_')}"
+    slug = agent_id_slug(agent.get("id"), environment=True)
+    return f"ASTRBOT_BTW_CODEX_KEY_{slug.upper()}"
 
 
 def _write_json(path: Path, payload: dict) -> None:

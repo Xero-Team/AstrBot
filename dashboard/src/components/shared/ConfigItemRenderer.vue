@@ -108,6 +108,7 @@
     <template v-else-if="itemMeta?._special === 'select_coding_agents'">
       <CodingAgentsEditor
         :model-value="modelValue"
+        :config-root="configRoot"
         @update:model-value="emitUpdate"
       />
     </template>

@@ -570,7 +570,7 @@
           },
           "read_only": {
             "description": "Read-only work loop",
-            "hint": "On by default. The work loop keeps only reading and searching: Shell, Python, file writing, browser, and MCP write tools are removed, and writes are carried out by a coding agent inside its own task folder. This setting only removes capabilities; it grants none."
+            "hint": "Enabled by default. Removes shell, Python, direct file writes, browser tools and MCP write tools. Authorized coding agents can still receive delegated writes. This setting grants no extra permissions."
           },
           "report_via_conversation": {
             "description": "Report work results from the conversation loop",
@@ -582,7 +582,7 @@
           },
           "coding_agents": {
             "description": "Third-party coding agents",
-            "hint": "Local CLI agents that can be handed write tasks (for example Claude Code or Codex). Each entry carries an id, type, command, model, output cap, permission mode, and the extra directory it may write to. A delegation starts a local process and writes files, so the work loop's Computer Use runtime must also be local, and `tool.local_exec` and `tool.file_write` must both be authorized. Claude Code runs non-interactively under `-p`, so there is no terminal to answer a permission prompt: `acceptEdits` approves edits alone, and a task that runs shell commands waits until it times out unless `bypassPermissions` is chosen deliberately. The provider an agent runs against is managed on the Third-party Agent Config page, which switches that CLI's own global configuration."
+            "hint": "Delegate writes to local CLI agents such as Claude Code, Codex or OpenCode. Set the agent ID, command, model, output limit, permission mode and writable directory. The work loop requires a local Computer Use runtime and authorization for `tool.local_exec` and `tool.file_write`. Claude Code runs non-interactively and may time out on commands that require confirmation. Global switches change the local CLI configuration and preserve independent agent presets."
           }
         },
         "work_session": {

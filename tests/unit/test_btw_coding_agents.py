@@ -1,6 +1,7 @@
 """Tests for the coding-agent configuration and command lines."""
 
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -230,6 +231,73 @@ def test_settings_home_lives_under_the_data_directory(isolated_paths):
         ca.settings_home({})
         == Path(isolated_paths) / "root" / "data" / "btw" / ("coding-agents") / "agent"
     )
+
+
+def test_common_agent_names_keep_their_generated_paths():
+    assert ca.agent_id_slug("my-agent_2.0") == "my-agent_2.0"
+    assert ca.codex_credential_env_name({"id": "my_agent"}) == (
+        "ASTRBOT_BTW_CODEX_KEY_MY_AGENT"
+    )
+
+
+@pytest.mark.parametrize("kind", ["claude_code", "codex"])
+def test_different_ids_keep_separate_generated_settings(isolated_paths, kind):
+    ids = [
+        "写手一",
+        "写手二",
+        "agent",
+        ca.agent_id_slug("writer+代理"),  # An id resembling a generated name.
+        "writer+代理",
+        "writer/2",
+        "writer 2",
+        "writer-2",
+        "Writer-2",
+        "writer_2",
+        "writer.2",
+        "x" * 64 + "a",
+        "x" * 64 + "b",
+    ]
+    entries = [
+        _agent(
+            id=agent_id,
+            type=kind,
+            command="",
+            providers=[
+                {
+                    "id": "gw",
+                    "base_url": "https://gw.example",
+                    "model": f"model-{index}",
+                    "api_key": f"test-{index}",
+                }
+            ],
+        )
+        for index, agent_id in enumerate(ids)
+    ]
+    # Duplicate ids are removed before any layers are written. The first wins.
+    agents = ca.normalize_coding_agents([*entries, {**entries[-1], "id": " 写手一 "}])
+    assert [agent["id"] for agent in agents] == ids
+    runs = [ca.build_invocation(agent, workspace=isolated_paths) for agent in agents]
+    assert len({str(run.settings_path).casefold() for run in runs}) == len(ids)
+    assert all(len(ca.agent_id_slug(agent_id)) <= 64 for agent_id in ids)
+
+    # Each CLI reads its settings after the others have also been prepared.
+    env_keys = set()
+    for index, run in enumerate(runs):
+        path = run.settings_path
+        assert path is not None
+        contents = path.read_text(encoding="utf-8")
+        if kind == "claude_code":
+            assert run.argv[run.argv.index("--settings") + 1] == str(path)
+            assert json.loads(contents)["env"]["ANTHROPIC_MODEL"] == f"model-{index}"
+        else:
+            profile = run.argv[run.argv.index("--profile") + 1]
+            assert path == isolated_paths / "codex" / f"{profile}.config.toml"
+            config = tomllib.loads(contents)
+            assert config["model"] == f"model-{index}"
+            key = config["model_providers"][ca.CODEX_PROVIDER_ID]["env_key"]
+            assert key not in env_keys
+            env_keys.add(key)
+            assert run.env[key] == f"test-{index}"
 
 
 def test_a_claude_invocation_carries_the_workspace_and_permissions(

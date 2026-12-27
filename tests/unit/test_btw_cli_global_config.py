@@ -362,3 +362,96 @@ def test_codex_managed_block_keeps_user_toml_parseable(homes):
     )
     assert parsed["mcp_servers"]["mine"]["command"] == "npx"
     assert text.count("model_provider =") == 1
+
+
+@pytest.mark.parametrize("cli", cg.CODING_GLOBAL_AGENT_TYPES)
+@pytest.mark.parametrize("switches", [0, 1, 2])
+@pytest.mark.parametrize("exists", [False, True])
+def test_remove_recovers_the_original_after_any_number_of_switches(
+    homes, cli, switches, exists
+):
+    path = cg.target_path(cli)
+    original = b'{"lang":"en"}\r\n' if cli == "claude_code" else b'lang = "en"\r\n'
+    if exists:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(original)
+    for n in range(switches):
+        state = cg.apply_provider(cli, {**PROVIDER, "id": f"p{n}", "model": f"m{n}"})
+        assert state.backed_up is exists
+    state = cg.remove_provider(cli)
+    assert not state.managed
+    assert not state.backed_up
+    assert path.exists() is exists
+    if exists:
+        assert path.read_bytes() == original
+    assert not list(path.parent.glob(f"*{cg.CREATED_SUFFIX}"))
+    if cli == "codex" and switches:
+        auth = path.with_name(cg.CODEX_AUTH_FILE)
+        assert json.loads(auth.read_text(encoding="utf-8")) == {}
+        assert not auth.with_name(auth.name + cg.BACKUP_SUFFIX).is_file()
+
+
+@pytest.mark.parametrize("cli", cg.CODING_GLOBAL_AGENT_TYPES)
+def test_switching_a_created_file_preserves_later_unrelated_edits(homes, cli):
+    path = cg.target_path(cli)
+    cg.apply_provider(cli, PROVIDER)
+    if cli == "claude_code":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["env"]["KEEP"] = "1"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    else:
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write('[user]\nkeep = "1"\n')
+    cg.apply_provider(cli, {**PROVIDER, "model": "other"})
+    assert not cg.remove_provider(cli).managed
+    text = path.read_text(encoding="utf-8")
+    if cli == "claude_code":
+        assert json.loads(text) == {"env": {"KEEP": "1"}}
+    else:
+        assert tomllib.loads(text) == {"user": {"keep": "1"}}
+
+
+def test_an_independent_claude_model_choice_is_not_a_managed_preset(homes):
+    path = cg.target_path("claude_code")
+    path.parent.mkdir(parents=True)
+    original = b'{"env":{"ANTHROPIC_MODEL":"manual"}}'
+    path.write_bytes(original)
+    assert not cg.read_state("claude_code").managed
+    assert not cg.remove_provider("claude_code").managed
+    assert path.read_bytes() == original
+
+
+def test_codex_preserves_quoted_keys_in_other_scopes_and_multiline_text(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    original = (
+        '"model" = "old"\n'
+        "'model_provider' = 'other'\n"
+        'instructions = """\nmodel = "leave alone"\n"""\n'
+        '[other]\n"model" = "nested"\n'
+    )
+    path.write_text(original, encoding="utf-8")
+    cg.apply_provider("codex", PROVIDER)
+    parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert parsed["model"] == PROVIDER["model"]
+    assert parsed["model_provider"] == cg.CODEX_PROVIDER_ID
+    assert parsed["other"]["model"] == "nested"
+    assert parsed["instructions"] == tomllib.loads(original)["instructions"]
+    cg.remove_provider("codex")
+    assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(
+    "original",
+    ['model = "unterminated\n', '[model_providers.astrbot_btw]\nname = "mine"\n'],
+)
+def test_invalid_input_or_conflicting_output_does_not_touch_either_file(
+    homes, original
+):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    path.write_text(original, encoding="utf-8")
+    with pytest.raises(ValueError):
+        cg.apply_provider("codex", PROVIDER)
+    assert path.read_text(encoding="utf-8") == original
+    assert list(path.parent.iterdir()) == [path]

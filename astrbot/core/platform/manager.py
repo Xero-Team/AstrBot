@@ -12,6 +12,7 @@ from astrbot.core.star.star import PluginRegistry
 from astrbot.core.star.star_handler import EventType, HandlerRegistry
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.metrics import MetricsSink
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.shared_preferences import SharedPreferences
 from astrbot.core.utils.webhook_utils import (
     configure_webhook_utils,
@@ -428,7 +429,8 @@ class PlatformManager:
                     plugin.name if plugin is not None else handler.handler_module_path,
                     handler.handler_name,
                 )
-                await handler.handler()
+                with plugin_scope(plugin.plugin_id if plugin is not None else None):
+                    await handler.handler()
             except Exception:
                 logger.error(redact_sensitive_text(traceback.format_exc()))
 

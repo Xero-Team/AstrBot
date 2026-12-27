@@ -13,6 +13,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.utils.plugin_scope import current_plugin_id, plugin_scope
 from astrbot.core.utils.session_waiter import (
     SessionController,
     SessionWaiterRegistry,
@@ -31,6 +32,27 @@ def _event(text: str = "next", *, private: bool = True) -> AstrMessageEvent:
         PlatformMetadata(id="test", name="test", description="Test"),
         "session",
     )
+
+
+@pytest.mark.asyncio
+async def test_session_waiter_restores_registering_plugin_scope():
+    registry = SessionWaiterRegistry()
+    owners = []
+
+    async def reply(controller, event):
+        owners.append(current_plugin_id.get())
+        controller.stop()
+
+    with plugin_scope("alice/first"):
+        wait = registry.start_wait(_event(), reply, timeout_seconds=30)
+    try:
+        with plugin_scope("bob/second"):
+            assert await registry.dispatch(_event()) is True
+            assert current_plugin_id.get() == "bob/second"
+        assert owners == ["alice/first"]
+    finally:
+        wait.close()
+        await registry.terminate()
 
 
 @pytest.mark.asyncio

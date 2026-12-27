@@ -246,6 +246,39 @@ class SharedPreferences:
         await self.flush()
         return await self.db_helper.get_preferences(scope, scope_id, key)
 
+    async def keys_async(self, scope: str, scope_id: str) -> list[str]:
+        """List keys without fetching potentially large JSON values.
+
+        Args:
+            scope: Preference category.
+            scope_id: Owner within the category.
+
+        Returns:
+            Keys in ascending order after pending writes have completed.
+        """
+        await self.flush()
+        return await self.db_helper.get_preference_keys(scope, scope_id)
+
+    async def count_async(
+        self,
+        scope: str,
+        scope_id: str,
+        *,
+        key: str | None = None,
+    ) -> int:
+        """Count matching entries without loading their values.
+
+        Args:
+            scope: Preference category.
+            scope_id: Owner within the category.
+            key: Optional exact key to count.
+
+        Returns:
+            The number of matching entries after pending writes have completed.
+        """
+        await self.flush()
+        return await self.db_helper.count_preferences(scope, scope_id, key=key)
+
     @overload
     async def session_get(self, umo: str, key: str, default: _VT = None) -> _VT: ...
 

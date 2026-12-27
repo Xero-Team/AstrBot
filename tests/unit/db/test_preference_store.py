@@ -56,6 +56,27 @@ async def test_preference_upsert_filter_remove_and_clear_paths(temp_db: SQLiteDa
 
 
 @pytest.mark.asyncio
+async def test_preference_keys_and_count_filters(temp_db: SQLiteDatabase):
+    await temp_db.insert_preference_or_update(
+        "plugin", "alice/weather", "z", {"val": None}
+    )
+    await temp_db.insert_preference_or_update(
+        "plugin", "alice/weather", "a", {"val": {"enabled": True}}
+    )
+    await temp_db.insert_preference_or_update(
+        "plugin", "bob/weather", "z", {"val": "other"}
+    )
+
+    assert await temp_db.get_preference_keys("plugin", "alice/weather") == ["a", "z"]
+    assert await temp_db.get_preference_keys("plugin", "nobody") == []
+    assert await temp_db.count_preferences("plugin", "alice/weather") == 2
+    assert await temp_db.count_preferences("plugin", "alice/weather", key="z") == 1
+    assert (
+        await temp_db.count_preferences("plugin", "alice/weather", key="missing") == 0
+    )
+
+
+@pytest.mark.asyncio
 async def test_get_preferences_combines_scope_and_key_filters_and_returns_empty_for_miss(
     temp_db: SQLiteDatabase,
 ):

@@ -47,6 +47,7 @@ from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.event_loop_diagnostics import (
     create_event_loop_diagnostic_jobs,
 )
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.task_utils import (
     await_first_terminal_task,
     cancel_tracked_tasks,
@@ -758,7 +759,8 @@ class AstrBotCoreLifecycle:
                     plugin.name if plugin else handler.handler_module_path,
                     handler.handler_name,
                 )
-                await handler.handler()
+                with plugin_scope(plugin.plugin_id if plugin else None):
+                    await handler.handler()
             except asyncio.CancelledError:
                 raise
             except KeyboardInterrupt, SystemExit:

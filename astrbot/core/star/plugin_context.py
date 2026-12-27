@@ -15,6 +15,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
+from pydantic import JsonValue, TypeAdapter
+
 from astrbot.core.agent.llm_types import LLMResponse
 from astrbot.core.agent.message import Message
 from astrbot.core.agent.tool import FunctionTool, ToolSet
@@ -73,6 +75,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("astrbot")
 _VT = TypeVar("_VT")
+_JSON_VALUE = TypeAdapter(JsonValue)
 
 
 class PluginLifecycleControl(Protocol):
@@ -579,17 +582,9 @@ class PluginStorageCapability:
         self._preferences = preferences
         self._catalogs = catalogs
 
-    async def get(self, plugin_id: str, key: str, default: _VT = None) -> _VT:
-        """Read one key from a plugin's isolated KV namespace."""
-        return await self._preferences.get_async("plugin", plugin_id, key, default)
-
-    async def put(self, plugin_id: str, key: str, value: Any) -> None:
-        """Store one value in a plugin's isolated KV namespace."""
-        await self._preferences.put_async("plugin", plugin_id, key, value)
-
-    async def remove(self, plugin_id: str, key: str) -> None:
-        """Delete one key from a plugin's isolated KV namespace."""
-        await self._preferences.remove_async("plugin", plugin_id, key)
+    def for_plugin(self, plugin_id: str) -> PluginStorage:
+        """Return a KV storage handle bound to one plugin."""
+        return PluginStorage(plugin_id, self)
 
     def data_directory(self, plugin_name: str | None = None) -> Path:
         """Return and create a dedicated plugin data directory.
@@ -626,6 +621,122 @@ class PluginStorageCapability:
                 f"Unable to create directory {data_dir}: {exc!s}"
             ) from exc
         return data_dir.resolve()
+
+
+class PluginStorage:
+    """Persistent key-value storage bound to one plugin, including across awaits."""
+
+    __slots__ = ("_plugin_id", "_storage")
+
+    def __init__(self, plugin_id: str | None, storage: PluginStorageCapability) -> None:
+        """Bind the storage handle to its owner.
+
+        Args:
+            plugin_id: Full plugin identity captured from the current callback.
+            storage: Shared capability providing preference and directory access.
+
+        Raises:
+            RuntimeError: No plugin is active.
+        """
+        # An absent scope ID would turn a range read into a cross-plugin query.
+        if not plugin_id:
+            raise RuntimeError("Access context.storage from a plugin callback")
+        self._plugin_id = plugin_id
+        self._storage = storage
+
+    @staticmethod
+    def _validate_key(key: str) -> str:
+        # None is a wildcard for preference queries. Never pass it as a key.
+        if not isinstance(key, str):
+            raise TypeError("Storage keys must be strings")
+        return key
+
+    async def get(self, key: str, default: Any = None) -> Any:
+        """Read one value.
+
+        Args:
+            key: Storage key.
+            default: Fallback for a missing key.
+
+        Returns:
+            The stored value, including None, or the fallback.
+        """
+        return await self._storage._preferences.get_async(
+            "plugin",
+            self._plugin_id,
+            self._validate_key(key),
+            default,
+        )
+
+    async def set(self, key: str, value: JsonValue) -> None:
+        """Insert or replace a value.
+
+        Args:
+            key: Storage key.
+            value: JSON-compatible value to persist.
+
+        Raises:
+            ValueError: The value contains unsupported data.
+        """
+        # SharedPreferences updates its cache before the database serializes the value.
+        await self._storage._preferences.put_async(
+            "plugin",
+            self._plugin_id,
+            self._validate_key(key),
+            _JSON_VALUE.validate_python(value, strict=True),
+        )
+
+    async def delete(self, key: str) -> None:
+        """Delete a key if present.
+
+        Args:
+            key: Storage key.
+        """
+        await self._storage._preferences.remove_async(
+            "plugin",
+            self._plugin_id,
+            self._validate_key(key),
+        )
+
+    async def has(self, key: str) -> bool:
+        """Check whether a key exists without reading its value.
+
+        Args:
+            key: Storage key.
+
+        Returns:
+            True even if the stored value is None.
+        """
+        matches = await self._storage._preferences.count_async(
+            "plugin",
+            self._plugin_id,
+            key=self._validate_key(key),
+        )
+        return matches > 0
+
+    async def clear(self) -> None:
+        """Delete all KV entries belonging to this plugin."""
+        await self._storage._preferences.clear_async("plugin", self._plugin_id)
+
+    async def keys(self) -> list[str]:
+        """Return this plugin's keys in ascending order."""
+        return await self._storage._preferences.keys_async("plugin", self._plugin_id)
+
+    async def items(self) -> list[tuple[str, JsonValue]]:
+        """Return a snapshot of this plugin's key-value pairs ordered by key."""
+        rows = await self._storage._preferences.range_get_async(
+            "plugin",
+            self._plugin_id,
+        )
+        return sorted((row.key, row.value["val"]) for row in rows)
+
+    async def count(self) -> int:
+        """Return the number of keys belonging to this plugin."""
+        return await self._storage._preferences.count_async("plugin", self._plugin_id)
+
+    def data_directory(self, plugin_name: str | None = None) -> Path:
+        """Return and create a dedicated plugin data directory."""
+        return self._storage.data_directory(plugin_name)
 
 
 class ConfigurationCapability:
@@ -1669,7 +1780,7 @@ class PluginContext:
         messages: MessageCapability,
         models: ModelCapability,
         tools: ToolCapability,
-        storage: PluginStorageCapability,
+        storage: PluginStorageCapability | PluginStorage,
         preferences: PreferenceCapability,
         config: ConfigurationCapability,
         conversations: ConversationCapability,
@@ -1794,7 +1905,7 @@ class PluginContext:
             messages=self.messages,
             models=self.models,
             tools=self.tools,
-            storage=self.storage,
+            storage=self.storage.for_plugin(plugin_id),
             preferences=self.preferences,
             config=self.config,
             conversations=self.conversations,
@@ -1826,7 +1937,9 @@ class PluginContext:
         facades retain a direct catalog reference; the remaining facades call
         their execution context and therefore follow its live catalog assignment.
         """
-        self.storage._catalogs = catalogs
+        storage = self.storage
+        if isinstance(storage, PluginStorageCapability):
+            storage._catalogs = catalogs
         self.runtime_info._catalogs = catalogs
         self.i18n._catalogs = catalogs
 
@@ -1850,6 +1963,7 @@ __all__ = [
     "PluginContext",
     "PluginInfo",
     "PluginLifecycleControl",
+    "PluginStorage",
     "PluginStorageCapability",
     "PreferenceCapability",
     "RenderingCapability",

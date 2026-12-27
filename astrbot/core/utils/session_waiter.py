@@ -11,6 +11,7 @@ from typing import Any
 
 import astrbot.core.message.components as Comp
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.utils.plugin_scope import current_plugin_id, plugin_scope
 from astrbot.core.utils.task_utils import cancel_tracked_tasks, create_tracked_task
 
 
@@ -126,6 +127,7 @@ class _SessionWaiter:
         ) = None
         self.session_controller = SessionController(registry._background_tasks)
         self.record_history_chains = record_history_chains
+        self._plugin_id: str | None = None
         self._lock = asyncio.Lock()
         self._registered = False
 
@@ -135,6 +137,8 @@ class _SessionWaiter:
         timeout_seconds: int,
     ) -> asyncio.Future[None]:
         self.handler = handler
+        # The next message may arrive in an unrelated task.
+        self._plugin_id = current_plugin_id.get()
         self.registry._sessions[self.session_id] = self
         self.registry._filters.append(self.session_filter)
         self._registered = True
@@ -236,7 +240,8 @@ class SessionWaiterRegistry:
                     )
                 try:
                     assert waiter.handler is not None
-                    await waiter.handler(waiter.session_controller, event)
+                    with plugin_scope(waiter._plugin_id):
+                        await waiter.handler(waiter.session_controller, event)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:

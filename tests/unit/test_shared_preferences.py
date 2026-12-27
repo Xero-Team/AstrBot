@@ -7,6 +7,8 @@ import pytest
 import pytest_asyncio
 
 from astrbot.core.db.sqlite import SQLiteDatabase
+from astrbot.core.star.base import Star
+from astrbot.core.star.plugin_context import PluginStorageCapability
 from astrbot.core.utils.shared_preferences import SharedPreferences
 
 
@@ -21,6 +23,40 @@ async def preferences(tmp_path):
     finally:
         await store.terminate()
         await database.close()
+
+
+@pytest.mark.asyncio
+async def test_plugin_storage_shares_legacy_data_and_keeps_its_owner(preferences):
+    store, _ = preferences
+    capability = PluginStorageCapability(store, object())
+    plugin = Star(
+        type("Ctx", (), {"storage": capability.for_plugin("alice/weather")})()
+    )
+    plugin.plugin_id = "alice/weather"
+    await plugin.put_kv_data("z", None)
+    store.invalidate_cache()
+
+    with pytest.raises(RuntimeError, match="plugin callback"):
+        capability.for_plugin("")
+    storage = capability.for_plugin("alice/weather")
+    assert await storage.has("z") and await storage.get("z", 42) is None
+    assert not await storage.has("missing")
+    assert await storage.get("missing", 42) == 42
+    await storage.set("a", {"enabled": True})
+    with pytest.raises(ValueError):
+        await storage.set("a", {"invalid": b"bytes"})
+    assert await plugin.get_kv_data("a", None) == {"enabled": True}
+
+    other = capability.for_plugin("bob/weather")
+    await other.set("z", "other")
+    assert await storage.keys() == ["a", "z"]
+    assert await storage.items() == [("a", {"enabled": True}), ("z", None)]
+    assert await storage.count() == 2
+    await storage.delete("a")
+    assert await plugin.get_kv_data("a", None) is None
+    await storage.clear()
+    assert await storage.count() == 0 and not await storage.has("z")
+    assert await other.items() == [("z", "other")]
 
 
 @pytest.mark.asyncio

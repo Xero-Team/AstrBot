@@ -764,11 +764,19 @@ class InternalAgentSubStage:
                 message_to_save.pop(index)
                 break
 
-        # ConversationManager aggregates usage while requests run.  A checkpoint
-        # is a partial snapshot and must not overwrite the persisted aggregate.
-        token_usage = (
-            None if checkpoint_id else getattr(req.conversation, "token_usage", None)
-        )
+        # A checkpoint is a partial snapshot and must not overwrite the persisted
+        # aggregate.  Otherwise persist only usage reported by the terminal
+        # response; a usage-less reply clears the stale report so the next turn
+        # estimates the context again instead of trusting outdated occupancy.
+        if checkpoint_id:
+            token_usage = None
+        else:
+            token_usage = 0
+            if runner_stats:
+                if llm_response.context_token_usage is not None:
+                    token_usage = llm_response.context_token_usage
+                elif llm_response.usage:
+                    token_usage = llm_response.usage.total
         run_id = event.get_extra("run_id")
         if run_id is None:
             run_id = getattr(getattr(event, "message_obj", None), "message_id", None)

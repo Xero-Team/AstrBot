@@ -84,7 +84,7 @@ plugin-root/
 ├── main.py             # plugin class and registered handlers
 ├── README.md           # usage and the synchronized Python floor
 ├── requirements.txt    # only for real third-party runtime dependencies
-├── _conf_schema.json   # only when WebUI configuration is needed
+├── config.schema.json  # only when WebUI configuration is needed
 ├── tests/              # focused regression tests when behavior warrants them
 └── .astrbot-plugin/
     └── i18n/           # only when zh-CN/en-US text needs localization
@@ -111,7 +111,7 @@ Load [references/feature-patterns.md](references/feature-patterns.md) only for t
 
 - command or command group: use `filter.command` / `filter.command_group` and typed Orbit parameters; do not stack two `@filter.command` decorators;
 - event listener: use public filters and inspect `AstrMessageEvent` without parsing shell-like arguments manually;
-- configuration: use strict JSON `_conf_schema.json`, inject `AstrBotConfig`, and validate external values in plugin code;
+- configuration: use strict JSON `config.schema.json` (the legacy `_conf_schema.json` is read only when the new file is absent), inject `AstrBotConfig`, and validate external values in plugin code;
 - persistence: use `self.context.storage.data_directory()` or the plugin KV methods, never the source directory;
 - AI: use `event.request_llm`, `context.models.generate`, or `context.models.tool_loop` according to the documented need;
 - active delivery: save `event.unified_msg_origin` as user data and use `context.messages.send()` with a result check;

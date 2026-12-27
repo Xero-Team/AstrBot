@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from astrbot.core.config.astrbot_config import AstrBotConfig
+from astrbot.core.config.astrbot_config import AstrBotConfig, ConfigRevisionConflict
 from astrbot.core.platform.catalog import PlatformAdapterDescriptor, PlatformCatalog
 from astrbot.core.platform.sources.napcat.napcat_platform_adapter import (
     NAPCAT_CONFIG_METADATA,
@@ -247,13 +247,16 @@ def test_restore_keeps_position_when_ids_do_not_name_the_entries() -> None:
     ]
 
 
-def test_profile_and_system_config_responses_redact_secrets() -> None:
-    current = {
-        "dashboard": {"jwt_secret": "jwt-secret"},
-        "provider": [{"id": "demo", "api_key": "provider-secret"}],
-        "provider_sources": [],
-        "platform": [],
-    }
+def test_profile_and_system_config_responses_redact_secrets(tmp_path) -> None:
+    current = AstrBotConfig(str(tmp_path / "profile.json"))
+    current.update(
+        {
+            "dashboard": {"jwt_secret": "jwt-secret"},
+            "provider": [{"id": "demo", "api_key": "provider-secret"}],
+            "provider_sources": [],
+            "platform": [],
+        }
+    )
     service = config_service.ConfigProfileService(
         SimpleNamespace(confs={"default": current}),
         SimpleNamespace(),
@@ -269,6 +272,56 @@ def test_profile_and_system_config_responses_redact_secrets() -> None:
         service.get_system_config()["config"]["dashboard"]["jwt_secret"]
         == config_service.REDACTED_SECRET_PLACEHOLDER
     )
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("classifier", "confidence_threshold", -0.1),
+        ("classifier", "confidence_threshold", 2),
+        ("classifier", "confidence_threshold", False),
+        ("classifier", "confidence_threshold", float("nan")),
+        ("work_loop", "max_concurrent", 1.5),
+        ("work_loop", "max_concurrent", True),
+        ("work_loop", "max_concurrent", 0),
+        ("work_session", "max_age_seconds", 0),
+        ("work_session", "max_age_seconds", 10**12),
+        ("work_session", "max_age_seconds", "60"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_bad_btw_settings_cannot_be_persisted(tmp_path, section, key, value):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    before = path.read_bytes()
+    candidate, _ = current.edit_snapshot()
+    candidate["btw"][section][key] = value
+    with pytest.raises(DashboardValidationError, match=rf"btw\.{section}\.{key}"):
+        await config_service.save_config_async(candidate, current, is_core=True)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_profile_revision_is_bound_to_one_snapshot_and_config_object(tmp_path):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    first, revision = current.edit_snapshot()
+    first["btw"]["enabled"] = True
+    same_read = await asyncio.gather(
+        current.save_config_revision(first, expected_revision=revision),
+        current.save_config_revision(first, expected_revision=revision),
+        return_exceptions=True,
+    )
+    saved = [value for value in same_read if isinstance(value, str)]
+    assert len(saved) == 1
+    assert sum(isinstance(value, ConfigRevisionConflict) for value in same_read) == 1
+    assert current.edit_snapshot()[1] == saved[0]
+    reloaded = AstrBotConfig(str(path))
+    with pytest.raises(ConfigRevisionConflict):
+        await reloaded.save_config_revision(first, expected_revision=saved[0])
+    await current.save_config_async()
+    with pytest.raises(ConfigRevisionConflict):
+        await current.save_config_revision(first, expected_revision=saved[0])
 
 
 def test_provider_source_response_strips_removed_responses_web_search_fields():

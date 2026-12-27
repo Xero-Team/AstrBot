@@ -4,6 +4,7 @@ import LogsPage from '@/views/LogsPage.vue';
 import ConversationWorkspacePage from '@/views/conversation/ConversationWorkspacePage.vue';
 import WelcomePage from '@/views/WelcomePage.vue';
 import KBList from '@/views/knowledge-base/KBList.vue';
+import TavilyKeyDialog from '@/views/knowledge-base/components/TavilyKeyDialog.vue';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const testState = vi.hoisted(() => ({
@@ -242,7 +243,9 @@ describe('view dialog layouts', () => {
     });
     testState.configProfileGetMock.mockResolvedValue({
       data: {
+        status: 'ok',
         data: {
+          revision: 'r1',
           config: {
             provider_settings: {
               computer_use_runtime: 'none',
@@ -367,6 +370,40 @@ describe('view dialog layouts', () => {
     expect(hasCriticalRuntimeWarning(warnSpy.mock.calls)).toBe(false);
     expect(hasCriticalRuntimeWarning(errorSpy.mock.calls)).toBe(false);
 
+    wrapper.unmount();
+  });
+
+  it('retains the Tavily draft on conflict and reads a fresh revision for retry', async () => {
+    testState.configProfileUpdateMock.mockResolvedValueOnce({
+      status: 409,
+      data: { status: 'error', data: { revision_conflict: true } },
+    });
+    const wrapper = mountWithVuetify(TavilyKeyDialog, {
+      props: { modelValue: true },
+      global: { stubs: { VDialog: { template: '<div><slot /></div>' } } },
+    });
+    const input = wrapper.get('input');
+    await input.setValue('example');
+    const save = wrapper.get('.v-card-actions button:last-child');
+    await save.trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('This profile changed elsewhere');
+    expect(wrapper.emitted('success')).toBeUndefined();
+    expect((input.element as HTMLInputElement).value).toBe('example');
+    testState.configProfileGetMock.mockResolvedValueOnce({
+      data: {
+        status: 'ok',
+        data: { revision: 'r2', config: { timezone: 'UTC' } },
+      },
+    });
+    await save.trigger('click');
+    await flushPromises();
+    expect(testState.configProfileUpdateMock).toHaveBeenLastCalledWith(
+      'default',
+      expect.objectContaining({ timezone: 'UTC' }),
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r2' } }),
+    );
+    expect(wrapper.emitted('success')).toHaveLength(1);
     wrapper.unmount();
   });
 

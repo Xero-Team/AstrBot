@@ -24,6 +24,7 @@
       <ConfigDocsLink docs="dev/astrbot-config.html" />
     </header>
 
+    <ConfigRevisionConflict v-if="revisionConflict" @reload="loadProfile" />
     <v-alert
       v-if="loadFailed"
       class="mb-4"
@@ -33,7 +34,7 @@
     >
       {{ tm('thirdPartyAgentsPage.loadError') }}
       <template #append>
-        <v-btn size="small" variant="text" @click="load">
+        <v-btn size="small" variant="text" @click="loadProfile">
           {{ tm('thirdPartyAgentsPage.retry') }}
         </v-btn>
       </template>
@@ -55,7 +56,7 @@
         class="third-party-agents-page__save"
         color="primary"
         :loading="saving"
-        :disabled="!loaded || !hasUnsavedChanges"
+        :disabled="!canSave"
         @click="save()"
       >
         {{ tm('thirdPartyAgentsPage.save') }}
@@ -85,13 +86,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
-import {
-  configProfileApi,
-  type OpenConfig,
-  type StoredCliProvider,
-} from '@/api/v1';
+import type { OpenConfig, StoredCliProvider } from '@/api/v1';
+import ConfigRevisionConflict from '@/components/config/ConfigRevisionConflict.vue';
 import CodingCliProviders from '@/components/shared/CodingCliProviders.vue';
 import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
@@ -119,10 +117,11 @@ const {
   cancelStepUp,
 } = useDashboardStepUp();
 
-const configData = ref<OpenConfig>({});
-
 const {
+  configData,
   loaded,
+  canSave,
+  revisionConflict,
   loadFailed,
   saving,
   twoFactorOpen,
@@ -130,15 +129,13 @@ const {
   snackbar,
   snackMessage,
   snackColor,
-  markLoaded,
-  markLoadFailed,
+  loadProfile,
   hasUnsavedChanges,
   saveProfile,
   confirmTwoFactor,
 } = useConfigProfileSave({
   tm,
   requestStepUp,
-  getConfigData: () => configData.value,
   getCurrentScope: () => SYSTEM_SCOPE,
   messages: {
     success: 'thirdPartyAgentsPage.saveSuccess',
@@ -238,20 +235,6 @@ const providers = computed<StoredCliProvider[]>({
   },
 });
 
-async function load() {
-  loadFailed.value = false;
-  try {
-    // The running profile: a switch resolves the provider in that one's list,
-    // so it is the list this page has to show.
-    const response = await configProfileApi.get(SYSTEM_SCOPE);
-    const payload = asRecord(response.data?.data);
-    configData.value = asRecord(payload?.config) ?? {};
-    markLoaded();
-  } catch {
-    markLoadFailed();
-  }
-}
-
 /**
  * Save the page's configuration, returning whether it was persisted.
  *
@@ -270,7 +253,7 @@ function save(twoFactorCode = ''): Promise<boolean> {
  * list in any of those cases.
  */
 async function ensureProvidersSaved(): Promise<boolean> {
-  if (saving.value) return false;
+  if (saving.value || revisionConflict.value) return false;
   if (hasUnsavedChanges.value && !(await save())) return false;
   return !hasUnsavedChanges.value;
 }
@@ -284,7 +267,7 @@ onBeforeRouteLeave(async () => {
   );
 });
 
-onMounted(load);
+onMounted(loadProfile);
 </script>
 
 <style scoped>

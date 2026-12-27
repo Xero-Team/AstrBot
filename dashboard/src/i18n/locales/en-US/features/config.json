@@ -264,7 +264,16 @@
     "timeoutHint": "Local tools have {effective} seconds. The shorter limit applies between this setting (default 1800 seconds) and agent_runner.config.misc.tool_call_timeout ({tool} seconds, default 120).",
     "maxOutputChars": "Output limit (characters)"
   },
+  "profileConflict": {
+    "retry": "This profile changed elsewhere. Your change was not saved. Try again to apply it to the latest profile.",
+    "message": "This profile changed elsewhere. Your edits are still here. Copy any changes you want to keep before reloading.",
+    "reload": "Reload profile",
+    "confirm": "Discard local edits and load the latest profile?"
+  },
   "btwPage": {
+    "invalidThreshold": "Routing confidence must be between 0 and 1, inclusive.",
+    "invalidConcurrency": "Concurrent work tasks must be a whole number from 1 to 2147483647.",
+    "invalidRetention": "Retention in seconds must be a whole number from 1 to 2147483647.",
     "title": "BTW Dual Loop",
     "subtitle": "Chat handles replies and the work loop handles longer tasks. The work loop is read-only by default and can delegate writes to enabled, authorized local coding agents.",
     "appliesTo": "Configuration",

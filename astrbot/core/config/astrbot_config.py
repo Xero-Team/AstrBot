@@ -6,6 +6,7 @@ import logging
 import os
 import tempfile
 import threading
+from uuid import uuid4
 
 from astrbot.core.config.agent_runner import normalize_agent_runner_for_load
 from astrbot.core.config.migrations import migrate_config_dict
@@ -30,6 +31,10 @@ class RateLimitStrategy(enum.Enum):
     DISCARD = "discard"
 
 
+class ConfigRevisionConflict(Exception):
+    """The editing client read an older version of this configuration."""
+
+
 class AstrBotConfig(dict):
     """从配置文件中加载的配置，支持直接通过点号操作符访问根配置项。
 
@@ -45,6 +50,7 @@ class AstrBotConfig(dict):
     _save_commit_lock: threading.Lock
     _save_revision: int
     _save_committed_revision: int
+    _revision_epoch: str
 
     def __init__(
         self,
@@ -61,6 +67,7 @@ class AstrBotConfig(dict):
         object.__setattr__(self, "_save_commit_lock", threading.Lock())
         object.__setattr__(self, "_save_revision", 0)
         object.__setattr__(self, "_save_committed_revision", 0)
+        object.__setattr__(self, "_revision_epoch", uuid4().hex)
 
         default_config = self._resolve_default_config(default_config, schema)
         object.__setattr__(self, "default_config", default_config)
@@ -375,20 +382,50 @@ class AstrBotConfig(dict):
         Returns:
             Whether this snapshot replaced the persisted configuration.
         """
-        snapshot, revision = self._prepare_config_snapshot(replace_config)
-        return await asyncio.to_thread(
+        return (
+            await self.save_config_revision(replace_config, indent=indent) is not None
+        )
+
+    def edit_snapshot(self) -> tuple[dict, str]:
+        """Read the editable values and their process-local version together."""
+        with self._save_state_lock:
+            return copy.deepcopy(dict(self)), self._revision_tag(self._save_revision)
+
+    def _revision_tag(self, revision: int) -> str:
+        return f"{self._revision_epoch}-{revision}"
+
+    async def save_config_revision(
+        self,
+        replace_config: dict | None,
+        *,
+        expected_revision: str | None = None,
+        indent: int = 2,
+    ) -> str | None:
+        """Persist a snapshot and return the version of this exact write."""
+        snapshot, revision = self._prepare_config_snapshot(
+            replace_config, expected_revision=expected_revision
+        )
+        committed = await asyncio.to_thread(
             self._write_config_snapshot,
             snapshot,
             revision,
             indent,
         )
+        return self._revision_tag(revision) if committed else None
 
     def _prepare_config_snapshot(
         self,
         replace_config: dict | None,
+        *,
+        expected_revision: str | None = None,
     ) -> tuple[dict, int]:
         """Create an isolated snapshot and allocate its save revision."""
         with self._save_state_lock:
+            if (
+                expected_revision is not None
+                and expected_revision != self._revision_tag(self._save_revision)
+            ):
+                raise ConfigRevisionConflict
             if replace_config:
                 incoming = copy.deepcopy(dict(replace_config))
                 self._strip_unknown_config_keys(

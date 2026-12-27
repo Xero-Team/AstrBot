@@ -264,7 +264,16 @@
     "timeoutHint": "本地委派实际时限为 {effective} 秒，取此值（默认 1800 秒）与 agent_runner.config.misc.tool_call_timeout（当前 {tool} 秒，默认 120 秒）中的较小值。",
     "maxOutputChars": "输出上限（字符）"
   },
+  "profileConflict": {
+    "retry": "其他页面已更新这个配置档，本次改动未保存。请重试，将改动应用到最新配置档。",
+    "message": "其他页面已更新这个配置档。本页的编辑仍保留，请先复制要保留的改动，再重新加载。",
+    "reload": "重新加载配置档",
+    "confirm": "放弃本页的编辑并加载最新配置档？"
+  },
   "btwPage": {
+    "invalidThreshold": "路由置信度阈值必须在 0 到 1 之间，包含 0 和 1。",
+    "invalidConcurrency": "工作任务执行并发必须是 1 到 2147483647 之间的整数。",
+    "invalidRetention": "工作会话保留秒数必须是 1 到 2147483647 之间的整数。",
     "title": "BTW 双循环",
     "subtitle": "对话循环负责应答，工作循环执行较长的任务。工作循环默认只读，需要修改文件时可委派给已启用且获授权的本地编码代理。",
     "appliesTo": "配置档",

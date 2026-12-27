@@ -94,6 +94,12 @@ Interact with AstrBot's built-in Agent. Supports plugin calls, tool calls, and o
 - `POST /api/v1/im/messages`: send a proactive message via UMO
 - `GET /api/v1/im/bots`: list bot/platform IDs
 
+## Avoid overwriting concurrent configuration edits
+
+When reading `GET /api/v1/config-profiles/{config_id}` or `GET /api/v1/system-config`, keep both `data.config` and `data.revision`. To save, PUT the full edited configuration to the same path and send the revision in the `X-Config-Revision` header. Keep the returned `data.revision` for the next edit. System settings and the default profile share a revision.
+
+If the response is HTTP 409 with `data.revision_conflict` set to `true`, keep the draft and reconcile it with a fresh read before retrying. A restart or profile reload can also invalidate an old revision. For compatibility, clients can omit the header, but those writes skip the check for intervening saves.
+
 ## `message` Field Format (Important)
 
 The `message` field in `POST /api/v1/chat` and `POST /api/v1/im/messages` supports two formats:

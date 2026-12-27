@@ -237,13 +237,14 @@ async def update_config_profile(
         posted_config=posted_config,
         service=service,
     )
-    message = await service.update_profile(
+    revision = await service.update_profile(
         config_id,
         posted_config,
         subject=auth.subject,
         two_factor_code=request.headers.get("X-2FA-Code"),
+        expected_revision=request.headers.get("X-Config-Revision"),
     )
-    return ok(message=message or "保存成功")
+    return ok({"revision": revision} if revision else {}, message="保存成功~")
 
 
 @router.patch("/config-profiles/{config_id}")
@@ -317,13 +318,14 @@ async def update_system_config(
         posted_config=posted_config,
         service=service,
     )
-    message = await service.update_profile(
+    revision = await service.update_profile(
         "default",
         posted_config,
         subject=auth.subject,
         two_factor_code=request.headers.get("X-2FA-Code"),
+        expected_revision=request.headers.get("X-Config-Revision"),
     )
-    return ok(message=message or "保存成功")
+    return ok({"revision": revision} if revision else {}, message="保存成功~")
 
 
 @router.get("/config-routes")

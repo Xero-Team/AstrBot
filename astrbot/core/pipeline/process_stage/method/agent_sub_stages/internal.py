@@ -162,16 +162,11 @@ class InternalAgentSubStage:
             self.main_agent_cfg.sanitize_context_by_modalities
         )
         self.kb_agentic_mode = self.main_agent_cfg.kb_agentic_mode
-        self.context_limit_reached_strategy = (
-            self.main_agent_cfg.context_limit_reached_strategy
-        )
         self.llm_compress_instruction = self.main_agent_cfg.llm_compress_instruction
         self.llm_compress_keep_recent_ratio = (
             self.main_agent_cfg.llm_compress_keep_recent_ratio
         )
         self.llm_compress_provider_id = self.main_agent_cfg.llm_compress_provider_id
-        self.max_context_length = self.main_agent_cfg.max_context_length
-        self.dequeue_context_length = self.main_agent_cfg.dequeue_context_length
         self.fallback_max_context_tokens = (
             self.main_agent_cfg.fallback_max_context_tokens
         )

@@ -352,15 +352,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         tool_executor: BaseFunctionToolExecutor[TContext],
         agent_hooks: BaseAgentRunHooks[TContext],
         streaming: bool = False,
-        # enforce max turns, will discard older turns when exceeded BEFORE compression
-        # -1 means no limit
-        enforce_max_turns: int = -1,
         # llm compressor
         llm_compress_instruction: str | None = None,
         llm_compress_keep_recent_ratio: float = 0.15,
         llm_compress_provider: ChatModel | None = None,
-        # truncate by turns compressor
-        truncate_turns: int = 1,
         tool_schema_mode: str | None = "full",
         fallback_providers: list[ChatModel] | None = None,
         fallback_context_limits: dict[str, int] | None = None,
@@ -371,11 +366,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     ) -> None:
         self.req = request
         self.streaming = streaming
-        self.enforce_max_turns = enforce_max_turns
         self.llm_compress_instruction = llm_compress_instruction
         self.llm_compress_keep_recent_ratio = llm_compress_keep_recent_ratio
-        self.llm_compress_provider = llm_compress_provider
-        self.truncate_turns = truncate_turns
+        self.llm_compress_provider = llm_compress_provider or provider
         self.request_max_retries = request_max_retries
         self.tool_result_overflow_dir = tool_result_overflow_dir
         self.read_tool = read_tool
@@ -383,9 +376,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.request_context_manager_config = ContextConfig(
             # <=0 disables token-based guarding.
             max_context_tokens=provider.provider_config.get("max_context_tokens", 0),
-            # Enforce max turns before token-based guarding.
-            enforce_max_turns=self.enforce_max_turns,
-            truncate_turns=self.truncate_turns,
             llm_compress_instruction=self.llm_compress_instruction,
             llm_compress_keep_recent_ratio=self.llm_compress_keep_recent_ratio,
             llm_compress_provider=self.llm_compress_provider,
@@ -396,7 +386,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         self.provider = provider
         self._primary_provider = provider
-        self._trusted_token_usage_valid = True
         self.fallback_providers: list[ChatModel] = []
         self._fallback_context_limits: dict[str, int] = {
             str(provider_id): limit
@@ -452,6 +441,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 or "[Stale tool result omitted, call the tool again if needed]",
             )
         messages = bind_checkpoint_messages(contexts)
+        if request.system_prompt:
+            messages.insert(
+                0,
+                Message(role="system", content=request.system_prompt),
+            )
+        # The previous report covers history and the system prompt.
+        self._usage_prefix_length: int | None = len(messages)
         if (
             request.prompt is not None
             or request.image_urls
@@ -460,11 +456,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         ):
             m = await self._assemble_request_context_for_provider(request)
             messages.append(Message.model_validate(m))
-        if request.system_prompt:
-            messages.insert(
-                0,
-                Message(role="system", content=request.system_prompt),
-            )
         self.run_context.messages = messages
 
         self.stats = AgentStats()
@@ -1224,6 +1215,20 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             for tool_name in llm_resp.tools_call_name
         ]
 
+    def _trusted_token_usage(self) -> int:
+        """Return the last reported usage plus tokens added since that report."""
+        conversation = self.req.conversation if self.req else None
+        reported = (conversation.token_usage or 0) if conversation else 0
+        prefix = self._usage_prefix_length
+        if reported <= 0 or prefix is None or prefix > len(self.run_context.messages):
+            return 0
+        token_usage = reported
+        if prefix < len(self.run_context.messages):
+            token_usage += self.request_context_manager.token_counter.count_tokens(
+                self.run_context.messages[prefix:]
+            )
+        return token_usage
+
     async def _prepare_step_request(self) -> None:
         """Run begin hooks and compact the request context for one step."""
         if self._is_stop_requested():
@@ -1235,10 +1240,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 logger.error("Error in on_agent_begin hook: %s", exc, exc_info=True)
 
         self._transition_state(AgentState.RUNNING)
-        raw_token_usage = (
-            self.req.conversation.token_usage if self.req.conversation else 0
-        )
-        token_usage = raw_token_usage if self._trusted_token_usage_valid else 0
+        token_usage = self._trusted_token_usage()
         self._simple_print_message_role("[BefCompact]", self.run_context.messages)
         previous_snapshot = list(self.run_context.messages)
         processed_messages = await self._await_stop_interruptibly(
@@ -1249,7 +1251,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         )
         self.run_context.messages = processed_messages
         if processed_messages != previous_snapshot:
-            self._trusted_token_usage_valid = False
+            self._usage_prefix_length = None
         self._simple_print_message_role("[AftCompact]", self.run_context.messages)
 
     def _streaming_response_events(self, response: LLMResponse) -> list[AgentResponse]:
@@ -1294,8 +1296,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     def _record_final_response_usage(self, response: LLMResponse) -> None:
         """Update cumulative and current request usage from a final response."""
         self.stats.current_context_tokens = 0
+        self._usage_prefix_length = None
         if response.usage:
-            self._trusted_token_usage_valid = True
+            # Usage includes the assistant response about to be appended.
+            self._usage_prefix_length = len(self.run_context.messages) + 1
             self.stats.token_usage += response.usage
             self.stats.current_context_tokens = response.usage.input
             if self.req.conversation:
@@ -1682,12 +1686,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 yield await self._finalize_aborted_step()
                 return
 
-            raw_token_usage = (
-                self.req.conversation.token_usage if self.req.conversation else 0
-            )
-            trusted_token_usage = (
-                raw_token_usage if self._trusted_token_usage_valid else 0
-            )
+            trusted_token_usage = self._trusted_token_usage()
             llm_resp_result = None
             streamed_output = False
             try:
@@ -1767,6 +1766,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 yield response_event
             # 如果有工具调用，还需处理工具调用
             if llm_resp.tools_call_name:
+                if self.tool_schema_mode == "skills_like":
+                    self._usage_prefix_length = None
                 try:
                     (
                         resolved_response,

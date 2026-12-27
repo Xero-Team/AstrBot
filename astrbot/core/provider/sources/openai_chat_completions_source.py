@@ -1588,6 +1588,7 @@ class ProviderOpenAIChatCompletions(Provider):
         retry_cnt: int,
         max_retries: int,
         image_fallback_used: bool = False,
+        allow_context_trim: bool = True,
     ) -> tuple:
         """处理API错误并尝试恢复"""
         if "429" in str(e):
@@ -1610,6 +1611,8 @@ class ProviderOpenAIChatCompletions(Provider):
                 )
             raise e
         if "maximum context length" in str(e) or "context length" in str(e).lower():
+            if not allow_context_trim:
+                raise e
             logger.warning(
                 f"上下文长度超过限制。尝试弹出最早的记录然后重试。当前记录条数: {len(context_query)}",
             )
@@ -1705,6 +1708,7 @@ class ProviderOpenAIChatCompletions(Provider):
         **kwargs,
     ) -> LLMResponse:
         conversation_id = kwargs.pop("conversation_id", None)
+        allow_context_trim = kwargs.pop("allow_context_trim", True)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
             image_urls,
@@ -1767,6 +1771,7 @@ class ProviderOpenAIChatCompletions(Provider):
                     retry_cnt,
                     max_retries,
                     image_fallback_used=image_fallback_used,
+                    allow_context_trim=allow_context_trim,
                 )
                 if success:
                     break
@@ -1796,6 +1801,7 @@ class ProviderOpenAIChatCompletions(Provider):
     ) -> AsyncGenerator[LLMResponse]:
         """流式对话，与服务商交互并逐步返回结果"""
         conversation_id = kwargs.pop("conversation_id", None)
+        allow_context_trim = kwargs.pop("allow_context_trim", True)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
             image_urls,
@@ -1872,6 +1878,7 @@ class ProviderOpenAIChatCompletions(Provider):
                     retry_cnt,
                     max_retries,
                     image_fallback_used=image_fallback_used,
+                    allow_context_trim=allow_context_trim,
                 )
                 if success:
                     break

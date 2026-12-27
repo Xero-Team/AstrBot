@@ -30,9 +30,6 @@ AGENT_RUNNER_CONFIG_DEFAULTS: dict[str, dict[str, Any]] = {
         "safety_mode": True,
         "safety_mode_strategy": "system_prompt",
         "compression": {
-            "max_turns": -1,
-            "trim_turns": 1,
-            "overflow_strategy": "llm_compress",
             "instruction": "",
             "keep_recent_ratio": 0.15,
             "provider_id": "",
@@ -220,8 +217,6 @@ def normalize_agent_runner(agent_runner: object) -> dict[str, Any]:
             normalized["model"]["request_max_retries"] = 1
         if normalized["misc"]["max_steps"] < 1:
             normalized["misc"]["max_steps"] = 1
-        if normalized["compression"]["trim_turns"] < 1:
-            normalized["compression"]["trim_turns"] = 1
         normalized["model"]["provider_id"] = coerce_provider_id(
             normalized["model"]["provider_id"]
         )

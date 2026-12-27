@@ -4,6 +4,7 @@ import logging
 from contextlib import aclosing
 from io import BytesIO
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -327,6 +328,45 @@ async def test_text_chat_passes_request_max_retries_to_query():
     await provider.text_chat(prompt="hello", request_max_retries=2)
 
     assert captured["request_max_retries"] == 2
+
+
+@pytest.mark.asyncio
+async def test_handle_api_error_context_overflow_raises_when_trim_disabled():
+    provider = ProviderOpenAIChatCompletions.__new__(ProviderOpenAIChatCompletions)
+    error = Exception("This model's maximum context length is 4096 tokens.")
+    with pytest.raises(Exception) as exc_info:
+        await provider._handle_api_error(
+            error,
+            payloads={"messages": [{"role": "user", "content": "hi"}]},
+            context_query=[{"role": "user", "content": "hi"}],
+            func_tool=None,
+            chosen_key="test-key",
+            available_api_keys=["test-key"],
+            retry_cnt=0,
+            max_retries=3,
+            allow_context_trim=False,
+        )
+    assert exc_info.value is error
+
+
+@pytest.mark.asyncio
+async def test_handle_api_error_context_overflow_trims_by_default():
+    provider = ProviderOpenAIChatCompletions.__new__(ProviderOpenAIChatCompletions)
+    provider.pop_record = AsyncMock()
+    payloads = {"messages": [{"role": "user", "content": "hi"}]}
+    context_query = [{"role": "user", "content": "hi"}]
+    success, *_rest = await provider._handle_api_error(
+        Exception("context length exceeded"),
+        payloads=payloads,
+        context_query=context_query,
+        func_tool=None,
+        chosen_key="test-key",
+        available_api_keys=["test-key"],
+        retry_cnt=0,
+        max_retries=3,
+    )
+    assert success is False
+    provider.pop_record.assert_awaited_once_with(context_query)
 
 
 @pytest.mark.asyncio

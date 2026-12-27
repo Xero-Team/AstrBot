@@ -108,30 +108,6 @@ def _select_provider(
         return None
 
 
-def _get_compress_provider(
-    config: config.MainAgentBuildConfig,
-    plugin_context: CoreExecutionContext,
-    event: AstrMessageEvent | None = None,
-) -> ChatModel | None:
-    if config.context_limit_reached_strategy != "llm_compress":
-        return None
-    if config.llm_compress_provider_id:
-        provider = plugin_context.get_provider_by_id(config.llm_compress_provider_id)
-        if provider and _is_chat_model(provider):
-            return provider
-        logger.warning(
-            "指定的上下文压缩模型 %s 不可用",
-            config.llm_compress_provider_id,
-        )
-    # fallback: use current chat provider for this session
-    if event:
-        try:
-            return plugin_context.get_using_provider(umo=event.unified_msg_origin)
-        except ValueError:
-            pass
-    return None
-
-
 def _get_fallback_chat_providers(
     provider: ChatModel,
     plugin_context: CoreExecutionContext,

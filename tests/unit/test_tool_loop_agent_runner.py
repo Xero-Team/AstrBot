@@ -2152,7 +2152,6 @@ async def test_steering_restarts_model_generation_in_the_same_step(
         agent_hooks=hooks,
         streaming=phase == "streaming",
         tool_schema_mode="skills_like" if requery else "full",
-        enforce_max_turns=1,
         fallback_providers=[fallback],
     )
 
@@ -2276,7 +2275,6 @@ async def test_streaming_steering_emits_segment_break_for_run_agent(
         tool_executor=mock_tool_executor,
         agent_hooks=mock_hooks,
         streaming=True,
-        enforce_max_turns=1,
     )
 
     segments = [""]
@@ -2347,7 +2345,6 @@ async def test_streaming_steering_during_skills_like_requery_emits_break(
         agent_hooks=mock_hooks,
         streaming=True,
         tool_schema_mode="skills_like",
-        enforce_max_turns=1,
     )
 
     async def collect_events():
@@ -2426,7 +2423,6 @@ async def test_steering_restores_primary_provider_after_fallback_attempt(
         tool_executor=mock_tool_executor,
         agent_hooks=mock_hooks,
         streaming=False,
-        enforce_max_turns=1,
         fallback_providers=[fallback],
     )
 
@@ -2502,7 +2498,6 @@ async def test_running_tool_returns_its_real_result_before_steering(
         tool_executor=SlowExecutor,
         agent_hooks=mock_hooks,
         streaming=False,
-        enforce_max_turns=1,
     )
 
     async def collect_events(stream):

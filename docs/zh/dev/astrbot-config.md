@@ -126,12 +126,9 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 
 | 键                    | 默认值              | 说明                                                    |
 | --------------------- | ------------------- | ------------------------------------------------------- |
-| `overflow_strategy`   | `llm_compress`      | `llm_compress` 或 `truncate_by_turns`。                 |
 | `keep_recent_ratio`   | `0.15`              | 原样保留最近上下文的 token 比例，范围限制为 `0`–`0.3`。 |
 | `provider_id`         | `""`                | 留空时使用当前会话聊天模型。                            |
 | `instruction`         | 内置五点指令        | 摘要提示词。                                            |
-| `max_turns`           | `-1`                | 压缩前最多保留的对话轮数；`-1` 不限制。                 |
-| `trim_turns`          | `1`                 | 按轮截断时一次丢弃的轮数。                              |
 | `fallback_max_tokens` | 运行时默认 `128000` | 模型未配置窗口且内置元数据无法识别时的兜底值。          |
 
 完整行为见 [自动上下文压缩](../use/context-compress)。

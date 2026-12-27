@@ -2821,7 +2821,7 @@ class TestBuildMainAgent:
                 result.reset_coro.close()
 
     @pytest.mark.asyncio
-    async def test_build_main_agent_passes_max_context_length_to_runner(
+    async def test_build_main_agent_defaults_to_chat_model_for_compression(
         self, mock_event, mock_context, mock_provider
     ):
         mock_context.get_provider_by_id.return_value = None
@@ -2844,15 +2844,33 @@ class TestBuildMainAgent:
             result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=ma_config.MainAgentBuildConfig(
-                    tool_call_timeout=60,
-                    max_context_length=7,
-                ),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
         mock_runner.reset.assert_awaited_once()
-        assert mock_runner.reset.await_args.kwargs["enforce_max_turns"] == 7
+        kwargs = mock_runner.reset.await_args.kwargs
+        assert kwargs["llm_compress_provider"] is mock_provider
+
+    @pytest.mark.asyncio
+    async def test_missing_compression_provider_does_not_use_chat_model(
+        self, mock_event, mock_context, mock_provider
+    ):
+        mock_context.get_provider_by_id.return_value = None
+        mock_context.get_using_provider.return_value = mock_provider
+        mock_context.get_config.return_value = {}
+        _setup_conversation_for_build(mock_context.conversation_manager)
+
+        with pytest.raises(ValueError, match="missing-summary"):
+            await ma_builder.build_main_agent(
+                event=mock_event,
+                plugin_context=mock_context,
+                config=ma_config.MainAgentBuildConfig(
+                    tool_call_timeout=60,
+                    llm_compress_provider_id="missing-summary",
+                ),
+                provider=mock_provider,
+            )
 
     @pytest.mark.asyncio
     async def test_build_main_agent_resolves_fallback_context_limits(

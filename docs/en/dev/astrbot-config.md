@@ -124,12 +124,9 @@ These fields live under `agent_runner.config.compression`:
 
 | Key                   | Default                         | Meaning                                                                       |
 | --------------------- | ------------------------------- | ----------------------------------------------------------------------------- |
-| `overflow_strategy`   | `llm_compress`                  | `llm_compress` or `truncate_by_turns`.                                        |
 | `keep_recent_ratio`   | `0.15`                          | Exact recent-context token ratio, clamped to `0`–`0.3`.                       |
 | `provider_id`         | `""`                            | Empty means the chat model active for the current session.                    |
 | `instruction`         | Built-in five-point instruction | Summary prompt.                                                               |
-| `max_turns`           | `-1`                            | Conversation turns kept before compression; `-1` disables this turn limit.    |
-| `trim_turns`          | `1`                             | Turns removed per turn-based truncation pass.                                 |
 | `fallback_max_tokens` | Runtime default `128000`        | Fallback window when neither model config nor built-in metadata supplies one. |
 
 See [Automatic Context Compression](../use/context-compress) for the full behavior.

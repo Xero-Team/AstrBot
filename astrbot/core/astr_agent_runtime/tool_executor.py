@@ -53,6 +53,7 @@ from astrbot.core.message.message_event_result import (
 )
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.tool_catalog import tool_blocked_in_loop, tool_is_available_in_loop
+from astrbot.core.tools.coding_tools import DelegateCodingTaskTool
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
@@ -906,7 +907,19 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             raise ValueError("Tool must have a valid handler or override 'run' method.")
 
         effective_timeout = tool_call_timeout or run_context.tool_call_timeout
-        if isinstance(tool, ShellSessionTool) and tool_args.get("action") in {
+        if (
+            type(tool) is DelegateCodingTaskTool
+            and getattr(awaitable, "__func__", None) is DelegateCodingTaskTool.call
+        ):
+            # This built-in enforces both limits on one deadline. A competing
+            # wait_for would turn a timeout into cancellation during cleanup.
+            if tool_call_timeout is not None:
+                run_context = copy(run_context)
+                run_context.tool_call_timeout = min(
+                    tool_call_timeout, run_context.tool_call_timeout
+                )
+            effective_timeout = None
+        elif isinstance(tool, ShellSessionTool) and tool_args.get("action") in {
             "poll",
             "write",
             "write_line",

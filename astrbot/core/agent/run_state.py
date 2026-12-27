@@ -6,6 +6,7 @@ import BTW to report that one of its runs failed or stopped.
 """
 
 WORK_FAILED_EXTRA = "btw_work_failed"
+WORK_INTERMEDIATE_EXTRA = "btw_work_intermediate"
 THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY = "_third_party_runner_error"
 
 

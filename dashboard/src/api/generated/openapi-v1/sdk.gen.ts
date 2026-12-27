@@ -1772,7 +1772,7 @@ export const removeCodingCliGlobalConfig = <
 /**
  * List BTW work sessions and coding-agent delegation progress
  *
- * Requires an authenticated Dashboard session; developer API keys are not accepted for instance-wide run data.
+ * Requires an authenticated Dashboard session to read instance-wide run data.
  */
 export const listBtwWorkSessions = <ThrowOnError extends boolean = false>(
   options?: Options<ListBtwWorkSessionsData, ThrowOnError>,
@@ -1783,7 +1783,18 @@ export const listBtwWorkSessions = <ThrowOnError extends boolean = false>(
     ThrowOnError
   >({
     responseType: 'json',
-    security: [{ name: 'X-API-Key', type: 'apiKey' }],
+    security: [
+      {
+        key: 'DashboardBearerAuth',
+        scheme: 'bearer',
+        type: 'http',
+      },
+      {
+        in: 'cookie',
+        name: 'astrbot_dashboard_jwt',
+        type: 'apiKey',
+      },
+    ],
     url: '/api/v1/btw/work-sessions',
     ...options,
   });

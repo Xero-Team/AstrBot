@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+from astrbot.core.agent.loop_policy import MAX_BTW_INTEGER
+
 from .types import WorkDelegation, WorkSession, WorkSessionStatus
 
 
@@ -29,7 +31,11 @@ class WorkSessionManager:
             value: Number of seconds to keep a completed, failed, or cancelled
                 session before a later manager operation removes it.
         """
-        self._max_age_seconds = max(1, value) if type(value) is int else 3600
+        self._max_age_seconds = (
+            min(MAX_BTW_INTEGER, max(1, value)) if type(value) is int else 3600
+        )
+        self._retention = timedelta(seconds=self._max_age_seconds)
+        self._next_expiry: datetime | None = None
 
     async def create(self, origin: str, request: str) -> WorkSession:
         """Create and register a work session.
@@ -51,7 +57,7 @@ class WorkSessionManager:
     async def get_for_origin(self, origin: str) -> WorkSession | None:
         """Return the most recent work session for an origin."""
         async with self._lock:
-            self._cleanup_expired_locked()
+            self._cleanup_expired_locked(self._by_origin.get(origin))
             return self._by_origin.get(origin)
 
     async def get_by_id(self, session_id: str) -> WorkSession | None:
@@ -64,7 +70,7 @@ class WorkSessionManager:
             The matching session, or ``None`` after it has expired.
         """
         async with self._lock:
-            self._cleanup_expired_locked()
+            self._cleanup_expired_locked(self._by_id.get(session_id))
             return self._by_id.get(session_id)
 
     async def update_status(
@@ -264,16 +270,33 @@ class WorkSessionManager:
             WorkSessionStatus.CANCELLED,
         )
 
-    def _cleanup_expired_locked(self) -> None:
-        """Remove old terminal sessions while the manager lock is held."""
-        cutoff = datetime.now(UTC) - timedelta(seconds=self._max_age_seconds)
-        expired_ids = [
-            session_id
-            for session_id, session in self._by_id.items()
-            if session.status
-            not in {WorkSessionStatus.PENDING, WorkSessionStatus.RUNNING}
-            and session.updated_at < cutoff
-        ]
+    def _cleanup_expired_locked(self, lookup: WorkSession | None = None) -> None:
+        """Sweep only when a terminal session can expire, or a lookup is stale."""
+        now = datetime.now(UTC)
+        if (
+            self._next_expiry is not None
+            and now < self._next_expiry
+            and (
+                lookup is None
+                or lookup.status
+                in {WorkSessionStatus.PENDING, WorkSessionStatus.RUNNING}
+                or now - lookup.updated_at <= self._retention
+            )
+        ):
+            return
+        cutoff = now - self._retention
+        # A newly finished run cannot expire before now + retention. Refreshing
+        # an existing run can only postpone its expiry, so early sweeps are safe.
+        oldest = now
+        expired_ids = []
+        for session_id, session in self._by_id.items():
+            if session.status in {WorkSessionStatus.PENDING, WorkSessionStatus.RUNNING}:
+                continue
+            if session.updated_at < cutoff:
+                expired_ids.append(session_id)
+            else:
+                oldest = min(oldest, session.updated_at)
+        self._next_expiry = oldest + self._retention
         for session_id in expired_ids:
             session = self._by_id.pop(session_id)
             if self._by_origin.get(session.origin) is session:

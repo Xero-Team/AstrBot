@@ -2363,6 +2363,14 @@ export type ListBtwWorkSessionsData = {
      * Return sessions only for this configuration profile id.
      */
     config_id?: string;
+    /**
+     * Return only the selected session within the requested profile scope.
+     */
+    session_id?: string;
+    /**
+     * Keep progress counts and latest action, returning an empty recent_events list until details are requested.
+     */
+    summary?: boolean;
   };
   url: '/api/v1/btw/work-sessions';
 };

@@ -214,6 +214,25 @@ def test_get_prompt_id_reads_local_and_third_party_fields():
     )
 
 
+def test_follow_up_mode_defaults_to_steer_and_normalizes_unknown_values():
+    assert get_agent_runner_config_default("local")["misc"]["follow_up_mode"] == "steer"
+    queue = normalize_agent_runner(
+        {
+            "runner_type": "local",
+            "config": {"misc": {"follow_up_mode": "queue"}},
+        }
+    )
+    assert queue["config"]["misc"]["follow_up_mode"] == "queue"
+    for invalid in ("parallel", "", None, 1):
+        normalized = normalize_agent_runner(
+            {
+                "runner_type": "local",
+                "config": {"misc": {"follow_up_mode": invalid}},
+            }
+        )
+        assert normalized["config"]["misc"]["follow_up_mode"] == "steer"
+
+
 def test_float_defaults_reject_non_finite_values():
     from astrbot.core.config.agent_runner import _normalize_value
 

@@ -528,6 +528,94 @@ class TestIssue5464:
         assert set(entered_loop_ids) == {0, 1, 2}
 
 
+class TestBoundedPending:
+    """Tests for bounded waiting-turn admission."""
+
+    @pytest.mark.asyncio
+    async def test_max_pending_excludes_active_and_reuses_cancelled_slot(self):
+        manager = SessionLockManager()
+        session_id = "bounded-session"
+        active_acquired = asyncio.Event()
+        release_active = asyncio.Event()
+        events: list[str] = []
+
+        async def run(label: str, hold: bool = False):
+            async with manager.acquire_lock(session_id, max_pending=2):
+                events.append(f"{label}-start")
+                if hold:
+                    active_acquired.set()
+                    await release_active.wait()
+                events.append(f"{label}-end")
+
+        first = asyncio.create_task(run("first", hold=True))
+        await asyncio.wait_for(active_acquired.wait(), timeout=1)
+        state = manager._get_loop_manager()
+
+        second = asyncio.create_task(run("second"))
+        third = asyncio.create_task(run("third"))
+        for _ in range(100):
+            if state._lock_count.get(session_id, 0) == 3:
+                break
+            await asyncio.sleep(0)
+        assert state._lock_count[session_id] == 3
+
+        with pytest.raises(asyncio.QueueFull):
+            async with manager.acquire_lock(session_id, max_pending=2):
+                pass
+        assert state._lock_count[session_id] == 3
+
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        assert state._lock_count[session_id] == 2
+
+        replacement = asyncio.create_task(run("replacement"))
+        for _ in range(100):
+            if state._lock_count.get(session_id, 0) == 3:
+                break
+            await asyncio.sleep(0)
+        assert state._lock_count[session_id] == 3
+
+        release_active.set()
+        await asyncio.gather(first, third, replacement)
+
+        assert events == [
+            "first-start",
+            "first-end",
+            "third-start",
+            "third-end",
+            "replacement-start",
+            "replacement-end",
+        ]
+        assert session_id not in state._locks
+        assert session_id not in state._lock_count
+
+    @pytest.mark.asyncio
+    async def test_max_pending_zero_allows_only_the_active_holder(self):
+        manager = SessionLockManager()
+        session_id = "zero-pending-session"
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold():
+            async with manager.acquire_lock(session_id, max_pending=0):
+                entered.set()
+                await release.wait()
+
+        holder = asyncio.create_task(hold())
+        await asyncio.wait_for(entered.wait(), timeout=1)
+
+        with pytest.raises(asyncio.QueueFull):
+            async with manager.acquire_lock(session_id, max_pending=0):
+                pass
+
+        release.set()
+        await holder
+        state = manager._get_loop_manager()
+        assert session_id not in state._locks
+        assert session_id not in state._lock_count
+
+
 class TestEdgeCases:
     """Tests for edge cases."""
 

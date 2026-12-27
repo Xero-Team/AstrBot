@@ -144,6 +144,7 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 - `agent_runner.config.misc.tool_call_timeout`：单次工具调用超时秒数，默认 `120`。
 - `agent_runner.config.misc.tool_schema_mode`：`full` 发送完整工具 schema；`skills_like` 使用较轻的两阶段 schema，只藏参数，不改变工具目录。
 - `agent_runner.config.misc.sanitize_context_by_modalities`：按当前模型能力清理历史中的不支持模态和工具结构，会改变模型实际看到的上下文。
+- `agent_runner.config.misc.follow_up_mode`：选择生成中收到消息的处理方式。`steer`（默认）会把新消息并入当前轮；`queue` 会等当前轮结束后再作为新的一轮处理。排队模式每个会话最多允许 32 个等待轮次，超出后的消息会被跳过并记录 debug 日志。
 - `agent_runner.config.proxy_mode` / `proxy_url`：第三方 Runner 的出站代理；`inherit` 跟随全局代理，`direct` 明确直连，`custom` 仅使用 `proxy_url`。
 
 ## `provider_settings`

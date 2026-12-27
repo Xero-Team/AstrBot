@@ -1,7 +1,8 @@
 """本地 Agent 模式的 LLM 调用 Stage"""
 
+import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from urllib.parse import urlsplit
@@ -84,6 +85,7 @@ from astrbot.core.utils.task_utils import create_tracked_task
 from ....context import PipelineContext, call_event_hook
 
 _FALLBACK_HISTORY_COMMITTER = AssistantHistoryCommitter()
+_MAX_PENDING_QUEUE_TURNS = 32
 _STOP_HISTORY_USER_TEXT = "Stop output."
 _STOP_HISTORY_ASSISTANT_TEXT = "Output stopped."
 
@@ -257,6 +259,19 @@ class InternalAgentSubStage:
         config = getattr(self.ctx, "astrbot_config", None)
         return config if isinstance(config, dict) else {}
 
+    def _follow_up_mode(self, event: AstrMessageEvent) -> str:
+        """Return the event profile's mode for messages received mid-generation."""
+        agent_runner = self._profile_config(event).get("agent_runner")
+        if not isinstance(agent_runner, dict):
+            return "steer"
+        runner_config = agent_runner.get("config")
+        if not isinstance(runner_config, dict):
+            return "steer"
+        misc = runner_config.get("misc")
+        if not isinstance(misc, dict):
+            return "steer"
+        return "queue" if misc.get("follow_up_mode") == "queue" else "steer"
+
     async def _send_llm_error_message(self, event: AstrMessageEvent) -> None:
         await event.send(build_agent_error_chain(event, get_agent_error_message(event)))
 
@@ -411,9 +426,10 @@ class InternalAgentSubStage:
                 return
 
             logger.debug("ready to request llm provider")
+            follow_up_mode = self._follow_up_mode(event)
             follow_up_capture = (
                 None
-                if is_detached_work
+                if is_detached_work or follow_up_mode == "queue"
                 else self.ctx.execution_context.follow_up_coordinator.try_capture(event)
             )
             if follow_up_capture:
@@ -460,10 +476,32 @@ class InternalAgentSubStage:
 
             await _prepare_file_attachments(event)
 
-            async with (
-                turn_cm,
-                self.ctx.execution_context.session_lock_manager.acquire_lock(lock_key),
-            ):
+            pending_limit = (
+                _MAX_PENDING_QUEUE_TURNS
+                if follow_up_mode == "queue" and not is_detached_work
+                else None
+            )
+            if pending_limit is None:
+                session_lock = (
+                    self.ctx.execution_context.session_lock_manager.acquire_lock(
+                        lock_key
+                    )
+                )
+            else:
+                session_lock = (
+                    self.ctx.execution_context.session_lock_manager.acquire_lock(
+                        lock_key,
+                        max_pending=pending_limit,
+                    )
+                )
+
+            async with AsyncExitStack() as stack:
+                await stack.enter_async_context(turn_cm)
+                try:
+                    await stack.enter_async_context(session_lock)
+                except asyncio.QueueFull:
+                    logger.debug("Skipped new Agent turn: session queue is full")
+                    return
                 logger.debug("acquired session lock for llm request")
                 current_config = self._profile_config(event)
                 llm_disabled = not current_config.get("provider_settings", {}).get(

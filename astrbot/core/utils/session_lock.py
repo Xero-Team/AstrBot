@@ -14,8 +14,21 @@ class _PerLoopSessionLockManager:
         self._access_lock = asyncio.Lock()
 
     @asynccontextmanager
-    async def acquire_lock(self, session_id: str, timeout_seconds: float | None):
+    async def acquire_lock(
+        self,
+        session_id: str,
+        timeout_seconds: float | None,
+        *,
+        max_pending: int | None = None,
+    ):
         async with self._access_lock:
+            # The active holder counts toward _lock_count, so total acquisitions
+            # above max_pending + 1 mean the waiting-turn limit is full.
+            if (
+                max_pending is not None
+                and self._lock_count.get(session_id, 0) > max_pending
+            ):
+                raise asyncio.QueueFull
             lock = self._locks[session_id]
             self._lock_count[session_id] += 1
 
@@ -53,7 +66,21 @@ class SessionLockManager:
             return self._loop_managers.setdefault(loop, _PerLoopSessionLockManager())
 
     @asynccontextmanager
-    async def acquire_lock(self, session_id: str):
+    async def acquire_lock(self, session_id: str, *, max_pending: int | None = None):
+        """Acquire a per-session lock, optionally bounding waiting turns.
+
+        Args:
+            session_id: Session lock identity.
+            max_pending: Maximum number of waiting acquisitions allowed behind
+                an active holder. ``None`` leaves waiters unbounded.
+
+        Raises:
+            asyncio.QueueFull: If admission would exceed ``max_pending``.
+        """
         manager = self._get_loop_manager()
-        async with manager.acquire_lock(session_id, self._acquisition_timeout):
+        async with manager.acquire_lock(
+            session_id,
+            self._acquisition_timeout,
+            max_pending=max_pending,
+        ):
             yield

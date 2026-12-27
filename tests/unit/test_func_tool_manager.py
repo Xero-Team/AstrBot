@@ -1,15 +1,24 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from astrbot.core.astr_agent_runtime.tools.computer_tools.shell import ExecuteShellTool
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.astr_agent_runtime.computer.booters.local import LocalShellComponent
+from astrbot.core.astr_agent_runtime.tools.computer_tools import shell as shell_tools
+from astrbot.core.astr_agent_runtime.tools.computer_tools.shell import (
+    ExecuteShellTool,
+    ShellSessionTool,
+)
 from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
 from astrbot.core.astr_agent_runtime.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
+from astrbot.core.auth.models import Role
 from astrbot.core.tools import function_tool_manager as ftm
 from astrbot.core.tools.function_tool_manager import FunctionToolManager
 from astrbot.core.tools.web_search_router import WebFetchTool, WebSearchTool
+from tests.fixtures.auth import attach_authorized_tool_context
 
 
 class _MemoryPreferences:
@@ -389,3 +398,162 @@ def test_shell_session_schema_supports_line_writes():
     tool = ShellSessionTool()
     assert "write_line" in tool.parameters["properties"]["action"]["enum"]
     assert tool.parameters["properties"]["yield_time_ms"]["maximum"] == 300_000
+
+
+def _local_shell_tool_context(
+    monkeypatch,
+    tmp_path,
+    *,
+    network_mode: str,
+):
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
+        lambda: {"status": "detected"},
+    )
+    monkeypatch.setattr(shell_tools, "workspace_root", lambda _umo: tmp_path / "ws")
+    shell_component = LocalShellComponent()
+    event = SimpleNamespace(
+        unified_msg_origin="onebot:FriendMessage:user123",
+        role="admin",
+        get_sender_id=lambda: "test-user",
+        get_platform_name=lambda: "onebot",
+    )
+    runtime = SimpleNamespace(
+        get_config=lambda **_kwargs: {
+            "provider_settings": {
+                "computer_use_runtime": "local",
+                "computer_use_local_permissions": {
+                    "admin": {
+                        "allow_execution": True,
+                        "filesystem_scope": "workspace",
+                        "network": {
+                            "mode": network_mode,
+                            "allowed_domains": [],
+                            "denied_domains": [],
+                            "allow_private_network": False,
+                            "allow_loopback": False,
+                        },
+                        "filesystem": {"deny_read": [], "deny_write": []},
+                        "unix_sockets": {"mode": "deny", "allowed_paths": []},
+                    }
+                },
+            }
+        },
+        computer_runtime=SimpleNamespace(
+            get_local_booter=lambda: SimpleNamespace(shell=shell_component)
+        ),
+    )
+    attach_authorized_tool_context(
+        event,
+        runtime,
+        "tool.local_exec",
+        effective_role=Role.INSTANCE_OPERATOR,
+    )
+    context = ContextWrapper(
+        context=SimpleNamespace(event=event, context=runtime),
+        tool_call_timeout=60,
+    )
+    return context, shell_component
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("network_mode", "exit_code", "expect_notice"),
+    [
+        ("off", 0, False),
+        ("off", 1, True),
+        ("unrestricted", 1, False),
+    ],
+)
+async def test_execute_shell_reports_network_policy_only_on_failure(
+    monkeypatch, tmp_path, network_mode, exit_code, expect_notice
+):
+    context, shell_component = _local_shell_tool_context(
+        monkeypatch, tmp_path, network_mode=network_mode
+    )
+    result = {
+        "session_id": "sh_test",
+        "status": "completed",
+        "exit_code": exit_code,
+        "stdout": "done",
+        "stderr": "",
+        "cursor": 1,
+        "has_more": False,
+        "session_closed": True,
+    }
+    monkeypatch.setattr(
+        LocalShellComponent, "exec_managed", AsyncMock(return_value=result)
+    )
+
+    success = json.loads(
+        await ExecuteShellTool().call(context, command="echo done", timeout=10)
+    )
+    assert success["exit_code"] == exit_code
+    if expect_notice:
+        assert success["policy_notice"] == shell_tools.LOCAL_NETWORK_POLICY_NOTICE
+    else:
+        assert "policy_notice" not in success
+
+    monkeypatch.setattr(
+        LocalShellComponent, "exec_managed", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    error = await ExecuteShellTool().call(context, command="echo done", timeout=10)
+    expected_suffix = (
+        f"\n{shell_tools.LOCAL_NETWORK_POLICY_NOTICE}"
+        if network_mode == "off"
+        else ""
+    )
+    assert error == f"Error executing command: boom{expected_suffix}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("network_mode", "status", "exit_code", "expect_notice"),
+    [
+        ("off", "completed", 0, False),
+        ("off", "failed", 1, True),
+        ("unrestricted", "failed", 1, False),
+    ],
+)
+async def test_shell_session_reports_network_policy_only_on_failure(
+    monkeypatch, tmp_path, network_mode, status, exit_code, expect_notice
+):
+    context, _ = _local_shell_tool_context(
+        monkeypatch, tmp_path, network_mode=network_mode
+    )
+    monkeypatch.setattr(
+        LocalShellComponent,
+        "poll_session",
+        AsyncMock(
+            return_value={
+                "session_id": "sh_test",
+                "status": status,
+                "exit_code": exit_code,
+            }
+        ),
+    )
+
+    payload = json.loads(
+        await ShellSessionTool().call(
+            context, action="poll", session_id="sh_test", yield_time_ms=0
+        )
+    )
+    if expect_notice:
+        assert payload["policy_notice"] == shell_tools.LOCAL_NETWORK_POLICY_NOTICE
+    else:
+        assert "policy_notice" not in payload
+
+    monkeypatch.setattr(
+        LocalShellComponent,
+        "poll_session",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    error = await ShellSessionTool().call(
+        context, action="poll", session_id="sh_test", yield_time_ms=0
+    )
+    expected_suffix = (
+        f"\n{shell_tools.LOCAL_NETWORK_POLICY_NOTICE}"
+        if network_mode == "off"
+        else ""
+    )
+    assert error == f"Error managing shell session: boom{expected_suffix}"

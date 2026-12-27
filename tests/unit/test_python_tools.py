@@ -9,6 +9,9 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools.python import (
     LocalPythonTool,
     handle_result,
 )
+from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
+    LOCAL_NETWORK_POLICY_NOTICE,
+)
 from astrbot.core.auth.models import Role
 from tests.fixtures.auth import attach_authorized_tool_context
 
@@ -196,7 +199,9 @@ async def test_local_python_tool_accepts_timeout_alias(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_local_python_omits_network_policy_notice(tmp_path, monkeypatch):
+async def test_local_python_reports_network_policy_notice_on_failure(
+    tmp_path, monkeypatch
+):
     python_exec = AsyncMock(
         return_value={
             "data": {
@@ -262,9 +267,21 @@ async def test_local_python_omits_network_policy_notice(tmp_path, monkeypatch):
     output = [part.text for part in result.content]
     assert output == ["ok"]
 
+    python_exec.return_value = {
+        "data": {"output": {"text": "ok", "images": []}, "error": "execution failed"}
+    }
+    error_result = await LocalPythonTool().call(context, code="print('ok')")
+    assert [part.text for part in error_result.content] == [
+        LOCAL_NETWORK_POLICY_NOTICE,
+        "error: execution failed",
+        "ok",
+    ]
+
     python_exec.side_effect = RuntimeError("execution failed")
     result = await LocalPythonTool().call(context, code="print('ok')")
-    assert result == "Error executing code: execution failed"
+    assert result == (
+        f"Error executing code: execution failed\n{LOCAL_NETWORK_POLICY_NOTICE}"
+    )
 
 
 @pytest.mark.asyncio

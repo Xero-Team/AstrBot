@@ -9,14 +9,6 @@ from astrbot.core.agent.loop_policy import (
     loop_mode_of,
     work_loop_is_read_only,
 )
-from astrbot.core.astr_agent_runtime import context as agent_context
-from astrbot.core.astr_agent_runtime.context import (
-    AgentContextWrapper,
-)
-from astrbot.core.astr_agent_runtime.tools.computer_tools import (
-    get_local_permission_policy,
-    resolve_local_permission_role,
-)
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.utils.runtime_env import resolve_windows_shell
 
@@ -43,20 +35,8 @@ WORK_LOOP_DELEGATION_PROMPT = (
 )
 
 
-async def _apply_local_env_tools(
-    req: ProviderRequest,
-    plugin_context: CoreExecutionContext,
-    event: AstrMessageEvent,
-) -> None:
+def _apply_local_env_tools(req: ProviderRequest) -> None:
     req.system_prompt = f"{req.system_prompt or ''}\n{_build_local_mode_prompt()}\n"
-    run_context = AgentContextWrapper(
-        context=agent_context.AstrAgentContext(context=plugin_context, event=event)
-    )
-    await resolve_local_permission_role(run_context)
-    local_policy = get_local_permission_policy(run_context)
-    notice = local_policy.network_notice
-    if local_policy.allow_execution and notice not in (req.system_prompt or ""):
-        req.system_prompt = f"{req.system_prompt or ''}\n{notice}\n"
 
 
 def _has_enabled_coding_agent(profile: object) -> bool:

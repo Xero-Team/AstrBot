@@ -14,6 +14,7 @@ from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from ..registry import builtin_tool
 from .fs import _read_allowed_roots, _write_allowed_roots
 from .util import (
+    LOCAL_NETWORK_POLICY_NOTICE,
     check_local_execution_permission,
     get_local_permission_policy,
     is_local_runtime,
@@ -23,6 +24,14 @@ from .util import (
 _LOCAL_RUNTIME_TOOL_CONFIG = {
     "provider_settings.computer_use_runtime": "local",
 }
+
+
+def _shell_failed(result: dict[str, Any]) -> bool:
+    status = result.get("status")
+    return status in {"failed", "timed_out"} or (
+        status not in {"terminated", "output_limited"}
+        and result.get("exit_code") not in (None, 0)
+    )
 
 
 @builtin_tool(config=_LOCAL_RUNTIME_TOOL_CONFIG, required_actions=("tool.local_exec",))
@@ -148,10 +157,17 @@ class ExecuteShellTool(FunctionTool):
                 yield_time_ms=0 if background else yield_time_ms,
                 allowed_root=str(current_workspace_root),
             )
+            if local_policy and not local_policy.allow_network and _shell_failed(result):
+                result = {"policy_notice": LOCAL_NETWORK_POLICY_NOTICE, **result}
             return json.dumps(result, ensure_ascii=False)
         except Exception as e:
             detail = str(e) or type(e).__name__
-            return f"Error executing command: {detail}"
+            suffix = (
+                f"\n{LOCAL_NETWORK_POLICY_NOTICE}"
+                if local_policy and not local_policy.allow_network
+                else ""
+            )
+            return f"Error executing command: {detail}{suffix}"
 
 
 @builtin_tool(config=_LOCAL_RUNTIME_TOOL_CONFIG, required_actions=("tool.local_exec",))
@@ -211,7 +227,7 @@ class ShellSessionTool(FunctionTool):
         cursor: int | None = kwargs.get("cursor", None)
         yield_time_ms: int = kwargs.get("yield_time_ms", 5_000)
         max_output_chars: int = kwargs.get("max_output_chars", 10_000)
-        _, permission_error = await check_local_execution_permission(
+        local_policy, permission_error = await check_local_execution_permission(
             context,
             "Shell session management",
         )
@@ -279,12 +295,19 @@ class ShellSessionTool(FunctionTool):
                     )
                 else:
                     return f"Error managing shell session: unsupported action {action}."
+            if local_policy and not local_policy.allow_network and _shell_failed(result):
+                result = {"policy_notice": LOCAL_NETWORK_POLICY_NOTICE, **result}
             return json.dumps(result, ensure_ascii=False)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             detail = str(exc) or type(exc).__name__
-            return f"Error managing shell session: {detail}"
+            suffix = (
+                f"\n{LOCAL_NETWORK_POLICY_NOTICE}"
+                if local_policy and not local_policy.allow_network
+                else ""
+            )
+            return f"Error managing shell session: {detail}{suffix}"
 
 
 def _is_self_detached_command(command: str) -> bool:

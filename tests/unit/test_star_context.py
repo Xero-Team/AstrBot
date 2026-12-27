@@ -431,35 +431,10 @@ async def test_preference_capability_sender_get_and_put_delegate():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "tool_class", [ExecuteShellTool, LocalPythonTool, ShellSessionTool]
-)
-@pytest.mark.parametrize("isolation_status", ["detected", "unavailable"])
-@pytest.mark.parametrize(
-    ("runtime", "allow_network", "tool_state", "existing_notice", "expected_count"),
-    [
-        ("local", False, "active", False, 1),
-        ("local", False, "active", True, 1),
-        ("local", True, "active", False, 0),
-        ("local", False, "missing", False, 0),
-        ("local", False, "inactive", False, 0),
-        ("sandbox", False, "active", False, 0),
-        ("none", False, "active", False, 0),
-    ],
-)
-async def test_tool_loop_agent_adds_network_policy_to_system_prompt(
-    monkeypatch,
-    runtime,
-    allow_network,
-    tool_state,
-    existing_notice,
-    expected_count,
-    tool_class,
-    isolation_status,
-):
+async def test_tool_loop_agent_keeps_system_prompt_free_of_network_policy(monkeypatch):
     monkeypatch.setattr(
         "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
-        lambda: {"status": isolation_status},
+        lambda: {"status": "detected"},
     )
 
     async def finished_steps(_max_steps):
@@ -498,60 +473,43 @@ async def test_tool_loop_agent_adds_network_policy_to_system_prompt(
         get_config=MagicMock(
             return_value={
                 "provider_settings": {
-                    "computer_use_runtime": runtime,
+                    "computer_use_runtime": "local",
                     "computer_use_local_permissions": {
                         "member": {
                             "allow_execution": True,
                             "filesystem_scope": "workspace",
                             "network": {
-                                "mode": "unrestricted" if allow_network else "off",
+                                "mode": "off",
                                 "allowed_domains": [],
                                 "denied_domains": [],
-                                "allow_private_network": allow_network,
-                                "allow_loopback": allow_network,
+                                "allow_private_network": False,
+                                "allow_loopback": False,
                             },
                             "filesystem": {"deny_read": [], "deny_write": []},
-                            "unix_sockets": {
-                                "mode": "allow_all" if allow_network else "deny",
-                                "allowed_paths": [],
-                            },
+                            "unix_sockets": {"mode": "deny", "allowed_paths": []},
                         }
                     },
                 }
             }
         )
     )
-    event = SimpleNamespace(role="admin", unified_msg_origin="caller-test")
-    agent_event = SimpleNamespace(
-        role="member",
-        unified_msg_origin="agent-test",
-        _computer_permission_role="member",
-    )
-    tools = ToolSet()
-    if tool_state != "missing":
-        tools.add_tool(tool_class(active=tool_state == "active"))
-    system_prompt = "Agent instructions."
-    if existing_notice:
-        system_prompt += f"\n{LOCAL_NETWORK_POLICY_NOTICE}"
+    tools = ToolSet([ExecuteShellTool(), LocalPythonTool(), ShellSessionTool()])
 
     await CoreExecutionContext.tool_loop_agent(
         context,
-        event=event,
+        event=SimpleNamespace(role="admin", unified_msg_origin="caller-test"),
         chat_provider_id="test",
         tools=tools,
-        system_prompt=system_prompt,
-        agent_context=SimpleNamespace(context=agent_config, event=agent_event),
+        system_prompt="Agent instructions.",
+        agent_context=SimpleNamespace(
+            context=agent_config,
+            event=SimpleNamespace(role="member", unified_msg_origin="agent-test"),
+        ),
     )
 
     request = runner.reset.await_args.kwargs["request"]
-    assert request.system_prompt.startswith("Agent instructions.")
-    if isolation_status != "detected" and not existing_notice:
-        expected_count = 0
-    assert request.system_prompt.count(LOCAL_NETWORK_POLICY_NOTICE) == expected_count
-    if tool_state == "active":
-        agent_config.get_config.assert_called_with(umo="agent-test")
-    else:
-        agent_config.get_config.assert_not_called()
+    assert request.system_prompt == "Agent instructions."
+    assert LOCAL_NETWORK_POLICY_NOTICE not in request.system_prompt
 
 
 @pytest.mark.asyncio

@@ -333,5 +333,5 @@ async def _prepare_request_for_agent(
     if config.llm_safety_mode:
         persona._apply_llm_safety_mode(config, req)
     if config.computer_use_runtime == "local":
-        await computer_use._apply_local_env_tools(req, plugin_context, event)
+        computer_use._apply_local_env_tools(req)
     return True

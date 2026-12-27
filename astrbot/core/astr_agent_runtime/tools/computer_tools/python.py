@@ -14,6 +14,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from ..registry import builtin_tool
 from .fs import _read_allowed_roots, _write_allowed_roots
 from .util import (
+    LOCAL_NETWORK_POLICY_NOTICE,
     check_local_execution_permission,
     workspace_root,
 )
@@ -159,6 +160,19 @@ class LocalPythonTool(FunctionTool):
                 cwd=str(current_workspace_root),
                 spec=spec,
             )
-            return await handle_result(result, context.context.event)
+            response = await handle_result(result, context.context.event)
+            if not local_policy.allow_network and result.get("data", {}).get("error"):
+                response.content.insert(
+                    0,
+                    mcp.types.TextContent(
+                        type="text", text=LOCAL_NETWORK_POLICY_NOTICE
+                    ),
+                )
+            return response
         except Exception as e:
-            return f"Error executing code: {str(e)}"
+            suffix = (
+                f"\n{LOCAL_NETWORK_POLICY_NOTICE}"
+                if not local_policy.allow_network
+                else ""
+            )
+            return f"Error executing code: {str(e)}{suffix}"

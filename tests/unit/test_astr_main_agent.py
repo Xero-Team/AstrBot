@@ -2308,10 +2308,9 @@ class TestEnsurePromptAndSkills:
             tool_names = result.provider_request.func_tool.names()
             assert "astrbot_execute_shell" not in tool_names
             assert "astrbot_execute_python" not in tool_names
-            assert result.provider_request.system_prompt.count(
+            assert (
                 LOCAL_NETWORK_POLICY_NOTICE
-            ) == int(
-                allow_execution and not allow_network and isolation_status == "detected"
+                not in result.provider_request.system_prompt
             )
         finally:
             if result.reset_coro:

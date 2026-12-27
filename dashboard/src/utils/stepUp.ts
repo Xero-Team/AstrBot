@@ -12,6 +12,14 @@ export function stepUpHeaders(token: string): Record<string, string> {
   return { 'X-AstrBot-Step-Up': token };
 }
 
+/** Bind the update and every step-up retry to the same profile snapshot. */
+export function profileUpdateHeaders(revision: string, stepUp?: string) {
+  return {
+    'X-Config-Revision': revision,
+    ...(stepUp ? stepUpHeaders(stepUp) : {}),
+  };
+}
+
 export async function runMutationWithStepUp<T>(
   operation: (stepUp?: string) => Promise<T>,
   target: DashboardStepUpTarget,

@@ -689,12 +689,30 @@ class FakeUmopConfigRouter:
 
 
 class FakeAstrBotConfig(dict):
+    _revision = 0
+
+    def edit_snapshot(self, *, managed_fields=frozenset()) -> tuple[dict, str]:
+        return copy.deepcopy(dict(self)), str(self._revision)
+
     def save_config(self, post_config: dict | None = None, *, indent: int = 2) -> None:
         _ = indent
         if post_config is None:
             post_config = dict(self)
         self.clear()
         self.update(copy.deepcopy(post_config))
+        self._revision += 1
+
+    async def save_config_revision(
+        self, post_config: dict, *, expected_revision: str, managed_fields=frozenset()
+    ) -> str:
+        from astrbot.core.config.astrbot_config import ConfigRevisionConflict
+
+        if expected_revision != str(self._revision):
+            raise ConfigRevisionConflict
+        for key in managed_fields:
+            post_config[key] = self.get(key, [])
+        self.save_config(post_config)
+        return str(self._revision)
 
     async def save_config_async(
         self,

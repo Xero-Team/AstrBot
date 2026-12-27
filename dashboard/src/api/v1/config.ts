@@ -31,8 +31,8 @@ export const configProfileApi = {
       ),
     );
   },
-  get(configId: string) {
-    return typed<OpenConfig>(
+  get<T extends OpenConfig = OpenConfig>(configId: string) {
+    return typed<OpenConfig & { config: T; revision: string }>(
       openApiV1.getConfigProfile({ path: { config_id: configId } }),
     );
   },

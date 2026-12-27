@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from astrbot.core.config.astrbot_config import AstrBotConfig
+from astrbot.core.config.astrbot_config import AstrBotConfig, ConfigRevisionConflict
 from astrbot.core.platform.catalog import PlatformAdapterDescriptor, PlatformCatalog
 from astrbot.core.platform.sources.napcat.napcat_platform_adapter import (
     NAPCAT_CONFIG_METADATA,
@@ -247,13 +247,16 @@ def test_restore_keeps_position_when_ids_do_not_name_the_entries() -> None:
     ]
 
 
-def test_profile_and_system_config_responses_redact_secrets() -> None:
-    current = {
-        "dashboard": {"jwt_secret": "jwt-secret"},
-        "provider": [{"id": "demo", "api_key": "provider-secret"}],
-        "provider_sources": [],
-        "platform": [],
-    }
+def test_profile_and_system_config_responses_redact_secrets(tmp_path) -> None:
+    current = AstrBotConfig(str(tmp_path / "profile.json"))
+    current.update(
+        {
+            "dashboard": {"jwt_secret": "jwt-secret"},
+            "provider": [{"id": "demo", "api_key": "provider-secret"}],
+            "provider_sources": [],
+            "platform": [],
+        }
+    )
     service = config_service.ConfigProfileService(
         SimpleNamespace(confs={"default": current}),
         SimpleNamespace(),
@@ -268,6 +271,170 @@ def test_profile_and_system_config_responses_redact_secrets() -> None:
     assert (
         service.get_system_config()["config"]["dashboard"]["jwt_secret"]
         == config_service.REDACTED_SECRET_PLACEHOLDER
+    )
+    before = service.get_profile("default")
+    current["dashboard"]["jwt_secret"] = "changed"
+    after = service.get_profile("default")
+    assert before["config"] == after["config"]
+    assert before["revision"] != after["revision"]
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("classifier", "confidence_threshold", -0.1),
+        ("classifier", "confidence_threshold", 2),
+        ("classifier", "confidence_threshold", False),
+        ("classifier", "confidence_threshold", float("nan")),
+        ("work_loop", "max_concurrent", 1.5),
+        ("work_loop", "max_concurrent", True),
+        ("work_loop", "max_concurrent", 0),
+        ("work_session", "max_age_seconds", 0),
+        ("work_session", "max_age_seconds", 10**12),
+        ("work_session", "max_age_seconds", "60"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_bad_btw_settings_cannot_be_persisted(tmp_path, section, key, value):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    before = path.read_bytes()
+    candidate, _ = current.edit_snapshot()
+    candidate["btw"][section][key] = value
+    with pytest.raises(DashboardValidationError, match=rf"btw\.{section}\.{key}"):
+        await config_service.save_config_async(candidate, current, is_core=True)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_profile_revision_is_bound_to_one_snapshot_and_config_object(tmp_path):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    first, revision = current.edit_snapshot()
+    first["btw"]["enabled"] = True
+    same_read = await asyncio.gather(
+        current.save_config_revision(first, expected_revision=revision),
+        current.save_config_revision(first, expected_revision=revision),
+        return_exceptions=True,
+    )
+    saved = [value for value in same_read if isinstance(value, str)]
+    assert len(saved) == 1
+    assert sum(isinstance(value, ConfigRevisionConflict) for value in same_read) == 1
+    assert current.edit_snapshot()[1] == saved[0]
+    reloaded = AstrBotConfig(str(path))
+    with pytest.raises(ConfigRevisionConflict):
+        await reloaded.save_config_revision(first, expected_revision=saved[0])
+    await current.save_config_async()
+    assert current.edit_snapshot()[1] == saved[0]
+    await current.save_config_async({"timezone": "Europe/Paris"})
+    with pytest.raises(ConfigRevisionConflict):
+        await current.save_config_revision(first, expected_revision=saved[0])
+
+
+@pytest.fixture
+def default_profile(tmp_path):
+    current = AstrBotConfig(str(tmp_path / "profile.json"))
+    current["platform"] = [{"id": "demo", "weixin_oc_sync_buf": "first"}]
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+    return current, service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", ["first", "next"])
+async def test_background_platform_saves_leave_default_profile_editable(
+    default_profile, cursor
+):
+    current, service = default_profile
+    draft = service.get_profile("default")
+    draft["config"]["btw"]["work_session"]["max_age_seconds"] = 90
+    current["platform"][0]["weixin_oc_sync_buf"] = cursor
+    await current.save_config_async()
+    assert service.get_system_config()["revision"] == draft["revision"]
+    revision = await service.update_profile(
+        "default", draft["config"], subject="test", expected_revision=draft["revision"]
+    )
+    assert revision == service.get_profile("default")["revision"]
+    stored = AstrBotConfig._load_config_dict(current.config_path)
+    assert stored["platform"][0]["weixin_oc_sync_buf"] == cursor
+    assert stored["btw"]["work_session"]["max_age_seconds"] == 90
+    service.core_control.reload_pipeline_scheduler.assert_awaited_once_with("default")
+
+
+@pytest.mark.asyncio
+async def test_conditional_edit_keeps_managed_fields_changed_during_validation(
+    default_profile,
+):
+    current, _ = default_profile
+    managed = frozenset({"provider_sources", "provider", "platform"})
+    draft, revision = current.edit_snapshot(managed_fields=managed)
+    draft["btw"]["enabled"] = True
+    # The service may have copied these fields before awaiting a step-up.
+    for field in managed:
+        current[field] = [{"id": "new"}]
+    await current.save_config_async()
+    await current.save_config_revision(
+        draft, expected_revision=revision, managed_fields=managed
+    )
+    stored = AstrBotConfig._load_config_dict(current.config_path)
+    for field in managed:
+        assert stored[field] == [{"id": "new"}]
+    assert stored["btw"]["enabled"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("competing_edit", [False, True])
+async def test_overtaken_save_reloads_only_if_the_edit_was_persisted(
+    default_profile, monkeypatch, competing_edit
+):
+    current, service = default_profile
+    draft = service.get_profile("default")
+    draft["config"]["btw"]["work_session"]["max_age_seconds"] = 90
+    started = threading.Event()
+    release = threading.Event()
+    write = AstrBotConfig._write_config_snapshot
+
+    def block_first_write(self, snapshot, revision, indent):
+        if not started.is_set():
+            started.set()
+            assert release.wait(timeout=5)
+        return write(self, snapshot, revision, indent)
+
+    monkeypatch.setattr(AstrBotConfig, "_write_config_snapshot", block_first_write)
+    pending = asyncio.create_task(
+        service.update_profile(
+            "default",
+            draft["config"],
+            subject="test",
+            expected_revision=draft["revision"],
+        )
+    )
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        current["platform"][0]["weixin_oc_sync_buf"] = "next"
+        if competing_edit:
+            current["btw"]["work_session"]["max_age_seconds"] = 120
+        assert await current.save_config_async()
+    finally:
+        release.set()
+    reload = service.core_control.reload_pipeline_scheduler
+    if competing_edit:
+        with pytest.raises(ApiError) as conflict:
+            await pending
+        assert conflict.value.status_code == 409
+        assert conflict.value.data == {"revision_conflict": True}
+        reload.assert_not_awaited()
+    else:
+        assert await pending == service.get_system_config()["revision"]
+        reload.assert_awaited_once_with("default")
+    stored = AstrBotConfig._load_config_dict(current.config_path)
+    assert stored["platform"][0]["weixin_oc_sync_buf"] == "next"
+    assert stored["btw"]["work_session"]["max_age_seconds"] == (
+        120 if competing_edit else 90
     )
 
 

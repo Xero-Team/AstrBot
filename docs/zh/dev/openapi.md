@@ -94,6 +94,14 @@ X-API-Key: abk_xxx
 - `POST /api/v1/im/messages`：按 UMO 主动发消息
 - `GET /api/v1/im/bots`：获取 bot/platform ID 列表
 
+## 避免并发编辑覆盖配置
+
+读取 `GET /api/v1/config-profiles/{config_id}` 或 `GET /api/v1/system-config` 时，请同时保留 `data.config` 和 `data.revision`。向同一路径发送 PUT 时，将编辑后的完整配置放在请求体中，将读取时的版本放在 `X-Config-Revision` 请求头中。成功后保存返回的 `data.revision`，供下一次编辑使用。系统设置与默认配置档共用同一个版本。
+
+默认配置档的 `provider_sources`、`provider` 和 `platform` 由各自的管理接口维护。保存配置档不会覆盖这三个字段。只有这些字段变化时，编辑版本保持不变，例如平台轮询更新游标时。
+
+如果收到 HTTP 409 且 `data.revision_conflict` 为 `true`，请保留草稿，重新读取配置并核对改动后再提交。服务重启或配置对象重新加载也可能使旧版本失效。为兼容旧客户端，省略请求头仍可提交，但不会检查期间是否有其他人保存了配置。
+
 ## `message` 字段格式（重点）
 
 `POST /api/v1/chat` 和 `POST /api/v1/im/messages` 的 `message` 字段支持两种格式：

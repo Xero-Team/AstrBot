@@ -83,6 +83,19 @@ const METADATA = {
 
 const CONFIG = { btw: { enabled: false } };
 
+function profileResponse(timezone: string, revision: string) {
+  return {
+    data: {
+      status: 'ok',
+      data: {
+        config: { btw: { enabled: false }, timezone },
+        revision,
+        metadata: METADATA,
+      },
+    },
+  };
+}
+
 function mountPage() {
   return mountWithVuetify(BtwPage);
 }
@@ -99,10 +112,13 @@ describe('BtwPage', () => {
       data: { status: 'ok', data: { info_list: [] } },
     });
     testState.getProfileMock.mockResolvedValue({
-      data: { status: 'ok', data: { config: CONFIG, metadata: METADATA } },
+      data: {
+        status: 'ok',
+        data: { config: CONFIG, metadata: METADATA, revision: 'r1' },
+      },
     });
     testState.updateProfileMock.mockResolvedValue({
-      data: { status: 'ok', message: 'saved' },
+      data: { status: 'ok', data: { revision: 'r2' }, message: 'saved' },
     });
   });
 
@@ -126,6 +142,7 @@ describe('BtwPage', () => {
       data: {
         status: 'ok',
         data: {
+          revision: 'r1',
           config: { btw: { enabled: false, work_loop: { enabled: false } } },
           metadata: {
             ai_group: {
@@ -180,7 +197,7 @@ describe('BtwPage', () => {
     expect(testState.updateProfileMock).toHaveBeenCalledWith(
       'default',
       CONFIG,
-      expect.objectContaining({ headers: {} }),
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r1' } }),
     );
     wrapper.unmount();
   });
@@ -205,7 +222,9 @@ describe('BtwPage', () => {
     expect(saveButton.props('disabled')).toBe(true);
     expect(testState.updateProfileMock).toHaveBeenCalledTimes(1);
 
-    releaseSave?.({ data: { status: 'ok', message: 'saved' } });
+    releaseSave?.({
+      data: { status: 'ok', data: { revision: 'r2' }, message: 'saved' },
+    });
     await flushPromises();
     wrapper.unmount();
   });
@@ -237,7 +256,9 @@ describe('BtwPage', () => {
       btw: { enabled: true },
     });
 
-    releaseSave?.({ data: { status: 'ok', message: 'saved' } });
+    releaseSave?.({
+      data: { status: 'ok', data: { revision: 'r2' }, message: 'saved' },
+    });
     await flushPromises();
 
     expect(wrapper.find('.unsaved-banner').exists()).toBe(true);
@@ -256,6 +277,7 @@ describe('BtwPage', () => {
         data: {
           status: 'ok',
           data: {
+            revision: 'r1',
             config:
               scope === 'work'
                 ? { btw: { enabled: false, work_loop: { enabled: false } } }
@@ -284,13 +306,189 @@ describe('BtwPage', () => {
     await switchScope(wrapper, 'work');
     expect(scopeValue(wrapper)).toBe('work');
 
-    releaseSave?.({ data: { status: 'ok', message: 'saved' } });
+    releaseSave?.({
+      data: { status: 'ok', data: { revision: 'r2' }, message: 'saved' },
+    });
     await flushPromises();
 
     // The finished save must not mark the loaded profile as dirty.
     expect(wrapper.find('.unsaved-banner').exists()).toBe(false);
     wrapper.unmount();
   });
+
+  it.each(['success', 'failure'])(
+    'ignores a late %s after selecting another profile',
+    async (outcome) => {
+      const pending =
+        Promise.withResolvers<ReturnType<typeof profileResponse>>();
+      testState.listMock.mockResolvedValue({
+        data: {
+          status: 'ok',
+          data: { info_list: ['B', 'C'].map((id) => ({ id })) },
+        },
+      });
+      testState.getProfileMock
+        .mockResolvedValueOnce(profileResponse('UTC', 'default-1'))
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(profileResponse('Asia/Tokyo', 'C-1'));
+      const wrapper = mountPage();
+      await flushPromises();
+
+      await switchScope(wrapper, 'B');
+      expect(scopeValue(wrapper)).toBe('B');
+      expect(wrapper.findComponent({ name: 'VSwitch' }).exists()).toBe(false);
+      expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
+        true,
+      );
+
+      await switchScope(wrapper, 'C');
+      await markDirty(wrapper);
+      if (outcome === 'success')
+        pending.resolve(profileResponse('Asia/Shanghai', 'B-1'));
+      else pending.reject(new Error('offline'));
+      await flushPromises();
+
+      expect(scopeValue(wrapper)).toBe('C');
+      expect(wrapper.find('.unsaved-banner').exists()).toBe(true);
+      await wrapper.get('.btw-page__save').trigger('click');
+      await flushPromises();
+      expect(testState.updateProfileMock).toHaveBeenCalledTimes(1);
+      expect(testState.updateProfileMock).toHaveBeenCalledWith(
+        'C',
+        { btw: { enabled: true }, timezone: 'Asia/Tokyo' },
+        expect.objectContaining({ headers: { 'X-Config-Revision': 'C-1' } }),
+      );
+      wrapper.unmount();
+    },
+  );
+
+  it('keeps edits made during save-and-switch and uses the next revision', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    testState.updateProfileMock.mockReturnValueOnce(pending.promise);
+    dialogControl.answer = true;
+    const wrapper = mountPage();
+    await flushPromises();
+    await markDirty(wrapper);
+    await switchScope(wrapper, 'work');
+    wrapper
+      .getComponent({ name: 'VSwitch' })
+      .vm.$emit('update:modelValue', false);
+    await flushPromises();
+    pending.resolve({ data: { status: 'ok', data: { revision: 'r2' } } });
+    await flushPromises();
+
+    expect(scopeValue(wrapper)).toBe('default');
+    expect(wrapper.find('.unsaved-banner').exists()).toBe(true);
+    expect(testState.getProfileMock).toHaveBeenCalledTimes(1);
+    await switchScope(wrapper, 'work');
+    expect(testState.updateProfileMock).toHaveBeenLastCalledWith(
+      'default',
+      { btw: { enabled: false } },
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r2' } }),
+    );
+    expect(scopeValue(wrapper)).toBe('work');
+    expect(testState.getProfileMock).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it('keeps the draft in the current profile on a revision conflict', async () => {
+    testState.updateProfileMock.mockResolvedValue({
+      status: 409,
+      data: { status: 'error', data: { revision_conflict: true } },
+    });
+    dialogControl.answer = true;
+    const wrapper = mountPage();
+    await flushPromises();
+    await markDirty(wrapper);
+    await switchScope(wrapper, 'work');
+    expect(scopeValue(wrapper)).toBe('default');
+    expect(wrapper.getComponent({ name: 'VSwitch' }).props('modelValue')).toBe(
+      true,
+    );
+    expect(wrapper.find('.unsaved-banner').exists()).toBe(true);
+    expect(wrapper.text()).toContain('This profile changed elsewhere');
+    expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
+      true,
+    );
+    expect(testState.getProfileMock).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it('does not allow an unversioned profile to be edited', async () => {
+    testState.getProfileMock.mockResolvedValue(profileResponse('UTC', ''));
+    const wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.text()).toContain('Could not load the BTW settings');
+    expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
+      true,
+    );
+    expect(wrapper.findComponent({ name: 'VSwitch' }).exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('blocks invalid BTW numbers on save and save-and-switch, including hidden fields', async () => {
+    const config = {
+      btw: {
+        enabled: false,
+        classifier: { confidence_threshold: 1.5 },
+        work_loop: { max_concurrent: 1.5 },
+        work_session: { max_age_seconds: 0 },
+      },
+    };
+    testState.getProfileMock.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: { config, revision: 'r1', metadata: METADATA },
+      },
+    });
+    const wrapper = mountPage();
+    await flushPromises();
+    await markDirty(wrapper);
+    expect(wrapper.findAll('.btw-page__validation')).toHaveLength(3);
+    expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
+      true,
+    );
+    dialogControl.answer = true;
+    await switchScope(wrapper, 'work');
+    expect(scopeValue(wrapper)).toBe('default');
+    expect(testState.updateProfileMock).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each([
+    [0, 1, 2147483647, true],
+    [1, 2147483647, 1, true],
+    [-0.1, 1, 1, false],
+    [0.5, 0, 1, false],
+    [0.5, 1, 1.1, false],
+    [0.5, 1, 2147483648, false],
+    [0.5, 2147483648, 1, false],
+  ])(
+    'checks numeric bounds (%s, %s, %s)',
+    async (threshold, concurrent, retention, valid) => {
+      const config = {
+        btw: {
+          enabled: false,
+          classifier: { confidence_threshold: threshold },
+          work_loop: { max_concurrent: concurrent },
+          work_session: { max_age_seconds: retention },
+        },
+      };
+      testState.getProfileMock.mockResolvedValue({
+        data: {
+          status: 'ok',
+          data: { config, revision: 'r1', metadata: METADATA },
+        },
+      });
+      const wrapper = mountPage();
+      await flushPromises();
+      await markDirty(wrapper);
+      expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
+        !valid,
+      );
+      wrapper.unmount();
+    },
+  );
 
   it('offers the named profiles alongside the default one', async () => {
     testState.listMock.mockResolvedValue({
@@ -395,7 +593,7 @@ describe('BtwPage', () => {
     expect(testState.updateProfileMock).toHaveBeenCalledWith(
       'default',
       CONFIG,
-      expect.objectContaining({ headers: {} }),
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r1' } }),
     );
     expect(testState.getProfileMock).toHaveBeenLastCalledWith('work');
     wrapper.unmount();
@@ -431,7 +629,7 @@ async function switchScope(
 ) {
   await wrapper
     .findComponent('.btw-page__scope-select')
-    .vm.$emit('update:model-value', value);
+    .vm.$emit('update:modelValue', value);
   await flushPromises();
 }
 

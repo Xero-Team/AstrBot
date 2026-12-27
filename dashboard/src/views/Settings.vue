@@ -27,6 +27,10 @@
       </nav>
 
       <main class="settings-main">
+        <ConfigRevisionConflict
+          v-if="systemRevisionConflict"
+          @reload="loadSystemConfig"
+        />
         <v-slide-y-reverse-transition>
           <div
             v-if="systemConfigRestartRequired"
@@ -621,6 +625,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { apiKeyApi, systemConfigApi } from '@/api/v1';
+import ConfigRevisionConflict from '@/components/config/ConfigRevisionConflict.vue';
 import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
 import AstrBotConfigV4 from '@/components/shared/AstrBotConfigV4.vue';
 import WaitingForRestart from '@/components/shared/WaitingForRestart.vue';
@@ -634,7 +639,11 @@ import LogExportButton from '@/components/shared/LogExportButton.vue';
 import DashboardTwoFactorDialog from '@/components/shared/DashboardTwoFactorDialog.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
-import { runConfigMutationWithStepUp, stepUpHeaders } from '@/utils/stepUp';
+import {
+  profileUpdateHeaders,
+  runConfigMutationWithStepUp,
+  stepUpHeaders,
+} from '@/utils/stepUp';
 import { restartAstrBot as restartAstrBotRuntime } from '@/utils/restartAstrBot';
 import { copyToClipboard } from '@/utils/clipboard';
 import { useModuleI18n } from '@/i18n/composables';
@@ -748,6 +757,7 @@ interface SystemConfigMetadata {
 
 interface SystemConfigResponseData {
   config?: Record<string, unknown>;
+  revision?: string;
   metadata?: SystemConfigMetadata;
   server_utc_time?: string;
   server_utc_offset_minutes?: number;
@@ -827,6 +837,8 @@ const systemConfigData = ref<Record<string, unknown>>({});
 const systemConfigMetadata = ref<SystemConfigMetadata>({});
 const systemConfigLoading = ref(false);
 const systemConfigSaving = ref(false);
+const systemRevisionConflict = ref(false);
+let systemRevision = '';
 const systemConfigLastSavedSnapshot = ref('{}');
 const systemConfigRestartRequired = ref(false);
 const configSave2faDialogVisible = ref(false);
@@ -1137,6 +1149,7 @@ const refreshServerClock = async () => {
 };
 
 const loadSystemConfig = async () => {
+  if (systemConfigLoading.value || systemConfigSaving.value) return;
   systemConfigLoading.value = true;
   try {
     const res = await systemConfigApi.get();
@@ -1148,7 +1161,13 @@ const loadSystemConfig = async () => {
       return;
     }
     const data = (res.data.data ?? {}) as SystemConfigResponseData;
-    systemConfigData.value = data.config || {};
+    if (!data.config || typeof data.revision !== 'string' || !data.revision) {
+      showToast(tm('systemConfig.messages.loadFailed'), 'error');
+      return;
+    }
+    systemConfigData.value = data.config;
+    systemRevision = data.revision;
+    systemRevisionConflict.value = false;
     systemConfigMetadata.value = data.metadata || {};
     updateServerClock(data);
     systemConfigLastSavedSnapshot.value = JSON.stringify(
@@ -1170,7 +1189,12 @@ const saveSystemConfig = async (
   headers: Record<string, string> = {},
   allow2faPrompt = true,
 ): Promise<{ success: boolean; requires2fa?: boolean }> => {
-  if (systemConfigSaving.value || systemConfigLoading.value)
+  if (
+    systemConfigSaving.value ||
+    systemConfigLoading.value ||
+    systemRevisionConflict.value ||
+    !systemRevision
+  )
     return { success: false };
 
   systemConfigSaving.value = true;
@@ -1178,7 +1202,10 @@ const saveSystemConfig = async (
     JSON.stringify(configOverride || systemConfigData.value || {}),
   );
   try {
-    const requestHeaders: Record<string, string> = { ...headers };
+    const requestHeaders: Record<string, string> = {
+      ...profileUpdateHeaders(systemRevision),
+      ...headers,
+    };
     const res = await runConfigMutationWithStepUp(
       (stepUp) => {
         if (stepUp) {
@@ -1187,13 +1214,21 @@ const saveSystemConfig = async (
         return systemConfigApi.update(configPayload, {
           headers: requestHeaders,
           validateStatus: (status) =>
-            (status >= 200 && status < 300) || status === 401,
+            (status >= 200 && status < 300) || status === 401 || status === 409,
         });
       },
       'default',
       requestStepUp,
     );
     if (!res) return { success: false };
+
+    if (res.status === 409 && res.data.data?.revision_conflict === true) {
+      systemRevisionConflict.value = true;
+      configSavePendingData.value = null;
+      configSavePendingHeaders.value = {};
+      configSave2faDialogVisible.value = false;
+      return { success: false };
+    }
 
     if (res.status === 401 && res.data?.data?.totp_required) {
       if (allow2faPrompt && !headers['X-2FA-Code']) {
@@ -1212,7 +1247,8 @@ const saveSystemConfig = async (
       return { success: false, requires2fa: true };
     }
 
-    if (res.data.status !== 'ok') {
+    const revision = res.data.data?.revision;
+    if (res.data.status !== 'ok' || typeof revision !== 'string' || !revision) {
       showToast(
         res.data.message || tm('systemConfig.messages.saveFailed'),
         'error',
@@ -1224,7 +1260,9 @@ const saveSystemConfig = async (
     configSavePendingHeaders.value = {};
     configSave2faDialogVisible.value = false;
     configSave2faError.value = '';
-    systemConfigData.value = configPayload;
+    // Preserve edits made during autosave. The clock-only GET below must
+    // never advance the revision attached to this submitted snapshot.
+    systemRevision = revision;
     systemConfigLastSavedSnapshot.value = JSON.stringify(configPayload);
     await refreshServerClock();
     systemConfigRestartRequired.value = true;
@@ -1247,7 +1285,12 @@ const saveSystemConfig = async (
 const scheduleSystemConfigAutoSave = (
   delay: number | FocusEvent = 250,
 ): void => {
-  if (systemConfigLoading.value) return;
+  if (
+    systemConfigLoading.value ||
+    systemRevisionConflict.value ||
+    !systemRevision
+  )
+    return;
   if (systemConfigAutoSaveTimer.value) {
     clearTimeout(systemConfigAutoSaveTimer.value);
   }

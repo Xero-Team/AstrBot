@@ -207,6 +207,20 @@ def test_runtime_v1_operations_match_source_contract() -> None:
     assert runtime_websockets == RUNTIME_WEBSOCKET_OPERATIONS
 
 
+def test_profile_and_system_updates_share_conditional_save_contract() -> None:
+    source = _load_source()
+    header = source["components"]["parameters"]["ConfigRevision"]
+    assert header["name"] == "X-Config-Revision"
+    assert header["in"] == "header"
+    assert not header["required"]
+    for path in ("/api/v1/config-profiles/{config_id}", "/api/v1/system-config"):
+        update = source["paths"][path]["put"]
+        assert {"$ref": "#/components/parameters/ConfigRevision"} in update[
+            "parameters"
+        ]
+        assert "409" in update["responses"]
+
+
 def test_generated_sdk_matches_source_operation_ids_and_sse_transport() -> None:
     source_operation_items = list(_iter_operations(_load_source()))
     source_operation_details = {

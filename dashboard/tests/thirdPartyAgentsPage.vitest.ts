@@ -142,10 +142,10 @@ function savedConfig() {
 describe('ThirdPartyAgentsPage', () => {
   beforeEach(() => {
     testState.getProfileMock.mockResolvedValue({
-      data: { status: 'ok', data: { config: configFixture() } },
+      data: { status: 'ok', data: { config: configFixture(), revision: 'r1' } },
     });
     testState.updateProfileMock.mockResolvedValue({
-      data: { status: 'ok', message: 'saved' },
+      data: { status: 'ok', message: 'saved', data: { revision: 'r2' } },
     });
     testState.cliStateMock.mockResolvedValue({
       data: { status: 'ok', data: CLI_STATE },
@@ -182,7 +182,7 @@ describe('ThirdPartyAgentsPage', () => {
     expect(testState.updateProfileMock).toHaveBeenCalledWith(
       'default',
       expect.anything(),
-      expect.objectContaining({ headers: {} }),
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r1' } }),
     );
     const ids = savedConfig().btw.cli_providers.map((entry) => entry.id);
     expect(ids).toEqual(['gw', 'mine']);
@@ -338,7 +338,9 @@ describe('ThirdPartyAgentsPage', () => {
     expect(testState.updateProfileMock).toHaveBeenLastCalledWith(
       'default',
       expect.anything(),
-      expect.objectContaining({ headers: { 'X-2FA-Code': '123456' } }),
+      expect.objectContaining({
+        headers: { 'X-Config-Revision': 'r1', 'X-2FA-Code': '123456' },
+      }),
     );
     expect(testState.switchMock).not.toHaveBeenCalled();
 
@@ -387,7 +389,10 @@ describe('ThirdPartyAgentsPage', () => {
           'default',
           expect.anything(),
           expect.objectContaining({
-            headers: { 'X-AstrBot-Step-Up': 'profile-token' },
+            headers: {
+              'X-Config-Revision': 'r1',
+              'X-AstrBot-Step-Up': 'profile-token',
+            },
           }),
         );
         expect(testState.switchMock).toHaveBeenCalledWith(
@@ -420,7 +425,7 @@ describe('ThirdPartyAgentsPage', () => {
     expect(testState.updateProfileMock).toHaveBeenCalledTimes(1);
     expect(testState.switchMock).not.toHaveBeenCalled();
 
-    finishSave({ data: { status: 'ok' } });
+    finishSave({ data: { status: 'ok', data: { revision: 'r2' } } });
     await flushPromises();
     expect(savedConfig().btw.cli_providers.map((entry) => entry.id)).toEqual([
       'gw',
@@ -430,6 +435,41 @@ describe('ThirdPartyAgentsPage', () => {
     expect(
       wrapper.find('.third-party-agents-page__save').attributes('disabled'),
     ).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('keeps the provider draft and stops CLI switching on conflict until explicit reload', async () => {
+    testState.updateProfileMock.mockResolvedValueOnce({
+      status: 409,
+      data: { status: 'error', data: { revision_conflict: true } },
+    });
+    const wrapper = mountPage();
+    await flushPromises();
+    await addProvider(wrapper, 'mine', 'https://mine.example');
+    await wrapper.findAll('.coding-cli-providers__switch')[1].trigger('click');
+    await flushPromises();
+    expect(testState.switchMock).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain('This profile changed elsewhere');
+    expect(wrapper.text()).toContain('mine');
+    expect(testState.getProfileMock).toHaveBeenCalledTimes(1);
+    testState.getProfileMock.mockResolvedValueOnce({
+      data: {
+        status: 'ok',
+        data: { config: configFixture(), revision: 'new' },
+      },
+    });
+    await wrapper.get('.v-alert button').trigger('click');
+    await flushPromises();
+    expect(testState.getProfileMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).not.toContain('This profile changed elsewhere');
+    await addProvider(wrapper, 'retry', 'https://retry.example');
+    await wrapper.get('.third-party-agents-page__save').trigger('click');
+    await flushPromises();
+    expect(testState.updateProfileMock).toHaveBeenLastCalledWith(
+      'default',
+      expect.anything(),
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'new' } }),
+    );
     wrapper.unmount();
   });
 

@@ -45,6 +45,7 @@ class PipelineScheduler:
             if callable(configure):
                 configure(
                     background_tasks=self.ctx.execution_context.background_tasks,
+                    active_event_registry=self.ctx.execution_context.active_event_registry,
                     result_dispatcher=self.deliver_detached_result,
                     event_finalizer=self.finalize_detached_event,
                 )

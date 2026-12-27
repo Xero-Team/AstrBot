@@ -16,6 +16,7 @@ from astrbot.core.agent.btw.work_loop import WorkLoop
 from astrbot.core.agent.btw.work_sessions import WorkSessionManager
 from astrbot.core.auth.models import AuthContext, Resource, Subject
 from astrbot.core.tools.work_tools import SubmitWorkTaskTool
+from astrbot.core.utils import trace
 
 UMO = "webchat:FriendMessage:webchat!user!session"
 
@@ -121,6 +122,36 @@ def test_work_event_inherits_targetless_delivery_isolation():
         work_event_for(_work_loop_context(), _requesting_event(), "x").targetless
         is False
     )
+
+
+@pytest.mark.asyncio
+async def test_tool_work_keeps_locale_and_finishes_its_own_trace(monkeypatch):
+    monkeypatch.setattr(trace, "_config", {"trace": {"enable": True}})
+    store = MagicMock()
+    store.append.return_value = True
+    monkeypatch.setattr(trace, "get_trace_store", lambda _config: store)
+    monkeypatch.setattr(trace, "_get_log_broker", lambda: None)
+    executor, loop = await _register_work_loop("profile-trace")
+    request = _requesting_event(config_id="profile-trace")
+    request.get_extra = {"locale": "en-US"}.get
+    request.trace = trace.TraceSpan("request")
+    try:
+        with trace.trace_execution(request.trace):
+            session = await submit_work_task(_work_loop_context(), request, "work")
+        await asyncio.wait_for(executor.started.wait(), timeout=1)
+        [event] = executor.events
+        assert event.get_extra("locale") == "en-US"
+        assert event.trace is not request.trace
+        assert request.trace._finished and not event.trace._finished
+        attributes = event.trace._summary["attributes"]
+        assert attributes["astrbot.parent_trace_id"] == request.trace.trace_id
+        assert attributes["astrbot.work_session_id"] == session.id
+        await loop.close()
+        assert event.trace._finished
+        assert event.trace._root.attributes["astrbot.work_status"] == "cancelled"
+    finally:
+        await loop.close()
+        runtime_registry.unregister_work_loop("profile-trace", loop)
 
 
 @pytest.mark.asyncio

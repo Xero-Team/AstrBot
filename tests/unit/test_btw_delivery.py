@@ -25,6 +25,7 @@ from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
 from astrbot.core.pipeline.scheduler import PipelineScheduler
 from astrbot.core.pipeline.stage import Stage
 from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.utils import trace
 from astrbot.core.utils.active_event_registry import ActiveEventRegistry
 from astrbot.core.webchat.emitter import emit_webchat_response
 from astrbot.core.webchat.queue_manager import WebChatQueueManager
@@ -162,12 +163,18 @@ class StopAfterAcknowledgementStage(Stage):
         event.stop_event()
 
 
-async def setup_work(tmp_path, *, stop_after_acknowledgement: bool = False):
+async def setup_work(
+    tmp_path,
+    *,
+    stop_after_acknowledgement: bool = False,
+    max_concurrent=2,
+    requests=("first", "second"),
+):
     queues = WebChatQueueManager()
     coordinator = WebChatRunCoordinator(queues)
     executor = BlockingExecutor()
     sessions = WorkSessionManager()
-    work = WorkLoop(executor, sessions)
+    work = WorkLoop(executor, sessions, max_concurrent=max_concurrent)
     ctx = SimpleNamespace(
         execution_context=SimpleNamespace(
             active_event_registry=ActiveEventRegistry(),
@@ -181,7 +188,7 @@ async def setup_work(tmp_path, *, stop_after_acknowledgement: bool = False):
     scheduler.stage_classes = stage_classes
     await scheduler.initialize()
     events = []
-    for request_id in ("first", "second"):
+    for request_id in requests:
         run = coordinator.create_run(
             session_id="shared", username="test", request_id=request_id
         )
@@ -199,7 +206,7 @@ async def test_background_webchat_keeps_each_request_until_its_final_result(tmp_
         await scheduler.execute(first)
         await scheduler.execute(second)
         await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
-        await asyncio.wait_for(executor.started["second"].wait(), timeout=1)
+        assert not executor.started["second"].is_set()
         for event in events:
             ack = queues.back_queues[event.message_id].get_nowait()
             assert ack["type"] == "plain"
@@ -210,6 +217,7 @@ async def test_background_webchat_keeps_each_request_until_its_final_result(tmp_
         executor.release["first"].set()
         first_task = next(t for t, (event, _) in work._tasks.items() if event is first)
         await asyncio.wait_for(first_task, timeout=1)
+        await asyncio.wait_for(executor.started["second"].wait(), timeout=1)
         messages = [queues.back_queues["first"].get_nowait() for _ in range(3)]
         assert [message["type"] for message in messages] == ["plain", "plain", "end"]
         assert messages[0]["chain_type"] == "agent_stats"
@@ -224,6 +232,127 @@ async def test_background_webchat_keeps_each_request_until_its_final_result(tmp_
         await scheduler.close()
     assert second.cleaned == 1
     assert queues.back_queues["second"].get_nowait()["type"] == "end"
+
+
+@pytest.mark.asyncio
+async def test_other_origins_can_run_while_same_origin_waits_for_its_turn(tmp_path):
+    scheduler, work, executor, _, events = await setup_work(
+        tmp_path, requests=("a1", "a2", "b1")
+    )
+    events[2].unified_msg_origin = "webchat:FriendMessage:other"
+    try:
+        for event in events:
+            await scheduler.execute(event)
+        await asyncio.wait_for(executor.started["b1"].wait(), timeout=1)
+        assert executor.started["a1"].is_set()
+        assert not executor.started["a2"].is_set()
+        waiting = await work.sessions.get_by_id(
+            events[1].get_extra("btw_work_session_id")
+        )
+        assert waiting.status is WorkSessionStatus.PENDING
+        executor.release["a1"].set()
+        await asyncio.wait_for(executor.started["a2"].wait(), timeout=1)
+        assert waiting.status is WorkSessionStatus.RUNNING
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [True, False])
+async def test_platform_stop_drains_work_even_before_executor_start(tmp_path, queued):
+    scheduler, work, executor, queues, (first, other) = await setup_work(
+        tmp_path, max_concurrent=1
+    )
+    registry = scheduler.ctx.execution_context.active_event_registry
+    other.unified_msg_origin = "other:FriendMessage:shared"
+    try:
+        if queued:
+            await scheduler.execute(first)
+            await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+        await scheduler.execute(other)
+        if queued:
+            await asyncio.sleep(0)
+        await asyncio.wait_for(registry.stop_platform("other"), timeout=1)
+        session = await work.sessions.get_for_origin(other.unified_msg_origin)
+        assert session.status is WorkSessionStatus.CANCELLED
+        assert not executor.started["second"].is_set()
+        assert other.cleaned == 1
+        assert other.unified_msg_origin not in registry._events
+        assert other.unified_msg_origin not in registry._background_tasks
+        assert first.cleaned == 0
+        assert [
+            queues.back_queues["second"].get_nowait()["type"] for _ in range(2)
+        ] == ["plain", "end"]
+    finally:
+        await scheduler.close()
+    assert other.cleaned == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_stop_withdraws_a_waiter_without_releasing_its_predecessor(
+    tmp_path,
+):
+    scheduler, work, executor, _, (first, second) = await setup_work(tmp_path)
+    registry = scheduler.ctx.execution_context.active_event_registry
+    try:
+        await scheduler.execute(first)
+        await scheduler.execute(second)
+        await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+        waiting = next(t for t, (event, _) in work._tasks.items() if event is second)
+        registry.request_agent_stop_all(second.unified_msg_origin, exclude=first)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiting, timeout=1)
+        session = await work.sessions.get_for_origin(second.unified_msg_origin)
+        assert session.status is WorkSessionStatus.CANCELLED
+        assert not executor.started["second"].is_set()
+        assert (first.cleaned, second.cleaned) == (0, 1)
+    finally:
+        await scheduler.close()
+
+
+@pytest.fixture
+def request_trace(monkeypatch):
+    monkeypatch.setattr(trace, "_config", {"trace": {"enable": True}})
+    store = MagicMock()
+    store.append.return_value = True
+    monkeypatch.setattr(trace, "get_trace_store", lambda _config: store)
+    monkeypatch.setattr(trace, "_get_log_broker", lambda: None)
+    return trace.TraceSpan("request")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_detached_trace_records_work_after_acknowledgement_ends(
+    tmp_path, request_trace, failed
+):
+    from astrbot.core.agent.btw.types import WORK_FAILED_EXTRA
+
+    scheduler, work, executor, _, (event, _) = await setup_work(tmp_path)
+    event.trace = request_trace
+    try:
+        await scheduler.execute(event)
+        assert request_trace._finished
+        await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+        assert event.trace is event.span and event.trace is not request_trace
+        assert not event.trace._finished
+        before = event.trace._events
+        event.trace.record("coding_agent_event", summary="working")
+        assert event.trace._events == before + 1
+        attrs = event.trace._summary["attributes"]
+        assert attrs["astrbot.parent_trace_id"] == request_trace.trace_id
+        assert attrs["astrbot.work_session_id"] == event.get_extra(
+            "btw_work_session_id"
+        )
+        event.set_extra(WORK_FAILED_EXTRA, failed)
+        executor.release["first"].set()
+        await asyncio.wait_for(next(iter(work._tasks)), timeout=1)
+        assert event.trace._finished
+        assert event.trace._summary["has_errors"] is failed
+        assert event.trace._root.attributes["astrbot.work_status"] == (
+            "failed" if failed else "completed"
+        )
+    finally:
+        await scheduler.close()
 
 
 @pytest.mark.asyncio
@@ -503,6 +632,30 @@ async def _run_receipt_work(scheduler, work, executor, event):
     executor.release.set()
     task = next(task for task, (owner, _) in work._tasks.items() if owner is event)
     await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_work_does_not_inherit_the_acknowledgement_receipt(
+    request_trace,
+):
+    executor = WorkResultExecutor()
+    scheduler, work, event = await setup_receipt_work(executor, [_accepted()])
+    event.trace = request_trace
+    try:
+        await scheduler.execute(event)
+        await asyncio.wait_for(executor.started.wait(), timeout=1)
+        task = next(iter(work._tasks))
+        registry = scheduler.ctx.execution_context.active_event_registry
+        registry.request_agent_stop_all(event.unified_msg_origin)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1)
+        assert event.trace is not request_trace
+        assert event.trace._root.attributes["astrbot.work_status"] == "cancelled"
+        assert "astrbot.delivery_status" not in event.trace._root.attributes
+        assert event.get_extra("delivery_receipt") is None
+        assert event.get_extra("history_projection") is None
+    finally:
+        await scheduler.close()
 
 
 @pytest.mark.asyncio

@@ -28,6 +28,8 @@ EVENTS_LOG_NAME = "events.jsonl"
 RUN_SUMMARY_NAME = "run.json"
 MAX_SUMMARY_CHARS = 240
 MAX_EVENT_DETAIL_CHARS = 4000
+SUMMARY_INTERVAL_SECONDS = 1.0
+SUMMARY_INTERVAL_EVENTS = 32
 
 EventCallback = Callable[["CodingAgentEvent"], Awaitable[None]]
 
@@ -187,27 +189,24 @@ class CodingStreamAdapter:
 
     def __init__(self) -> None:
         self._last_text = ""
-        self._texts: list[tuple[str, str]] = []
+        self.skipped_oversized_line = False
         self.usage: dict[str, int | float] = {}
+
+    def discard_oversized_line(self) -> None:
+        """A discarded line may have superseded the previous progress message."""
+        self._last_text = ""
+        self.skipped_oversized_line = True
+        logger.warning("Discarding an oversized coding-agent output line.")
 
     @property
     def final_text(self) -> str:
         return self._last_text.strip()
 
-    def _remember_text(self, text: object, *, message_id: str = "") -> str:
+    def _remember_text(self, text: object) -> str:
+        """Keep just the latest nonempty part, including growing replacements."""
         value = str(text or "").strip()
-        if not value:
-            return ""
-        if message_id and self._texts and self._texts[-1][0] == message_id:
-            previous = self._texts[-1][1]
-            # A stream may repeat or grow the same text part.  Replacing the
-            # previous part keeps a growing message from being duplicated.
-            if value == previous or value.startswith(previous):
-                self._texts[-1] = (message_id, value)
-                self._last_text = value
-                return value
-        self._texts.append((message_id, value))
-        self._last_text = value
+        if value:
+            self._last_text = value
         return value
 
     def feed(self, line: str) -> list[CodingAgentEvent]: ...
@@ -620,8 +619,7 @@ class OpenCodeStreamAdapter(CodingStreamAdapter):
             return events
 
         if event_type == "text":
-            message_id = str(part_payload.get("messageID", ""))
-            text = self._remember_text(part_payload.get("text"), message_id=message_id)
+            text = self._remember_text(part_payload.get("text"))
             if text:
                 events.append(
                     CodingAgentEvent(
@@ -738,12 +736,16 @@ class CodingRunObserver:
         agent: Mapping[str, Any],
         workspace: Path,
         run_id: str,
+        timeout_seconds: int | None = None,
+        timeout_source: str = "",
         on_event: EventCallback | None = None,
         trace: Any = None,
     ) -> None:
         self.agent = agent
         self.workspace = workspace
         self.run_id = run_id
+        self.timeout_seconds = timeout_seconds
+        self.timeout_source = timeout_source
         self.on_event = on_event
         self.trace = trace
         self.started_at = time.time()
@@ -758,6 +760,7 @@ class CodingRunObserver:
         self.latest_action = "starting"
         self.usage: dict[str, int | float] = {}
         self._sequence = 0
+        self._next_summary = 0.0
         self._events_path = workspace / EVENTS_LOG_NAME
         self._summary_path = workspace / RUN_SUMMARY_NAME
         self._events_file = self._events_path.open("w", encoding="utf-8")
@@ -792,6 +795,8 @@ class CodingRunObserver:
                 "command": str(self.agent.get("command", "")),
             },
             "status": self.status,
+            "timeout_seconds": self.timeout_seconds,
+            "timeout_source": self.timeout_source,
             "started_at": datetime.fromtimestamp(self.started_at, tz=UTC).isoformat(),
             "finished_at": (
                 datetime.fromtimestamp(finished, tz=UTC).isoformat()
@@ -845,24 +850,32 @@ class CodingRunObserver:
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
         )
         self._events_file.flush()
+        now = time.monotonic()
+        if now >= self._next_summary or self.events % SUMMARY_INTERVAL_EVENTS == 0:
+            self._write_summary()
+            self._next_summary = now + SUMMARY_INTERVAL_SECONDS
 
     async def record(self, event: CodingAgentEvent) -> None:
         """Persist one event and forward it to the live consumers."""
         self._sequence += 1
         payload = sanitize_log_payload(event.as_dict())
         payload["seq"] = self._sequence
-        try:
-            await asyncio.to_thread(self._persist_event, payload)
-        except OSError as exc:
-            logger.debug("Could not write coding run event: %s", safe_error("", exc))
-
         self.events += 1
         if self._counts_tool_call(event):
             self.tool_calls += 1
         if event.type == "usage":
             self.usage.update(event.usage)
         self.latest_action = event.summary or event.type
-        await asyncio.to_thread(self._write_summary)
+        # The stdout reader is the only writer. Cancelling a to_thread await
+        # does not stop its thread, so join it before finish() can seal run.json.
+        write = asyncio.create_task(asyncio.to_thread(self._persist_event, payload))
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError:
+            await asyncio.gather(write, return_exceptions=True)
+            raise
+        except OSError as exc:
+            logger.debug("Could not write coding run event: %s", safe_error("", exc))
 
         self._trace(
             "coding_agent_event",

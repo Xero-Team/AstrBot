@@ -1187,22 +1187,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     ),
                 )
             )
-        if response.result_chain:
-            events.append(
-                AgentResponse(
-                    type="llm_result",
-                    data=AgentResponseData(chain=response.result_chain),
-                )
-            )
-        elif response.completion_text:
-            events.append(
-                AgentResponse(
-                    type="llm_result",
-                    data=AgentResponseData(
-                        chain=MessageChain().message(response.completion_text),
-                    ),
-                )
-            )
+        chain = response.result_chain
+        if not chain and response.completion_text:
+            chain = MessageChain().message(response.completion_text)
+        if chain:
+            data = AgentResponseData(chain=chain)
+            if response.tools_call_name:
+                data["has_tool_calls"] = True
+            events.append(AgentResponse(type="llm_result", data=data))
         return events
 
     def _apply_step_budget_notices(

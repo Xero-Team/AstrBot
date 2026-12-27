@@ -397,9 +397,12 @@ class WorkLoop:
                 WorkSessionStatus.FAILED,
                 error="Work result was not delivered.",
             )
-        elif receipt_status == "unknown":
+        elif receipt_status in {"partial", "unknown"}:
             await self.sessions.update_status_if(
                 session_id,
                 WorkSessionStatus.COMPLETED,
                 WorkSessionStatus.UNCONFIRMED,
+                error="Work result was only partially delivered."
+                if receipt_status == "partial"
+                else None,
             )

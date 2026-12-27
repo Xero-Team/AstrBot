@@ -5136,7 +5136,7 @@ CONFIG_METADATA_3["ai_group"]["metadata"]["btw"] = {
         "btw.work_loop.read_only": {
             "description": "工作循环只读",
             "type": "bool",
-            "hint": "默认开启。开启后工作循环只保留读取与搜索能力，Shell、Python、写文件、浏览器和 MCP 写入工具都会被移除，写操作改由第三方编码代理在任务目录中执行。此设置只收紧能力，不授予任何权限。",
+            "hint": "默认开启。移除 Shell、Python、直接文件写入、浏览器和 MCP 写入工具。满足授权条件时仍可委派写入。此设置不会额外授予权限。",
             "condition": {"btw.work_loop.enabled": True},
         },
         "btw.work_loop.report_via_conversation": {
@@ -5154,7 +5154,7 @@ CONFIG_METADATA_3["ai_group"]["metadata"]["btw"] = {
         "btw.work_loop.coding_agents": {
             "description": "第三方编码代理",
             "type": "list",
-            "hint": "可委派写入任务的本地 CLI 代理（如 Claude Code、Codex、OpenCode）。每项包含 id、type、command、模型、输出上限、权限模式与可写目录；委派会启动本地进程并写入文件，因此还要求工作循环的 Computer Use 运行时为 local，并通过 tool.local_exec 与 tool.file_write 的授权。Claude Code 以非交互方式（-p）运行，没有终端可以回答权限询问：acceptEdits 只自动放行编辑，需要跑 shell 命令的任务会一直等到超时，这类任务要显式选择 bypassPermissions。代理使用的 provider 由「第三方agent配置」页面统一管理，切换的是该 CLI 自己的全局配置。",
+            "hint": "可将写入任务委派给本地 CLI 代理，如 Claude Code、Codex 或 OpenCode。请设置代理 ID、命令、模型、输出上限、权限模式和可写目录。工作循环的 Computer Use 运行时须为 local，并获得 tool.local_exec 和 tool.file_write 授权。Claude Code 以非交互模式运行，遇到需要确认的命令可能超时。全局切换只修改本机 CLI 配置，代理已有的独立预设仍会保留。",
             "_special": "select_coding_agents",
             # The editor is a list of cards, one per agent; half of a row is
             # not enough to lay one out.

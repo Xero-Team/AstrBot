@@ -19,16 +19,16 @@ class Main(Star):
         yield event.plain_result("欢迎回来！" if greeted else "你好！")
 ```
 
-| 方法 | 行为 |
-| --- | --- |
-| `await storage.get(key, default=None)` | 读取值。只有键不存在时才返回 `default`。 |
-| `await storage.set(key, value)` | 用字符串作为键，写入或覆盖一个 JSON 值。 |
-| `await storage.delete(key)` | 删除指定的键值对。 |
-| `await storage.has(key)` | 判断键是否存在。已存入 `None` 的键仍返回 `True`。 |
-| `await storage.clear()` | 清空当前插件的全部 KV 数据，涵盖所有会话。 |
-| `await storage.keys()` | 返回按键名升序排列的字符串列表。 |
-| `await storage.items()` | 返回按键名升序排列的 `(key, value)` 元组列表。 |
-| `await storage.count()` | 返回键值对总数。 |
+| 方法                                   | 行为                                              |
+| -------------------------------------- | ------------------------------------------------- |
+| `await storage.get(key, default=None)` | 读取值。只有键不存在时才返回 `default`。          |
+| `await storage.set(key, value)`        | 用字符串作为键，写入或覆盖一个 JSON 值。          |
+| `await storage.delete(key)`            | 删除指定的键值对。                                |
+| `await storage.has(key)`               | 判断键是否存在。已存入 `None` 的键仍返回 `True`。 |
+| `await storage.clear()`                | 清空当前插件的全部 KV 数据，涵盖所有会话。        |
+| `await storage.keys()`                 | 返回按键名升序排列的字符串列表。                  |
+| `await storage.items()`                | 返回按键名升序排列的 `(key, value)` 元组列表。    |
+| `await storage.count()`                | 返回键值对总数。                                  |
 
 在插件的 `self.context` 中访问 `storage`，例如在 `initialize()` 或消息处理器中。这个存储句柄会持续绑定所属插件，可跨 `await` 和其他回调使用。
 

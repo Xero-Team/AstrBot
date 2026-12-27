@@ -21,16 +21,16 @@ class Main(Star):
         yield event.plain_result("Welcome back!" if greeted else "Hello!")
 ```
 
-| Method | Behavior |
-| --- | --- |
-| `await storage.get(key, default=None)` | Returns the stored value, or `default` only if the key is missing. |
-| `await storage.set(key, value)` | Stores a JSON value under a string key, replacing any previous value. |
-| `await storage.delete(key)` | Removes one key-value pair. |
-| `await storage.has(key)` | Returns `True` if the key exists, even when the stored value is `None`. |
-| `await storage.clear()` | Removes all key-value pairs for this plugin across all its sessions. |
-| `await storage.keys()` | Returns a list of strings sorted by key in ascending order. |
-| `await storage.items()` | Returns a list of `(key, value)` tuples sorted by key in ascending order. |
-| `await storage.count()` | Returns the number of key-value pairs. |
+| Method                                 | Behavior                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------- |
+| `await storage.get(key, default=None)` | Returns the stored value, or `default` only if the key is missing.        |
+| `await storage.set(key, value)`        | Stores a JSON value under a string key, replacing any previous value.     |
+| `await storage.delete(key)`            | Removes one key-value pair.                                               |
+| `await storage.has(key)`               | Returns `True` if the key exists, even when the stored value is `None`.   |
+| `await storage.clear()`                | Removes all key-value pairs for this plugin across all its sessions.      |
+| `await storage.keys()`                 | Returns a list of strings sorted by key in ascending order.               |
+| `await storage.items()`                | Returns a list of `(key, value)` tuples sorted by key in ascending order. |
+| `await storage.count()`                | Returns the number of key-value pairs.                                    |
 
 Access `self.context.storage` through a plugin's context, such as in
 `initialize()` or a message handler. The storage handle stays bound to its

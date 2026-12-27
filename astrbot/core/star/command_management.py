@@ -56,16 +56,30 @@ class CommandDescriptor:
 async def sync_command_configs(
     db: CommandStore,
     handler_registry: HandlerRegistry,
+    module_path: str | None = None,
 ) -> None:
-    """同步指令配置，清理过期配置。"""
-    descriptors = _collect_descriptors(handler_registry, include_sub_commands=True)
+    """Apply saved settings to registered commands.
+
+    Args:
+        db: Command configuration store.
+        handler_registry: Registry that owns the live command handlers.
+        module_path: Restrict restoration to handlers owned by this plugin
+            entry module while activating a deferred plugin.
+    """
+    descriptors = _collect_descriptors(
+        handler_registry,
+        include_sub_commands=True,
+        module_path=module_path,
+    )
     config_records = await db.get_command_configs()
+    if module_path is not None:
+        _bind_configs_to_descriptors(handler_registry, descriptors, config_records)
+        return
     live_by_full_name = {desc.handler_full_name: desc for desc in descriptors}
     live_by_command_id = {desc.command_id: desc for desc in descriptors}
     live_by_plugin_original = {
         (desc.plugin_name, desc.original_command): desc for desc in descriptors
     }
-    claimed_names: set[str] = set()
     migrated_records: list[CommandConfig] = []
     for config in config_records:
         descriptor = _claim_descriptor(
@@ -76,8 +90,6 @@ async def sync_command_configs(
         )
         if descriptor is None:
             continue
-        claimed_names.add(config.handler_full_name)
-        claimed_names.add(descriptor.handler_full_name)
         config = await _relink_and_correct_config(db, config, descriptor)
         migrated_records.append(config)
     config_records = migrated_records
@@ -87,15 +99,6 @@ async def sync_command_configs(
         config_records,
     )
     await _persist_pending_conflicts(db, descriptors)
-    live_handlers = {desc.handler_full_name for desc in descriptors}
-    stale_configs = [
-        config.handler_full_name
-        for config in await db.get_command_configs()
-        if config.handler_full_name not in live_handlers
-        and config.handler_full_name not in claimed_names
-    ]
-    if stale_configs:
-        await db.delete_command_configs(stale_configs)
 
 
 async def persist_scoped_command_conflicts(
@@ -147,7 +150,6 @@ async def toggle_command(
         auto_managed=False,
     )
     _bind_descriptor_with_config(descriptor, config)
-    await sync_command_configs(db, handler_registry)
     return descriptor
 
 
@@ -242,7 +244,6 @@ async def rename_command(
             auto_generated=False,
         )
 
-    await sync_command_configs(db, handler_registry)
     return descriptor
 
 
@@ -471,10 +472,13 @@ async def apply_path_winners(
 def _collect_descriptors(
     handler_registry: HandlerRegistry,
     include_sub_commands: bool,
+    module_path: str | None = None,
 ) -> list[CommandDescriptor]:
     """收集指令，按需包含子指令。"""
     descriptors: list[CommandDescriptor] = []
     for handler in handler_registry:
+        if module_path is not None and handler.handler_module_path != module_path:
+            continue
         try:
             desc = _build_descriptor(handler_registry, handler)
             if not desc:
@@ -858,7 +862,7 @@ def _bind_configs_to_descriptors(
     handler_registry: HandlerRegistry,
     descriptors: list[CommandDescriptor],
     config_records: list[CommandConfig],
-) -> dict[str, CommandConfig]:
+) -> None:
     config_map = {cfg.handler_full_name: cfg for cfg in config_records}
     config_by_id = {cfg.command_id: cfg for cfg in config_records if cfg.command_id}
     for desc in descriptors:
@@ -872,7 +876,6 @@ def _bind_configs_to_descriptors(
         if cfg := _config_for_descriptor(rebuilt, config_map, config_by_id):
             _apply_config_to_descriptor(rebuilt, cfg)
         descriptors[index] = rebuilt
-    return config_map
 
 
 async def _persist_pending_conflicts(

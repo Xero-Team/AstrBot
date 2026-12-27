@@ -11,6 +11,7 @@ import re
 import sys
 import traceback
 from collections.abc import Callable
+from copy import copy
 from pathlib import Path
 from types import ModuleType
 from typing import Any, NotRequired, TypedDict
@@ -646,6 +647,44 @@ class PluginRuntimeLoader:
             await self._preferences.global_get("alter_cmd", {}),
         )
 
+    def _load_plugin_config(
+        self,
+        plugin_dir_path: str,
+        root_dir_name: str,
+    ) -> AstrBotConfig | None:
+        schema_path = os.path.join(plugin_dir_path, "_conf_schema.json")
+        if not os.path.exists(schema_path):
+            return None
+        with open(schema_path, encoding="utf-8-sig") as handle:
+            return AstrBotConfig(
+                config_path=os.path.join(
+                    self._plugin_config_path,
+                    f"{root_dir_name}_config.json",
+                ),
+                schema=json.loads(handle.read()),
+            )
+
+    def _publish_deferred_metadata(
+        self,
+        metadata: StarMetadata,
+        previous: StarMetadata | None,
+    ) -> None:
+        if previous is None:
+            self._catalog.publish_plugin(metadata)
+            return
+        self._catalog.plugins.replace_module(metadata)
+        self._catalog.refresh_plugin_log_modules(metadata)
+
+    def _restore_deferred_snapshot(self, snapshot: StarMetadata | None) -> None:
+        """Restore the deferred manifest after a failed activation attempt."""
+        if snapshot is None or not snapshot.module_path:
+            return
+        existing = self._catalog.plugins.get_by_module(snapshot.module_path)
+        if existing is None:
+            self._catalog.publish_plugin(snapshot)
+        elif existing is not snapshot:
+            self._publish_deferred_metadata(snapshot, existing)
+
     def _apply_plugin_metadata(
         self,
         metadata: StarMetadata,
@@ -878,6 +917,7 @@ class PluginRuntimeLoader:
         specified_dir_name: str | None = None,
         ignore_version_check: bool = False,
         sync_command_configs_after_load: bool = True,
+        deferred_activation: bool = False,
     ) -> tuple[bool, str | None]:
         """Discover candidate packages and load each selected module.
 
@@ -888,6 +928,9 @@ class PluginRuntimeLoader:
             sync_command_configs_after_load: Whether to synchronize the
                 shared command store after publication. Staged reloads disable
                 this until their isolated declarations are promoted.
+            deferred_activation: Whether this load activates a previously
+                deferred plugin manifest. Staged reloads use isolated catalogs,
+                so they pass the pending activation explicitly.
         """
         plugin_modules = self.discover_modules()
         if not plugin_modules:
@@ -906,6 +949,7 @@ class PluginRuntimeLoader:
             specified_dir_name=specified_dir_name,
             ignore_version_check=ignore_version_check,
             sync_command_configs_after_load=sync_command_configs_after_load,
+            deferred_activation=deferred_activation,
         )
 
     async def _load_modules(
@@ -919,6 +963,7 @@ class PluginRuntimeLoader:
         specified_dir_name: str | None,
         ignore_version_check: bool,
         sync_command_configs_after_load: bool,
+        deferred_activation: bool = False,
     ) -> tuple[bool, str | None]:
         has_load_error = False
         for plugin_module in plugin_modules:
@@ -930,6 +975,7 @@ class PluginRuntimeLoader:
                 if reserved
                 else os.path.join(self._plugin_store_path, root_dir_name)
             )
+            deferred_snapshot: StarMetadata | None = None
             try:
                 module_str = str(plugin_module["module"])
                 requirements_path = os.path.join(plugin_dir_path, "requirements.txt")
@@ -949,53 +995,88 @@ class PluginRuntimeLoader:
                     logger,
                     {"plugin_name": root_dir_name},
                 )
-                plugin_logger.info("Loading plugin %s ...", root_dir_name)
                 validated_metadata = self.load_metadata(plugin_path=plugin_dir_path)
-                try:
-                    module = await self.import_with_dependency_recovery(
-                        path=module_path,
-                        module_str=module_str,
-                        root_dir_name=root_dir_name,
-                        requirements_path=requirements_path,
-                        reserved=reserved,
-                    )
-                except Exception as exc:
-                    error_trace = traceback.format_exc()
-                    plugin_logger.error(error_trace)
-                    plugin_logger.error(
-                        "插件 %s 导入失败。原因：%s", root_dir_name, exc
-                    )
-                    has_load_error = True
-                    self._failed_plugins[root_dir_name] = (
-                        self._build_failed_plugin_record(
-                            root_dir_name=root_dir_name,
-                            plugin_dir_path=plugin_dir_path,
-                            reserved=reserved,
-                            error=exc,
-                            error_trace=error_trace,
-                        )
-                    )
-                    self.cleanup_failed_package(root_dir_name, reserved=reserved)
-                    continue
+                previous = self._catalog.plugins.get_by_module(module_path)
+                deferred = previous is not None and previous.import_deferred
+                plugin_disabled = module_path in inactivated_plugins
+                deferred_snapshot = (
+                    copy(previous) if deferred and not plugin_disabled else None
+                )
+                activating_deferred = (
+                    deferred_snapshot is not None or deferred_activation
+                )
 
-                plugin_config = None
-                schema_path = os.path.join(plugin_dir_path, "_conf_schema.json")
-                if os.path.exists(schema_path):
-                    with open(schema_path, encoding="utf-8-sig") as handle:
-                        plugin_config = AstrBotConfig(
-                            config_path=os.path.join(
-                                self._plugin_config_path,
-                                f"{root_dir_name}_config.json",
-                            ),
-                            schema=json.loads(handle.read()),
+                module: ModuleType | None = None
+                if not plugin_disabled or (previous is not None and not deferred):
+                    plugin_logger.info("Loading plugin %s ...", root_dir_name)
+                    try:
+                        module = await self.import_with_dependency_recovery(
+                            path=module_path,
+                            module_str=module_str,
+                            root_dir_name=root_dir_name,
+                            requirements_path=requirements_path,
+                            reserved=reserved,
                         )
+                    except Exception as exc:
+                        error_trace = traceback.format_exc()
+                        plugin_logger.error(error_trace)
+                        plugin_logger.error(
+                            "插件 %s 导入失败。原因：%s", root_dir_name, exc
+                        )
+                        has_load_error = True
+                        self._failed_plugins[root_dir_name] = (
+                            self._build_failed_plugin_record(
+                                root_dir_name=root_dir_name,
+                                plugin_dir_path=plugin_dir_path,
+                                reserved=reserved,
+                                error=exc,
+                                error_trace=error_trace,
+                            )
+                        )
+                        self.cleanup_failed_package(root_dir_name, reserved=reserved)
+                        self._restore_deferred_snapshot(deferred_snapshot)
+                        continue
+
+                plugin_config = self._load_plugin_config(plugin_dir_path, root_dir_name)
                 logo_path = os.path.join(plugin_dir_path, "logo.png")
-                if self._catalog.plugins.get_by_module(module_path) is not None:
+                if previous is not None and not deferred:
                     logger.warning(
                         "Plugin %s is already loaded; keeping its existing runtime.",
                         root_dir_name,
                     )
                     continue
+                if module is None:
+                    metadata = StarMetadata(
+                        module_path=module_path,
+                        root_dir_name=root_dir_name,
+                        reserved=reserved,
+                        activated=False,
+                    )
+                    metadata.import_deferred = True
+                    try:
+                        self._apply_plugin_metadata(
+                            metadata,
+                            plugin_dir_path,
+                            plugin_config,
+                            ignore_version_check=ignore_version_check,
+                            metadata_yaml=validated_metadata,
+                        )
+                    finally:
+                        plugin_logger = logging.LoggerAdapter(
+                            logger,
+                            {"plugin_name": metadata.name or root_dir_name},
+                        )
+                    if os.path.exists(logo_path):
+                        metadata.logo_path = logo_path
+                    self._publish_deferred_metadata(metadata, previous)
+                    failed_record = self._failed_plugins.get(root_dir_name)
+                    if (
+                        isinstance(failed_record, dict)
+                        and failed_record.get("reserved", False) == reserved
+                    ):
+                        self._failed_plugins.pop(root_dir_name, None)
+                    continue
+
                 declaration = collect_star_declaration(module)
                 if declaration is None:
                     raise Exception(
@@ -1013,7 +1094,7 @@ class PluginRuntimeLoader:
                     module=module,
                     root_dir_name=root_dir_name,
                     reserved=reserved,
-                    activated=module_path not in inactivated_plugins,
+                    activated=not plugin_disabled,
                 )
                 try:
                     plugin_name, plugin_author, plugin_id = self._apply_plugin_metadata(
@@ -1037,7 +1118,10 @@ class PluginRuntimeLoader:
                 self._catalog.register_adapter_descriptors(
                     self._catalog.module_prefix(metadata)
                 )
-                self._catalog.publish_plugin(metadata)
+                if previous is not None:
+                    self._publish_deferred_metadata(metadata, previous)
+                else:
+                    self._catalog.publish_plugin(metadata)
                 if metadata.activated:
                     self._instantiate_plugin(
                         metadata,
@@ -1060,6 +1144,15 @@ class PluginRuntimeLoader:
                 )
                 if self._after_module_materialized is not None:
                     self._after_module_materialized()
+                if activating_deferred:
+                    # Do not dispatch a newly registered command with its default settings.
+                    metadata.activated = False
+                    await sync_command_configs(
+                        self._execution_context.database,
+                        self._catalog.runtime_catalogs.handlers,
+                        module_path=module_path,
+                    )
+                    metadata.activated = True
                 await self._initialize_plugin_and_run_hooks(metadata)
                 failed_record = self._failed_plugins.get(root_dir_name)
                 if (
@@ -1082,6 +1175,7 @@ class PluginRuntimeLoader:
                     error_trace=errors,
                 )
                 self.cleanup_failed_package(root_dir_name, reserved=reserved)
+                self._restore_deferred_snapshot(deferred_snapshot)
 
         for handler in logging.root.handlers[:]:
             logging.root.removeHandler(handler)

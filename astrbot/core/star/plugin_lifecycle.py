@@ -655,11 +655,19 @@ class PluginLifecycle:
             after_module_materialized=module_cache.capture_staged_modules,
         )
 
+        inactivated_plugins = await self._preferences.global_get(
+            "inactivated_plugins",
+            [],
+        )
+        deferred_activation = (
+            current.import_deferred and module_path not in inactivated_plugins
+        )
         try:
             success, error = await staging_loader.load(
                 specified_module_path=module_path,
                 specified_dir_name=root_dir_name,
                 sync_command_configs_after_load=False,
+                deferred_activation=deferred_activation,
             )
             replacement = staging_catalog.plugins.get_by_module(module_path)
             if not success or replacement is None:
@@ -1033,22 +1041,27 @@ class PluginLifecycle:
         """Enable a disabled plugin and re-create its runtime generation."""
         async with self._lock:
             plugin = self._catalog.plugins.get_by_name(plugin_name)
-            if plugin is None:
+            if plugin is None or not plugin.module_path:
                 raise Exception(f"插件 {plugin_name} 不存在。")
-            inactivated_plugins: list = await self._preferences.global_get(
+            if plugin.activated:
+                return
+            original_inactivated_plugins = await self._preferences.global_get(
                 "inactivated_plugins",
                 [],
             )
-            inactivated_llm_tools: list = await self._preferences.global_get(
+            original_inactivated_llm_tools = await self._preferences.global_get(
                 "inactivated_llm_tools",
                 [],
             )
+            inactivated_plugins = list(original_inactivated_plugins)
+            inactivated_llm_tools = list(original_inactivated_llm_tools)
             if plugin.module_path in inactivated_plugins:
                 inactivated_plugins.remove(plugin.module_path)
             await self._preferences.global_put(
                 "inactivated_plugins", inactivated_plugins
             )
             module_prefix = self._catalog.module_prefix(plugin)
+            changed_tools: list[tuple[Any, bool]] = []
             for func_tool in self._catalog.runtime_catalogs.tools.func_list:
                 for tool in self._catalog.iter_tool_tree(func_tool):
                     if not self._catalog.tool_is_owned_by_module_prefix(
@@ -1058,17 +1071,40 @@ class PluginLifecycle:
                         continue
                     if tool.name in inactivated_llm_tools:
                         inactivated_llm_tools.remove(tool.name)
+                        changed_tools.append((tool, tool.active))
                         tool.active = True
             await self._preferences.global_put(
                 "inactivated_llm_tools",
                 inactivated_llm_tools,
             )
             success, error = await self._reload_unlocked(plugin_name)
-            if not success:
-                raise Exception(error or f"插件 {plugin_name} 启用失败。")
             current_plugin = self._catalog.plugins.get_by_name(plugin_name)
-            if current_plugin is not None:
-                current_plugin.activated = True
+            if not success or current_plugin is None or not current_plugin.activated:
+                for tool, previous_active in changed_tools:
+                    tool.active = previous_active
+                await self._preferences.global_put(
+                    "inactivated_plugins", list(original_inactivated_plugins)
+                )
+                await self._preferences.global_put(
+                    "inactivated_llm_tools", list(original_inactivated_llm_tools)
+                )
+                raise Exception(error or f"插件 {plugin_name} 启用失败。")
+            current_prefix = self._catalog.module_prefix(current_plugin)
+            for func_tool in self._catalog.runtime_catalogs.tools.func_list:
+                for tool in self._catalog.iter_tool_tree(func_tool):
+                    if not self._catalog.tool_is_owned_by_module_prefix(
+                        tool,
+                        current_prefix,
+                    ):
+                        continue
+                    if tool.name in inactivated_llm_tools:
+                        inactivated_llm_tools.remove(tool.name)
+                        tool.active = True
+            await self._preferences.global_put(
+                "inactivated_llm_tools",
+                inactivated_llm_tools,
+            )
+            current_plugin.activated = True
 
     async def terminate_plugin(self, metadata: StarMetadata) -> None:
         """Terminate one plugin instance and invoke unload hooks."""

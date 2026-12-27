@@ -1,6 +1,8 @@
 # 插件配置
 
-Star 可以在插件根目录提供 `_conf_schema.json`。AstrBot 会根据 schema 创建插件配置文件、在 WebUI 渲染表单，并在插件实例化时注入 `AstrBotConfig`。
+Star 可以在插件根目录提供 `config.schema.json`。AstrBot 会根据 schema 创建插件配置文件、在 WebUI 渲染表单，并在插件实例化时注入 `AstrBotConfig`。
+
+旧插件仍可使用 `_conf_schema.json`。两个文件同时存在时，AstrBot 只读取 `config.schema.json`。改名不会改变用户配置的保存位置；需要兼容仅支持旧文件名的 AstrBot 版本时，保留旧文件名即可。
 
 Schema 文件必须是**严格 JSON**，不能包含注释、尾随逗号或 Python 的 `True` / `False`。
 
@@ -267,6 +269,6 @@ class Main(Star):
 
 1. 保持同一键的类型稳定，或在插件初始化中执行明确迁移；
 2. 不要依赖已经从 schema 删除的隐藏字段继续保存数据；
-3. 用真实 JSON 解析 `_conf_schema.json`；
+3. 用真实 JSON 解析 `config.schema.json`；
 4. 在空配置、旧配置和 WebUI 保存/重载三条路径上测试；
 5. secret 字段不要写入日志、示例或错误详情。

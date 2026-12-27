@@ -1,6 +1,8 @@
 # Plugin Configuration
 
-A Star can provide `_conf_schema.json` at its plugin root. AstrBot uses the schema to create a plugin configuration file, render a WebUI form, and inject `AstrBotConfig` when instantiating the plugin.
+A Star can provide `config.schema.json` at its plugin root. AstrBot uses the schema to create a plugin configuration file, render a WebUI form, and inject `AstrBotConfig` when instantiating the plugin.
+
+AstrBot still supports `_conf_schema.json`. If both files exist, AstrBot reads only `config.schema.json`. Renaming the schema leaves the saved configuration location unchanged. Keep the legacy filename if your plugin needs to support older AstrBot versions.
 
 The schema must be **strict JSON**: no comments, trailing commas, or Python `True` / `False` values.
 
@@ -272,6 +274,6 @@ On a new version, AstrBot inserts missing schema defaults, adjusts the structure
 
 1. keep a key's type stable or perform an explicit migration during initialization;
 2. do not rely on removed hidden fields as persistent storage;
-3. parse `_conf_schema.json` as real JSON in tests;
+3. parse `config.schema.json` as real JSON in tests;
 4. test empty configuration, old configuration, and WebUI save/reload paths;
 5. never include secret values in logs, examples, or error details.

@@ -221,6 +221,34 @@ def test_load_plugin_i18n_reads_supported_locale_files(tmp_path: Path):
     }
 
 
+@pytest.mark.parametrize(
+    "filenames",
+    [
+        ("_conf_schema.json",),
+        ("config.schema.json",),
+        ("config.schema.json", "_conf_schema.json"),
+    ],
+)
+def test_plugin_config_schema_precedence(
+    plugin_manager_pm: PluginManager,
+    tmp_path: Path,
+    filenames: tuple[str, ...],
+):
+    plugin_path = tmp_path / "plugin"
+    plugin_path.mkdir()
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    for index, filename in enumerate(filenames):
+        schema = {f"field{index}": {"type": "string", "default": "hello"}}
+        (plugin_path / filename).write_text(json.dumps(schema), encoding="utf-8")
+
+    plugin_manager_pm.loader._plugin_config_path = str(config_path)
+    config = plugin_manager_pm.loader._load_plugin_config(str(plugin_path), "plugin")
+
+    assert config is not None
+    assert config == {"field0": "hello"}
+
+
 @pytest.mark.asyncio
 async def test_load_plugin_schema_accepts_utf8_bom(
     plugin_manager_pm: PluginManager, tmp_path: Path, monkeypatch

@@ -652,8 +652,10 @@ class PluginRuntimeLoader:
         plugin_dir_path: str,
         root_dir_name: str,
     ) -> AstrBotConfig | None:
-        schema_path = os.path.join(plugin_dir_path, "_conf_schema.json")
-        if not os.path.exists(schema_path):
+        schema_path = os.path.join(plugin_dir_path, "config.schema.json")
+        if not os.path.isfile(schema_path):
+            schema_path = os.path.join(plugin_dir_path, "_conf_schema.json")
+        if not os.path.isfile(schema_path):
             return None
         with open(schema_path, encoding="utf-8-sig") as handle:
             return AstrBotConfig(

@@ -19,7 +19,7 @@ yield event.plain_result(text)
 ```text
 your_plugin/
   metadata.yaml
-  _conf_schema.json
+  config.schema.json
   .astrbot-plugin/
     i18n/
       zh-CN.json
@@ -31,7 +31,7 @@ AstrBot 仅支持 `zh-CN.json` 和 `en-US.json`。文件内容必须是 JSON obj
 当当前语言没有对应翻译、某个字段缺失，或语言文件不存在时，AstrBot 会回退到默认文案：
 
 - 插件名称、卡片短描述和描述回退到 `metadata.yaml` 中的 `display_name`、`short_desc`、`desc`。
-- 配置项文案回退到 `_conf_schema.json` 中的 `description` 和 `hint`。
+- 配置项文案回退到 `config.schema.json` 中的 `description` 和 `hint`。
 
 ## 元数据
 
@@ -49,9 +49,9 @@ AstrBot 仅支持 `zh-CN.json` 和 `en-US.json`。文件内容必须是 JSON obj
 
 ## 配置项
 
-`config` 用于覆盖 `_conf_schema.json` 中的配置文案。结构按配置项名称嵌套。
+`config` 用于覆盖 `config.schema.json` 中的配置文案。结构按配置项名称嵌套。
 
-例如 `_conf_schema.json`：
+例如 `config.schema.json`：
 
 ```json
 {
@@ -124,7 +124,7 @@ Python 源码不要写死用户可见中英混排。指令 handler 回复后应 
 
 ## 嵌套配置
 
-如果 `_conf_schema.json` 中有 `object` 类型配置，翻译也按同样的字段结构继续嵌套。
+如果 `config.schema.json` 中有 `object` 类型配置，翻译也按同样的字段结构继续嵌套。
 
 ```json
 {

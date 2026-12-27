@@ -1228,6 +1228,67 @@ class TestPrepareLoopContexts:
         )
 
     @pytest.mark.asyncio
+    async def test_handoff_skips_the_selected_work_conversation(
+        self, mock_event, mock_context
+    ):
+        history = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": "answer"},
+        ]
+        selected = _loop_conversation(cid="work", history=history)
+        manager = _loop_context_manager(dialogue=selected, work=selected)
+        mock_context.conversation_manager = manager
+        assert (
+            await ma_request._prepare_loop_contexts(
+                mock_event,
+                mock_context,
+                selected,
+                is_work_run=False,
+                dual_loop_enabled=True,
+            )
+            == history
+        )
+        manager.get_conversation.assert_not_awaited()
+        assert mock_event.get_extra("_history_merge_base") == history
+
+    def test_handoff_keeps_whole_rounds_and_skips_incomplete_fragments(self):
+        history = [
+            {"role": "assistant", "content": "orphan"},
+            {"role": "user", "content": "unanswered"},
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": "in progress"},
+            {"role": "user", "content": "notice", "_turn_continuation": True},
+            {"role": "assistant", "content": "finished"},
+        ]
+        for n in range(3):
+            history.extend(
+                [
+                    {"role": "user", "content": f"task{n}"},
+                    {"role": "assistant", "content": f"reply{n}"},
+                ]
+            )
+        assert ma_request._provider_only_turns(history) == [
+            {**item, "_no_save": True} for item in history[2:]
+        ]
+        assert ma_request._provider_only_turns(history[:2]) == []
+
+    def test_handoff_requires_an_answer_after_tool_output(self):
+        history = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": "calling", "tool_calls": [{"id": "t"}]},
+            {"role": "tool", "content": "result", "tool_call_id": "t"},
+        ]
+        assert ma_request._provider_only_turns(history[:2]) == []
+        assert ma_request._provider_only_turns(history) == []
+        history.extend(
+            [
+                {"role": "assistant", "content": "done"},
+                {"role": "_checkpoint", "content": {"id": "checkpoint"}},
+            ]
+        )
+        assert ma_request._provider_only_turns(history)[-1]["content"] == "done"
+
+    @pytest.mark.asyncio
     async def test_handoff_is_bounded_to_recent_turns(self, mock_event, mock_context):
         """A long history hands over only its most recent whole turns."""
         own: list[dict] = []

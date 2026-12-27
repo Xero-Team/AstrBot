@@ -110,14 +110,8 @@ async def _prepare_file_attachments(event: AstrMessageEvent) -> None:
                     await reply_component.get_file()
 
 
-def _history_merge_fields(
-    base_history: object,
-    message_to_save: list[dict],
-    checkpoint_id: str | None,
-) -> tuple[list | None, int | None, int | None]:
-    if not isinstance(base_history, list):
-        return None, None, None
-    unit_start = next(
+def _current_turn_start(message_to_save: list[dict]) -> int | None:
+    return next(
         (
             index
             for index in range(len(message_to_save) - 1, -1, -1)
@@ -126,6 +120,16 @@ def _history_merge_fields(
         ),
         None,
     )
+
+
+def _history_merge_fields(
+    base_history: object,
+    message_to_save: list[dict],
+    checkpoint_id: str | None,
+) -> tuple[list | None, int | None, int | None]:
+    if not isinstance(base_history, list):
+        return None, None, None
+    unit_start = _current_turn_start(message_to_save)
     expected_total = len(message_to_save) + 1
     if checkpoint_id:
         expected_total += 1
@@ -772,11 +776,21 @@ class InternalAgentSubStage:
         run_id = event.get_extra("run_id")
         if run_id is None:
             run_id = getattr(getattr(event, "message_obj", None), "message_id", None)
-        base_history, unit_start, expected_total = _history_merge_fields(
-            event.get_extra("_history_merge_base"),
-            message_to_save,
-            checkpoint_id,
-        )
+        append_turn = loop_mode_of(event.get_extra("btw_loop")) == "work"
+        if append_turn:
+            # A caller can prefill a work request with earlier context. Only
+            # this turn belongs after the latest accepted work history.
+            start = _current_turn_start(message_to_save)
+            if start is None:
+                return None
+            message_to_save = message_to_save[start:]
+            base_history, unit_start, expected_total = None, None, None
+        else:
+            base_history, unit_start, expected_total = _history_merge_fields(
+                event.get_extra("_history_merge_base"),
+                message_to_save,
+                checkpoint_id,
+            )
         return build_pending_assistant_history(
             unified_msg_origin=event.unified_msg_origin,
             conversation_id=req.conversation.cid,
@@ -793,6 +807,7 @@ class InternalAgentSubStage:
             base_history=base_history,
             unit_start=unit_start,
             expected_total=expected_total,
+            append_turn=append_turn,
         )
 
     async def _capture_pending_history(

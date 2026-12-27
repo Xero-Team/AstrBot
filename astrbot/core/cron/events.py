@@ -1,5 +1,7 @@
+import asyncio
 import time
 import uuid
+from dataclasses import replace
 from typing import Any
 
 from astrbot.core.auth.models import (
@@ -18,7 +20,7 @@ from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
-from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
 
 
 class CronMessageEvent(AstrMessageEvent):
@@ -82,10 +84,38 @@ class CronMessageEvent(AstrMessageEvent):
     async def send_streaming(
         self, generator, use_fallback: bool = False
     ) -> PlatformSendResult:
-        last_result = self._success_send_result(message_count=0)
+        """Keep the transport outcome and accepted history of each real send."""
+        attempts: list[DeliveryAttempt] = []
         async for chain in generator:
-            last_result = await self.send(chain)
-        return last_result
+            if chain is None or chain.type == "break" or not chain.chain:
+                continue
+            # Capture the submitted text before an adapter can change the chain.
+            visible = chain.type not in {"reasoning", "tool_call"}
+            text = self._history_semantic_text(chain) if visible else ""
+            try:
+                result = await self.send(chain)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                result = None
+            if not isinstance(result, PlatformSendResult):
+                attempts.append(
+                    DeliveryAttempt(
+                        status="unknown",
+                        semantic_text=text,
+                        error_summary="platform streaming submission outcome unknown",
+                    )
+                )
+                continue
+            for attempt in result.to_delivery_attempts(semantic_text=text):
+                attempts.append(
+                    attempt if visible else replace(attempt, semantic_text="")
+                )
+        return PlatformSendResult.from_delivery_attempts(
+            attempts,
+            platform_id=self.get_platform_id(),
+            target=self.route_identity.target_id,
+        )
 
 
 def attach_cron_authorization(event: AstrMessageEvent, *, config_id: str) -> None:

@@ -5,10 +5,21 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from astrbot.core.agent.btw import runtime_registry
+from astrbot.core.agent.btw.conversation_report import compose_work_report
+from astrbot.core.agent.btw.submission import work_event_for
 from astrbot.core.agent.btw.types import WorkSessionStatus
 from astrbot.core.agent.btw.work_loop import WorkLoop
 from astrbot.core.agent.btw.work_sessions import WorkSessionManager
-from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
+from astrbot.core.agent.conversation_loop import ConversationLoop
+from astrbot.core.agent.llm_types import LLMResponse
+from astrbot.core.message.message_event_result import (
+    MessageChain,
+    MessageEventResult,
+    ResultContentType,
+)
+from astrbot.core.pipeline.process_stage.method.agent_sub_stages.third_party import (
+    ThirdPartyAgentSubStage,
+)
 from astrbot.core.pipeline.respond.stage import RespondStage
 from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
 from astrbot.core.pipeline.scheduler import PipelineScheduler
@@ -52,6 +63,9 @@ class WorkEvent:
 
     def set_result(self, result):
         self.result = result
+
+    def get_result(self):
+        return self.result
 
     def is_stopped(self):
         return self._stopped
@@ -512,6 +526,106 @@ async def test_rejected_result_delivery_marks_the_work_failed():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "report", "receipt_status", "work_status"),
+    [
+        (True, True, "accepted", WorkSessionStatus.COMPLETED),
+        (True, False, "partial", WorkSessionStatus.UNCONFIRMED),
+        (False, True, "partial", WorkSessionStatus.UNCONFIRMED),
+        (False, False, "failed", WorkSessionStatus.FAILED),
+    ],
+)
+async def test_streamed_tool_work_projects_only_accepted_chunks(
+    body, report, receipt_status, work_status
+):
+    async def parts():
+        yield MessageChain().message("body")
+
+    async def process(event):
+        event.set_result(
+            MessageEventResult()
+            .set_result_content_type(ResultContentType.STREAMING_RESULT)
+            .set_async_stream(parts())
+        )
+        yield
+
+    runtime = SimpleNamespace(
+        send_message=AsyncMock(
+            side_effect=[_accepted() if ok else _rejected() for ok in (body, report)]
+        ),
+        active_event_registry=ActiveEventRegistry(),
+        background_tasks=set(),
+    )
+    ctx = SimpleNamespace(
+        execution_context=runtime, astrbot_config={}, file_token_service=MagicMock()
+    )
+    request = SimpleNamespace(unified_msg_origin="test:FriendMessage:shared")
+    event = work_event_for(runtime, request, "task")
+    event.set_extra("locale", "en-US")
+    event._schedule_metric = MagicMock()
+    runtime.active_event_registry.register(event)
+    respond = ReceiptRespondStage()
+    await respond.initialize(ctx)
+    owner = ConversationLoop(SimpleNamespace(process=process))
+    owner.work_loop = WorkLoop(owner.agent_request, owner.work_sessions)
+    owner.configure_detached_work(
+        background_tasks=runtime.background_tasks,
+        result_dispatcher=respond.process,
+        event_finalizer=PipelineScheduler(ctx).finalize_detached_event,
+    )
+    try:
+        session = await owner.work_loop.schedule(event)
+        await asyncio.wait_for(asyncio.gather(*runtime.background_tasks), timeout=5)
+    finally:
+        await owner.close()
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == receipt_status
+    assert session.status is work_status
+    assert len(receipt.attempts) == runtime.send_message.await_count == 2
+    expected = ("body" if body else "") + (
+        "\n\n✅ Work task completed." if report else ""
+    )
+    assert receipt.history_text == expected
+    projection = event.get_extra("history_projection")
+    assert (projection.text if projection else "") == expected.strip()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted_body", [True, False])
+async def test_partial_delivery_retains_the_accepted_fragment_only(accepted_body):
+    executor = WorkResultExecutor()
+    fragments = (
+        [_accepted(), _rejected()] if accepted_body else [_rejected(), _accepted()]
+    )
+    scheduler, work, event = await setup_receipt_work(
+        executor, [_accepted(), *fragments]
+    )
+    respond = scheduler.stages[-1]
+    respond.enable_seg = True
+    respond.only_llm_result = False
+    respond.interval_method = "random"
+    respond.interval = (0, 0)
+
+    async def report(event, session_id):
+        compose_work_report(event, await work.sessions.get_by_id(session_id), "en-US")
+        await scheduler.deliver_detached_result(event)
+
+    work._result_reporter = report
+    try:
+        await _run_receipt_work(scheduler, work, executor, event)
+    finally:
+        await scheduler.close()
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "partial"
+    assert len(receipt.accepted_attempts) == 1
+    assert ("work result" in receipt.history_text) is accepted_body
+    assert ("Work task completed." in receipt.history_text) is not accepted_body
+    session = await work.sessions.get_for_origin(event.unified_msg_origin)
+    assert session.status is WorkSessionStatus.UNCONFIRMED
+    assert session.error == "Work result was only partially delivered."
+
+
+@pytest.mark.asyncio
 async def test_unconfirmed_result_delivery_is_not_reported_as_completed():
     """A send that raised proves neither delivery nor its absence."""
     executor = WorkResultExecutor()
@@ -551,6 +665,71 @@ class StoppingThirdPartyRunner(FakeThirdPartyRunner):
 
 def _third_party_chunk(text: str, kind: str = "llm_result"):
     return SimpleNamespace(type=kind, data={"chain": MessageChain().message(text)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("failure", ["chunk", "terminal", "both"])
+@pytest.mark.parametrize("report", [True, False])
+async def test_third_party_work_fails_the_webchat_run_once(
+    tmp_path, streaming, failure, report
+):
+    chunks = [_third_party_chunk("partial", "streaming_delta")]
+    if failure != "terminal":
+        chunks.append(_third_party_chunk("provider detail", "err"))
+    runner = FakeThirdPartyRunner(
+        chunks,
+        final_resp=LLMResponse(
+            role="assistant" if failure == "chunk" else "err",
+            result_chain=MessageChain().message("final detail"),
+        ),
+    )
+    queues = WebChatQueueManager()
+    coordinator = WebChatRunCoordinator(queues)
+    async with coordinator.open_run(session_id="shared", username="test") as run:
+        event = WorkEvent(run, queues, tmp_path)
+        event.set_extra("btw_detached_work", True)
+        event.set_extra("btw_loop", "work")
+        stage = ThirdPartyAgentSubStage()
+        if streaming:
+            execution = stage._handle_streaming_response(
+                runner=runner,
+                event=event,
+                custom_error_message="safe reply",
+                close_runner_once=runner.close,
+                mark_stream_consumed=MagicMock(),
+            )
+        else:
+            execution = stage._handle_non_streaming_response(
+                runner=runner,
+                event=event,
+                stream_to_general=False,
+                custom_error_message="safe reply",
+            )
+        async for _ in execution:
+            if event.result is None:
+                continue
+            if report:
+                compose_work_report(event, None, "en-US")
+            if streaming:
+                async for chunk in event.result.async_stream:
+                    await event.send(chunk)
+            else:
+                await event.send(event.result)
+        await event.send(None)
+        records = []
+        while not run.back_queue.empty():
+            records.append(await coordinator.next_result(run))
+        assert [r["type"] for r in records] == (
+            ["plain", "error", "end"] if streaming else ["error", "end"]
+        )
+        if streaming:
+            assert records[0]["data"] == "partial"
+        assert records[-2]["data"] == {
+            "code": "provider_error",
+            "message": "safe reply",
+        }
+        assert run.status == "failed"
 
 
 def _work_event(tmp_path, request_id: str = "first"):

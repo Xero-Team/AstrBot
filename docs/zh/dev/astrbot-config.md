@@ -357,7 +357,7 @@ Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置
 
 同一个页面还维护 `btw.cli_providers`，那是另一份列表：每个 CLI 一份 provider 列表，由操作者手动切换。点「启用」会把选中的 provider 写进该 CLI 在本机的全局配置——Claude Code 写 `~/.claude/settings.json` 的 `env` 块，Codex 在 `~/.codex/config.toml` 顶部写一段受管区块、密钥存进 `~/.codex/auth.json`。首次写入前原文件会被完整备份一次，「取回」用该备份还原并清掉 AstrBot 写入的密钥。代理没有配置自己的 `providers` 预设时，委派任务读的就是这个文件：在这里切换 provider，任务与你手动启动的会话用的是同一份配置。切换改写了不属于 AstrBot 的文件，因此按 `coding_cli.config.write` 授权并要求 step-up。
 
-任务完成后，`btw.work_loop.report_via_conversation`（默认 `true`）让工作循环把结果交给对话循环合成一条汇报：代理的回答在前，随后是完成状态与产物路径。流式结果的中间分片不受影响，只有最终结果带上汇报，且同一次运行只追加一次。关闭此项后结果由工作循环直接投递。
+`btw.work_loop.report_via_conversation` 默认开启。最终回答末尾附上一次执行状态和产物列表，流式输出在正文结束后追加。工具调用前的说明不会提前宣布完成。关闭后由工作循环直接回复。若平台只接收部分消息或未确认送达，原本成功的任务会标记为 `unconfirmed`，发送失败时标记为 `failed`。
 
 ## BTW 编码 CLI 的全局配置切换
 

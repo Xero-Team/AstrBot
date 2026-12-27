@@ -60,10 +60,31 @@ async def _add_chat_request_stats(conn: AsyncConnection) -> None:
     await conn.run_sync(SQLModel.metadata.create_all)
 
 
+async def _add_cron_interval_columns(conn: AsyncConnection) -> None:
+    """Add fixed-interval scheduling columns to ``cron_jobs``.
+
+    ``create_all`` does not alter existing tables, so a store created before
+    this revision keeps its original ``cron_jobs`` columns. The step is
+    conditional because a fresh store already has both columns from the
+    baseline.
+    """
+    result = await conn.exec_driver_sql("PRAGMA table_info(cron_jobs)")
+    columns = {str(row["name"]) for row in result.mappings()}
+    for column, sql_type in (
+        ("interval_seconds", "INTEGER"),
+        ("interval_anchor_at", "DATETIME"),
+    ):
+        if column not in columns:
+            await conn.exec_driver_sql(
+                f"ALTER TABLE cron_jobs ADD COLUMN {column} {sql_type}",
+            )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create current schema", _initial_schema),
     Migration(2, "add conversation shares", _add_conversation_shares),
     Migration(3, "add dashboard external identities", _add_external_identities),
     Migration(4, "add UMO sender names", _add_umo_senders),
     Migration(5, "add chat request statistics", _add_chat_request_stats),
+    Migration(6, "add cron interval scheduling columns", _add_cron_interval_columns),
 )

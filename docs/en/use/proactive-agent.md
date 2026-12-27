@@ -41,6 +41,17 @@ All members of a group conversation can list every task created in that group, a
 
 Agent-created tasks use the active profile's `timezone` when it is set to an IANA time-zone name such as `Asia/Shanghai`. Recurring schedules and naive one-time timestamps are interpreted in that time zone, and task times shown in Agent responses are converted to it. If the setting is empty or invalid, the system time zone is used; an invalid value is not persisted as the task time zone. You can also provide an explicit offset in a one-time ISO timestamp, for example `2026-02-02T08:00:00+08:00`.
 
+### Fixed-interval schedules
+
+Select **Interval** for **Execution time** in the Future Tasks dialog, enter a positive integer and a unit (minutes, hours, or days), and save. Every 40 minutes always means 40 elapsed minutes; every 24 hours always means 24 elapsed hours, including across hour and day boundaries.
+
+- The first run occurs one full interval after saving. Changing the interval starts a new timing period at the time of saving.
+- Restarting, disabling and re-enabling, or editing other fields such as the name or task requirements preserves the original timing anchor. Missed periods during downtime are skipped; execution resumes at the next time on the original schedule.
+- A day means 24 elapsed hours. The local clock time can change across daylight saving transitions. Choose **Daily** for a fixed local time each day.
+- Older interval tasks only contain a Cron expression, so their original input cannot be recovered. After upgrading, they appear as **Custom Cron** and retain their existing Cron schedule. To use a true fixed interval, edit the task, select **Interval**, and enter the intended value again; saving starts a new timing period.
+
+The API represents intervals as `interval_seconds`, accepting positive multiples of 60 up to 2147483647 seconds. The server manages `interval_anchor_at`. An interval cannot be combined with Cron or a one-shot execution time.
+
 ### Supported Platforms
 
 Tasks can be created from any platform session, but the result can be delivered back only through adapters that implement proactive sending. Current built-in adapters include:

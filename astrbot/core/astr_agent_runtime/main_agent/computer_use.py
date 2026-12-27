@@ -122,6 +122,8 @@ def _build_local_mode_prompt() -> str:
         "Local computer tools are available subject to your role's file and execution permissions. "
         f"Current operating system: {system_name}. "
         f"{shell_hint}{windows_hint} "
-        "Long-running commands return managed sessions; use astrbot_shell_session "
-        "with write_line for line-oriented programs."
+        "Long-running commands return managed sessions. Manage those sessions with "
+        "`astrbot_shell_session`; its actions are `list`, `poll`, `write`, "
+        "`write_line`, `interrupt`, and `terminate`. Use `write_line` for "
+        "line-oriented programs."
     )

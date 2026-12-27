@@ -688,6 +688,19 @@ def test_local_mode_prompt_ignores_windows_shell_on_non_windows():
     assert "PowerShell" not in prompt
 
 
+def test_local_mode_prompt_lists_shell_session_actions():
+    with patch(
+        "astrbot.core.astr_agent_runtime.main_agent.computer_use.platform.system",
+        return_value="Linux",
+    ):
+        prompt = ma_computer_use._build_local_mode_prompt()
+
+    assert "`astrbot_shell_session`" in prompt
+    for action in ("list", "poll", "write", "write_line", "interrupt", "terminate"):
+        assert f"`{action}`" in prompt
+    assert "write raw text" not in prompt
+
+
 class TestMainAgentBuildConfig:
     """Tests for MainAgentBuildConfig dataclass."""
 

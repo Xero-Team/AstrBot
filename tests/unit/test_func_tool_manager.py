@@ -499,9 +499,7 @@ async def test_execute_shell_reports_network_policy_only_on_failure(
     )
     error = await ExecuteShellTool().call(context, command="echo done", timeout=10)
     expected_suffix = (
-        f"\n{shell_tools.LOCAL_NETWORK_POLICY_NOTICE}"
-        if network_mode == "off"
-        else ""
+        f"\n{shell_tools.LOCAL_NETWORK_POLICY_NOTICE}" if network_mode == "off" else ""
     )
     assert error == f"Error executing command: boom{expected_suffix}"
 
@@ -552,8 +550,6 @@ async def test_shell_session_reports_network_policy_only_on_failure(
         context, action="poll", session_id="sh_test", yield_time_ms=0
     )
     expected_suffix = (
-        f"\n{shell_tools.LOCAL_NETWORK_POLICY_NOTICE}"
-        if network_mode == "off"
-        else ""
+        f"\n{shell_tools.LOCAL_NETWORK_POLICY_NOTICE}" if network_mode == "off" else ""
     )
     assert error == f"Error managing shell session: boom{expected_suffix}"

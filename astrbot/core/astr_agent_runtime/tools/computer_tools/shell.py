@@ -157,7 +157,11 @@ class ExecuteShellTool(FunctionTool):
                 yield_time_ms=0 if background else yield_time_ms,
                 allowed_root=str(current_workspace_root),
             )
-            if local_policy and not local_policy.allow_network and _shell_failed(result):
+            if (
+                local_policy
+                and not local_policy.allow_network
+                and _shell_failed(result)
+            ):
                 result = {"policy_notice": LOCAL_NETWORK_POLICY_NOTICE, **result}
             return json.dumps(result, ensure_ascii=False)
         except Exception as e:
@@ -295,7 +299,11 @@ class ShellSessionTool(FunctionTool):
                     )
                 else:
                     return f"Error managing shell session: unsupported action {action}."
-            if local_policy and not local_policy.allow_network and _shell_failed(result):
+            if (
+                local_policy
+                and not local_policy.allow_network
+                and _shell_failed(result)
+            ):
                 result = {"policy_notice": LOCAL_NETWORK_POLICY_NOTICE, **result}
             return json.dumps(result, ensure_ascii=False)
         except asyncio.CancelledError:

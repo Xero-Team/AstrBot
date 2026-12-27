@@ -1900,12 +1900,14 @@ class PluginContext:
         allow_core_actions: bool = False,
     ) -> PluginContext:
         """Create a plugin-scoped SDK view with a restricted authz capability."""
-
+        storage = self.storage
+        if not isinstance(storage, PluginStorageCapability):
+            raise RuntimeError("Cannot scope an already plugin-scoped context")
         return PluginContext(
             messages=self.messages,
             models=self.models,
             tools=self.tools,
-            storage=self.storage.for_plugin(plugin_id),
+            storage=storage.for_plugin(plugin_id),
             preferences=self.preferences,
             config=self.config,
             conversations=self.conversations,

@@ -2322,8 +2322,7 @@ class TestEnsurePromptAndSkills:
             assert "astrbot_execute_shell" not in tool_names
             assert "astrbot_execute_python" not in tool_names
             assert (
-                LOCAL_NETWORK_POLICY_NOTICE
-                not in result.provider_request.system_prompt
+                LOCAL_NETWORK_POLICY_NOTICE not in result.provider_request.system_prompt
             )
         finally:
             if result.reset_coro:

@@ -347,9 +347,9 @@ Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置
 
 工作循环通过 `delegate_coding_task` 交办一次写入任务：任务文本写入 `<btw.work_loop.workspace_root>/<会话 ID>-<代理 ID>-<运行 ID>/TASK.md`，`workspace_root` 留空时使用数据目录下的 `btw/workspaces`。每次委派都会新建一个带运行 ID 的目录，因此同一会话的两次委派不会互相覆盖。代理在该目录中运行，完整输出记录到同目录的 `output.log`。stdout 的 NDJSON 会逐行解析为统一事件，实时追加到 `events.jsonl`，并把运行摘要写入 `run.json`；Trace 页记录 `coding_agent_start`、`coding_agent_event` 与 `coding_agent_end`，`/work status` 显示代理、最新动作、事件数和工具调用数，Dashboard 的 **更多功能 → BTW 委派运行**（`/btw/runs`）显示同一份工作会话与事件时间线。后端 `GET /api/v1/btw/work-sessions` 只接受 Dashboard 会话，开发者 API key 会被拒绝。Claude Code、Codex 与 OpenCode 各自只有一个流适配器；OpenCode 适配器同时兼容 v1 的 `callID` 与 v2 的 `id` 工具字段。新增同类 CLI 时复用这套事件模型，而不是在 runner 里分支解析。任务结束后工作循环读回状态、退出码、产物路径与代理的最终消息；产物是运行前后的差集——git 工作树取 `git status --porcelain` 的变化与运行期间的提交，普通目录取运行开始后写入的文件——在报告里以工作区根目录为基准给出相对路径，不暴露本机数据目录的绝对位置，最多 50 项。代理退出后仍留在其进程组或 Job Object 中的子进程会被一并结束，超时、取消与正常结束都是如此，因此一次委派不会留下还在写盘的遗留进程。
 
-每个代理还可以带一份 `providers` 预设列表与 `active_provider`：Dashboard 已不再编辑它们（代理用的 provider 改由 **更多功能 → 第三方agent配置** 页面切换该 CLI 自己的配置），但配置文件里手写的预设仍按下面的规则生效。预设的 `base_url`、`model` 会写进该 CLI 自己的配置层：Claude Code 用 `--settings` 指向数据目录下的 settings 文件，Codex 用 `--profile astrbot-btw-<代理 ID>` 叠加 `$CODEX_HOME/astrbot-btw-<代理 ID>.config.toml`，OpenCode 则通过子进程的 `OPENCODE_CONFIG_CONTENT` 注入内联 provider 配置，不生成持久化文件。每个代理各用一份 Codex 配置层，两个代理同时运行时不会互相覆盖。密钥不落盘，只在拉起子进程时通过环境变量传入——Claude Code 读 `ANTHROPIC_AUTH_TOKEN`，Codex 由配置层的 `env_key` 指向按代理 ID 命名的变量——因此持久化的只有端点与模型。切换 provider 不会改写用户的全局 CLI 配置。预设既无 `base_url` 也无 `api_key` 时视为“官方登录”，不写任何配置层，代理沿用用户自己的登录。
+手写配置可以为 Claude Code、Codex 和 OpenCode 指定 `providers` 和 `active_provider`。若未指定或指定的预设无效，AstrBot 使用首个可用预设。选中含 `base_url` 或 `api_key` 的预设后，AstrBot 为这次委派附加配置层。Claude Code 通过 `--settings` 读取数据目录中的文件，Codex 通过 `--profile` 读取 `$CODEX_HOME/astrbot-btw-<代理标识>-<预设后缀>.config.toml`，OpenCode 从 `OPENCODE_CONFIG_CONTENT` 读取内联配置。如果代理环境变量中的 `CODEX_HOME` 是相对路径，起点为任务目录。文件名会区分中文、大小写转换及被截断的 ID。预设后缀根据生效的非密钥配置生成，同名代理在不同配置档使用不同预设时不会互相覆盖。重复运行或仅更换密钥会复用原有配置层。代理预设的密钥通过子进程环境传递，不写入生成的配置层。代理模型留空时优先使用当前预设的模型，其次沿用 CLI 默认值。自定义命令使用条目中的 `env` 设置。
 
-同一个页面还维护 `btw.cli_providers`，那是另一份列表：每个 CLI 一份 provider 列表，由操作者手动切换。点「启用」会把选中的 provider 写进该 CLI 在本机的全局配置——Claude Code 写 `~/.claude/settings.json` 的 `env` 块，Codex 在 `~/.codex/config.toml` 顶部写一段受管区块、密钥存进 `~/.codex/auth.json`。首次写入前原文件会被完整备份一次，「取回」用该备份还原并清掉 AstrBot 写入的密钥。代理没有配置自己的 `providers` 预设时，委派任务读的就是这个文件：在这里切换 provider，任务与你手动启动的会话用的是同一份配置。切换改写了不属于 AstrBot 的文件，因此按 `coding_cli.config.write` 授权并要求 step-up。
+手动切换使用独立的 `btw.cli_providers` 列表，具体行为见下方的全局配置说明。
 
 任务完成后，`btw.work_loop.report_via_conversation`（默认 `true`）让工作循环把结果交给对话循环合成一条汇报：代理的回答在前，随后是完成状态与产物路径。流式结果的中间分片不受影响，只有最终结果带上汇报，且同一次运行只追加一次。关闭此项后结果由工作循环直接投递。
 
@@ -359,11 +359,11 @@ Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置
 
 点击「启用」并确认后，页面会先将本页所有未保存的 provider 变更保存到运行中的配置档，再按所选条目的 `id` 切换 CLI。保存失败或取消验证时不会切换；如果保存需要 TOTP 验证码，完成验证并保存成功后，再点一次「启用」。CLI 文件写入仍需单独的 step-up 验证。
 
-委派任务不受这里的切换影响：一次运行加载自己那份配置层，不读这些文件。这里切换的是该 CLI 在本机的配置，也就是你手动开会话时用的配置。
+没有可用预设，或生效的预设没有端点也没有密钥时，AstrBot 不附加独立的 provider 配置层。CLI 会按自身规则读取环境变量、登录状态和本机配置。因此手动切换全局配置可能影响这些委派。即使附加了配置层，未指定的选项仍由 CLI 决定。
 
-这是 AstrBot 唯一一处写进自己数据目录之外的地方。目标文件在第一次写入前备份一次（`.astrbot-backup`，由“收回”还原），写入是原子的（`mkstemp` + `fsync` + `os.replace` + 目录 fsync），持有凭据的文件权限为 `0o600`，响应只报告是否存有密钥、从不返回其值。Claude Code 走 `~/.claude/settings.json` 的 `env`（`ANTHROPIC_BASE_URL`、`ANTHROPIC_MODEL`、`ANTHROPIC_AUTH_TOKEN`），逐键合并、其余内容原样保留。Codex 的 TOML 标准库能读不能写，改写一个解析不了的文件会丢掉用户的注释，因此 AstrBot 的键写进文件顶部一段注释分隔的区块（TOML 要求顶层键排在所有表之前），其余部分逐字节保留，凭据写进 `auth.json`。
+首次切换前已有配置文件时，AstrBot 保存一份 `.astrbot-backup`，收回时恢复原件，覆盖首次切换后的手工编辑。如果要保留这些编辑，请先另存一份。若文件原本不存在，系统用 `.astrbot-created` 记录这一点，后续切换不会把上次生成的配置当作原件。收回时移除托管内容并保留其他新增设置。写入通过临时文件和原子替换完成，含凭据的文件权限为 `0o600`。响应只说明是否已保存密钥。
 
-两类文件会被拒绝而不是被覆盖：存在但读不成 JSON 对象的 `settings.json`（例如带注释的 JSONC 或数组），以及有起始标记却没有结束标记的 Codex 区块——后者的边界无从得知，猜错会让文件每切换一次就多出一段。状态路由要求 `platform.read`；切换与收回要求高风险动作 `coding_cli.config.write`，因此需要 step-up。
+Claude Code 的设置写入 `~/.claude/settings.json` 的 `env`，使用 `ANTHROPIC_BASE_URL`、`ANTHROPIC_MODEL`、`ANTHROPIC_AUTH_TOKEN`。Codex 的设置写入 `~/.codex/config.toml` 的标记区块，密钥写入 `~/.codex/auth.json`。切换前会检查 JSON 对象及 TOML 输入和生成结果。无法解析、重复定义或区块未闭合时停止写入。查看状态需要 `platform.read`，切换与收回需要 `coding_cli.config.write` 和额外验证。
 
 ## WebUI 与认证
 

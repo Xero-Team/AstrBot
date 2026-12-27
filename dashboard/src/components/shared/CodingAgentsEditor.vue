@@ -6,18 +6,15 @@
   enforces in `astrbot/core/agent/btw/coding_agents.py`; that module stays the
   source of truth, and a change there has to be mirrored here.
 
-  A preset list used to live inside each entry, naming the endpoint the run was
-  layered with.  The Dashboard stopped offering it: a CLI's provider is switched
-  on the third-party agent page, which rewrites that CLI's own configuration,
-  and a delegated run reads the same file.  Saving here drops the stored preset
-  fields, so a profile cannot keep an invisible setting alive.
+  File-defined presets can override the provider chosen on the third-party
+  agent page. Keep them until the operator explicitly clears them for one agent.
 
   Nothing is emitted until the operator edits something.  The configuration page
   treats a change to the profile as unsaved work, so normalizing on load would
   raise that banner before anyone typed.
 -->
 <template>
-  <div class="coding-agents-editor">
+  <div ref="editor" class="coding-agents-editor">
     <v-alert density="compact" variant="tonal" type="info" class="mb-3">
       {{ tm('codingAgentsEditor.hint') }}
     </v-alert>
@@ -47,7 +44,7 @@
 
     <v-card
       v-for="(entry, index) in entries"
-      :key="agentKeys[index]"
+      :key="rowKey(entry)"
       class="coding-agents-editor__agent mb-4"
       variant="outlined"
     >
@@ -79,6 +76,7 @@
             variant="text"
             :disabled="index === 0"
             :title="tm('codingAgentsEditor.moveUp')"
+            @mousedown.prevent
             @click="moveAgent(index, -1)"
           />
           <v-btn
@@ -88,6 +86,7 @@
             variant="text"
             :disabled="index === entries.length - 1"
             :title="tm('codingAgentsEditor.moveDown')"
+            @mousedown.prevent
             @click="moveAgent(index, 1)"
           />
           <v-btn
@@ -103,6 +102,23 @@
       </v-card-title>
 
       <v-card-text>
+        <v-alert
+          v-if="hasPresets(entry)"
+          class="coding-agents-editor__presets mb-2"
+          density="compact"
+          variant="tonal"
+          type="info"
+        >
+          {{ tm('codingAgentsEditor.presetHint') }}
+          <v-btn
+            class="coding-agents-editor__clear-presets"
+            variant="text"
+            size="small"
+            @click="clearPresets(entry)"
+          >
+            {{ tm('codingAgentsEditor.clearPresets') }}
+          </v-btn>
+        </v-alert>
         <v-alert
           v-for="warning in warningsFor(index)"
           :key="warning"
@@ -313,8 +329,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onUpdated, toRaw, useTemplateRef } from 'vue';
 import { useModuleI18n } from '@/i18n/composables';
+import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
 import ListConfigItem from './ListConfigItem.vue';
 
 type AgentType = 'claude_code' | 'codex' | 'opencode' | 'custom';
@@ -375,6 +392,16 @@ const emit = defineEmits<{
 }>();
 
 const { tm } = useModuleI18n('features/config');
+const confirmDialog = useConfirmDialog();
+
+// IDs are editable and may be empty or duplicated. Keep keys out of the profile.
+const rowKeys = new WeakMap<object, symbol>();
+function rowKey(entry: object): symbol {
+  const raw = toRaw(entry);
+  const key = rowKeys.get(raw) ?? Symbol();
+  rowKeys.set(raw, key);
+  return key;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -423,8 +450,8 @@ function projectAgent(raw: unknown): CodingAgent | null {
   const type = CODING_AGENT_TYPES.includes(raw.type as AgentType)
     ? (raw.type as AgentType)
     : 'claude_code';
-  return {
-    ...withoutPresets(raw),
+  const entry: CodingAgent = {
+    ...raw,
     id: text(raw.id).trim(),
     name: text(raw.name),
     type,
@@ -451,21 +478,31 @@ function projectAgent(raw: unknown): CodingAgent | null {
       MIN_MAX_OUTPUT_CHARS,
     ),
   };
+  rowKeys.set(entry, rowKey(raw));
+  return entry;
 }
 
-/**
- * Drop the preset fields this editor no longer owns.
- *
- * They are still honored by the backend, but the Dashboard stopped offering
- * them -- the CLI's provider is switched on the third-party agent page -- so a
- * profile that still carries them would otherwise keep an invisible setting
- * alive, and a save here has to be able to remove it.
- */
-function withoutPresets(raw: Record<string, unknown>): Record<string, unknown> {
-  const rest = { ...raw };
-  delete rest.providers;
-  delete rest.active_provider;
-  return rest;
+function hasPresets(entry: CodingAgent) {
+  return (
+    Boolean(text(entry.active_provider).trim()) ||
+    (Array.isArray(entry.providers) && entry.providers.length > 0)
+  );
+}
+
+async function clearPresets(entry: CodingAgent) {
+  const confirmed = await askForConfirmation(
+    tm('codingAgentsEditor.clearPresetsConfirm', {
+      name: entry.name || entry.id || tm('codingAgentsEditor.newAgent'),
+    }),
+    confirmDialog,
+  );
+  if (!confirmed) return;
+  const index = entries.value.findIndex((row) => rowKey(row) === rowKey(entry));
+  if (index < 0) return;
+  const next = { ...entries.value[index] };
+  delete next.providers;
+  delete next.active_provider;
+  replaceAgent(index, next);
 }
 
 const entries = computed<CodingAgent[]>(() =>
@@ -480,31 +517,15 @@ function commit(next: CodingAgent[]) {
   emit('update:modelValue', next);
 }
 
-/**
- * A stable key per entry, so a card follows its agent rather than its slot.
- *
- * The id names the entry, so it is what a card is keyed on; an entry without
- * one -- or sharing one with a neighbour, which the warnings above tell the
- * operator about -- falls back to its position, which is then all it has.
- */
-function entryKeys(items: { id: string }[]): string[] {
-  const seen = new Map<string, number>();
-  for (const item of items) {
-    seen.set(item.id, (seen.get(item.id) ?? 0) + 1);
-  }
-  return items.map((item, index) =>
-    item.id && seen.get(item.id) === 1 ? item.id : `#${index}`,
-  );
+function replaceAgent(index: number, replacement: CodingAgent) {
+  const next = [...entries.value];
+  rowKeys.set(replacement, rowKey(next[index]));
+  next[index] = replacement;
+  commit(next);
 }
 
-const agentKeys = computed(() => entryKeys(entries.value));
-
 function patchAgent(index: number, patch: Partial<CodingAgent>) {
-  commit(
-    entries.value.map((entry, i) =>
-      i === index ? { ...entry, ...patch } : entry,
-    ),
-  );
+  replaceAgent(index, { ...entries.value[index], ...patch });
 }
 
 function uniqueId(existing: string[], base: string): string {
@@ -545,9 +566,23 @@ function removeAgent(index: number) {
   commit(entries.value.filter((_, i) => i !== index));
 }
 
+// Moving a keyed card can briefly detach its input and give focus to the body.
+const editor = useTemplateRef<HTMLElement>('editor');
+let focusAfterMove: HTMLElement | undefined;
+onUpdated(() => {
+  if (focusAfterMove?.isConnected && document.activeElement === document.body) {
+    focusAfterMove.focus({ preventScroll: true });
+  }
+  focusAfterMove = undefined;
+});
+
 function moveAgent(index: number, delta: number) {
   const target = index + delta;
   if (target < 0 || target >= entries.value.length) return;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && editor.value?.contains(active)) {
+    focusAfterMove = active;
+  }
   const next = [...entries.value];
   [next[index], next[target]] = [next[target], next[index]];
   commit(next);
@@ -627,10 +662,3 @@ function warningsFor(index: number): string[] {
   return warnings;
 }
 </script>
-
-<style scoped>
-.coding-agents-editor__provider {
-  border-inline-start: 2px solid
-    rgba(var(--v-border-color), var(--v-border-opacity));
-}
-</style>

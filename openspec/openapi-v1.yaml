@@ -8189,7 +8189,7 @@ components:
         interval_seconds:
           type:
             - integer
-            - "null"
+            - 'null'
           minimum: 60
           maximum: 2147483647
           multipleOf: 60

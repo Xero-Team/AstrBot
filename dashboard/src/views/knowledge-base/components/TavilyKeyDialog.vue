@@ -53,10 +53,9 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import { configProfileApi } from '@/api/v1';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
-import { runConfigMutationWithStepUp, stepUpHeaders } from '@/utils/stepUp';
+import { useDefaultProfileUpdate } from '@/composables/useConfigProfileSave';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import { useModuleI18n } from '@/i18n/composables';
 
@@ -91,6 +90,7 @@ const {
   submitStepUp,
   cancelStepUp,
 } = useDashboardStepUp();
+const defaultProfile = useDefaultProfileUpdate<DashboardConfig>(requestStepUp);
 
 watch(
   () => props.modelValue,
@@ -118,15 +118,7 @@ const saveKey = async () => {
   saving.value = true;
   try {
     // 1. 获取当前配置
-    const configResponse = await configProfileApi.get('default');
-
-    if (configResponse.data.status !== 'ok') {
-      throw new Error('获取当前配置失败');
-    }
-
-    const payload = configResponse.data.data as
-      { config?: DashboardConfig } | undefined;
-    const currentConfig: DashboardConfig = payload?.config || {};
+    const { config: currentConfig, revision } = await defaultProfile.read();
 
     // 2. 更新配置
     if (!currentConfig.provider_settings) {
@@ -146,16 +138,7 @@ const saveKey = async () => {
     }
 
     // 3. 保存整个配置
-    const saveResponse = await runConfigMutationWithStepUp(
-      (stepUp) =>
-        configProfileApi.update(
-          'default',
-          currentConfig,
-          stepUp ? { headers: stepUpHeaders(stepUp) } : undefined,
-        ),
-      'default',
-      requestStepUp,
-    );
+    const saveResponse = await defaultProfile.update(currentConfig, revision);
     if (!saveResponse) return;
 
     if (saveResponse.data.status === 'ok') {

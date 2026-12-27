@@ -25,13 +25,32 @@
             color="primary"
             prepend-icon="mdi-content-save"
             :loading="saving"
-            :disabled="!loaded || saving || !hasUnsavedChanges"
+            :disabled="!canSave"
             @click="save()"
           >
             {{ saving ? tm('btwPage.saving') : tm('btwPage.save') }}
           </v-btn>
         </div>
       </div>
+
+      <v-card
+        v-if="loaded || scopeOptions.length > 1"
+        class="btw-page__scope"
+        rounded="md"
+        variant="outlined"
+      >
+        <v-select
+          :model-value="scope"
+          class="btw-page__scope-select"
+          :items="scopeOptions"
+          :label="tm('btwPage.appliesTo')"
+          :hint="tm('btwPage.appliesToHint')"
+          persistent-hint
+          density="compact"
+          variant="outlined"
+          @update:model-value="onScopeChange"
+        />
+      </v-card>
 
       <v-alert
         v-if="loadFailed"
@@ -42,7 +61,7 @@
       >
         {{ tm('btwPage.loadError') }}
         <template #append>
-          <v-btn size="small" variant="text" @click="loadAll">
+          <v-btn size="small" variant="text" @click="loadProfile">
             {{ tm('btwPage.retry') }}
           </v-btn>
         </template>
@@ -71,19 +90,17 @@
           </v-btn>
         </div>
 
-        <v-card class="btw-page__scope" rounded="md" variant="outlined">
-          <v-select
-            :model-value="scope"
-            class="btw-page__scope-select"
-            :items="scopeOptions"
-            :label="tm('btwPage.appliesTo')"
-            :hint="tm('btwPage.appliesToHint')"
-            persistent-hint
-            density="compact"
-            variant="outlined"
-            @update:model-value="onScopeChange"
-          />
-        </v-card>
+        <ConfigRevisionConflict v-if="revisionConflict" @reload="loadProfile" />
+        <v-alert
+          v-for="error in validationErrors"
+          :key="error"
+          class="btw-page__validation mb-3"
+          density="compact"
+          variant="tonal"
+          type="error"
+        >
+          {{ error }}
+        </v-alert>
 
         <AstrBotCoreConfigWrapper
           v-if="hasBtwSections"
@@ -125,6 +142,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
 import { configProfileApi, type OpenConfig } from '@/api/v1';
+import ConfigRevisionConflict from '@/components/config/ConfigRevisionConflict.vue';
 import AstrBotCoreConfigWrapper from '@/components/config/AstrBotCoreConfigWrapper.vue';
 import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
@@ -169,13 +187,16 @@ const scopeOptions = ref<{ title: string; value: string }[]>([
   { title: tm('configSelection.defaultConfig'), value: SYSTEM_SCOPE },
 ]);
 
-const configData = ref<OpenConfig>({});
-const metadata = ref<OpenConfig>({});
 /** Remounts the editor after a reload so it re-reads the new value. */
 const configKey = ref(0);
 
 const {
+  configData,
+  metadata,
   loaded,
+  canSave,
+  revisionConflict,
+  validationErrors,
   loadFailed,
   savedSnapshot,
   saving,
@@ -184,15 +205,14 @@ const {
   snackbar,
   snackMessage,
   snackColor,
-  markLoaded,
-  markLoadFailed,
+  loadProfile,
   hasUnsavedChanges,
   saveProfile,
   confirmTwoFactor,
 } = useConfigProfileSave({
   tm,
   requestStepUp,
-  getConfigData: () => configData.value,
+  validate: validateBtw,
   getCurrentScope: () => scope.value,
   messages: {
     success: 'btwPage.saveSuccess',
@@ -209,6 +229,32 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function validateBtw(config: OpenConfig): string[] {
+  const btw = asRecord(config.btw);
+  const threshold = asRecord(btw?.classifier)?.confidence_threshold;
+  const concurrent = asRecord(btw?.work_loop)?.max_concurrent;
+  const retention = asRecord(btw?.work_session)?.max_age_seconds;
+  const validCount = (value: unknown) =>
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    value <= 2147483647;
+  const errors: string[] = [];
+  if (
+    threshold !== undefined &&
+    !(typeof threshold === 'number' && threshold >= 0 && threshold <= 1)
+  ) {
+    errors.push(tm('btwPage.invalidThreshold'));
+  }
+  if (concurrent !== undefined && !validCount(concurrent)) {
+    errors.push(tm('btwPage.invalidConcurrency'));
+  }
+  if (retention !== undefined && !validCount(retention)) {
+    errors.push(tm('btwPage.invalidRetention'));
+  }
+  return errors;
 }
 
 interface BtwCategory {
@@ -328,27 +374,9 @@ async function loadProfiles() {
   }
 }
 
-async function loadConfig() {
-  loadFailed.value = false;
-  try {
-    // The profile endpoint, even for the default scope: it is the one that
-    // serves the whole metadata tree, and the BTW group lives in the AI
-    // section of it.  The system-config endpoint returns the system group
-    // alone, so reading through it would find nothing to render.
-    const response = await configProfileApi.get(scope.value);
-    const payload = asRecord(response.data?.data);
-    configData.value = asRecord(payload?.config) ?? {};
-    metadata.value = asRecord(payload?.metadata) ?? {};
-    configKey.value += 1;
-    markLoaded();
-  } catch {
-    markLoadFailed();
-  }
-}
-
 async function loadAll() {
   await loadProfiles();
-  await loadConfig();
+  await loadProfile();
 }
 
 /** Restore the last saved profile, dropping edits made since. */
@@ -393,7 +421,7 @@ async function onScopeChange(next: unknown) {
 
   if (!hasUnsavedChanges.value) {
     scope.value = target;
-    await loadConfig();
+    await loadProfile();
     return;
   }
 
@@ -401,11 +429,16 @@ async function onScopeChange(next: unknown) {
   const saveAndSwitch = await openUnsavedChangesDialog(
     tm('unsavedChangesWarning.switchConfig'),
   );
-  if (saveAndSwitch === 'close') return;
-  if (saveAndSwitch && !(await saveProfile(previous))) return;
+  if (saveAndSwitch === 'close' || scope.value !== previous) return;
+  if (
+    saveAndSwitch &&
+    (!(await saveProfile(previous)) || hasUnsavedChanges.value)
+  ) {
+    return;
+  }
 
   scope.value = target;
-  await loadConfig();
+  await loadProfile();
 }
 
 onBeforeRouteLeave(async () => {

@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import enum
+import hmac
 import json
 import logging
 import os
@@ -30,6 +31,10 @@ class RateLimitStrategy(enum.Enum):
     DISCARD = "discard"
 
 
+class ConfigRevisionConflict(Exception):
+    """The editing client read an older version of this configuration."""
+
+
 class AstrBotConfig(dict):
     """从配置文件中加载的配置，支持直接通过点号操作符访问根配置项。
 
@@ -45,6 +50,7 @@ class AstrBotConfig(dict):
     _save_commit_lock: threading.Lock
     _save_revision: int
     _save_committed_revision: int
+    _revision_key: bytes
 
     def __init__(
         self,
@@ -61,6 +67,7 @@ class AstrBotConfig(dict):
         object.__setattr__(self, "_save_commit_lock", threading.Lock())
         object.__setattr__(self, "_save_revision", 0)
         object.__setattr__(self, "_save_committed_revision", 0)
+        object.__setattr__(self, "_revision_key", os.urandom(32))
 
         default_config = self._resolve_default_config(default_config, schema)
         object.__setattr__(self, "default_config", default_config)
@@ -383,14 +390,67 @@ class AstrBotConfig(dict):
             indent,
         )
 
+    def edit_snapshot(
+        self, *, managed_fields: frozenset[str] = frozenset()
+    ) -> tuple[dict, str]:
+        """Read one snapshot and a version scoped to fields the editor owns."""
+        with self._save_state_lock:
+            snapshot = copy.deepcopy(dict(self))
+        return snapshot, self._revision_tag(snapshot, managed_fields)
+
+    def _revision_tag(self, config: dict, managed_fields: frozenset[str]) -> str:
+        # Include unredacted editable values without exposing them to the client.
+        # A new config object gets a fresh key, invalidating pre-reload drafts.
+        editable = {k: v for k, v in config.items() if k not in managed_fields}
+        data = json.dumps(editable, sort_keys=True, separators=(",", ":")).encode()
+        return hmac.digest(self._revision_key, data, "sha256").hex()
+
+    async def save_config_revision(
+        self,
+        replace_config: dict | None,
+        *,
+        expected_revision: str,
+        managed_fields: frozenset[str] = frozenset(),
+        indent: int = 2,
+    ) -> str | None:
+        """Persist a conditional edit and return its version when durable."""
+        snapshot, revision = self._prepare_config_snapshot(
+            replace_config,
+            expected_revision=expected_revision,
+            managed_fields=managed_fields,
+        )
+
+        def persist() -> str | None:
+            tag = self._revision_tag(snapshot, managed_fields)
+            if self._write_config_snapshot(snapshot, revision, indent):
+                return tag
+            # A newer background write may already have persisted this edit.
+            # Check the committed file, as memory may include pending changes.
+            with self._save_commit_lock:
+                saved = self._load_config_dict(self.config_path)
+            return tag if self._revision_tag(saved, managed_fields) == tag else None
+
+        return await asyncio.to_thread(persist)
+
     def _prepare_config_snapshot(
         self,
         replace_config: dict | None,
+        *,
+        expected_revision: str | None = None,
+        managed_fields: frozenset[str] = frozenset(),
     ) -> tuple[dict, int]:
         """Create an isolated snapshot and allocate its save revision."""
         with self._save_state_lock:
+            if (
+                expected_revision is not None
+                and expected_revision != self._revision_tag(self, managed_fields)
+            ):
+                raise ConfigRevisionConflict
             if replace_config:
                 incoming = copy.deepcopy(dict(replace_config))
+                # Managed values can change while the editor awaits validation.
+                for key in managed_fields:
+                    incoming.pop(key, None)
                 self._strip_unknown_config_keys(
                     self.default_config,
                     incoming,

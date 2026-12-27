@@ -9,6 +9,7 @@ from typing import Any, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from astrbot import logger
+from astrbot.core.agent.loop_policy import MAX_BTW_INTEGER
 from astrbot.core.astr_agent_runtime.computer.booters.local import LocalShellComponent
 from astrbot.core.astr_agent_runtime.computer.local_policy import (
     MAX_VALIDATION_ERRORS,
@@ -19,7 +20,7 @@ from astrbot.core.config.agent_runner import (
     get_agent_runner_config_default,
     normalize_agent_runner,
 )
-from astrbot.core.config.astrbot_config import AstrBotConfig
+from astrbot.core.config.astrbot_config import AstrBotConfig, ConfigRevisionConflict
 from astrbot.core.config.default import (
     CONFIG_METADATA_2,
     CONFIG_METADATA_3,
@@ -529,6 +530,31 @@ def sanitize_filename(name: str) -> str:
     return _sanitize_filename(name)
 
 
+def _validate_btw_settings(btw: object, errors: list[str]) -> None:
+    """Check the numeric loop policy fields absent from the core form schema."""
+    if not isinstance(btw, dict):
+        errors.append("btw must be an object")
+        return
+    for section, key in (
+        ("classifier", "confidence_threshold"),
+        ("work_loop", "max_concurrent"),
+        ("work_session", "max_age_seconds"),
+    ):
+        settings = btw.get(section, {})
+        if not isinstance(settings, dict):
+            errors.append(f"btw.{section} must be an object")
+            continue
+        if key not in settings:
+            continue
+        value = settings[key]
+        path = f"btw.{section}.{key}"
+        if key == "confidence_threshold":
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                errors.append(f"{path} must be a number between 0 and 1")
+        elif type(value) is not int or not 1 <= value <= MAX_BTW_INTEGER:
+            errors.append(f"{path} must be an integer between 1 and {MAX_BTW_INTEGER}")
+
+
 def validate_config(
     data,
     schema: dict,
@@ -636,6 +662,8 @@ def validate_config(
         validate(data, meta_all)
         if isinstance(data, dict):
             AstrBotConfig._strip_unknown_config_keys(DEFAULT_CONFIG, data)
+            if "btw" in data:
+                _validate_btw_settings(data["btw"], errors)
         _validate_local_permissions(data, errors)
     else:
         validate(data, schema)
@@ -826,6 +854,14 @@ async def save_config_async(
     before its file write is moved off the event loop. Callers must await this
     function before reloading runtime state that consumes the new values.
     """
+    prepared = _prepare_config_update(post_config, config, is_core)
+    return await config.save_config_async(prepared)
+
+
+def _prepare_config_update(
+    post_config: dict, config: AstrBotConfig, is_core: bool
+) -> dict:
+    """Restore unchanged fields and validate before reserving a write."""
     if isinstance(post_config, dict):
         post_config = copy.deepcopy(dict(post_config))
     else:
@@ -866,7 +902,7 @@ async def save_config_async(
     if errors:
         raise DashboardValidationError(f"格式校验未通过: {errors}")
 
-    return await config.save_config_async(post_config)
+    return post_config
 
 
 def _require_config_save_commit(committed: bool) -> None:
@@ -905,6 +941,13 @@ def _llm_access_occupancy_error(
     )
 
 
+def _managed_profile_fields(config_id: str) -> frozenset[str]:
+    """Fields owned by the separate provider and platform endpoints."""
+    if config_id == "default":
+        return frozenset({"provider_sources", "provider", "platform"})
+    return frozenset()
+
+
 class ConfigProfileService:
     def __init__(
         self,
@@ -931,10 +974,12 @@ class ConfigProfileService:
         }
 
     def get_system_schema(self) -> dict:
+        config, revision = self.acm.confs["default"].edit_snapshot(
+            managed_fields=_managed_profile_fields("default")
+        )
         return {
-            "config": _redact_sensitive_config(
-                copy.deepcopy(dict(self.acm.confs["default"]))
-            ),
+            "config": _redact_sensitive_config(config),
+            "revision": revision,
             "metadata": ConfigMetadataI18n.convert_to_i18n_keys(
                 CONFIG_METADATA_3_SYSTEM
             ),
@@ -992,10 +1037,12 @@ class ConfigProfileService:
     def get_profile(self, config_id: str) -> dict:
         if config_id not in self.acm.confs:
             raise DashboardValidationError(f"Config file {config_id} does not exist")
+        config, revision = self.acm.confs[config_id].edit_snapshot(
+            managed_fields=_managed_profile_fields(config_id)
+        )
         return {
-            "config": _redact_sensitive_config(
-                copy.deepcopy(dict(self.acm.confs[config_id]))
-            ),
+            "config": _redact_sensitive_config(config),
+            "revision": revision,
             "metadata": ConfigMetadataI18n.convert_to_i18n_keys(CONFIG_METADATA_3),
         }
 
@@ -1006,13 +1053,15 @@ class ConfigProfileService:
         *,
         subject: str,
         two_factor_code: str | None = None,
+        expected_revision: str | None = None,
     ) -> str | None:
         if config_id not in self.acm.confs:
             raise DashboardValidationError(f"Config file {config_id} does not exist")
         config = copy.deepcopy(config)
-        if config_id == "default":
+        managed_fields = _managed_profile_fields(config_id)
+        if managed_fields:
             default_conf = getattr(self.acm, "default_conf", self.acm.confs["default"])
-            for key in ("provider_sources", "provider", "platform"):
+            for key in managed_fields:
                 config[key] = default_conf.get(key, [])
 
         current_config = self.acm.confs[config_id]
@@ -1048,16 +1097,27 @@ class ConfigProfileService:
                 data=occupancy_error,
             )
 
-        committed = await save_config_async(
-            config,
-            self.acm.confs[config_id],
-            is_core=True,
-        )
-        if not committed:
-            raise ApiError(
-                "Configuration save was superseded by a newer update.",
-                status_code=409,
+        saved_revision = None
+        if expected_revision is None:
+            _require_config_save_commit(
+                await save_config_async(config, current_config, is_core=True)
             )
+        else:
+            prepared = _prepare_config_update(config, current_config, is_core=True)
+            try:
+                saved_revision = await current_config.save_config_revision(
+                    prepared,
+                    expected_revision=expected_revision,
+                    managed_fields=managed_fields,
+                )
+                if saved_revision is None:
+                    raise ConfigRevisionConflict
+            except ConfigRevisionConflict as exc:
+                raise ApiError(
+                    "Configuration changed since it was loaded. Reload before saving.",
+                    status_code=409,
+                    data={"revision_conflict": True},
+                ) from exc
         if protected_2fa_changed:
             await self.totp_runtime_state.clear_all()
         if self.computer_runtime is not None:
@@ -1068,7 +1128,7 @@ class ConfigProfileService:
             if booter is not None and isinstance(booter.shell, LocalShellComponent):
                 await booter.shell.shutdown_sessions(invalid_only=True)
         await self.core_control.reload_pipeline_scheduler(config_id)
-        return "保存成功~"
+        return saved_revision
 
     async def _verify_config_2fa(
         self,

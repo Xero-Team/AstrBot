@@ -1395,6 +1395,11 @@ export type CommandId = string;
 
 export type CodingCli = 'claude_code' | 'codex';
 
+/**
+ * Opaque revision from the read. A stale revision rejects the update before the profile is replaced.
+ */
+export type ConfigRevision = string;
+
 export type ConfigId = string;
 
 export type ConversationId = string;
@@ -2117,14 +2122,30 @@ export type GetSystemConfigResponse =
 
 export type UpdateSystemConfigData = {
   body: DynamicConfig;
+  headers?: {
+    /**
+     * Opaque revision from the read. A stale revision rejects the update before the profile is replaced.
+     */
+    'X-Config-Revision'?: string;
+  };
   path?: never;
   query?: never;
   url: '/api/v1/system-config';
 };
 
+export type UpdateSystemConfigErrors = {
+  /**
+   * A stale profile returns data.revision_conflict set to true. Re-read and reconcile the edits before retrying.
+   */
+  409: ErrorEnvelope;
+};
+
+export type UpdateSystemConfigError =
+  UpdateSystemConfigErrors[keyof UpdateSystemConfigErrors];
+
 export type UpdateSystemConfigResponses = {
   /**
-   * Standard AstrBot success response
+   * A successful conditional save returns the new revision in data.revision.
    */
   200: SuccessEnvelope;
 };
@@ -2259,6 +2280,12 @@ export type RenameConfigProfileResponse =
 
 export type UpdateConfigProfileContentData = {
   body: DynamicConfig;
+  headers?: {
+    /**
+     * Opaque revision from the read. A stale revision rejects the update before the profile is replaced.
+     */
+    'X-Config-Revision'?: string;
+  };
   path: {
     config_id: string;
   };
@@ -2266,9 +2293,19 @@ export type UpdateConfigProfileContentData = {
   url: '/api/v1/config-profiles/{config_id}';
 };
 
+export type UpdateConfigProfileContentErrors = {
+  /**
+   * A stale profile returns data.revision_conflict set to true. Re-read and reconcile the edits before retrying.
+   */
+  409: ErrorEnvelope;
+};
+
+export type UpdateConfigProfileContentError =
+  UpdateConfigProfileContentErrors[keyof UpdateConfigProfileContentErrors];
+
 export type UpdateConfigProfileContentResponses = {
   /**
-   * Standard AstrBot success response
+   * A successful conditional save returns the new revision in data.revision.
    */
   200: SuccessEnvelope;
 };

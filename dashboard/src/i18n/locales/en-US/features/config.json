@@ -260,7 +260,16 @@
     "timeoutSeconds": "Timeout (seconds)",
     "maxOutputChars": "Output limit (characters)"
   },
+  "profileConflict": {
+    "retry": "This profile changed elsewhere. Your change was not saved. Try again to apply it to the latest profile.",
+    "message": "This profile changed elsewhere. Your edits are still here. Copy any changes you want to keep before reloading.",
+    "reload": "Reload profile",
+    "confirm": "Discard local edits and load the latest profile?"
+  },
   "btwPage": {
+    "invalidThreshold": "Routing confidence must be between 0 and 1, inclusive.",
+    "invalidConcurrency": "Concurrent work tasks must be a whole number from 1 to 2147483647.",
+    "invalidRetention": "Retention in seconds must be a whole number from 1 to 2147483647.",
     "title": "BTW Dual Loop",
     "subtitle": "The conversation loop answers and the work loop carries out longer tasks. The work loop reads and plans: anything that has to write is handed to a coding agent running in a task folder of its own.",
     "appliesTo": "Configuration",

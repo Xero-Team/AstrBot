@@ -773,9 +773,12 @@ paths:
     get:
       tags: [BTW]
       summary: List BTW work sessions and coding-agent delegation progress
-      description: Requires an authenticated Dashboard session; developer API keys are not accepted for instance-wide run data.
+      description: Requires an authenticated Dashboard session to read instance-wide run data.
       operationId: listBtwWorkSessions
       x-astrbot-scope: chat
+      security:
+        - DashboardBearerAuth: []
+        - DashboardCookieAuth: []
       parameters:
         - name: config_id
           in: query
@@ -783,6 +786,17 @@ paths:
           description: Return sessions only for this configuration profile id.
           schema:
             type: string
+        - name: session_id
+          in: query
+          description: Return only the selected session within the requested profile scope.
+          schema:
+            type: string
+        - name: summary
+          in: query
+          description: Keep progress counts and latest action, returning an empty recent_events list until details are requested.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Retained BTW work sessions, newest first

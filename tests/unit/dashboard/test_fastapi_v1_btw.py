@@ -62,6 +62,20 @@ async def test_the_route_lists_sessions_and_delegation_timelines(
     assert "sk-abcdefghijklmnop" not in response.text
     assert "private.example" not in response.text
 
+    root = "/api/v1/btw/work-sessions"
+    summary = await asgi_client.get(
+        root, params={"summary": True}, headers=_jwt_headers()
+    )
+    row = summary.json()["data"]["sessions"][0]["delegations"][0]
+    assert row == {**payload[0]["delegations"][0], "recent_events": []}
+    await manager.create("other", "another")
+    detail = await asgi_client.get(
+        root,
+        params={"config_id": "default", "session_id": session.id},
+        headers=_jwt_headers(),
+    )
+    assert detail.json()["data"]["sessions"] == payload
+
 
 @pytest.mark.asyncio
 async def test_the_route_returns_an_empty_list_without_runtime_sessions(
@@ -108,6 +122,11 @@ async def test_the_route_filters_sessions_by_requested_config(
     isolated_registry.register("profile-a", manager_a)
     isolated_registry.register("profile-b", manager_b)
 
+    async def wrong_manager():
+        pytest.fail("The unrequested profile should not be enumerated")
+
+    manager_b.list_sessions = wrong_manager
+
     response = await asgi_client.get(
         "/api/v1/btw/work-sessions",
         params={"config_id": "profile-a"},
@@ -118,3 +137,10 @@ async def test_the_route_filters_sessions_by_requested_config(
     payload = response.json()["data"]["sessions"]
     assert [item["id"] for item in payload] == [session_a.id]
     assert session_b.id not in response.text
+    assert await isolated_registry.list_work_sessions(config_id="missing") == []
+    assert (
+        await isolated_registry.list_work_sessions(
+            config_id="profile-a", session_id=session_b.id
+        )
+        == []
+    )

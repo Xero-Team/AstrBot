@@ -345,6 +345,8 @@ Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置
 
 后台工作在执行前确认接收，再通过当前回复装饰与发送阶段回送结果，包括回复内容检查；不重复运行入站阶段。WebChat 持续使用原请求标识，确认消息不会结束请求。事件临时文件保留到工作完成、失败或取消后再释放。配置档替换、删除以及运行时关闭会取消并回收其工作任务。
 
+Dashboard 的 `GET /api/v1/btw/work-sessions` 需要登录会话。使用 `config_id` 筛选配置档，`summary=true` 会保留进度和计数，将 `recent_events` 返回为空列表。展开时按 `config_id` 和 `session_id` 读取完整详情。默认返回近期事件，每次委派最多 50 条。开发者 API 密钥无法读取此接口。
+
 ## BTW 工作循环的只读边界与委派
 
 `btw.work_loop.read_only` 默认为 `true`。开启后工作循环的工具目录只保留读取与搜索能力：`astrbot_file_read_tool`、`astrbot_grep_tool`、网页搜索、记忆与知识库工具照常可用；Shell、Python、文件写入与编辑，以及 `readOnlyHint` 不为真的 MCP 工具都会被移除，`delegate_coding_task` 是唯一的写入途径。判定按语义而非名单：没有声明 `required_actions` 的工具一律视为可写，插件工具也不例外，因为没有东西为它担保。它只收紧能力：文件读取仍要求 `btw.work_loop.computer_use_runtime` 已授予 `local`，角色、路径限制、本地进程隔离、WebChat step-up 与逐项循环分配规则都不变。关闭 `read_only` 恢复原有的写入能力。

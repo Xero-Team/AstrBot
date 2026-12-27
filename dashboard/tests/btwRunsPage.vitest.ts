@@ -59,6 +59,18 @@ function mountPage() {
   return mountWithVuetify(BtwRunsPage);
 }
 
+const summary = {
+  ...SESSION,
+  delegations: SESSION.delegations.map((run) => ({
+    ...run,
+    recent_events: [],
+  })),
+};
+
+function response(...sessions: (typeof SESSION)[]) {
+  return { data: { data: { sessions } } };
+}
+
 describe('BtwRunsPage', () => {
   beforeEach(() => {
     state.listMock.mockReset();
@@ -66,6 +78,7 @@ describe('BtwRunsPage', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('renders the empty state when no work session has run', async () => {
@@ -79,9 +92,9 @@ describe('BtwRunsPage', () => {
   });
 
   it('renders delegation progress and its normalized timeline', async () => {
-    state.listMock.mockResolvedValue({
-      data: { data: { sessions: [SESSION] } },
-    });
+    state.listMock
+      .mockResolvedValueOnce(response(summary))
+      .mockResolvedValueOnce(response(SESSION));
     const wrapper = mountPage();
     await flushPromises();
 
@@ -89,12 +102,162 @@ describe('BtwRunsPage', () => {
     expect(wrapper.text()).toContain('Codex');
     expect(wrapper.text()).toContain('shell: pytest -q');
     expect(wrapper.text()).toContain('2');
+    expect(state.listMock).toHaveBeenCalledTimes(1);
+    expect(state.listMock).toHaveBeenCalledWith(
+      { summary: true },
+      expect.objectContaining({
+        timeout: 12000,
+        signal: expect.any(AbortSignal),
+      }),
+    );
 
     await wrapper.find('.btw-runs-page__timeline-toggle').trigger('click');
     await flushPromises();
+    expect(state.listMock).toHaveBeenLastCalledWith(
+      { config_id: 'default', session_id: 'session-1' },
+      expect.anything(),
+    );
     expect(wrapper.text()).toContain('tool_call');
     expect(wrapper.text()).toContain('shell: pytest -q');
     wrapper.unmount();
+  });
+
+  it('shares a detail request between delegations and refreshes only changed open sessions', async () => {
+    vi.useFakeTimers();
+    const other = { ...SESSION.delegations[0], run_id: 'task-2' };
+    const detail = { ...SESSION, delegations: [...SESSION.delegations, other] };
+    const compact = {
+      ...summary,
+      delegations: [...summary.delegations, { ...other, recent_events: [] }],
+    };
+    const updated_at = '2026-10-17T00:00:05+00:00';
+    state.listMock
+      .mockResolvedValueOnce(response(compact))
+      .mockResolvedValueOnce(response(detail))
+      .mockResolvedValueOnce(response(compact))
+      .mockResolvedValueOnce(response({ ...compact, updated_at }))
+      .mockResolvedValueOnce(response({ ...detail, updated_at }))
+      .mockResolvedValueOnce(response());
+    const wrapper = mountPage();
+    await flushPromises();
+    for (const button of wrapper.findAll('.btw-runs-page__timeline-toggle')) {
+      await button.trigger('click');
+      await flushPromises();
+    }
+    expect(state.listMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.findAll('.btw-runs-page__timeline li')).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(state.listMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(state.listMock).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(state.listMock).toHaveBeenCalledTimes(6);
+    expect(wrapper.find('.btw-runs-page__empty').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('aborts collapsed timelines and allows retry when detail disappears or fails', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    state.listMock
+      .mockResolvedValueOnce(response(summary))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(response())
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(response(SESSION));
+    const wrapper = mountPage();
+    await flushPromises();
+    const button = wrapper.get('.btw-runs-page__timeline-toggle');
+    await button.trigger('click');
+    await button.trigger('click');
+    expect(state.listMock.mock.calls[1][1].signal.aborted).toBe(true);
+    await button.trigger('click');
+    pending.resolve(response(SESSION));
+    await flushPromises();
+    for (let i = 0; i < 2; i += 1) {
+      expect(wrapper.text()).toContain('Could not load the event timeline.');
+      expect(wrapper.text()).not.toContain('tool_call');
+      await wrapper.get('.btw-runs-page__retry-timeline').trigger('click');
+      await flushPromises();
+    }
+    expect(wrapper.text()).toContain('tool_call');
+    wrapper.unmount();
+  });
+
+  it('filters profiles and ignores a response after the filter was cleared', async () => {
+    const pending = Promise.withResolvers<unknown>();
+    const other = { ...summary, config_id: 'other', request: 'other task' };
+    state.listMock
+      .mockResolvedValueOnce(response(summary, other))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(response(summary, other));
+    const wrapper = mountPage();
+    await flushPromises();
+    const filter = wrapper.getComponent('.btw-runs-page__profile');
+    filter.vm.$emit('update:modelValue', 'other');
+    await flushPromises();
+    expect(state.listMock).toHaveBeenLastCalledWith(
+      { summary: true, config_id: 'other' },
+      expect.anything(),
+    );
+    filter.vm.$emit('update:modelValue', null);
+    await flushPromises();
+    expect(state.listMock.mock.calls[1][1].signal.aborted).toBe(true);
+    pending.resolve(response(other));
+    await flushPromises();
+    expect(wrapper.findAll('.btw-runs-page__session')).toHaveLength(2);
+    expect(state.listMock.mock.calls[2][0].config_id).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it.each(['idle', 'failed', 'completed'])(
+    'backs off %s requests and resumes on manual refresh',
+    async (stateName) => {
+      vi.useFakeTimers();
+      if (stateName === 'failed')
+        state.listMock.mockRejectedValue(new Error('offline'));
+      else if (stateName === 'idle')
+        state.listMock.mockResolvedValue(response());
+      else
+        state.listMock.mockResolvedValue(
+          response({ ...summary, status: 'completed' }),
+        );
+      const wrapper = mountPage();
+      await flushPromises();
+      // First minute: 0, 3, 9, 21 and 45 seconds. Next interval is capped at 30.
+      await vi.advanceTimersByTimeAsync(74_999);
+      expect(state.listMock).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state.listMock).toHaveBeenCalledTimes(6);
+      state.listMock.mockResolvedValue(response(summary));
+      await wrapper.get('.btw-runs-page__refresh').trigger('click');
+      await flushPromises();
+      expect(state.listMock).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(state.listMock).toHaveBeenCalledTimes(9);
+      wrapper.unmount();
+    },
+  );
+
+  it('pauses when hidden and aborts pending requests on hide and unmount', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    state.listMock.mockImplementation(() => new Promise(() => {}));
+    const wrapper = mountPage();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(state.listMock).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.listMock).toHaveBeenCalledTimes(1);
+    expect(state.listMock.mock.calls[0][1].signal.aborted).toBe(true);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(state.listMock).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+    expect(state.listMock.mock.calls[1][1].signal.aborted).toBe(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(state.listMock).toHaveBeenCalledTimes(2);
   });
 
   it('discovers a task started after the initial empty load', async () => {

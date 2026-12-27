@@ -1645,6 +1645,30 @@ async def test_gemini_thinking_level_is_serialized_on_every_request(model):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "model",
+    ["gemini-helium", "models/gemini-helium", "gemini-4-helium"],
+)
+async def test_gemini_helium_ids_accept_minimal_reasoning_effort(model):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {
+        "gm_thinking_config": {"level": "HIGH"},
+        "custom_extra_body": {"reasoning_effort": "minimal"},
+    }
+    provider.provider_settings = {}
+    provider.model_name = model
+    provider.safety_settings = []
+
+    config = await provider._prepare_query_config({"model": model})
+
+    assert config.response_modalities == ["TEXT"]
+    assert config.thinking_config is not None
+    assert config.thinking_config.model_dump(exclude_none=True) == {
+        "thinking_level": google_types.ThinkingLevel.MINIMAL,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("model", "provider_config"),
     [
         ("gemini-4-argon", {}),

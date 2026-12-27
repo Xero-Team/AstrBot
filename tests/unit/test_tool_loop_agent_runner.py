@@ -1147,8 +1147,9 @@ async def test_hooks_called_with_max_step(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gemini-3", "gemini-helium"])
 async def test_gemini_tool_responses_own_their_images(
-    runner, provider_request, mock_hooks
+    model, runner, provider_request, mock_hooks
 ):
     from base64 import b64encode
     from io import BytesIO
@@ -1194,9 +1195,7 @@ async def test_gemini_tool_responses_own_their_images(
         pass
 
     history = gemini._ensure_message_to_dicts(runner.run_context.messages)
-    contents = await gemini._prepare_conversation(
-        {"model": "gemini-3", "messages": history}
-    )
+    contents = await gemini._prepare_conversation({"model": model, "messages": history})
     parts = contents[-1].parts
     responses = [p.function_response for p in parts if p.function_response]
     attached = []

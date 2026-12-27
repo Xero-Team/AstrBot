@@ -85,11 +85,22 @@ const GEMINI_4_DEFAULT_REASONING_LEVELS = [
   'xhigh',
 ];
 
+const GEMINI_HELIUM_REASONING_LEVELS = [
+  'auto',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+];
+
 const GEMINI_4_REASONING_LEVELS = {
   'gemini-4-carbon': ['auto', 'low', 'medium', 'high'],
   'gemini-4-argon': ['auto', 'low', 'medium', 'high'],
   'gemini-4-neon': ['auto', 'low', 'medium', 'high', 'xhigh'],
   'gemini-4-hydrogen': ['auto', 'low', 'medium', 'high', 'xhigh'],
+  'gemini-helium': GEMINI_HELIUM_REASONING_LEVELS,
+  'gemini-4-helium': GEMINI_HELIUM_REASONING_LEVELS,
 };
 
 export function useProviderModelConfigDialog(
@@ -128,7 +139,7 @@ export function useProviderModelConfigDialog(
     if (sourceType === 'googlegenai_chat_completion' && geminiExtraBody) {
       // Replace the OpenAI-oriented presets with Gemini-native parameters.
       geminiExtraBody.template_schema = { ...GEMINI_EXTRA_BODY_TEMPLATE };
-      if (modelName.startsWith('gemini-4')) {
+      if (modelName.startsWith('gemini-4') || modelName === 'gemini-helium') {
         const modelLevels = Object.entries(GEMINI_4_REASONING_LEVELS).find(
           ([modelId]) =>
             modelName === modelId || modelName.startsWith(`${modelId}-`),

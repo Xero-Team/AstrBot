@@ -1127,7 +1127,6 @@ class ProviderOpenAIResponses(Provider):
     ) -> LLMResponse:
         _ = session_id
         conversation_id = kwargs.pop("conversation_id", None)
-        kwargs.pop("allow_context_trim", None)
         if audio_urls:
             raise ProviderResponseError(
                 "OpenAI Responses audio input is not supported by this provider"
@@ -1291,7 +1290,6 @@ class ProviderOpenAIResponses(Provider):
     ) -> AsyncGenerator[LLMResponse]:
         kwargs["stream"] = True
         conversation_id = kwargs.pop("conversation_id", None)
-        kwargs.pop("allow_context_trim", None)
         # Build the request independently; a streamed response is not replayed after visible output.
         prompt = (
             kwargs.get("prompt") if "prompt" in kwargs else (args[0] if args else None)

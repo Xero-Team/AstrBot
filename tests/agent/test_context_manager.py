@@ -607,7 +607,6 @@ class TestContextManager:
             await manager.process(messages)
 
         assert provider.last_text_chat_kwargs["request_max_retries"] == 1
-        assert provider.last_text_chat_kwargs["allow_context_trim"] is False
         assert [m.model_dump() for m in messages] == before
 
     @pytest.mark.asyncio

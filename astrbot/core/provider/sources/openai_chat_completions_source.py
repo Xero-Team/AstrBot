@@ -1588,9 +1588,11 @@ class ProviderOpenAIChatCompletions(Provider):
         retry_cnt: int,
         max_retries: int,
         image_fallback_used: bool = False,
-        allow_context_trim: bool = True,
     ) -> tuple:
         """处理API错误并尝试恢复"""
+        # An overflow message can mention tool support or token counts containing "429".
+        if "context length" in str(e).lower():
+            raise e
         if "429" in str(e):
             logger.warning("API 调用过于频繁，尝试使用其他 Key 重试。")
             # 最后一次不等待
@@ -1610,23 +1612,6 @@ class ProviderOpenAIChatCompletions(Provider):
                     image_fallback_used,
                 )
             raise e
-        if "maximum context length" in str(e) or "context length" in str(e).lower():
-            if not allow_context_trim:
-                raise e
-            logger.warning(
-                f"上下文长度超过限制。尝试弹出最早的记录然后重试。当前记录条数: {len(context_query)}",
-            )
-            await self.pop_record(context_query)
-            payloads["messages"] = context_query
-            return (
-                False,
-                chosen_key,
-                available_api_keys,
-                payloads,
-                context_query,
-                func_tool,
-                image_fallback_used,
-            )
         if "The model is not a VLM" in str(e):  # siliconcloud
             if image_fallback_used or not self._context_contains_image(context_query):
                 raise e
@@ -1708,7 +1693,6 @@ class ProviderOpenAIChatCompletions(Provider):
         **kwargs,
     ) -> LLMResponse:
         conversation_id = kwargs.pop("conversation_id", None)
-        allow_context_trim = kwargs.pop("allow_context_trim", True)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
             image_urls,
@@ -1771,7 +1755,6 @@ class ProviderOpenAIChatCompletions(Provider):
                     retry_cnt,
                     max_retries,
                     image_fallback_used=image_fallback_used,
-                    allow_context_trim=allow_context_trim,
                 )
                 if success:
                     break
@@ -1801,7 +1784,6 @@ class ProviderOpenAIChatCompletions(Provider):
     ) -> AsyncGenerator[LLMResponse]:
         """流式对话，与服务商交互并逐步返回结果"""
         conversation_id = kwargs.pop("conversation_id", None)
-        allow_context_trim = kwargs.pop("allow_context_trim", True)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
             image_urls,
@@ -1878,7 +1860,6 @@ class ProviderOpenAIChatCompletions(Provider):
                     retry_cnt,
                     max_retries,
                     image_fallback_used=image_fallback_used,
-                    allow_context_trim=allow_context_trim,
                 )
                 if success:
                     break

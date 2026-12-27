@@ -668,6 +668,7 @@ class PluginLifecycle:
                 specified_dir_name=root_dir_name,
                 sync_command_configs_after_load=False,
                 deferred_activation=deferred_activation,
+                live_import_deferred=current.import_deferred,
             )
             replacement = staging_catalog.plugins.get_by_module(module_path)
             if not success or replacement is None:

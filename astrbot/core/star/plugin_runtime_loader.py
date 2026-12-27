@@ -918,6 +918,7 @@ class PluginRuntimeLoader:
         ignore_version_check: bool = False,
         sync_command_configs_after_load: bool = True,
         deferred_activation: bool = False,
+        live_import_deferred: bool | None = None,
     ) -> tuple[bool, str | None]:
         """Discover candidate packages and load each selected module.
 
@@ -931,6 +932,11 @@ class PluginRuntimeLoader:
             deferred_activation: Whether this load activates a previously
                 deferred plugin manifest. Staged reloads use isolated catalogs,
                 so they pass the pending activation explicitly.
+            live_import_deferred: Deferred import state of the live generation
+                replaced by a staged reload. ``None`` means there is no live
+                generation. A non-deferred live generation stays imported even
+                when the plugin is disabled, while a deferred one keeps its
+                metadata-only representation.
         """
         plugin_modules = self.discover_modules()
         if not plugin_modules:
@@ -950,6 +956,7 @@ class PluginRuntimeLoader:
             ignore_version_check=ignore_version_check,
             sync_command_configs_after_load=sync_command_configs_after_load,
             deferred_activation=deferred_activation,
+            live_import_deferred=live_import_deferred,
         )
 
     async def _load_modules(
@@ -964,6 +971,7 @@ class PluginRuntimeLoader:
         ignore_version_check: bool,
         sync_command_configs_after_load: bool,
         deferred_activation: bool = False,
+        live_import_deferred: bool | None = None,
     ) -> tuple[bool, str | None]:
         has_load_error = False
         for plugin_module in plugin_modules:
@@ -997,7 +1005,15 @@ class PluginRuntimeLoader:
                 )
                 validated_metadata = self.load_metadata(plugin_path=plugin_dir_path)
                 previous = self._catalog.plugins.get_by_module(module_path)
-                deferred = previous is not None and previous.import_deferred
+                if previous is not None:
+                    deferred = previous.import_deferred
+                elif live_import_deferred is not None:
+                    deferred = live_import_deferred
+                else:
+                    deferred = False
+                has_live_generation = (
+                    previous is not None or live_import_deferred is not None
+                )
                 plugin_disabled = module_path in inactivated_plugins
                 deferred_snapshot = (
                     copy(previous) if deferred and not plugin_disabled else None
@@ -1007,7 +1023,7 @@ class PluginRuntimeLoader:
                 )
 
                 module: ModuleType | None = None
-                if not plugin_disabled or (previous is not None and not deferred):
+                if not plugin_disabled or (has_live_generation and not deferred):
                     plugin_logger.info("Loading plugin %s ...", root_dir_name)
                     try:
                         module = await self.import_with_dependency_recovery(

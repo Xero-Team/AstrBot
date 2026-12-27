@@ -4235,6 +4235,104 @@ async def test_disabled_plugin_defers_import_and_restores_settings_on_enable(
 
 
 @pytest.mark.asyncio
+async def test_disabled_imported_plugin_reload_keeps_declarations(
+    plugin_manager_pm: PluginManager,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Reloading a runtime-disabled plugin keeps its imported declarations."""
+    _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+    pm = plugin_manager_pm
+    module_path = f"data.plugins.{TEST_PLUGIN_DIR}.main"
+    handler_name = f"{module_path}_hidden"
+    plugin_dir = Path(pm.packages.store_path) / TEST_PLUGIN_DIR
+    _write_deferred_test_plugin(plugin_dir)
+    monkeypatch.syspath_prepend(str(plugin_dir.parents[2]))
+    preferences = _use_memory_preferences(pm, monkeypatch)
+    try:
+        assert await pm.lifecycle.load() == (True, None)
+        await pm.lifecycle.turn_off_plugin(TEST_PLUGIN_NAME)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.activated is False
+        assert plugin.import_deferred is False
+
+        assert await pm.lifecycle.reload(TEST_PLUGIN_NAME) == (True, None)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.activated is False
+        assert plugin.import_deferred is False
+        assert plugin.star_cls is None
+        assert module_path in sys.modules
+        assert (
+            pm.catalog.runtime_catalogs.handlers.get_handler_by_full_name(handler_name)
+            is not None
+        )
+        tools = pm.catalog.runtime_catalogs.tools.func_list
+        assert [tool.name for tool in tools] == ["lookup"]
+        assert tools[0].active is False
+        assert preferences["inactivated_plugins"] == [module_path]
+    finally:
+        _clear_module_cache()
+        _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
+async def test_disabled_imported_plugin_update_keeps_declarations(
+    plugin_manager_pm: PluginManager,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Updating a runtime-disabled plugin keeps its imported declarations."""
+    _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+    pm = plugin_manager_pm
+    module_path = f"data.plugins.{TEST_PLUGIN_DIR}.main"
+    handler_name = f"{module_path}_hidden"
+    plugin_dir = Path(pm.packages.store_path) / TEST_PLUGIN_DIR
+    _write_deferred_test_plugin(plugin_dir)
+    staged_source = tmp_path / "staged_source"
+    shutil.copytree(plugin_dir, staged_source)
+    metadata = yaml.safe_load((staged_source / "metadata.yaml").read_text())
+    metadata["version"] = "2.0.0"
+    (staged_source / "metadata.yaml").write_text(
+        yaml.safe_dump(metadata),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(plugin_dir.parents[2]))
+    preferences = _use_memory_preferences(pm, monkeypatch)
+
+    async def mock_update(
+        plugin, proxy="", download_url="", repo_url="", *, target_dir=None
+    ):
+        del plugin, proxy, download_url, repo_url
+        shutil.copytree(staged_source, target_dir)
+
+    monkeypatch.setattr(pm.packages._updator, "update", mock_update)
+    try:
+        assert await pm.lifecycle.load() == (True, None)
+        await pm.lifecycle.turn_off_plugin(TEST_PLUGIN_NAME)
+
+        await pm.lifecycle.update_plugin(TEST_PLUGIN_NAME)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.version == "2.0.0"
+        assert plugin.activated is False
+        assert plugin.import_deferred is False
+        assert plugin.star_cls is None
+        assert module_path in sys.modules
+        assert (
+            pm.catalog.runtime_catalogs.handlers.get_handler_by_full_name(handler_name)
+            is not None
+        )
+        tools = pm.catalog.runtime_catalogs.tools.func_list
+        assert [tool.name for tool in tools] == ["lookup"]
+        assert tools[0].active is False
+        assert preferences["inactivated_plugins"] == [module_path]
+    finally:
+        _clear_module_cache()
+        _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failed", [False, True])
 @pytest.mark.parametrize(
     ("delete_config", "delete_data"),

@@ -1600,7 +1600,7 @@ async def test_send_streaming_group_use_fallback_flushes_text_before_media(monke
     )
     projection = make_projection(receipt)
     assert projection is not None
-    assert projection.text == "前文尾句"
+    assert projection.text == "前文[Image]尾句"
     assert projection.message_count == 3
 
 

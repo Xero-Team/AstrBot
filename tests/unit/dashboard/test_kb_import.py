@@ -662,6 +662,7 @@ async def test_retrieve_reports_visualization_error_without_dropping_results(
     kb_manager.retrieve.assert_awaited_once_with(
         query="astrbot",
         kb_names=["kb-1"],
+        top_k_fusion=20,
         top_m_final=2,
         dense_weight=0.9,
     )

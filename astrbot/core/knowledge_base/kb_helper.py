@@ -1475,6 +1475,14 @@ class KBHelper:
             )
             return False
 
+    def _effective_chunk_settings(self) -> tuple[int, int]:
+        """Return configured chunk size and overlap, preserving an explicit zero."""
+        chunk_size = self.kb.chunk_size if self.kb.chunk_size is not None else 512
+        chunk_overlap = (
+            self.kb.chunk_overlap if self.kb.chunk_overlap is not None else 50
+        )
+        return chunk_size, chunk_overlap
+
     async def _reembed_from_stored_blob(
         self, live_doc_id: str, blob_path: Path
     ) -> tuple[list[str], list[KBMedia]] | None:
@@ -1487,6 +1495,7 @@ class KBHelper:
         file_name = doc.doc_name if doc is not None else "restored"
         file_type = doc.file_type if doc is not None else "txt"
         source_kind = doc.source_kind if doc is not None else "file"
+        chunk_size, chunk_overlap = self._effective_chunk_settings()
         try:
             async with aiofiles.open(blob_path, "rb") as handle:
                 blob_bytes = await handle.read()
@@ -1498,8 +1507,8 @@ class KBHelper:
                 pre_chunked_text = _compact_chunks(
                     await self.chunker.chunk(
                         text,
-                        chunk_size=self.kb.chunk_size or 512,
-                        chunk_overlap=self.kb.chunk_overlap or 50,
+                        chunk_size=chunk_size,
+                        chunk_overlap=chunk_overlap,
                     ),
                 )
                 file_content = None
@@ -1513,8 +1522,8 @@ class KBHelper:
                 file_content=file_content,
                 file_type=file_type,
                 media_paths=media_paths,
-                chunk_size=self.kb.chunk_size or 512,
-                chunk_overlap=self.kb.chunk_overlap or 50,
+                chunk_size=chunk_size,
+                chunk_overlap=chunk_overlap,
                 batch_size=32,
                 tasks_limit=3,
                 max_retries=3,
@@ -2000,8 +2009,7 @@ class KBHelper:
             raise missing
         async with aiofiles.open(blob_path, "rb") as handle:
             blob_bytes = await handle.read()
-        chunk_size = self.kb.chunk_size or 512
-        chunk_overlap = self.kb.chunk_overlap or 50
+        chunk_size, chunk_overlap = self._effective_chunk_settings()
         if doc.source_kind in {"url", "import"}:
             text = blob_bytes.decode("utf-8")
             chunks = _compact_chunks(

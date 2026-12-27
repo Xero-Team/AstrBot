@@ -510,12 +510,13 @@ function scheduleProductLabel(item: CronJobItem): string {
   if (item.run_once) {
     return tm('card.onceAt', { time: formatTime(item.run_at) });
   }
-  if (item.interval_seconds != null) {
-    const seconds = Number(item.interval_seconds);
-    if (seconds % 86400 === 0) {
+  if (typeof item.interval_seconds === 'number') {
+    const seconds = item.interval_seconds;
+    const unit = intervalUnitFor(seconds);
+    if (unit === 'days') {
       return tm('card.everyDays', { count: seconds / 86400 });
     }
-    if (seconds % 3600 === 0) {
+    if (unit === 'hours') {
       return tm('card.everyHours', { count: seconds / 3600 });
     }
     return tm('card.everyMinutes', { count: seconds / 60 });
@@ -808,6 +809,12 @@ function parseTimeParts(
   return { hour, minute };
 }
 
+function intervalUnitFor(seconds: number): IntervalUnit {
+  if (seconds % 86400 === 0) return 'days';
+  if (seconds % 3600 === 0) return 'hours';
+  return 'minutes';
+}
+
 function padTimePart(value: string | number): string {
   return String(value).padStart(2, '0');
 }
@@ -863,14 +870,9 @@ function readScheduleFromJob(job: CronJobItem) {
   if (job.run_once) {
     return { ...fallback, schedule_mode: 'once' as ScheduleMode };
   }
-  if (job.interval_seconds != null) {
-    const seconds = Number(job.interval_seconds);
-    const unit: IntervalUnit =
-      seconds % 86400 === 0
-        ? 'days'
-        : seconds % 3600 === 0
-          ? 'hours'
-          : 'minutes';
+  if (typeof job.interval_seconds === 'number') {
+    const seconds = job.interval_seconds;
+    const unit = intervalUnitFor(seconds);
     const divisor = INTERVAL_UNIT_SECONDS[unit];
     return {
       ...fallback,

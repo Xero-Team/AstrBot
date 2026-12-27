@@ -203,7 +203,9 @@ class ConversationManager:
             platform_id=conv_v2.platform_id,
             user_id=conv_v2.user_id,
             cid=conv_v2.conversation_id,
-            history="[]" if content_unloaded else json.dumps(conv_v2.content or []),
+            history="[]"
+            if content_unloaded
+            else json.dumps(conv_v2.content or [], ensure_ascii=False),
             title=conv_v2.title,
             prompt_id=conv_v2.prompt_id,
             created_at=created_at,

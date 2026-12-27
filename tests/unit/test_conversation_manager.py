@@ -292,3 +292,34 @@ async def test_add_message_pair_keeps_temp_parts_out_of_restored_history(
         ]
     finally:
         await preferences.terminate()
+
+
+@pytest.mark.asyncio
+async def test_conversation_history_keeps_unicode_unencoded(temp_db, tmp_path):
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db, tmp_path / "preferences.json")
+    await preferences.initialize()
+    manager = ConversationManager(temp_db, preferences)
+    try:
+        content = [{"role": "assistant", "content": "中文正文 😀"}]
+        conversation = await temp_db.create_conversation(
+            user_id="webchat:FriendMessage:alice",
+            platform_id="webchat",
+            title="中文标题",
+            content=content,
+            cid="unicode-conversation",
+        )
+
+        conversations, total = await manager.get_filtered_conversations(page_size=10)
+        assert total == 1
+        assert conversations[0].history == json.dumps(content, ensure_ascii=False)
+        assert "中文正文 😀" in conversations[0].history
+        assert json.loads(conversations[0].history) == conversation.content
+
+        legacy = await manager.get_conversation(
+            "webchat:FriendMessage:alice", "unicode-conversation"
+        )
+        assert legacy is not None
+        assert legacy.history == json.dumps(content, ensure_ascii=False)
+    finally:
+        await preferences.terminate()

@@ -10,19 +10,21 @@ def create_tracked_task(
     coro: Awaitable,
     *,
     name: str | None = None,
+    eager_start: bool | None = None,
 ) -> asyncio.Task:
     """Create a task with a strong reference until completion."""
     if asyncio.iscoroutine(coro):
         task = asyncio.create_task(
             cast(Coroutine[Any, Any, Any], coro),
             name=name,
+            eager_start=eager_start,
         )
     else:
 
         async def _await_coro() -> Any:
             return await coro
 
-        task = asyncio.create_task(_await_coro(), name=name)
+        task = asyncio.create_task(_await_coro(), name=name, eager_start=eager_start)
     task_set.add(task)
 
     def _on_done(done_task: asyncio.Task) -> None:

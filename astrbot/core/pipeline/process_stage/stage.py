@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.star.star_handler import StarHandlerMetadata
+from astrbot.core.utils.active_event_registry import ActiveEventControl
 
 from ..context import PipelineContext
 from ..stage import Stage
@@ -47,6 +48,7 @@ class ProcessStage(Stage):
         background_tasks: set[asyncio.Task],
         result_dispatcher: Callable[[AstrMessageEvent], Awaitable[None]],
         event_finalizer: Callable[[AstrMessageEvent], Awaitable[None]],
+        active_event_registry: ActiveEventControl | None = None,
     ) -> None:
         """Attach runtime services only to an enabled conversation loop."""
         if self.conversation_loop is not None:
@@ -54,6 +56,7 @@ class ProcessStage(Stage):
                 background_tasks=background_tasks,
                 result_dispatcher=result_dispatcher,
                 event_finalizer=event_finalizer,
+                active_event_registry=active_event_registry,
             )
 
     async def close(self) -> None:

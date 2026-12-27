@@ -7,9 +7,12 @@ from typing import Protocol
 
 from astrbot import logger
 from astrbot.core.message.message_event_result import MessageEventResult
-from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astr_message_event import AstrMessageEvent, event_context
+from astrbot.core.utils.active_event_registry import ActiveEventControl
 from astrbot.core.utils.error_redaction import safe_error
+from astrbot.core.utils.session_lock import SessionLockManager
 from astrbot.core.utils.task_utils import create_tracked_task
+from astrbot.core.utils.trace import TraceSpan, trace_execution
 
 from . import i18n as work_i18n
 from .types import (
@@ -46,8 +49,10 @@ class WorkLoop:
     ) -> None:
         self.executor = executor
         self.sessions = sessions
+        self._origin_locks = SessionLockManager()
         self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
         self._background_tasks: set[asyncio.Task] | None = None
+        self._active_event_registry: ActiveEventControl | None = None
         self._result_dispatcher: ResultDispatcher | None = None
         self._result_reporter: ResultReporter | None = None
         self._event_finalizer: EventFinalizer | None = None
@@ -61,6 +66,7 @@ class WorkLoop:
         result_dispatcher: ResultDispatcher,
         event_finalizer: EventFinalizer,
         result_reporter: ResultReporter | None = None,
+        active_event_registry: ActiveEventControl | None = None,
     ) -> None:
         """Attach runtime-owned background execution services.
 
@@ -72,8 +78,11 @@ class WorkLoop:
             result_reporter: Delivers a work result through the conversation
                 loop, which owns what the user is told about a task.  Without
                 one, results go straight out through ``result_dispatcher``.
+            active_event_registry: Lets stop and platform teardown drain work
+                even while it is queued.
         """
         self._background_tasks = background_tasks
+        self._active_event_registry = active_event_registry
         self._result_dispatcher = result_dispatcher
         self._event_finalizer = event_finalizer
         self._result_reporter = result_reporter
@@ -143,7 +152,7 @@ class WorkLoop:
             # scheduler from releasing event-owned temporary files before the
             # worker needs them.  Losing this race to a concurrent close() only
             # skips the work.
-            handed_off = self._schedule_detached(event, session.id)
+            handed_off = self._schedule_detached(event, session)
         finally:
             # Nothing owns the queued session until the background run is
             # registered.  A generator closed first -- a later stage stops the
@@ -176,7 +185,7 @@ class WorkLoop:
             event.unified_msg_origin, event.message_str
         )
         self._prepare_event(event, session.id)
-        if not self._schedule_detached(event, session.id):
+        if not self._schedule_detached(event, session):
             await self.sessions.update_status(session.id, WorkSessionStatus.CANCELLED)
             raise RuntimeError("Work loop cannot run detached work")
         return session
@@ -190,7 +199,7 @@ class WorkLoop:
             and self._event_finalizer is not None
         )
 
-    def _schedule_detached(self, event: AstrMessageEvent, session_id: str) -> bool:
+    def _schedule_detached(self, event: AstrMessageEvent, session: WorkSession) -> bool:
         """Hand one prepared work event to the runtime's background registry.
 
         Returns:
@@ -201,36 +210,32 @@ class WorkLoop:
             return False
         assert self._background_tasks is not None
         event.set_extra("btw_detached_work", True)
+        # The command's acknowledgement belongs to the request. A cancelled
+        # run may never produce a result to replace its receipt or projection.
+        event.set_extra("delivery_receipt", None)
+        event.set_extra("history_projection", None)
+        # Establish the cleanup scope before the registry can cancel the task.
         task = create_tracked_task(
             self._background_tasks,
-            self._run_detached(event, session_id),
-            name=f"btw_work:{session_id}",
+            self._run_detached(event, session),
+            name=f"btw_work:{session.id}",
+            eager_start=True,
         )
-        self._tasks[task] = (event, session_id)
+        self._tasks[task] = (event, session.id)
         task.add_done_callback(lambda done: self._tasks.pop(done, None))
+        if self._active_event_registry is not None:
+            self._active_event_registry.register_background_task(event, task)
         return True
 
     async def close(self) -> None:
         """Cancel and finalize this profile's work, including unstarted tasks."""
         self._closed = True
-        tasks = dict(self._tasks)
+        tasks = list(self._tasks)
         for task in tasks:
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        finalizers = []
-        if self._event_finalizer is not None:
-            for event, session_id in tasks.values():
-                if not event.get_extra("btw_detached_work_finished"):
-                    await self.sessions.update_status(
-                        session_id, WorkSessionStatus.CANCELLED
-                    )
-                    finalizers.append(self._event_finalizer(event))
-        if finalizers:
-            results = await asyncio.gather(*finalizers, return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
 
     @staticmethod
     def _prepare_event(event: AstrMessageEvent, session_id: str) -> None:
@@ -247,7 +252,12 @@ class WorkLoop:
         """Run one already-created work session and update its lifecycle."""
         produced = False
         try:
-            async with self._semaphore:
+            # The Agent serializes work per origin. Wait for that turn before
+            # taking a profile slot, so other origins can still make progress.
+            async with (
+                self._origin_locks.acquire_lock(event.unified_msg_origin),
+                self._semaphore,
+            ):
                 if stop_requested(event):
                     # The request was stopped while this run waited its turn, so
                     # it never starts work the user already withdrew.
@@ -287,36 +297,70 @@ class WorkLoop:
                 else None,
             )
 
-    async def _run_detached(self, event: AstrMessageEvent, session_id: str) -> None:
-        """Run work in the runtime task registry and deliver each result."""
-        assert self._result_dispatcher is not None
+    async def _run_detached(
+        self, event: AstrMessageEvent, session: WorkSession
+    ) -> None:
+        """Give each detached run its own trace and cleanup scope."""
         assert self._event_finalizer is not None
-        try:
-            async with aclosing(self._execute(event, session_id)) as execution:
-                async for _ in execution:
-                    if stop_requested(event):
-                        # Closing the execution releases the executor and the
-                        # runner behind it.  This ends the local run and its
-                        # waiting only: whether the remote service stopped its
-                        # own task is not something this side can claim.
-                        await self.sessions.update_status(
-                            session_id, WorkSessionStatus.CANCELLED
-                        )
-                        return
-                    await self._deliver(event, session_id)
-            await self._record_delivery_outcome(event, session_id)
-        except asyncio.CancelledError:
-            await self.sessions.update_status(session_id, WorkSessionStatus.CANCELLED)
-            raise
-        except Exception as exc:
-            await self.sessions.update_status(
-                session_id, WorkSessionStatus.FAILED, error="Work task failed."
-            )
-            # The task registry logs unhandled exceptions with their traceback.
-            # Consume executor failures here so provider details never reach it.
-            logger.error("BTW work task failed: %s", safe_error("", exc))
-        finally:
-            await self._event_finalizer(event)
+        parent_id = event.get_extra("btw_parent_trace_id")
+        if parent_id is None:
+            # The request trace belongs to the acknowledgement pipeline.
+            parent_id = getattr(getattr(event, "trace", None), "trace_id", "")
+            trace = TraceSpan("BTW work", umo=event.unified_msg_origin)
+        else:
+            # A synthetic work event already owns an independent root.
+            trace = event.trace
+        with trace_execution(trace):
+            try:
+                trace.record(
+                    "event_received",
+                    parent_trace_id=parent_id,
+                    work_session_id=session.id,
+                )
+                # Yield the eager start back to the acknowledgement pipeline.
+                await asyncio.sleep(0)
+                event.trace = event.span = trace
+                with event_context(event):
+                    await self._execute_and_deliver(event, session.id)
+            except asyncio.CancelledError:
+                await self.sessions.update_status(
+                    session.id, WorkSessionStatus.CANCELLED
+                )
+                raise
+            except Exception as exc:
+                await self.sessions.update_status(
+                    session.id, WorkSessionStatus.FAILED, error="Work task failed."
+                )
+                # Do not send provider details to the background exception log.
+                logger.error("BTW work task failed: %s", safe_error("", exc))
+            finally:
+                await self._event_finalizer(event)
+                status = {
+                    WorkSessionStatus.FAILED: "error",
+                    WorkSessionStatus.COMPLETED: "success",
+                }.get(session.status, session.status.value)
+                trace.record(
+                    "pipeline_end",
+                    status=status,
+                    work_status=session.status.value,
+                    delivery_status=getattr(
+                        event.get_extra("delivery_receipt"), "status", None
+                    ),
+                )
+
+    async def _execute_and_deliver(
+        self, event: AstrMessageEvent, session_id: str
+    ) -> None:
+        """Close a stopped executor before it emits any further results."""
+        async with aclosing(self._execute(event, session_id)) as execution:
+            async for _ in execution:
+                if stop_requested(event):
+                    await self.sessions.update_status(
+                        session_id, WorkSessionStatus.CANCELLED
+                    )
+                    return
+                await self._deliver(event, session_id)
+        await self._record_delivery_outcome(event, session_id)
 
     async def _deliver(self, event: AstrMessageEvent, session_id: str) -> None:
         """Deliver one work result through whoever owns the user-facing report.

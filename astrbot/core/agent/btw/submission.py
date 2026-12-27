@@ -7,6 +7,7 @@ is explicit, the work run needs no history of its own and never reads the
 chat's.
 """
 
+import asyncio
 from dataclasses import replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -16,6 +17,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.utils.error_redaction import safe_error
 
+from . import i18n as work_i18n
 from . import runtime_registry
 from .runtime_registry import config_id_of
 from .types import WorkSession
@@ -55,9 +57,12 @@ async def submit_work_task(
         registry.register(work_event)
     try:
         return await work_loop.schedule(work_event)
-    except Exception as exc:  # noqa: BLE001
+    except (asyncio.CancelledError, Exception) as exc:
         if registry is not None:
             registry.unregister(work_event)
+        work_event.trace.record("pipeline_end", status="error")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         logger.error("Failed to submit a work task: %s", safe_error("", exc))
         return None
 
@@ -90,7 +95,13 @@ def work_event_for(
         context=execution_context,
         session=session,
         message=task,
-        extras={"btw_loop": "work"},
+        extras={
+            "btw_loop": "work",
+            "locale": work_i18n.resolve_event_locale(event),
+            "btw_parent_trace_id": getattr(
+                getattr(event, "trace", None), "trace_id", ""
+            ),
+        },
         message_type=session.message_type,
     )
     work_event.platform_member_role = getattr(event, "platform_member_role", "unknown")

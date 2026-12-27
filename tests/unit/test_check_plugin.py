@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 SCRIPT_PATH = (
     Path(__file__).resolve().parents[2]
     / ".agents"
@@ -167,7 +169,7 @@ class DemoPlugin(Star):
     assert code == 0, output
 
 
-def test_rejects_invalid_primary_schema(tmp_path, monkeypatch, capsys):
+def test_rejects_invalid_config_schema(tmp_path, monkeypatch, capsys):
     module = _load()
     plugin = _write_plugin(
         tmp_path,
@@ -180,30 +182,16 @@ def test_rejects_invalid_primary_schema(tmp_path, monkeypatch, capsys):
     assert "config.schema.json: invalid strict JSON" in output
 
 
-def test_rejects_invalid_legacy_schema_without_primary(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"_conf_schema.json": '{"broken":'},
+        {"config.schema.json": "{}", "_conf_schema.json": "{broken"},
+    ],
+)
+def test_ignores_legacy_schema(tmp_path, monkeypatch, capsys, extra):
     module = _load()
-    plugin = _write_plugin(
-        tmp_path,
-        "demo_plugin",
-        VALID_MAIN,
-        extra={"_conf_schema.json": '{"broken":'},
-    )
-    code, output = _run_main(module, plugin, monkeypatch, capsys)
-    assert code == 1
-    assert "_conf_schema.json: invalid strict JSON" in output
-
-
-def test_primary_schema_takes_precedence_over_legacy(tmp_path, monkeypatch, capsys):
-    module = _load()
-    plugin = _write_plugin(
-        tmp_path,
-        "demo_plugin",
-        VALID_MAIN,
-        extra={
-            "config.schema.json": "{}",
-            "_conf_schema.json": "{broken",
-        },
-    )
+    plugin = _write_plugin(tmp_path, "demo_plugin", VALID_MAIN, extra=extra)
     code, output = _run_main(module, plugin, monkeypatch, capsys)
     assert code == 0, output
 

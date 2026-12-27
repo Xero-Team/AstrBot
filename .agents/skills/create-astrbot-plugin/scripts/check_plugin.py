@@ -179,8 +179,6 @@ def main() -> int:
             check_python_file(path, errors, plugin_names=names)
 
     schema_path = plugin / "config.schema.json"
-    if not schema_path.is_file():
-        schema_path = plugin / "_conf_schema.json"
     if schema_path.is_file():
         try:
             json.loads(schema_path.read_text(encoding="utf-8"))

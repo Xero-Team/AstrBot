@@ -20,7 +20,7 @@ The checker verifies:
 - Python files parse and do not import `astrbot.core`, `astrbot.dashboard`, or `requests`;
 - Python files do not import the plugin package as a top-level name (`import <plugin>` / `from <plugin> ...`); use relative imports;
 - a handler does not stack two `@filter.command` decorators;
-- `config.schema.json` (or legacy `_conf_schema.json` when the new file is absent), when present, is strict JSON;
+- `config.schema.json`, when present, is strict JSON;
 - README declares the Python floor read from the current AstrBot `pyproject.toml`.
 
 ## Formatting and focused tests

@@ -10,7 +10,6 @@ from xinference_client.client.restful.async_restful_client import (
 )
 
 from astrbot import logger
-from astrbot.core.utils.error_redaction import safe_error
 
 from ..entities import ProviderType, RerankResult
 from ..provider import RerankProvider
@@ -88,7 +87,7 @@ class XinferenceRerankProvider(RerankProvider):
             raise
         except Exception as exc:
             logger.error(
-                "Xinference rerank initialization failed: %s", safe_error("", exc)
+                "Xinference rerank initialization failed: %s", type(exc).__name__
             )
             await self.terminate()
 
@@ -100,46 +99,40 @@ class XinferenceRerankProvider(RerankProvider):
     ) -> list[RerankResult]:
         if not self.model:
             raise RuntimeError("Xinference rerank model is not initialized")
-        try:
-            response = await self.model.rerank(
-                cast(list[str | dict[str, Any]], documents),
-                query,
-                top_n,
-            )
-            if not isinstance(response, Mapping):
-                logger.warning("Xinference rerank returned an invalid response")
-                return []
-            results = response.get("results", [])
-            if not isinstance(results, list):
-                logger.warning("Xinference rerank returned invalid result data")
-                return []
+        response = await self.model.rerank(
+            cast(list[str | dict[str, Any]], documents),
+            query,
+            top_n,
+        )
+        if not isinstance(response, Mapping):
+            logger.warning("Xinference rerank returned an invalid response")
+            return []
+        results = response.get("results", [])
+        if not isinstance(results, list):
+            logger.warning("Xinference rerank returned invalid result data")
+            return []
 
-            if not results:
-                logger.warning("Xinference rerank returned no results")
+        if not results:
+            logger.warning("Xinference rerank returned no results")
 
-            rerank_results: list[RerankResult] = []
-            for idx, result in enumerate(results):
-                try:
-                    if not isinstance(result, Mapping):
-                        raise TypeError("rerank result must be an object")
-                    rerank_results.append(
-                        RerankResult(
-                            index=int(result.get("index", idx)),
-                            relevance_score=float(result["relevance_score"]),
-                        )
+        rerank_results: list[RerankResult] = []
+        for idx, result in enumerate(results):
+            try:
+                if not isinstance(result, Mapping):
+                    raise TypeError("rerank result must be an object")
+                rerank_results.append(
+                    RerankResult(
+                        index=int(result.get("index", idx)),
+                        relevance_score=float(result["relevance_score"]),
                     )
-                except Exception as exc:
-                    logger.warning(
-                        "Xinference rerank result parsing failed: %s",
-                        safe_error("", exc),
-                    )
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Xinference rerank result parsing failed: %s",
+                    type(exc).__name__,
+                )
 
-            return rerank_results
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.error("Xinference rerank failed: %s", safe_error("", exc))
-            raise
+        return rerank_results
 
     async def terminate(self) -> None:
         """关闭客户端会话"""
@@ -157,5 +150,5 @@ class XinferenceRerankProvider(RerankProvider):
             raise
         except Exception as exc:
             logger.warning(
-                "Xinference rerank client close failed: %s", safe_error("", exc)
+                "Xinference rerank client close failed: %s", type(exc).__name__
             )

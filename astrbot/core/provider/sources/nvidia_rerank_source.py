@@ -3,7 +3,6 @@ import asyncio
 import aiohttp
 
 from astrbot import logger
-from astrbot.core.utils.error_redaction import safe_error
 
 from ..entities import ProviderType, RerankResult
 from ..provider import RerankProvider
@@ -112,8 +111,8 @@ class NvidiaRerankProvider(RerankProvider):
                 )
             except Exception as exc:
                 logger.warning(
-                    "[NVIDIA Rerank] Result parsing failed: %s",
-                    safe_error("", exc),
+                    f"[NVIDIA Rerank] Failed to parse result {idx}: "
+                    f"{type(exc).__name__}"
                 )
 
         rerank_results.sort(key=lambda x: x.relevance_score, reverse=True)
@@ -159,22 +158,6 @@ class NvidiaRerankProvider(RerankProvider):
 
             async with client.post(request_url, json=payload) as response:
                 if response.status != 200:
-                    try:
-                        response_data = await response.json()
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        logger.warning(
-                            "[NVIDIA Rerank] Failed to parse error response: %s",
-                            safe_error("", exc),
-                        )
-                        response_data = "<unavailable>"
-
-                    logger.error(
-                        "[NVIDIA Rerank] API request failed with status %s: %s",
-                        response.status,
-                        safe_error("", str(response_data)),
-                    )
                     raise _RerankHTTPError(response.status)
 
                 response_data = await response.json()
@@ -187,11 +170,9 @@ class NvidiaRerankProvider(RerankProvider):
             raise
         except _RerankHTTPError:
             raise
-        except aiohttp.ClientError as exc:
-            logger.error("[NVIDIA Rerank] Network failure: %s", safe_error("", exc))
+        except aiohttp.ClientError:
             raise RuntimeError(_REQUEST_ERROR) from None
-        except Exception as exc:
-            logger.error("[NVIDIA Rerank] Request failed: %s", safe_error("", exc))
+        except Exception:
             raise RuntimeError(_REQUEST_ERROR) from None
 
     async def terminate(self) -> None:
@@ -205,5 +186,5 @@ class NvidiaRerankProvider(RerankProvider):
             raise
         except Exception as exc:
             logger.warning(
-                "[NVIDIA Rerank] Client close failed: %s", safe_error("", exc)
+                "[NVIDIA Rerank] Client close failed: %s", type(exc).__name__
             )

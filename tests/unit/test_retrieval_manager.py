@@ -355,25 +355,15 @@ async def test_retrieval_manager_does_not_cooldown_non_auth_errors():
     assert manager._rerank_cooldowns == {}
 
 
-def test_retrieval_manager_extracts_nested_http_status_and_redacts_summary():
-    from astrbot.core.knowledge_base.retrieval.manager import (
-        _extract_http_status,
-        _sanitize_error_summary,
-    )
+def test_retrieval_manager_extracts_nested_http_status():
+    from astrbot.core.knowledge_base.retrieval.manager import _extract_http_status
 
     cause = RuntimeError("status code: 401")
     try:
-        raise RuntimeError("wrapped") from cause
+        raise RuntimeError("wrapped HTTP 500") from cause
     except RuntimeError as exc:
         assert _extract_http_status(exc) == 401
-    summary = _sanitize_error_summary(
-        RuntimeError(
-            "https://user:x@example.com/path?api_key=sk-secret "
-            "Authorization: Bearer abc.def"
-        )
-    )
-    assert "secret" not in summary
-    assert "abc.def" not in summary
+    assert _extract_http_status(RuntimeError("HTTP 500")) == 500
 
 
 class _AdapterResponse:
@@ -495,6 +485,8 @@ async def test_retrieval_manager_non_auth_failure_redacts_caplog(caplog):
         )
 
     assert [result.doc_id for result in results] == ["doc-1"]
+    assert "RuntimeError" in caplog.text
     assert "sk-TOP-SECRET" not in caplog.text
     assert "secret-token" not in caplog.text
     assert "example.com/path" not in caplog.text
+    assert "Traceback" not in caplog.text

@@ -892,6 +892,7 @@ async def test_retrieve_uses_path_kb_id_and_ignores_body_kb_names():
     kb_manager.retrieve.assert_awaited_once_with(
         query="astrbot",
         kb_names=["kb-a-name"],
+        top_k_fusion=20,
         top_m_final=5,
         dense_weight=0.9,
     )
@@ -911,6 +912,7 @@ async def test_retrieve_clamps_top_k():
     kb_manager.retrieve.assert_awaited_once_with(
         query="astrbot",
         kb_names=["demo"],
+        top_k_fusion=20,
         top_m_final=50,
         dense_weight=0.9,
     )
@@ -925,7 +927,7 @@ async def test_retrieve_forwards_configured_dense_weight():
     kb_manager.retrieve = AsyncMock(return_value=None)
     service = _make_service(
         kb_manager=kb_manager,
-        config={"knowledge_base": {"dense_weight": 0.2}},
+        config={"knowledge_base": {"dense_weight": 0.2, "fusion_top_k": 35}},
     )
 
     await service.retrieve({"query": "astrbot", "kb_id": "kb-1"})
@@ -933,6 +935,7 @@ async def test_retrieve_forwards_configured_dense_weight():
     kb_manager.retrieve.assert_awaited_once_with(
         query="astrbot",
         kb_names=["demo"],
+        top_k_fusion=35,
         top_m_final=5,
         dense_weight=0.2,
     )
@@ -992,6 +995,7 @@ async def test_retrieve_redacts_debug_visualization_errors(monkeypatch):
     kb_manager.retrieve.assert_awaited_once_with(
         query="astrbot",
         kb_names=["demo"],
+        top_k_fusion=20,
         top_m_final=3,
         dense_weight=0.9,
     )

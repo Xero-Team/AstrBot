@@ -1247,15 +1247,13 @@ class KnowledgeBaseService:
             raise KnowledgeBaseServiceError("知识库名称无效")
         kb_names = [kb_name]
 
-        dense_weight = (self.config.get("knowledge_base") or {}).get(
-            "dense_weight",
-            0.9,
-        )
+        kb_config = self.config.get("knowledge_base") or {}
         results = await kb_manager.retrieve(
             query=query,
             kb_names=kb_names,
+            top_k_fusion=kb_config.get("fusion_top_k", 20),
             top_m_final=top_k,
-            dense_weight=dense_weight,
+            dense_weight=kb_config.get("dense_weight", 0.9),
         )
         result_list = results["results"] if results else []
         response_data = {

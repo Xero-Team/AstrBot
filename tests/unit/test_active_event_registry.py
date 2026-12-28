@@ -197,6 +197,8 @@ async def test_stop_platform_stops_only_real_entries_when_umo_is_shared() -> Non
         real_task.cancel()
         await asyncio.gather(targetless_task, real_task, return_exceptions=True)
 
+
+@pytest.mark.asyncio
 async def test_stop_platform_cancels_and_drains_late_background_work() -> None:
     registry = ActiveEventRegistry()
     first = _Event("bot:FriendMessage:1")

@@ -11,9 +11,35 @@ from astrbot.core.db.po import ConversationV2, PlatformSession, Preference, Prom
 from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
 
 
+def _escape_like(value: str) -> str:
+    """Escape a literal inside a LIKE pattern with a backslash escape character."""
+    return value.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+
+
 def _ilike_pattern(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
+    return f"%{_escape_like(value)}%"
+
+
+def _webchat_session_title_match(keyword: str):
+    """Build a correlated EXISTS condition matching WebChat session titles.
+
+    WebChat conversation rows keep the session id at the end of their UMO as
+    ``!<session_id>``, so the suffix matches literally even when the session
+    id contains LIKE wildcard characters.
+    """
+    suffix = literal("!").concat(col(PlatformSession.session_id))
+    return (
+        select(1)
+        .where(col(PlatformSession.platform_id) == "webchat")
+        .where(
+            col(PlatformSession.display_name).ilike(
+                _ilike_pattern(keyword), escape="\\"
+            )
+        )
+        .where(func.substr(col(ConversationV2.user_id), -func.length(suffix)) == suffix)
+        .where(col(ConversationV2.platform_id) == "webchat")
+        .exists()
+    )
 
 
 class ConversationStoreMixin(DatabaseStoreMixin):
@@ -89,22 +115,6 @@ class ConversationStoreMixin(DatabaseStoreMixin):
                 conditions.append(col(ConversationV2.platform_id).in_(platform_ids))
             if search_query:
                 search_pattern = _ilike_pattern(search_query)
-                webchat_title_match = (
-                    select(1)
-                    .where(col(PlatformSession.platform_id) == "webchat")
-                    .where(
-                        col(PlatformSession.display_name).ilike(
-                            search_pattern, escape="\\"
-                        )
-                    )
-                    .where(
-                        col(ConversationV2.user_id).like(
-                            "%!" + col(PlatformSession.session_id)
-                        )
-                    )
-                    .where(col(ConversationV2.platform_id) == "webchat")
-                    .exists()
-                )
                 conditions.append(
                     or_(
                         col(ConversationV2.title).ilike(search_pattern, escape="\\"),
@@ -114,7 +124,7 @@ class ConversationStoreMixin(DatabaseStoreMixin):
                             search_pattern,
                             escape="\\",
                         ),
-                        webchat_title_match,
+                        _webchat_session_title_match(search_query),
                     ),
                 )
             keyword_query = str(kwargs.get("keyword_query") or "").strip()
@@ -134,6 +144,7 @@ class ConversationStoreMixin(DatabaseStoreMixin):
                             json_keyword_pattern,
                             escape="\\",
                         ),
+                        _webchat_session_title_match(keyword_query),
                     ),
                 )
             message_types = kwargs.get("message_types") or []
@@ -150,11 +161,7 @@ class ConversationStoreMixin(DatabaseStoreMixin):
             if platforms:
                 conditions.append(col(ConversationV2.platform_id).in_(platforms))
             for exclude_id in kwargs.get("exclude_ids") or []:
-                escaped = (
-                    exclude_id.replace("\\", "\\\\")
-                    .replace("%", r"\%")
-                    .replace("_", r"\_")
-                )
+                escaped = _escape_like(exclude_id)
                 conditions.append(
                     not_(
                         or_(

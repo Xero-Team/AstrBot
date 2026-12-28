@@ -198,6 +198,27 @@ describe('TraceDisplayer', () => {
   });
 
   it('renders table chrome from the trace catalog', async () => {
+    state.history.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: {
+          traces: [
+            {
+              trace_id: 'trace-chrome',
+              name: 'AstrMessageEvent',
+              attributes: {},
+              state: 'ended',
+              start_time_unix_nano: '1000000000',
+              end_time_unix_nano: '2000000000',
+              span_count: 1,
+            },
+          ],
+          total: 1,
+          page: 1,
+          storage: {},
+        },
+      },
+    });
     const wrapper = mountWithVuetify(TraceDisplayer);
     await flushPromises();
 
@@ -208,7 +229,49 @@ describe('TraceDisplayer', () => {
     expect(wrapper.text()).toContain('UMO');
     expect(wrapper.text()).toContain('Sender');
     expect(wrapper.text()).toContain('Spans');
-    expect(wrapper.text()).toContain('No trace data yet');
+  });
+
+  it('shows the empty state and hint when no traces exist', async () => {
+    const wrapper = mountWithVuetify(TraceDisplayer);
+    await flushPromises();
+
+    const empty = wrapper.find('.trace-list-empty');
+    expect(empty.exists()).toBe(true);
+    expect(empty.text()).toContain('No trace data yet');
+    expect(empty.text()).toContain(
+      'Send a message that triggers the bot to see which plugins, models, and tools it uses.',
+    );
+    expect(wrapper.find('.trace-list-table').exists()).toBe(false);
+  });
+
+  it('shows the paused hint when recording is disabled', async () => {
+    const wrapper = mountWithVuetify(TraceDisplayer, {
+      props: { recordingEnabled: false },
+    });
+    await flushPromises();
+
+    const empty = wrapper.find('.trace-list-empty');
+    expect(empty.text()).toContain(
+      'Recording is paused. Select Start, then send a message to the bot.',
+    );
+  });
+
+  it('shows the no matches state for an empty filtered result', async () => {
+    vi.useFakeTimers();
+    const wrapper = mountWithVuetify(TraceDisplayer);
+    await flushPromises();
+
+    await wrapper.find('.trace-search input').setValue('missing');
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+
+    const empty = wrapper.find('.trace-list-empty');
+    expect(empty.text()).toContain('No matching traces');
+    expect(empty.text()).toContain(
+      'Try a different search or adjust the filters.',
+    );
+    expect(empty.text()).not.toContain('No trace data yet');
+    wrapper.unmount();
   });
 
   it('renders a legacy persona_id trace field as a Prompt chip', async () => {

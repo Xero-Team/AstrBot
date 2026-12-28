@@ -2139,13 +2139,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         cached_images: list[T.Any] = []
         hook_started = False
         # Keep hook edits local to execution and preserve the recorded call.
-        valid_params = copy.deepcopy(valid_params)
+        tool_params = copy.deepcopy(valid_params)
         try:
             try:
                 await self.agent_hooks.on_tool_start(
                     self.run_context,
                     func_tool,
-                    valid_params,
+                    tool_params,
                 )
                 hook_started = True
             except Exception as exc:
@@ -2175,7 +2175,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             executor = self.tool_executor.execute(
                 tool=func_tool,
                 run_context=self.run_context,
-                **copy.deepcopy(valid_params),
+                **copy.deepcopy(tool_params),
             )
             async for resp in self._iter_tool_executor_results(executor):  # type: ignore
                 if isinstance(resp, CallToolResult):

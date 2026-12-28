@@ -1203,8 +1203,8 @@ const saveSystemConfig = async (
   );
   try {
     const requestHeaders: Record<string, string> = {
-      ...profileUpdateHeaders(systemRevision),
       ...headers,
+      ...profileUpdateHeaders(systemRevision),
     };
     const res = await runConfigMutationWithStepUp(
       (stepUp) => {

@@ -101,10 +101,16 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
   async function loadProfile() {
     const target = options.getCurrentScope();
     const sequence = ++loadSequence;
+    const previousScope = loadedScope.value;
     loadedScope.value = undefined;
     loadFailed.value = false;
-    revisionConflict.value = false;
     twoFactorOpen.value = false;
+    // A failed reload keeps the draft and the unresolved conflict visible, so
+    // leaving the page still warns instead of discarding the edits unseen.
+    const markFailed = () => {
+      loadFailed.value = true;
+      if (previousScope === target) loadedScope.value = target;
+    };
     try {
       const response = await configProfileApi.get(target);
       // A second request can even select the original profile again.
@@ -119,16 +125,17 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
         typeof version !== 'string' ||
         !version
       ) {
-        loadFailed.value = true;
+        markFailed();
         return;
       }
       configData.value = config;
       metadata.value = asRecord(payload?.metadata) ?? {};
       revision = version;
       savedSnapshot.value = snapshot(config);
+      revisionConflict.value = false;
       loadedScope.value = target;
     } catch {
-      if (sequence === loadSequence) loadFailed.value = true;
+      if (sequence === loadSequence) markFailed();
     }
   }
 
@@ -146,12 +153,29 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
       !validationErrors.value.length,
   );
 
-  async function saveProfile(
-    target: string,
-    twoFactorCode = '',
-  ): Promise<boolean> {
-    if (!canSave.value || target !== loadedScope.value) return false;
+  let activeSave:
+    { target: string; sequence: number; promise: Promise<boolean> } | undefined;
+
+  function saveProfile(target: string, twoFactorCode = ''): Promise<boolean> {
+    if (target !== loadedScope.value) return Promise.resolve(false);
+    if (activeSave?.target === target && activeSave.sequence === loadSequence) {
+      return activeSave.promise;
+    }
+    if (!canSave.value) return Promise.resolve(false);
     const sequence = loadSequence;
+    const promise = performSave(target, twoFactorCode, sequence);
+    activeSave = { target, sequence, promise };
+    void promise.finally(() => {
+      if (activeSave?.promise === promise) activeSave = undefined;
+    });
+    return promise;
+  }
+
+  async function performSave(
+    target: string,
+    twoFactorCode: string,
+    sequence: number,
+  ): Promise<boolean> {
     saving.value = true;
     const submittedSnapshot = snapshot(configData.value);
     const submittedConfig = JSON.parse(submittedSnapshot) as OpenConfig;

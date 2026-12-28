@@ -164,9 +164,10 @@ async def test_v1_system_config_update_preserves_independent_bot_provider_sectio
         post_config: dict,
         config: FakeAstrBotConfig,
         is_core=False,
+        **kwargs,
     ) -> bool:
         _ = is_core
-        return await config.save_config_async(post_config)
+        return await config.save_config_async(post_config, **kwargs)
 
     monkeypatch.setattr(config_service, "save_config_async", fake_save_config_async)
 

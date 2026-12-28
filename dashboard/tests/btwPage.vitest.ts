@@ -316,6 +316,56 @@ describe('BtwPage', () => {
     wrapper.unmount();
   });
 
+  it('save-and-switch waits for the save already in flight', async () => {
+    testState.listMock.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: { info_list: [{ id: 'work', name: 'Work' }] },
+      },
+    });
+    testState.getProfileMock.mockImplementation((scope: string) =>
+      Promise.resolve({
+        data: {
+          status: 'ok',
+          data: {
+            revision: 'r1',
+            config: { btw: { enabled: scope === 'work' } },
+            metadata: METADATA,
+          },
+        },
+      }),
+    );
+    let releaseSave: ((value: unknown) => void) | undefined;
+    testState.updateProfileMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseSave = resolve;
+        }),
+    );
+    dialogControl.answer = true;
+
+    const wrapper = mountPage();
+    await flushPromises();
+    await markDirty(wrapper);
+    await wrapper.find('.btw-page__save').trigger('click');
+    await flushPromises();
+
+    await switchScope(wrapper, 'work');
+    expect(testState.updateProfileMock).toHaveBeenCalledTimes(1);
+    expect(scopeValue(wrapper)).toBe('default');
+
+    releaseSave?.({
+      data: { status: 'ok', data: { revision: 'r2' }, message: 'saved' },
+    });
+    await flushPromises();
+
+    expect(scopeValue(wrapper)).toBe('work');
+    expect(testState.getProfileMock).toHaveBeenLastCalledWith('work');
+    expect(testState.updateProfileMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('.unsaved-banner').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it.each(['success', 'failure'])(
     'ignores a late %s after selecting another profile',
     async (outcome) => {

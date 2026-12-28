@@ -500,6 +500,7 @@ const configSearchInput = ref<{ focus?: () => void } | null>(null);
 const isSystemConfig = ref(false);
 const selectedConfigID = ref<string | null>(null);
 const currentConfigId = ref<string | null>(null);
+const loadedConfigKey = ref<string | null>(null);
 const configInfoList = ref<ConfigInfoItem[]>([]);
 const configFormData = ref<ConfigFormData>({ name: '' });
 const editingConfigId = ref<string | null>(null);
@@ -810,8 +811,16 @@ async function getConfigInfoList(targetConfigId?: string | null) {
 
 async function getConfig(targetConfigId?: string | null) {
   const sequence = ++loadSequence;
+  const targetKey = isSystemConfig.value
+    ? 'system'
+    : targetConfigId || selectedConfigID.value || '';
+  const wasLoaded = fetched.value;
   fetched.value = false;
-  revisionConflict.value = false;
+
+  const markFailed = () => {
+    showSnack(messages.value.loadError, 'error');
+    if (wasLoaded && loadedConfigKey.value === targetKey) fetched.value = true;
+  };
 
   try {
     const res = isSystemConfig.value
@@ -823,7 +832,7 @@ async function getConfig(targetConfigId?: string | null) {
     const payload = asRecord(res.data.data);
     const revision = getString(payload?.revision);
     if (!revision || !asRecord(payload?.config)) {
-      showSnack(messages.value.loadError, 'error');
+      markFailed();
       return;
     }
     profileRevision = revision;
@@ -833,10 +842,12 @@ async function getConfig(targetConfigId?: string | null) {
     config_data.value = toOpenConfig(payload?.config);
     metadata.value = toOpenConfig(payload?.metadata);
     lastSavedConfigSnapshot.value = getConfigSnapshot(config_data.value);
+    loadedConfigKey.value = targetKey;
+    revisionConflict.value = false;
     fetched.value = true;
     configContentKey.value += 1;
   } catch {
-    if (sequence === loadSequence) showSnack(messages.value.loadError, 'error');
+    if (sequence === loadSequence) markFailed();
   }
 }
 

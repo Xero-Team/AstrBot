@@ -27,6 +27,15 @@ class _EmptyCompletionEvent(Protocol):
     def send(self, message: MessageChain | None) -> Awaitable[object]: ...
 
 
+def _drop_webchat_back_queue(event: AstrMessageEvent) -> None:
+    queue_manager = getattr(event, "_webchat_queue_manager", None)
+    remove_back_queue = getattr(queue_manager, "remove_back_queue", None)
+    if callable(remove_back_queue):
+        message_id = getattr(event.message_obj, "message_id", None)
+        if message_id is not None:
+            remove_back_queue(str(message_id))
+
+
 async def send_closing_frame(event: AstrMessageEvent, *, unwinding: bool) -> None:
     """Send the transport closing frame once for stream-oriented events.
 
@@ -44,14 +53,12 @@ async def send_closing_frame(event: AstrMessageEvent, *, unwinding: bool) -> Non
     try:
         async with asyncio.timeout(_UNWIND_CLOSE_TIMEOUT if unwinding else None):
             await cast(_EmptyCompletionEvent, event).send(None)
-    except BaseException as exc:
-        queue_manager = getattr(event, "_webchat_queue_manager", None)
-        remove_back_queue = getattr(queue_manager, "remove_back_queue", None)
-        if callable(remove_back_queue):
-            message_id = getattr(event.message_obj, "message_id", None)
-            if message_id is not None:
-                remove_back_queue(str(message_id))
-        if not unwinding or not isinstance(exc, Exception):
+    except asyncio.CancelledError:
+        _drop_webchat_back_queue(event)
+        raise
+    except Exception:
+        _drop_webchat_back_queue(event)
+        if not unwinding:
             raise
         logger.exception("Failed to send closing frame after pipeline failure.")
 

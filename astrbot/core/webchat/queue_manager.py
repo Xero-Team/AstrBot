@@ -329,15 +329,14 @@ class WebChatQueueManager:
                                             "message_id": str(request_id),
                                         },
                                     )
-                            except BaseException as exc:
+                            except asyncio.CancelledError:
                                 self.remove_back_queue(str(request_id))
-                                if isinstance(exc, Exception):
-                                    logger.exception(
-                                        "Failed to send closing frame from queue "
-                                        "listener."
-                                    )
-                                else:
-                                    raise
+                                raise
+                            except Exception:
+                                self.remove_back_queue(str(request_id))
+                                logger.exception(
+                                    "Failed to send closing frame from queue listener."
+                                )
 
     def _on_message_task_done(
         self,
@@ -416,9 +415,9 @@ class WebChatQueueManager:
                         "message_id": str(request_id),
                     },
                 )
-        except BaseException as exc:
+        except asyncio.CancelledError:
             self.remove_back_queue(str(request_id))
-            if isinstance(exc, Exception):
-                logger.exception("Failed to send closing frame from queue listener.")
-            else:
-                raise
+            raise
+        except Exception:
+            self.remove_back_queue(str(request_id))
+            logger.exception("Failed to send closing frame from queue listener.")

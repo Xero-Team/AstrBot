@@ -929,7 +929,10 @@ class WebChatService:
                         send_json,
                     )
                 except WebSocketDisconnect:
-                    pass
+                    logger.debug(
+                        "[WebChat] WebSocket disconnected before closing frame: %s",
+                        message_id,
+                    )
 
     async def _build_non_empty_chat_message_parts(
         self, payload: object

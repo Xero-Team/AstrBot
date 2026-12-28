@@ -1,5 +1,7 @@
 import { flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import AstrBotCoreConfigWrapper from '@/components/config/AstrBotCoreConfigWrapper.vue';
+import ConfigRevisionConflict from '@/components/config/ConfigRevisionConflict.vue';
 import BtwPage from '@/views/BtwPage.vue';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
@@ -464,6 +466,78 @@ describe('BtwPage', () => {
     wrapper.unmount();
   });
 
+  it('remounts the editor when the loaded profile changes or reloads', async () => {
+    testState.listMock.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: { info_list: [{ id: 'work', name: 'Work' }] },
+      },
+    });
+    testState.getProfileMock
+      .mockResolvedValueOnce({
+        data: {
+          status: 'ok',
+          data: {
+            config: { btw: { enabled: false } },
+            revision: 'r1',
+            metadata: METADATA,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          status: 'ok',
+          data: {
+            config: { btw: { enabled: true } },
+            revision: 'r2',
+            metadata: METADATA,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          status: 'ok',
+          data: {
+            config: { btw: { enabled: false }, timezone: 'UTC' },
+            revision: 'r3',
+            metadata: METADATA,
+          },
+        },
+      });
+    const wrapper = mountPage();
+    await flushPromises();
+    const firstEditor = wrapper.findComponent(AstrBotCoreConfigWrapper).vm.$;
+
+    await switchScope(wrapper, 'work');
+    const switchedEditor = wrapper.findComponent(AstrBotCoreConfigWrapper).vm.$;
+    expect(switchedEditor).not.toBe(firstEditor);
+    expect(wrapper.findComponent({ name: 'VSwitch' }).props('modelValue')).toBe(
+      true,
+    );
+
+    testState.updateProfileMock.mockResolvedValueOnce({
+      status: 409,
+      data: { status: 'error', data: { revision_conflict: true } },
+    });
+    wrapper
+      .findComponent({ name: 'VSwitch' })
+      .vm.$emit('update:modelValue', false);
+    await flushPromises();
+    await wrapper.get('.btw-page__save').trigger('click');
+    await flushPromises();
+    const conflictEditor = wrapper.findComponent(AstrBotCoreConfigWrapper).vm.$;
+    expect(wrapper.findComponent(ConfigRevisionConflict).exists()).toBe(true);
+
+    wrapper.findComponent(ConfigRevisionConflict).vm.$emit('reload');
+    await flushPromises();
+    expect(wrapper.findComponent(AstrBotCoreConfigWrapper).vm.$).not.toBe(
+      conflictEditor,
+    );
+    expect(wrapper.text()).not.toContain('This profile changed elsewhere');
+    expect(wrapper.find('.unsaved-banner').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('does not allow an unversioned profile to be edited', async () => {
     testState.getProfileMock.mockResolvedValue(profileResponse('UTC', ''));
     const wrapper = mountPage();
@@ -476,7 +550,7 @@ describe('BtwPage', () => {
     wrapper.unmount();
   });
 
-  it('blocks invalid BTW numbers on save and save-and-switch, including hidden fields', async () => {
+  it('allows saving unrelated edits when stored BTW values predate the bounds', async () => {
     const config = {
       btw: {
         enabled: false,
@@ -494,6 +568,87 @@ describe('BtwPage', () => {
     const wrapper = mountPage();
     await flushPromises();
     await markDirty(wrapper);
+    expect(wrapper.findAll('.btw-page__validation')).toHaveLength(0);
+    expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
+      false,
+    );
+    await wrapper.get('.btw-page__save').trigger('click');
+    await flushPromises();
+    expect(testState.updateProfileMock).toHaveBeenCalledWith(
+      'default',
+      {
+        btw: {
+          enabled: true,
+          classifier: { confidence_threshold: 1.5 },
+          work_loop: { max_concurrent: 1.5 },
+          work_session: { max_age_seconds: 0 },
+        },
+      },
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r1' } }),
+    );
+    wrapper.unmount();
+  });
+
+  it('allows correcting a hidden invalid BTW value', async () => {
+    const config = {
+      btw: {
+        enabled: false,
+        classifier: { confidence_threshold: 1.5 },
+        work_loop: { max_concurrent: 1.5 },
+        work_session: { max_age_seconds: 0 },
+      },
+    };
+    testState.getProfileMock.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: { config, revision: 'r1', metadata: METADATA },
+      },
+    });
+    const wrapper = mountPage();
+    await flushPromises();
+    const data = btwConfigData(wrapper);
+    data.btw.classifier.confidence_threshold = 0.5;
+    await flushPromises();
+    expect(wrapper.findAll('.btw-page__validation')).toHaveLength(0);
+    expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
+      false,
+    );
+    await wrapper.get('.btw-page__save').trigger('click');
+    await flushPromises();
+    expect(testState.updateProfileMock).toHaveBeenCalledWith(
+      'default',
+      expect.objectContaining({
+        btw: expect.objectContaining({
+          classifier: { confidence_threshold: 0.5 },
+        }),
+      }),
+      expect.anything(),
+    );
+    wrapper.unmount();
+  });
+
+  it('blocks edited invalid BTW numbers on save and save-and-switch', async () => {
+    const config = {
+      btw: {
+        enabled: false,
+        classifier: { confidence_threshold: 0.5 },
+        work_loop: { max_concurrent: 1 },
+        work_session: { max_age_seconds: 1 },
+      },
+    };
+    testState.getProfileMock.mockResolvedValue({
+      data: {
+        status: 'ok',
+        data: { config, revision: 'r1', metadata: METADATA },
+      },
+    });
+    const wrapper = mountPage();
+    await flushPromises();
+    const data = btwConfigData(wrapper);
+    data.btw.classifier.confidence_threshold = 1.5;
+    data.btw.work_loop.max_concurrent = 1.5;
+    data.btw.work_session.max_age_seconds = 0;
+    await flushPromises();
     expect(wrapper.findAll('.btw-page__validation')).toHaveLength(3);
     expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
       true,
@@ -519,9 +674,9 @@ describe('BtwPage', () => {
       const config = {
         btw: {
           enabled: false,
-          classifier: { confidence_threshold: threshold },
-          work_loop: { max_concurrent: concurrent },
-          work_session: { max_age_seconds: retention },
+          classifier: { confidence_threshold: 0.5 },
+          work_loop: { max_concurrent: 1 },
+          work_session: { max_age_seconds: 1 },
         },
       };
       testState.getProfileMock.mockResolvedValue({
@@ -531,6 +686,11 @@ describe('BtwPage', () => {
         },
       });
       const wrapper = mountPage();
+      await flushPromises();
+      const data = btwConfigData(wrapper);
+      data.btw.classifier.confidence_threshold = threshold;
+      data.btw.work_loop.max_concurrent = concurrent;
+      data.btw.work_session.max_age_seconds = retention;
       await flushPromises();
       await markDirty(wrapper);
       expect(wrapper.getComponent('.btw-page__save').props('disabled')).toBe(
@@ -671,6 +831,20 @@ describe('BtwPage', () => {
     wrapper.unmount();
   });
 });
+
+/** Read the reactive config object the page passes to the shared editor. */
+function btwConfigData(wrapper: ReturnType<typeof mountPage>) {
+  return wrapper
+    .findComponent(AstrBotCoreConfigWrapper)
+    .props('configData') as {
+    btw: {
+      enabled: boolean;
+      classifier: { confidence_threshold: number };
+      work_loop: { max_concurrent: number };
+      work_session: { max_age_seconds: number };
+    };
+  };
+}
 
 /** Move the profile select the way Vuetify would, without the DOM behind it. */
 async function switchScope(

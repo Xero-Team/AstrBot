@@ -530,10 +530,29 @@ def sanitize_filename(name: str) -> str:
     return _sanitize_filename(name)
 
 
-def _validate_btw_settings(btw: object, errors: list[str]) -> None:
-    """Check the numeric loop policy fields absent from the core form schema."""
+_MISSING_CONFIG_VALUE = object()
+
+
+def _same_config_value(left: object, right: object) -> bool:
+    """Compare configuration values without treating bools as integers."""
+    return type(left) is type(right) and left == right
+
+
+def _validate_btw_settings(
+    btw: object,
+    errors: list[str],
+    baseline_btw: object = _MISSING_CONFIG_VALUE,
+) -> None:
+    """Check BTW numeric policy fields, allowing unchanged legacy values.
+
+    A stored profile may already contain a value that predates the current
+    bounds. Validating only fields that changed from the baseline lets an
+    operator save unrelated edits and correct the invalid field, while new
+    invalid input is still rejected.
+    """
     if not isinstance(btw, dict):
-        errors.append("btw must be an object")
+        if not _same_config_value(btw, baseline_btw):
+            errors.append("btw must be an object")
         return
     for section, key in (
         ("classifier", "confidence_threshold"),
@@ -541,12 +560,21 @@ def _validate_btw_settings(btw: object, errors: list[str]) -> None:
         ("work_session", "max_age_seconds"),
     ):
         settings = btw.get(section, {})
+        baseline_section = (
+            baseline_btw.get(section, _MISSING_CONFIG_VALUE)
+            if isinstance(baseline_btw, dict)
+            else _MISSING_CONFIG_VALUE
+        )
         if not isinstance(settings, dict):
-            errors.append(f"btw.{section} must be an object")
+            if not _same_config_value(settings, baseline_section):
+                errors.append(f"btw.{section} must be an object")
             continue
         if key not in settings:
             continue
         value = settings[key]
+        if isinstance(baseline_section, dict) and key in baseline_section:
+            if _same_config_value(value, baseline_section[key]):
+                continue
         path = f"btw.{section}.{key}"
         if key == "confidence_threshold":
             if type(value) not in (int, float) or not 0 <= value <= 1:
@@ -559,6 +587,8 @@ def validate_config(
     data,
     schema: dict,
     is_core: bool,
+    *,
+    existing_config: dict | None = None,
 ) -> tuple[list[str], dict]:
     errors = []
 
@@ -663,7 +693,12 @@ def validate_config(
         if isinstance(data, dict):
             AstrBotConfig._strip_unknown_config_keys(DEFAULT_CONFIG, data)
             if "btw" in data:
-                _validate_btw_settings(data["btw"], errors)
+                baseline_btw = (
+                    existing_config.get("btw", _MISSING_CONFIG_VALUE)
+                    if isinstance(existing_config, dict)
+                    else _MISSING_CONFIG_VALUE
+                )
+                _validate_btw_settings(data["btw"], errors, baseline_btw)
         _validate_local_permissions(data, errors)
     else:
         validate(data, schema)
@@ -892,6 +927,7 @@ def _prepare_config_update(
                 post_config,
                 CONFIG_METADATA_2,
                 is_core,
+                existing_config=current_config,
             )
         else:
             errors, post_config = validate_config(

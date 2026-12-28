@@ -1,7 +1,8 @@
 """本地 Agent 模式的 LLM 调用 Stage"""
 
+import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from urllib.parse import urlsplit
@@ -25,10 +26,15 @@ from astrbot.core.agent.request_preparation import (
     prepare_provider_request,
 )
 from astrbot.core.agent.response import AgentStats
-from astrbot.core.agent.run_state import WORK_FAILED_EXTRA
+from astrbot.core.agent.run_state import (
+    ACK_DELIVERY_RECEIPT_EXTRA,
+    ACK_HISTORY_PROJECTION_EXTRA,
+    WORK_FAILED_EXTRA,
+)
 from astrbot.core.assistant_history import (
     AssistantHistoryCommitter,
     AssistantHistoryFinalized,
+    AssistantHistoryProjection,
     PendingAssistantHistory,
     build_pending_assistant_history,
     make_projection,
@@ -84,6 +90,7 @@ from astrbot.core.utils.task_utils import create_tracked_task
 from ....context import PipelineContext, call_event_hook
 
 _FALLBACK_HISTORY_COMMITTER = AssistantHistoryCommitter()
+_MAX_PENDING_QUEUE_TURNS = 32
 _STOP_HISTORY_USER_TEXT = "Stop output."
 _STOP_HISTORY_ASSISTANT_TEXT = "Output stopped."
 
@@ -110,14 +117,8 @@ async def _prepare_file_attachments(event: AstrMessageEvent) -> None:
                     await reply_component.get_file()
 
 
-def _history_merge_fields(
-    base_history: object,
-    message_to_save: list[dict],
-    checkpoint_id: str | None,
-) -> tuple[list | None, int | None, int | None]:
-    if not isinstance(base_history, list):
-        return None, None, None
-    unit_start = next(
+def _current_turn_start(message_to_save: list[dict]) -> int | None:
+    return next(
         (
             index
             for index in range(len(message_to_save) - 1, -1, -1)
@@ -126,6 +127,16 @@ def _history_merge_fields(
         ),
         None,
     )
+
+
+def _history_merge_fields(
+    base_history: object,
+    message_to_save: list[dict],
+    checkpoint_id: str | None,
+) -> tuple[list | None, int | None, int | None]:
+    if not isinstance(base_history, list):
+        return None, None, None
+    unit_start = _current_turn_start(message_to_save)
     expected_total = len(message_to_save) + 1
     if checkpoint_id:
         expected_total += 1
@@ -162,16 +173,11 @@ class InternalAgentSubStage:
             self.main_agent_cfg.sanitize_context_by_modalities
         )
         self.kb_agentic_mode = self.main_agent_cfg.kb_agentic_mode
-        self.context_limit_reached_strategy = (
-            self.main_agent_cfg.context_limit_reached_strategy
-        )
         self.llm_compress_instruction = self.main_agent_cfg.llm_compress_instruction
         self.llm_compress_keep_recent_ratio = (
             self.main_agent_cfg.llm_compress_keep_recent_ratio
         )
         self.llm_compress_provider_id = self.main_agent_cfg.llm_compress_provider_id
-        self.max_context_length = self.main_agent_cfg.max_context_length
-        self.dequeue_context_length = self.main_agent_cfg.dequeue_context_length
         self.fallback_max_context_tokens = (
             self.main_agent_cfg.fallback_max_context_tokens
         )
@@ -261,6 +267,19 @@ class InternalAgentSubStage:
                 return config
         config = getattr(self.ctx, "astrbot_config", None)
         return config if isinstance(config, dict) else {}
+
+    def _follow_up_mode(self, event: AstrMessageEvent) -> str:
+        """Return the event profile's mode for messages received mid-generation."""
+        agent_runner = self._profile_config(event).get("agent_runner")
+        if not isinstance(agent_runner, dict):
+            return "steer"
+        runner_config = agent_runner.get("config")
+        if not isinstance(runner_config, dict):
+            return "steer"
+        misc = runner_config.get("misc")
+        if not isinstance(misc, dict):
+            return "steer"
+        return "queue" if misc.get("follow_up_mode") == "queue" else "steer"
 
     async def _send_llm_error_message(self, event: AstrMessageEvent) -> None:
         await event.send(build_agent_error_chain(event, get_agent_error_message(event)))
@@ -416,9 +435,10 @@ class InternalAgentSubStage:
                 return
 
             logger.debug("ready to request llm provider")
+            follow_up_mode = self._follow_up_mode(event)
             follow_up_capture = (
                 None
-                if is_detached_work
+                if is_detached_work or follow_up_mode == "queue"
                 else self.ctx.execution_context.follow_up_coordinator.try_capture(event)
             )
             if follow_up_capture:
@@ -465,10 +485,23 @@ class InternalAgentSubStage:
 
             await _prepare_file_attachments(event)
 
-            async with (
-                turn_cm,
-                self.ctx.execution_context.session_lock_manager.acquire_lock(lock_key),
-            ):
+            pending_limit = (
+                _MAX_PENDING_QUEUE_TURNS
+                if follow_up_mode == "queue" and not is_detached_work
+                else None
+            )
+            session_lock = self.ctx.execution_context.session_lock_manager.acquire_lock(
+                lock_key,
+                max_pending=pending_limit,
+            )
+
+            async with AsyncExitStack() as stack:
+                await stack.enter_async_context(turn_cm)
+                try:
+                    await stack.enter_async_context(session_lock)
+                except asyncio.QueueFull:
+                    logger.debug("Skipped new Agent turn: session queue is full")
+                    return
                 logger.debug("acquired session lock for llm request")
                 current_config = self._profile_config(event)
                 llm_disabled = not current_config.get("provider_settings", {}).get(
@@ -713,7 +746,12 @@ class InternalAgentSubStage:
                 completion_text=_STOP_HISTORY_ASSISTANT_TEXT,
             )
 
-        if not llm_response.completion_text:
+        history_text = (
+            llm_response.result_chain.get_plain_text(with_other_comps_mark=True)
+            if llm_response.result_chain
+            else llm_response.completion_text
+        )
+        if not history_text:
             logger.debug("LLM 响应为空，不保存记录。")
             return None
 
@@ -764,25 +802,43 @@ class InternalAgentSubStage:
                 message_to_save.pop(index)
                 break
 
-        # ConversationManager aggregates usage while requests run.  A checkpoint
-        # is a partial snapshot and must not overwrite the persisted aggregate.
-        token_usage = (
-            None if checkpoint_id else getattr(req.conversation, "token_usage", None)
-        )
+        # A checkpoint is a partial snapshot and must not overwrite the persisted
+        # aggregate.  Otherwise persist only usage reported by the terminal
+        # response; a usage-less reply clears the stale report so the next turn
+        # estimates the context again instead of trusting outdated occupancy.
+        if checkpoint_id:
+            token_usage = None
+        else:
+            token_usage = 0
+            if runner_stats:
+                if llm_response.context_token_usage is not None:
+                    token_usage = llm_response.context_token_usage
+                elif llm_response.usage:
+                    token_usage = llm_response.usage.total
         run_id = event.get_extra("run_id")
         if run_id is None:
             run_id = getattr(getattr(event, "message_obj", None), "message_id", None)
-        base_history, unit_start, expected_total = _history_merge_fields(
-            event.get_extra("_history_merge_base"),
-            message_to_save,
-            checkpoint_id,
-        )
+        append_turn = loop_mode_of(event.get_extra("btw_loop")) == "work"
+        if append_turn:
+            # A caller can prefill a work request with earlier context. Only
+            # this turn belongs after the latest accepted work history.
+            start = _current_turn_start(message_to_save)
+            if start is None:
+                return None
+            message_to_save = message_to_save[start:]
+            base_history, unit_start, expected_total = None, None, None
+        else:
+            base_history, unit_start, expected_total = _history_merge_fields(
+                event.get_extra("_history_merge_base"),
+                message_to_save,
+                checkpoint_id,
+            )
         return build_pending_assistant_history(
             unified_msg_origin=event.unified_msg_origin,
             conversation_id=req.conversation.cid,
             history_snapshot=message_to_save,
             token_usage=token_usage,
-            assistant_semantic_output=llm_response.completion_text,
+            assistant_semantic_output=history_text,
             checkpoint_id=checkpoint_id,
             run_id=str(run_id) if run_id is not None else None,
             sequence=event.get_extra("_assistant_history_sequence") or 0,
@@ -793,6 +849,7 @@ class InternalAgentSubStage:
             base_history=base_history,
             unit_start=unit_start,
             expected_total=expected_total,
+            append_turn=append_turn,
         )
 
     async def _capture_pending_history(
@@ -849,13 +906,21 @@ class InternalAgentSubStage:
         if not isinstance(pending, PendingAssistantHistory):
             pending = None
         receipt = event.get_extra("delivery_receipt")
+        projection = None
+        if not isinstance(receipt, DeliveryReceipt):
+            receipt = event.get_extra(ACK_DELIVERY_RECEIPT_EXTRA)
+            if isinstance(receipt, DeliveryReceipt):
+                projection = event.get_extra(ACK_HISTORY_PROJECTION_EXTRA)
+                event.set_extra(ACK_DELIVERY_RECEIPT_EXTRA, None)
+                event.set_extra(ACK_HISTORY_PROJECTION_EXTRA, None)
         if not isinstance(receipt, DeliveryReceipt):
             get_platform_id = getattr(event, "get_platform_id", None)
             platform_id = get_platform_id() if callable(get_platform_id) else None
             receipt = DeliveryReceipt.skipped(
                 platform_id=platform_id if isinstance(platform_id, str) else ""
             )
-        projection = make_projection(receipt)
+        if not isinstance(projection, AssistantHistoryProjection):
+            projection = make_projection(receipt)
         committer = getattr(
             self.ctx.execution_context,
             "assistant_history_committer",

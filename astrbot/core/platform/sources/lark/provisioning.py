@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from astrbot import logger
-from astrbot.core.platform.provisioning import PlatformProvisioningValidationError
+from astrbot.core.platform.provisioning import (
+    PlatformProvisioningValidationError,
+    PlatformRuntimeLookup,
+)
 
 from .app_registration import poll_app_registration_once, request_app_registration
 from .bot_info import request_lark_bot_info
@@ -16,6 +19,7 @@ async def provision_lark_registration(
     action: str,
     payload: dict[str, Any],
     platform_config: dict[str, Any],
+    platform_manager: PlatformRuntimeLookup | None = None,  # noqa: ARG001
 ) -> dict[str, Any]:
     """Start or poll the Lark application registration flow."""
 

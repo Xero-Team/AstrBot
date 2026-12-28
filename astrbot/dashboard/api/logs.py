@@ -53,7 +53,7 @@ async def require_diagnostic_export(request: Request) -> AuthContext:
     return auth
 
 
-def get_service(request: Request) -> LogService:
+async def get_service(request: Request) -> LogService:
     return request.app.state.services.logs
 
 

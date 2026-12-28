@@ -588,7 +588,7 @@ class WakingCheckStage(Stage):
         event.plugins_name = (
             None if enabled_plugins_name == ["*"] else enabled_plugins_name
         )
-        logger.debug(f"enabled_plugins_name: {enabled_plugins_name}")
+        logger.debug("enabled_plugins_name: %s", enabled_plugins_name)
 
         handlers = self.ctx.handlers.get_handlers_by_event_type(
             EventType.AdapterMessageEvent,

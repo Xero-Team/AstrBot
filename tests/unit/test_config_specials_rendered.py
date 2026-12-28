@@ -39,11 +39,25 @@ def _template(source: str) -> str:
     return source.split("<script", 1)[0]
 
 
+def _single_provider_specials() -> set[str]:
+    """Return the specials routed through the single-provider selector map."""
+    source = _renderer_source()
+    assert 'v-else-if="singleProviderType"' in _template(source)
+    match = re.search(
+        r"const SINGLE_PROVIDER_SPECIALS: Record<string, string> = \{(.*?)\};",
+        source,
+        re.DOTALL,
+    )
+    assert match is not None
+    return set(re.findall(r"^\s*([a-z0-9_]+):", match.group(1), re.MULTILINE))
+
+
 def _rendered_specials() -> set[str]:
     """Return the specials with a branch in the renderer's template chain."""
-    return set(
+    rendered = set(
         re.findall(r"itemMeta\?\._special === '([^']+)'", _template(_renderer_source()))
     )
+    return rendered | _single_provider_specials()
 
 
 def _walk(node: object):
@@ -79,6 +93,18 @@ def _declared_specials() -> set[str]:
 def test_the_metadata_still_declares_specials():
     """Guard the guard: a walk that finds nothing would pass vacuously."""
     assert len(_declared_specials()) > 5
+
+
+def test_every_single_provider_special_is_routed():
+    expected = {
+        "select_provider",
+        "select_provider_classifier",
+        "select_provider_stt",
+        "select_provider_tts",
+        "select_provider_embedding",
+        "select_provider_rerank",
+    }
+    assert expected <= _single_provider_specials()
 
 
 def test_every_declared_special_has_a_renderer():

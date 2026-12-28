@@ -87,13 +87,16 @@ class ProviderDashscopeTTSAPI(TTSProvider):
                     "No voice specified for Qwen TTS model, using default 'Cherry'.",
                 )
                 return "Cherry"
-            if voice == "loongstella":
+            if voice in {"loongstella", "longanyang"}:
                 logger.warning(
-                    "The CosyVoice default voice 'loongstella' is not valid for "
-                    "Qwen TTS; using default 'Cherry'.",
+                    "The CosyVoice default voice %r is not valid for Qwen TTS; "
+                    "using default 'Cherry'.",
+                    voice,
                 )
                 return "Cherry"
             return voice
+        if model.lower().startswith("cosyvoice-v3"):
+            return voice or "longanyang"
         return voice or "loongstella"
 
     def _call_qwen_tts(self, model: str, text: str):

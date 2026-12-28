@@ -1,3 +1,4 @@
+import asyncio
 import os
 import time
 from contextlib import asynccontextmanager
@@ -10,6 +11,12 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from astrbot.core.db.po import PlatformStat
+from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.utils.metrics import MetricsRuntime
 from astrbot.dashboard.services import stat_service
 from astrbot.dashboard.services.stat_service import StatService
 
@@ -102,6 +109,7 @@ async def test_stat_service_get_stat_accepts_unix_second_timestamps(
     assert data["platform"] == [
         {
             "name": "qq-main",
+            "platform_type": "onebot",
             "count": 4,
             "timestamp": timestamp,
         }
@@ -185,6 +193,99 @@ async def test_stat_service_get_stat_message_count_includes_history_outside_wind
     assert set(data["daily_usage"]) == {"today", "yesterday"}
     assert set(data["system"]) == {"uptime_seconds", "cpu_percent", "memory", "disk"}
     assert data["system"]["disk"] == {"used": 100, "total": 200, "percent": 50.0}
+
+
+@pytest.mark.asyncio
+async def test_platform_ranking_uses_the_instance_id_recorded_by_message_events(
+    temp_db,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Keep same-type instances separate and preserve existing type-level totals."""
+    monkeypatch.setenv("ASTRBOT_TEST_MODE", "false")
+    metrics = MetricsRuntime(temp_db)
+    await temp_db.insert_platform_stats("minecraft", "unknown", 4)
+
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.sender = MessageMember(user_id="sender")
+    message.message = []
+    for adapter_id in ("minecraft-bot", "minecraft-backup", "minecraft-bot"):
+        event = AstrMessageEvent(
+            message_str="Hello",
+            message_obj=message,
+            platform_meta=PlatformMetadata("minecraft", "Minecraft", adapter_id),
+            session_id="session",
+        )
+        event.bind_metrics(metrics)
+        await event.send(MessageChain().message("Reply"))
+        pending = set(event._background_tasks)
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending), timeout=2)
+
+    result = await StatService(
+        temp_db,
+        SimpleNamespace(),
+        {},
+        demo_mode=False,
+        start_time=int(time.time()) - 3600,
+        html_renderer=SimpleNamespace(get_runtime_stats=lambda: {}),
+        plugin_catalog=SimpleNamespace(all=lambda: ()),
+        platform_manager=SimpleNamespace(get_platform_count=lambda: 1),
+    ).get_stat(86400, sections="messages")
+
+    assert result["message_count"] == 7
+    assert {
+        entry["name"]: (entry["platform_type"], entry["count"])
+        for entry in result["platform"]
+    } == {
+        "minecraft": ("unknown", 4),
+        "minecraft-bot": ("minecraft", 2),
+        "minecraft-backup": ("minecraft", 1),
+    }
+
+
+@pytest.mark.asyncio
+async def test_platform_type_uses_last_row_for_same_timestamp_instance(temp_db):
+    timestamp = datetime.now(UTC)
+    await temp_db.insert_platform_stats(
+        "minecraft-bot",
+        "legacy",
+        count=1,
+        timestamp=timestamp,
+    )
+    await temp_db.insert_platform_stats(
+        "minecraft-bot",
+        "minecraft",
+        count=2,
+        timestamp=timestamp,
+    )
+
+    rows = await temp_db.get_platform_stats(offset_sec=86400)
+    assert [(row.platform_type, row.count) for row in rows] == [
+        ("legacy", 1),
+        ("minecraft", 2),
+    ]
+    assert rows[0].id < rows[1].id
+
+    result = await StatService(
+        temp_db,
+        SimpleNamespace(),
+        {},
+        demo_mode=False,
+        start_time=int(time.time()) - 3600,
+        html_renderer=SimpleNamespace(get_runtime_stats=lambda: {}),
+        plugin_catalog=SimpleNamespace(all=lambda: ()),
+        platform_manager=SimpleNamespace(get_platform_count=lambda: 1),
+    ).get_stat(86400, sections="messages")
+
+    assert result["platform"] == [
+        {
+            "name": "minecraft-bot",
+            "platform_type": "minecraft",
+            "count": 3,
+            "timestamp": int(rows[1].timestamp.replace(tzinfo=UTC).timestamp()),
+        }
+    ]
 
 
 @pytest.mark.asyncio

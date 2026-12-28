@@ -4,16 +4,6 @@ import re
 import warnings
 from pathlib import Path
 
-with warnings.catch_warnings():
-    # Python 3.14 raises SyntaxWarning for jieba's legacy non-raw regex strings.
-    warnings.filterwarnings(
-        "ignore",
-        message=r".*invalid escape sequence.*",
-        category=SyntaxWarning,
-        module=r"jieba(\..*)?",
-    )
-    import jieba
-
 _TERM_PATTERN: re.Pattern[str] = re.compile(r"\w", re.UNICODE)
 
 
@@ -23,6 +13,16 @@ def load_stopwords(path: Path | str) -> set[str]:
 
 
 def tokenize_text(text: str, stopwords: set[str]) -> list[str]:
+    with warnings.catch_warnings():
+        # Python 3.14+ raises SyntaxWarning for jieba's legacy non-raw regex strings.
+        warnings.filterwarnings(
+            "ignore",
+            message=r".*invalid escape sequence.*",
+            category=SyntaxWarning,
+            module=r"jieba(\..*)?",
+        )
+        import jieba
+
     tokens = []
     for token in jieba.cut(text or ""):
         token = token.strip()

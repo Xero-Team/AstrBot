@@ -47,7 +47,7 @@ async def require_system_restart_scope(request: Request) -> AuthContext:
     return auth
 
 
-def get_service(request: Request) -> StatService:
+async def get_service(request: Request) -> StatService:
     return request.app.state.services.stats
 
 

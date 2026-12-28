@@ -2,8 +2,10 @@
 
 import asyncio
 import io
+import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -87,6 +89,9 @@ def test_the_workspace_root_follows_the_profile(tmp_path, monkeypatch):
         cr.workspace_root({"btw": "not a mapping"})
         == Path(tmp_path) / "root" / ("data") / "btw" / "workspaces"
     )
+    monkeypatch.chdir(tmp_path)
+    relative = {"btw": {"work_loop": {"workspace_root": "jobs"}}}
+    assert cr.workspace_root(relative) == tmp_path.resolve() / "jobs"
 
 
 def test_a_folder_name_cannot_escape_the_root():
@@ -147,7 +152,7 @@ async def test_a_successful_run_reports_its_output_and_artifacts(tmp_path):
     assert result.status == cr.STATUS_COMPLETED
     assert result.exit_code == 0
     assert result.detail == ""
-    assert result.artifacts == ["out.txt"]
+    assert result.artifacts == [f"{tmp_path.name}/out.txt"]
     assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "write out.txt"
     assert (tmp_path / cr.OUTPUT_LOG_NAME).read_text(encoding="utf-8").strip() == "done"
 
@@ -233,6 +238,7 @@ async def _git(*args: str, cwd: Path) -> None:
         stderr=asyncio.subprocess.DEVNULL,
     )
     await process.wait()
+    assert process.returncode == 0
 
 
 @pytest.mark.asyncio
@@ -273,18 +279,103 @@ async def test_a_git_project_dir_reports_paths_the_run_committed(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_git_reports_first_commit_renames_and_untracked_paths(tmp_path):
+    await _git("init", "-q", cwd=tmp_path)
+    await _git("config", "user.email", "btw@example.invalid", cwd=tmp_path)
+    await _git("config", "user.name", "BTW", cwd=tmp_path)
+    (tmp_path / "mine.txt").write_text("already staged", encoding="utf-8")
+    await _git("add", "mine.txt", cwd=tmp_path)
+    baseline = await cr.snapshot_artifacts(tmp_path)
+    old_name = "first 文件.txt"
+    (tmp_path / old_name).write_text("first", encoding="utf-8")
+    await _git("add", old_name, cwd=tmp_path)
+    await _git("commit", "-q", "-m", "first", cwd=tmp_path)
+    assert await cr._git_artifacts(tmp_path, baseline) == [old_name]
+
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "before.txt").write_text("mine", encoding="utf-8")
+    (tmp_path / "mine.txt").write_text("dirty", encoding="utf-8")
+    baseline = await cr.snapshot_artifacts(tmp_path)
+    await _git("mv", old_name, "重命名 file.txt", cwd=tmp_path)
+    (tmp_path / "sub" / "新 文件.txt").write_text("new", encoding="utf-8")
+    expected = ["sub/新 文件.txt", "重命名 file.txt"]
+    assert await cr._git_artifacts(tmp_path, baseline) == expected
+    await _git("commit", "-q", "-m", "rename", cwd=tmp_path)
+    assert await cr._git_artifacts(tmp_path, baseline) == expected
+    (tmp_path / "重命名 file.txt").unlink()
+    assert await cr._git_artifacts(tmp_path, baseline) == ["sub/新 文件.txt"]
+
+
+@pytest.mark.asyncio
 async def test_a_plain_folder_reports_only_what_the_run_wrote(tmp_path):
-    cr.write_task_file(tmp_path, "t")
-    (tmp_path / cr.OUTPUT_LOG_NAME).write_text("log", encoding="utf-8")
-    (tmp_path / ca.LAST_MESSAGE_NAME).write_text("msg", encoding="utf-8")
     old = tmp_path / "old.txt"
     old.write_text("was here before", encoding="utf-8")
     stale = time.time() - 3600
     os.utime(old, (stale, stale))
 
-    written = cr._files_written_since(tmp_path, time.time() - 60)
+    written, truncated = cr._scan_artifacts(tmp_path, time.time() - 60)
     assert written == []
-    assert "old.txt" not in written
+    assert not truncated
+
+
+@pytest.mark.asyncio
+async def test_only_task_bookkeeping_and_git_metadata_are_excluded(tmp_path):
+    workspace = tmp_path / "task"
+    project = tmp_path / "project"
+    workspace.mkdir()
+    project.mkdir()
+    baseline = await cr.snapshot_artifacts(project)
+    for name in cr.TASK_BOOKKEEPING_FILES:
+        (workspace / name).touch()
+        (project / name).touch()
+    objects = workspace / ".git" / "objects"
+    objects.mkdir(parents=True)
+    for index in range(cr.MAX_ARTIFACTS + 1):
+        (objects / str(index)).touch()
+    (workspace / "report.md").touch()
+    expected = ["task/report.md"] + [
+        f"project/{name}" for name in sorted(cr.TASK_BOOKKEEPING_FILES)
+    ]
+    assert await cr.collect_artifacts(baseline, workspace, project) == (expected, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("git", [False, True])
+async def test_project_artifacts_skip_only_other_runs(
+    tmp_path, monkeypatch, nested, git
+):
+    if git:
+        await _git("init", "-q", cwd=tmp_path)
+    root = tmp_path / ".btw" if nested else tmp_path
+    workspace = cr.task_workspace(root, "first", "agent")
+    baseline = await cr.snapshot_artifacts(tmp_path)
+    other = cr.task_workspace(root, "second", "agent")
+    cr.write_task_file(other, "second task")
+    observer = cr.CodingRunObserver(agent={}, workspace=other, run_id=other.name)
+    try:
+        # The other run must consume neither the scan nor the report budget.
+        monkeypatch.setattr(cr, "MAX_SCANNED_ENTRIES", 16)
+        for index in range(cr.MAX_ARTIFACTS + 1):
+            (other / f"{index}.txt").touch()
+        (workspace / "mine.txt").touch()
+        (tmp_path / "real.txt").touch()
+        ordinary = root / "reports-123456789abc"
+        ordinary.mkdir()
+        (ordinary / "TASK.md").touch()
+        (ordinary / "run.json").write_text('{"run_id":"external"}', encoding="utf-8")
+        (ordinary / "result.txt").touch()
+        expected = ["project/real.txt"]
+        expected.extend(
+            f"project/{path.relative_to(tmp_path).as_posix()}"
+            for path in ordinary.iterdir()
+        )
+        report = ([f"{workspace.name}/mine.txt", *sorted(expected)], False)
+        assert await cr.collect_artifacts(baseline, workspace, tmp_path) == report
+        observer.finish(status=cr.STATUS_COMPLETED, exit_code=0, artifacts=[])
+    finally:
+        observer.close()
+    assert await cr.collect_artifacts(baseline, workspace, tmp_path) == report
 
 
 def test_a_file_written_on_the_boundary_is_still_reported(tmp_path):
@@ -300,7 +391,7 @@ def test_a_file_written_on_the_boundary_is_still_reported(tmp_path):
     boundary.write_text("x", encoding="utf-8")
     just_before = started_at - 0.01
     os.utime(boundary, (just_before, just_before))
-    assert cr._files_written_since(tmp_path, started_at) == ["written.txt"]
+    assert cr._scan_artifacts(tmp_path, started_at) == (["written.txt"], False)
 
     # Leaning outward is a tolerance, not an amnesty: the operator's own files
     # stay out of the report.
@@ -308,7 +399,7 @@ def test_a_file_written_on_the_boundary_is_still_reported(tmp_path):
     older.write_text("x", encoding="utf-8")
     stale = started_at - 3600
     os.utime(older, (stale, stale))
-    assert cr._files_written_since(tmp_path, started_at) == ["written.txt"]
+    assert cr._scan_artifacts(tmp_path, started_at) == (["written.txt"], False)
 
 
 @pytest.mark.asyncio
@@ -327,13 +418,13 @@ async def test_a_delegated_run_reports_the_folder_and_the_project_dir(tmp_path):
     )
     result = await cr.run_coding_task(agent, workspace=workspace, task="t")
     # The project dir's own files are the operator's, not this run's output.
-    assert result.artifacts == ["produced.txt"]
+    assert result.artifacts == ["workspace/produced.txt"]
 
 
 @pytest.mark.asyncio
 async def test_an_absent_root_contributes_nothing(tmp_path):
     baseline = await cr.snapshot_artifacts(None)
-    assert await cr.collect_artifacts(baseline, tmp_path / "missing") == []
+    assert await cr.collect_artifacts(baseline, tmp_path / "missing") == ([], False)
 
 
 @pytest.mark.asyncio
@@ -342,8 +433,10 @@ async def test_the_artifact_list_is_capped_and_says_so(tmp_path, caplog):
         (tmp_path / f"file-{index:03d}.txt").write_text("x", encoding="utf-8")
     baseline = await cr.snapshot_artifacts(None)
     with caplog.at_level("INFO"):
-        artifacts = await cr.collect_artifacts(baseline, tmp_path)
+        artifacts, truncated = await cr.collect_artifacts(baseline, tmp_path)
     assert len(artifacts) == cr.MAX_ARTIFACTS
+    assert truncated
+    assert artifacts == sorted(artifacts)
     assert "reporting the first" in caplog.text
 
 
@@ -364,10 +457,120 @@ async def test_both_roots_are_read_for_artifacts(tmp_path):
     baseline = await cr.snapshot_artifacts(project)
     (project / "b.txt").write_text("after", encoding="utf-8")
 
-    assert await cr.collect_artifacts(baseline, workspace, project) == [
-        "a.txt",
-        "b.txt",
-    ]
+    assert await cr.collect_artifacts(baseline, workspace, project) == (
+        ["workspace/a.txt", "project/b.txt"],
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_scan_is_bounded_and_does_not_block_the_loop(tmp_path, monkeypatch):
+    monkeypatch.setattr(cr, "MAX_SCANNED_ENTRIES", 3)
+    for index in range(8):
+        (tmp_path / f"{index}.txt").touch()
+    loop = asyncio.get_running_loop()
+    scanning = asyncio.Event()
+    heartbeat = threading.Event()
+    scan = cr._scan_artifacts
+
+    def blocked_scan(root):
+        loop.call_soon_threadsafe(scanning.set)
+        assert heartbeat.wait(2)
+        return scan(root)
+
+    monkeypatch.setattr(cr, "_scan_artifacts", blocked_scan)
+    baseline = await cr.snapshot_artifacts(None)
+    task = asyncio.create_task(cr.collect_artifacts(baseline, tmp_path))
+    try:
+        await asyncio.wait_for(scanning.wait(), 2)
+        assert not task.done()
+    finally:
+        heartbeat.set()
+    paths, truncated = await task
+    assert truncated
+    assert len(paths) == 3
+    assert paths == sorted(paths)
+
+
+@pytest.mark.asyncio
+async def test_artifact_collection_cannot_extend_the_run_past_deadline(
+    tmp_path, monkeypatch
+):
+    async def slow_collect(*_args, **_kwargs):
+        await asyncio.sleep(30)
+        return [], False
+
+    monkeypatch.setattr(cr, "collect_artifacts", slow_collect)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    result = await cr.run_coding_task(
+        _agent("pass", timeout_seconds=1), workspace=tmp_path, task="t"
+    )
+    elapsed = loop.time() - started
+    assert elapsed < 2.0
+    assert result.status == cr.STATUS_COMPLETED
+    assert "Artifact collection stopped at the deadline." in result.detail
+    assert result.summary["detail"] == result.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("git", [False, True])
+async def test_overlapping_project_runs_report_only_their_own_files(tmp_path, git):
+    project = tmp_path / "project"
+    project.mkdir()
+    if git:
+        await _git("init", "-q", cwd=project)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    code = (
+        "import pathlib, sys, time;"
+        "time.sleep(0.4);"
+        "pathlib.Path(sys.argv[1]).write_text('x', encoding='utf-8')"
+    )
+    first_agent = _agent(
+        code,
+        timeout_seconds=30,
+        project_dir=str(project),
+        extra_args=["-c", code, str(project / "first.txt")],
+    )
+    second_agent = _agent(
+        code,
+        timeout_seconds=30,
+        project_dir=str(project),
+        extra_args=["-c", code, str(project / "second.txt")],
+    )
+    results = await asyncio.gather(
+        cr.run_coding_task(first_agent, workspace=first, task="first"),
+        cr.run_coding_task(second_agent, workspace=second, task="second"),
+    )
+    assert "project/first.txt" in results[0].artifacts
+    assert "project/second.txt" not in results[0].artifacts
+    assert "project/second.txt" in results[1].artifacts
+    assert "project/first.txt" not in results[1].artifacts
+
+
+@pytest.mark.asyncio
+async def test_truncation_is_visible_in_run_details(tmp_path, monkeypatch):
+    monkeypatch.setattr(cr, "MAX_ARTIFACTS", 1)
+    code = "from pathlib import Path; Path('b').touch(); Path('a').touch()"
+    result = await cr.run_coding_task(_agent(code), workspace=tmp_path, task="t")
+    assert result.artifacts == [f"{tmp_path.name}/a"]
+    assert result.summary["detail"] == result.detail
+    assert "truncated" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_a_nested_project_is_not_reported_twice(tmp_path):
+    project = tmp_path / "nested"
+    project.mkdir()
+    baseline = await cr.snapshot_artifacts(project)
+    (project / "output.txt").touch()
+    assert await cr.collect_artifacts(baseline, tmp_path, project) == (
+        [f"{tmp_path.name}/nested/output.txt"],
+        False,
+    )
 
 
 @pytest.mark.asyncio
@@ -405,6 +608,60 @@ async def test_a_finished_child_is_not_terminated_again():
     await process.wait()
     await cr._terminate(ProcessTree(), process)
     assert process.returncode == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancels", [1, 2])
+async def test_cancellation_during_normal_reaping_is_propagated(
+    tmp_path, monkeypatch, cancels
+):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    reaped = asyncio.Event()
+    terminate = cr._terminate
+
+    async def blocked(tree, process):
+        assert process.returncode == 0
+        started.set()
+        await release.wait()
+        await terminate(tree, process)
+        reaped.set()
+
+    monkeypatch.setattr(cr, "_terminate", blocked)
+    task = asyncio.create_task(
+        cr.run_coding_task(_agent("pass"), workspace=tmp_path, task="t")
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        for _ in range(cancels):
+            task.cancel()
+            await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert reaped.is_set()
+    summary = json.loads((tmp_path / cr.RUN_SUMMARY_NAME).read_text())
+    assert summary["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [False, True])
+async def test_helper_on_inherited_pipes_respects_timeout_and_stop(tmp_path, stop):
+    stopping = asyncio.Event()
+    agent = _agent(HANDED_OFF_HELPER, timeout_seconds=10 if stop else 1)
+    if stop:
+        asyncio.get_running_loop().call_later(0.5, stopping.set)
+    result = await cr.run_coding_task(
+        agent, workspace=tmp_path, task="t", stop_requested=stopping.is_set
+    )
+    assert result.status == ("cancelled" if stop else "timed_out")
+    assert result.summary["status"] == result.status
+    # The helper's own write point is well past the stop; only a surviving
+    # child would reach it, so the absence check must wait through that point.
+    await asyncio.sleep(HELPER_SLEEP_SECONDS)
+    assert not (tmp_path / "sentinel.txt").exists()
 
 
 @pytest.mark.asyncio
@@ -462,16 +719,19 @@ async def test_a_run_that_ends_does_not_leave_helpers_writing(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_helper_on_the_launcher_streams_is_waited_out(tmp_path):
+@pytest.mark.parametrize("delay", [HELPER_SLEEP_SECONDS, 7.0])
+async def test_a_helper_on_the_launcher_streams_is_waited_out(tmp_path, delay):
     """A helper holding the launcher's own streams is part of the run.
 
     Until it closes them the run has not finished reading, so the run reports
     only after it is done -- which is what keeps a launcher that returns at
     once from being reported as a finished run while its work goes on.
     """
-    agent = _agent(HANDED_OFF_HELPER)
+    agent = _agent(
+        HANDED_OFF_HELPER.replace(f"sleep({HELPER_SLEEP_SECONDS})", f"sleep({delay})")
+    )
     result = await cr.run_coding_task(agent, workspace=tmp_path, task="t")
     assert result.status == cr.STATUS_COMPLETED
 
     # The helper wrote during the run, not after it, so the run waited for it.
-    assert result.artifacts == ["sentinel.txt"]
+    assert result.artifacts == [f"{tmp_path.name}/sentinel.txt"]

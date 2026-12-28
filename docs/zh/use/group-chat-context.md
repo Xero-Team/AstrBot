@@ -24,6 +24,7 @@
 
 `image_caption` 只给群聊上下文里的图片生成文字描述，需要单独选择 `image_caption_provider_id`。主 Agent 当前请求和引用图片仍使用 `provider_settings.default_image_caption_provider_id`。
 
+- `image_caption_prompt`：可选的群聊图片转述提示词，默认为空，跟随 `provider_settings.image_caption_prompt`，清空后恢复跟随
 - `image_caption_scope`：`all` / `allowlist` / `denylist`
 - `image_caption_groups`：只接受完整 UMO
 - `image_caption_min_interval`、`image_caption_max_concurrency`：限流

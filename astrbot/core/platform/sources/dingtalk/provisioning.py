@@ -6,6 +6,7 @@ from typing import Any
 
 from astrbot.core.platform.provisioning import (
     PlatformProvisioningValidationError,
+    PlatformRuntimeLookup,
     random_platform_id_suffix,
 )
 
@@ -20,6 +21,7 @@ async def provision_dingtalk_registration(
     action: str,
     payload: dict[str, Any],
     platform_config: dict[str, Any],  # noqa: ARG001
+    platform_manager: PlatformRuntimeLookup | None = None,  # noqa: ARG001
 ) -> dict[str, Any]:
     """Start or poll the DingTalk application registration flow."""
 

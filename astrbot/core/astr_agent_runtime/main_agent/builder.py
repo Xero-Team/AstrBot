@@ -77,23 +77,6 @@ def local_agent_runtime_from_profile(
     settings = config._mapping(profile.get("provider_settings"))
     proactive_cfg = config._mapping(settings.get("proactive_capability"))
 
-    max_context_length = compression_config.get("max_turns", -1)
-    if not isinstance(max_context_length, int) or isinstance(max_context_length, bool):
-        max_context_length = -1
-    configured_trim = coerce_int_config(
-        compression_config.get("trim_turns", 1),
-        default=1,
-        min_value=1,
-        field_name="agent_runner.config.compression.trim_turns",
-        warn=False,
-    )
-    if max_context_length == -1:
-        dequeue_context_length = configured_trim
-    else:
-        dequeue_context_length = min(configured_trim, max_context_length - 1)
-    if dequeue_context_length <= 0:
-        dequeue_context_length = 1
-
     tool_schema_mode = misc_config.get("tool_schema_mode", "full")
     if tool_schema_mode not in ("skills_like", "full"):
         tool_schema_mode = "full"
@@ -119,16 +102,11 @@ def local_agent_runtime_from_profile(
         "kb_agentic_mode": bool(
             (profile.get("knowledge_base") or {}).get("agentic_mode", False)
         ),
-        "context_limit_reached_strategy": compression_config.get(
-            "overflow_strategy", "llm_compress"
-        ),
         "llm_compress_instruction": compression_config.get("instruction", "") or "",
         "llm_compress_keep_recent_ratio": compression_config.get(
             "keep_recent_ratio", 0.15
         ),
         "llm_compress_provider_id": compression_config.get("provider_id", "") or "",
-        "max_context_length": max_context_length,
-        "dequeue_context_length": dequeue_context_length,
         "fallback_max_context_tokens": compression_config.get(
             "fallback_max_tokens", 128000
         ),
@@ -213,6 +191,23 @@ async def _handle_webchat(
         )
 
 
+def _resolve_max_context_tokens(
+    candidate: ChatModel,
+    plugin_context: CoreExecutionContext,
+    config: config.MainAgentBuildConfig,
+) -> int:
+    model_info = plugin_context.llm_metadata_catalog.get(candidate.get_model())
+    limit = model_info.get("limit") if isinstance(model_info, dict) else None
+    for value in (
+        candidate.provider_config.get("max_context_tokens"),
+        limit.get("context") if isinstance(limit, dict) else None,
+        config.fallback_max_context_tokens,
+    ):
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return 0
+
+
 def _create_main_runner_reset(
     event: AstrMessageEvent,
     req: ProviderRequest,
@@ -221,6 +216,23 @@ def _create_main_runner_reset(
     config: config.MainAgentBuildConfig,
     fallback_providers: list[ChatModel],
 ) -> tuple[AgentRunner, Coroutine]:
+    fallback_context_limits: dict[str, int] = {}
+    for fallback_provider in fallback_providers:
+        fallback_id = str(fallback_provider.provider_config.get("id", ""))
+        if fallback_id:
+            fallback_context_limits.setdefault(
+                fallback_id,
+                _resolve_max_context_tokens(fallback_provider, plugin_context, config),
+            )
+    compression_provider: ChatModel = provider
+    if config.llm_compress_provider_id:
+        configured = plugin_context.get_provider_by_id(config.llm_compress_provider_id)
+        if not providers._is_chat_model(configured):
+            raise ValueError(
+                f"Context compression model '{config.llm_compress_provider_id}' is unavailable."
+            )
+        compression_provider = configured
+
     agent_runner = AgentRunner(plugin_context.tool_image_cache)
     read_tool = (
         req.func_tool.get_tool("astrbot_file_read_tool") if req.func_tool else None
@@ -237,13 +249,10 @@ def _create_main_runner_reset(
         streaming=config.streaming_response,
         llm_compress_instruction=config.llm_compress_instruction,
         llm_compress_keep_recent_ratio=config.llm_compress_keep_recent_ratio,
-        llm_compress_provider=providers._get_compress_provider(
-            config, plugin_context, event
-        ),
-        truncate_turns=config.dequeue_context_length,
-        enforce_max_turns=config.max_context_length,
+        llm_compress_provider=compression_provider,
         tool_schema_mode=config.tool_schema_mode,
         fallback_providers=fallback_providers,
+        fallback_context_limits=fallback_context_limits,
         request_max_retries=config.request_max_retries,
         tool_result_overflow_dir=(
             get_astrbot_system_tmp_path() if read_tool is not None else None
@@ -369,17 +378,9 @@ async def build_main_agent(
         )
     event.set_extra("provider_request", req)
 
-    if provider.provider_config.get("max_context_tokens", 0) <= 0:
-        model = provider.get_model()
-        if model_info := plugin_context.llm_metadata_catalog.get(model):
-            provider.provider_config["max_context_tokens"] = model_info["limit"][
-                "context"
-            ]
-        else:
-            # fallback: default to configured fallback value
-            provider.provider_config["max_context_tokens"] = (
-                config.fallback_max_context_tokens
-            )
+    provider.provider_config["max_context_tokens"] = _resolve_max_context_tokens(
+        provider, plugin_context, config
+    )
 
     if event.get_platform_name() == "webchat":
         create_tracked_task(

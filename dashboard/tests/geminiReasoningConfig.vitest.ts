@@ -61,6 +61,16 @@ describe('Gemini 4 reasoning configuration', () => {
     });
   });
 
+  it('offers minimal reasoning effort for both Gemini Helium IDs', () => {
+    for (const model of ['gemini-helium', 'gemini-4-helium']) {
+      const dialog = createDialog(model);
+
+      expect(customExtraBodyTemplate(dialog).reasoning_effort).toMatchObject({
+        options: ['auto', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+      });
+    }
+  });
+
   it('falls back to the full reasoning effort list for unlisted Gemini 4 models', () => {
     const dialog = createDialog('gemini-4-unknown');
 

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import copy
 import inspect
 import json
@@ -20,7 +21,7 @@ from mcp.types import (
 )
 from tenacity import (
     AsyncRetrying,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
 )
@@ -69,6 +70,18 @@ from ..run_context import ContextWrapper, TContext
 from ..tool_executor import BaseFunctionToolExecutor
 from ..tool_history_compactor import compact_consumed_tool_history
 from .base import AgentResponse, AgentState, BaseAgentRunner
+
+_RESERVED_TOOL_ARG_NAMES = frozenset(
+    {
+        "tool",
+        "run_context",
+        "context",
+        "handler",
+        "method_name",
+        "task_id",
+        "tool_call_timeout",
+    }
+)
 
 
 @dataclass(slots=True)
@@ -122,16 +135,47 @@ class _ParallelToolOutcome:
     tool_call_id: str
     tool_call_streak: int
     content: str
-    image_parts: list[ContentPart] = field(default_factory=list)
+    cached_images: list[T.Any] = field(default_factory=list)
     final_response: CallToolResult | None = None
 
 
 ToolExecutorResultT = T.TypeVar("ToolExecutorResultT")
 
 
+def _tool_image_preview_note(
+    source_path: Path,
+    preview_bytes: bytes,
+    frame_count: int,
+) -> str:
+    """Describe how a prepared tool-result preview maps back to its original."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    try:
+        with Image.open(source_path) as original:
+            original_size = original.size
+        with Image.open(BytesIO(preview_bytes)) as preview:
+            preview_size = preview.size
+    except Exception:  # noqa: BLE001 - preview note is best-effort metadata
+        return ""
+    notes: list[str] = []
+    if preview_size != original_size:
+        scale = max(original_size) / max(preview_size)
+        notes.append(
+            f"preview resized to {preview_size[0]}x{preview_size[1]} "
+            f"from original {original_size[0]}x{original_size[1]} "
+            f"(multiply coordinates by {scale:.2f} for original)"
+        )
+    if frame_count > 1:
+        notes.append(f"preview {frame_count} sampled frames")
+    return "".join(f", {note}" for note in notes)
+
+
 class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     TOOL_RESULT_MAX_ESTIMATED_TOKENS = 27_500
     TOOL_RESULT_PREVIEW_MAX_ESTIMATED_TOKENS = 7000
+    TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES = 2 * 1024 * 1024
     EMPTY_OUTPUT_RETRY_ATTEMPTS = 3
     EMPTY_OUTPUT_RETRY_WAIT_MIN_S = 1
     EMPTY_OUTPUT_RETRY_WAIT_MAX_S = 4
@@ -198,6 +242,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         # execution before a full agent reset.
         self._inflight_operations: set[asyncio.Future[T.Any]] = set()
         self._stop_cleanup_tasks: set[asyncio.Future[T.Any]] = set()
+        self._stream_to_general = False
 
     def _get_prompt_custom_error_message(self) -> str | None:
         """Read prompt-level custom error message from event extras when available."""
@@ -247,15 +292,20 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.stats.end_time = time.time()
 
         parts = []
-        if llm_resp.reasoning_content is not None or llm_resp.reasoning_signature:
+        if llm_resp.reasoning_content or llm_resp.reasoning_signature:
             parts.append(
                 ThinkPart(
                     think=llm_resp.reasoning_content or "",
                     encrypted=llm_resp.reasoning_signature,
                 )
             )
-        if llm_resp.completion_text:
-            parts.append(TextPart(text=llm_resp.completion_text))
+        history_text = (
+            llm_resp.result_chain.get_plain_text(with_other_comps_mark=True)
+            if llm_resp.result_chain
+            else llm_resp.completion_text
+        )
+        if history_text:
+            parts.append(TextPart(text=history_text))
         if len(parts) == 0:
             logger.warning("LLM returned empty assistant message with no tool calls.")
         self.run_context.messages.append(
@@ -303,17 +353,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         tool_executor: BaseFunctionToolExecutor[TContext],
         agent_hooks: BaseAgentRunHooks[TContext],
         streaming: bool = False,
-        # enforce max turns, will discard older turns when exceeded BEFORE compression
-        # -1 means no limit
-        enforce_max_turns: int = -1,
         # llm compressor
         llm_compress_instruction: str | None = None,
         llm_compress_keep_recent_ratio: float = 0.15,
         llm_compress_provider: ChatModel | None = None,
-        # truncate by turns compressor
-        truncate_turns: int = 1,
         tool_schema_mode: str | None = "full",
         fallback_providers: list[ChatModel] | None = None,
+        fallback_context_limits: dict[str, int] | None = None,
         request_max_retries: int | None = None,
         tool_result_overflow_dir: str | None = None,
         read_tool: FunctionTool | None = None,
@@ -321,11 +367,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     ) -> None:
         self.req = request
         self.streaming = streaming
-        self.enforce_max_turns = enforce_max_turns
         self.llm_compress_instruction = llm_compress_instruction
         self.llm_compress_keep_recent_ratio = llm_compress_keep_recent_ratio
-        self.llm_compress_provider = llm_compress_provider
-        self.truncate_turns = truncate_turns
+        self.llm_compress_provider = llm_compress_provider or provider
         self.request_max_retries = request_max_retries
         self.tool_result_overflow_dir = tool_result_overflow_dir
         self.read_tool = read_tool
@@ -333,9 +377,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.request_context_manager_config = ContextConfig(
             # <=0 disables token-based guarding.
             max_context_tokens=provider.provider_config.get("max_context_tokens", 0),
-            # Enforce max turns before token-based guarding.
-            enforce_max_turns=self.enforce_max_turns,
-            truncate_turns=self.truncate_turns,
             llm_compress_instruction=self.llm_compress_instruction,
             llm_compress_keep_recent_ratio=self.llm_compress_keep_recent_ratio,
             llm_compress_provider=self.llm_compress_provider,
@@ -345,7 +386,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         )
 
         self.provider = provider
+        self._primary_provider = provider
         self.fallback_providers: list[ChatModel] = []
+        self._fallback_context_limits: dict[str, int] = {
+            str(provider_id): limit
+            for provider_id, limit in (fallback_context_limits or {}).items()
+            if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0
+        }
         seen_provider_ids: set[str] = {str(provider.provider_config.get("id", ""))}
         for fallback_provider in fallback_providers or []:
             fallback_id = str(fallback_provider.provider_config.get("id", ""))
@@ -373,6 +420,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._step_budget_max: int | None = None
         self._step_budget_used = 0
         self._step_budget_notified: set[int] = set()
+        self._stream_to_general = False
         self._inflight_operations: set[asyncio.Future[T.Any]] = set()
         self._stop_cleanup_tasks: set[asyncio.Future[T.Any]] = set()
         self._agent_done_notified = False
@@ -395,6 +443,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 or "[Stale tool result omitted, call the tool again if needed]",
             )
         messages = bind_checkpoint_messages(contexts)
+        if request.system_prompt:
+            messages.insert(
+                0,
+                Message(role="system", content=request.system_prompt),
+            )
+        # The previous report covers history and the system prompt.
+        self._usage_prefix_length: int | None = len(messages)
         if (
             request.prompt is not None
             or request.image_urls
@@ -403,11 +458,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         ):
             m = await self._assemble_request_context_for_provider(request)
             messages.append(Message.model_validate(m))
-        if request.system_prompt:
-            messages.insert(
-                0,
-                Message(role="system", content=request.system_prompt),
-            )
         self.run_context.messages = messages
 
         self.stats = AgentStats()
@@ -744,6 +794,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
     async def _iter_llm_responses_with_fallback(
         self,
+        *,
+        trusted_token_usage: int = 0,
     ) -> T.AsyncGenerator[LLMResponse]:
         """Wrap _iter_llm_responses with provider fallback handling."""
         if not self.run_context.messages:
@@ -757,10 +809,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             )
             return
 
-        candidates = [self.provider, *self.fallback_providers]
+        initial_provider = self.provider
+        candidates = list(
+            {id(p): p for p in (initial_provider, *self.fallback_providers)}.values()
+        )
         total_candidates = len(candidates)
-        last_exception: Exception | None = None
-        last_err_response: LLMResponse | None = None
+        primary_failure: tuple[str, LLMResponse | Exception] | None = None
+        skipped_for_context: list[tuple[str, int, int]] = []
+        context_tokens: int | None = None
+        succeeded = False
 
         async def wait_before_retry(delay: float) -> None:
             await self._await_stop_interruptibly(
@@ -768,144 +825,229 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 interrupt_for_steering=True,
             )
 
-        for idx, candidate in enumerate(candidates):
-            candidate_id = candidate.provider_config.get("id", "<unknown>")
-            is_last_candidate = idx == total_candidates - 1
-            if idx > 0:
-                logger.warning(
-                    "Switched from %s to fallback chat provider: %s",
-                    self.provider.provider_config.get("id", "<unknown>"),
-                    candidate_id,
+        try:
+            for idx, candidate in enumerate(candidates):
+                if self._is_stop_requested():
+                    return
+                is_primary = candidate is self._primary_provider
+                candidate_id = str(candidate.provider_config.get("id", "<unknown>"))
+                effective_model = (
+                    (self.req.model or candidate.get_model())
+                    if is_primary
+                    else candidate.get_model()
                 )
-            self.provider = candidate
-            has_visible_stream_output = False
-            try:
-                retrying = AsyncRetrying(
-                    sleep=wait_before_retry,
-                    retry=retry_if_exception_type(EmptyModelOutputError),
-                    stop=stop_after_attempt(self.EMPTY_OUTPUT_RETRY_ATTEMPTS),
-                    wait=wait_exponential(
-                        multiplier=1,
-                        min=self.EMPTY_OUTPUT_RETRY_WAIT_MIN_S,
-                        max=self.EMPTY_OUTPUT_RETRY_WAIT_MAX_S,
-                    ),
-                    reraise=True,
+                candidate_label = (
+                    f"{candidate_id} ({effective_model})"
+                    if effective_model
+                    else candidate_id
                 )
+                if not is_primary:
+                    raw_limit = candidate.provider_config.get("max_context_tokens", 0)
+                    candidate_limit = (
+                        raw_limit
+                        if isinstance(raw_limit, int)
+                        and not isinstance(raw_limit, bool)
+                        and raw_limit > 0
+                        else self._fallback_context_limits.get(candidate_id, 0)
+                    )
+                    if candidate_limit > 0:
+                        if context_tokens is None:
+                            fresh_tokens = (
+                                self.request_context_manager.token_counter.count_tokens(
+                                    self.run_context.messages
+                                )
+                            )
+                            context_tokens = max(fresh_tokens, trusted_token_usage)
+                        if context_tokens > candidate_limit:
+                            skipped_for_context.append(
+                                (candidate_label, context_tokens, candidate_limit)
+                            )
+                            logger.warning(
+                                "Skipping fallback chat provider %s: context (~%d tokens) exceeds its window (%d).",
+                                candidate_label,
+                                context_tokens,
+                                candidate_limit,
+                            )
+                            continue
+                if idx > 0:
+                    logger.warning(
+                        "Switched from %s to fallback chat provider: %s",
+                        self.provider.provider_config.get("id", "<unknown>"),
+                        candidate_id,
+                    )
+                self.provider = candidate
+                stream_emitted = False
+                has_visible_stream_output = False
+                try:
+                    retrying = AsyncRetrying(
+                        sleep=wait_before_retry,
+                        retry=retry_if_exception(
+                            lambda exc: (
+                                isinstance(exc, EmptyModelOutputError)
+                                and not stream_emitted
+                            )
+                        ),
+                        stop=stop_after_attempt(self.EMPTY_OUTPUT_RETRY_ATTEMPTS),
+                        wait=wait_exponential(
+                            multiplier=1,
+                            min=self.EMPTY_OUTPUT_RETRY_WAIT_MIN_S,
+                            max=self.EMPTY_OUTPUT_RETRY_WAIT_MAX_S,
+                        ),
+                        reraise=True,
+                    )
 
-                async for attempt in retrying:
-                    with attempt:
-                        try:
-                            async with aclosing(
-                                self._iter_llm_responses(include_model=idx == 0)
-                            ) as responses:
-                                async for resp in responses:
-                                    if resp.is_chunk:
-                                        has_visible_stream_output = (
-                                            has_visible_stream_output
-                                            or bool(
+                    async for attempt in retrying:
+                        if self._is_stop_requested():
+                            return
+                        has_visible_stream_output = False
+                        with attempt:
+                            try:
+                                async with aclosing(
+                                    self._iter_llm_responses(include_model=is_primary)
+                                ) as responses:
+                                    async for resp in responses:
+                                        if resp.is_chunk:
+                                            if (
                                                 resp.completion_text
                                                 or resp.reasoning_content
-                                                or resp.result_chain
+                                                or (
+                                                    resp.result_chain
+                                                    and resp.result_chain.chain
+                                                )
+                                            ):
+                                                has_visible_stream_output = True
+                                                stream_emitted = True
+                                            yield resp
+                                            continue
+
+                                        if (
+                                            resp.role == "err"
+                                            and not has_visible_stream_output
+                                        ):
+                                            if primary_failure is None:
+                                                primary_failure = (
+                                                    candidate_label,
+                                                    resp,
+                                                )
+                                            logger.warning(
+                                                "Chat Model %s returned an error response.",
+                                                candidate_label,
                                             )
-                                        )
+                                            break
+
+                                        self._sanitize_malformed_tool_calls(resp)
+                                        succeeded = resp.role != "err"
                                         yield resp
-                                        continue
+                                        return
 
-                                    if (
-                                        resp.role == "err"
-                                        and not has_visible_stream_output
-                                        and (not is_last_candidate)
-                                    ):
-                                        last_err_response = resp
-                                        logger.warning(
-                                            "Chat Model %s returns error response, trying fallback to next provider.",
-                                            candidate_id,
-                                        )
-                                        break
-
-                                    self._sanitize_malformed_tool_calls(resp)
-                                    yield resp
+                                if has_visible_stream_output:
+                                    succeeded = not self._is_stop_requested()
+                                    yield LLMResponse(
+                                        role="err",
+                                        completion_text=(
+                                            "The model stream ended without a final response."
+                                        ),
+                                    )
                                     return
-
-                            if has_visible_stream_output:
-                                yield LLMResponse(
-                                    role="err",
-                                    completion_text=(
-                                        "The model stream ended without a final response."
-                                    ),
-                                )
-                                return
-                        except EmptyModelOutputError:
-                            if has_visible_stream_output:
-                                logger.warning(
-                                    "Chat Model %s returned empty output after streaming started; skipping empty-output retry.",
-                                    candidate_id,
-                                )
-                            else:
-                                logger.warning(
-                                    "Chat Model %s returned empty output on attempt %s/%s.",
-                                    candidate_id,
-                                    attempt.retry_state.attempt_number,
-                                    self.EMPTY_OUTPUT_RETRY_ATTEMPTS,
-                                )
-                            if has_visible_stream_output:
-                                return
-                            raise
-            except AgentStopRequested:
-                raise
-            except asyncio.CancelledError:
-                raise
-            except _ModelInterruptedBySteering:
-                self.provider = candidates[0]
-                raise
-            except ProviderResponseError as exc:
-                last_exception = exc
-                logger.warning(
-                    "Chat Model %s returned a terminal provider response: %s",
-                    candidate_id,
-                    exc,
-                )
-                break
-            except Exception as exc:  # noqa: BLE001
-                if has_visible_stream_output:
+                            except EmptyModelOutputError:
+                                if has_visible_stream_output:
+                                    logger.warning(
+                                        "Chat Model %s returned empty output after streaming started; skipping empty-output retry.",
+                                        candidate_label,
+                                    )
+                                else:
+                                    logger.warning(
+                                        "Chat Model %s returned empty output on attempt %s/%s.",
+                                        candidate_label,
+                                        attempt.retry_state.attempt_number,
+                                        self.EMPTY_OUTPUT_RETRY_ATTEMPTS,
+                                    )
+                                raise
+                        if self._is_stop_requested():
+                            return
+                except AgentStopRequested:
+                    raise
+                except asyncio.CancelledError:
+                    raise
+                except _ModelInterruptedBySteering:
+                    raise
+                except ProviderResponseError as exc:
+                    if primary_failure is None:
+                        primary_failure = (candidate_label, exc)
                     logger.warning(
-                        "Chat Model %s stream failed after visible output: %s",
-                        candidate_id,
+                        "Chat Model %s returned a terminal provider response: %s",
+                        candidate_label,
+                        exc,
+                    )
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    if primary_failure is None:
+                        primary_failure = (candidate_label, exc)
+                    if stream_emitted or has_visible_stream_output:
+                        logger.warning(
+                            "Chat Model %s stream failed after visible output: %s",
+                            candidate_label,
+                            exc,
+                            exc_info=True,
+                        )
+                        yield LLMResponse(
+                            role="err",
+                            completion_text=(
+                                "The model stream was interrupted after partial output."
+                            ),
+                        )
+                        return
+                    logger.warning(
+                        "Chat Model %s request error: %s",
+                        candidate_label,
                         exc,
                         exc_info=True,
                     )
-                    yield LLMResponse(
-                        role="err",
-                        completion_text=(
-                            "The model stream was interrupted after partial output."
-                        ),
-                    )
-                    return
-                last_exception = exc
-                logger.warning(
-                    "Chat Model %s request error: %s",
-                    candidate_id,
-                    exc,
-                    exc_info=True,
-                )
-                continue
+                    continue
 
-        if last_err_response:
-            yield last_err_response
-            return
-        if last_exception:
+            skip_note = (
+                f" ({len(skipped_for_context)} fallback(s) skipped due to context limit)"
+                if skipped_for_context
+                else ""
+            )
+            if primary_failure is not None:
+                failed_label, failure = primary_failure
+                if isinstance(failure, LLMResponse):
+                    if not skip_note and total_candidates == 1:
+                        yield failure
+                    else:
+                        yield LLMResponse(
+                            role="err",
+                            completion_text=(
+                                f"[{failed_label}] {failure.completion_text}{skip_note}"
+                            ),
+                        )
+                    return
+                yield LLMResponse(
+                    role="err",
+                    completion_text=(
+                        "All chat models failed: "
+                        f"[{failed_label}] {type(failure).__name__}: {failure}{skip_note}"
+                    ),
+                )
+                return
+            if skipped_for_context:
+                first_label, tokens, limit = skipped_for_context[0]
+                yield LLMResponse(
+                    role="err",
+                    completion_text=(
+                        f"All chat models failed: [{first_label}] context "
+                        f"(~{tokens} tokens) exceeds its window ({limit})"
+                    ),
+                )
+                return
             yield LLMResponse(
                 role="err",
-                completion_text=(
-                    "All chat models failed: "
-                    f"{type(last_exception).__name__}: {last_exception}"
-                ),
+                completion_text="All available chat models are unavailable.",
             )
-            return
-        yield LLMResponse(
-            role="err",
-            completion_text="All available chat models are unavailable.",
-        )
+        finally:
+            if not succeeded:
+                self.provider = initial_provider
 
     def _sanitize_contexts_for_provider(
         self,
@@ -1075,6 +1217,20 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             for tool_name in llm_resp.tools_call_name
         ]
 
+    def _trusted_token_usage(self) -> int:
+        """Return the last reported usage plus tokens added since that report."""
+        conversation = self.req.conversation if self.req else None
+        reported = (conversation.token_usage or 0) if conversation else 0
+        prefix = self._usage_prefix_length
+        if reported <= 0 or prefix is None or prefix > len(self.run_context.messages):
+            return 0
+        token_usage = reported
+        if prefix < len(self.run_context.messages):
+            token_usage += self.request_context_manager.token_counter.count_tokens(
+                self.run_context.messages[prefix:]
+            )
+        return token_usage
+
     async def _prepare_step_request(self) -> None:
         """Run begin hooks and compact the request context for one step."""
         if self._is_stop_requested():
@@ -1086,14 +1242,18 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 logger.error("Error in on_agent_begin hook: %s", exc, exc_info=True)
 
         self._transition_state(AgentState.RUNNING)
-        token_usage = self.req.conversation.token_usage if self.req.conversation else 0
+        token_usage = self._trusted_token_usage()
         self._simple_print_message_role("[BefCompact]", self.run_context.messages)
-        self.run_context.messages = await self._await_stop_interruptibly(
+        previous_snapshot = list(self.run_context.messages)
+        processed_messages = await self._await_stop_interruptibly(
             self.request_context_manager.process(
                 self.run_context.messages,
                 trusted_token_usage=token_usage,
             )
         )
+        self.run_context.messages = processed_messages
+        if processed_messages != previous_snapshot:
+            self._usage_prefix_length = None
         self._simple_print_message_role("[AftCompact]", self.run_context.messages)
 
     def _streaming_response_events(self, response: LLMResponse) -> list[AgentResponse]:
@@ -1138,7 +1298,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     def _record_final_response_usage(self, response: LLMResponse) -> None:
         """Update cumulative and current request usage from a final response."""
         self.stats.current_context_tokens = 0
+        self._usage_prefix_length = None
         if response.usage:
+            # Usage includes the assistant response about to be appended.
+            self._usage_prefix_length = len(self.run_context.messages) + 1
             self.stats.token_usage += response.usage
             self.stats.current_context_tokens = response.usage.input
             if self.req.conversation:
@@ -1148,7 +1311,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     else response.usage.total
                 )
 
-    def _final_response_events(self, response: LLMResponse) -> list[AgentResponse]:
+    def _final_response_events(
+        self, response: LLMResponse, *, include_content: bool = True
+    ) -> list[AgentResponse]:
         """Build source, reasoning, and final-content events for one response."""
         events: list[AgentResponse] = []
         if response.citations or response.sources:
@@ -1187,22 +1352,16 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     ),
                 )
             )
-        if response.result_chain:
-            events.append(
-                AgentResponse(
-                    type="llm_result",
-                    data=AgentResponseData(chain=response.result_chain),
-                )
-            )
-        elif response.completion_text:
-            events.append(
-                AgentResponse(
-                    type="llm_result",
-                    data=AgentResponseData(
-                        chain=MessageChain().message(response.completion_text),
-                    ),
-                )
-            )
+        if not include_content:
+            return events
+        chain = response.result_chain
+        if not chain and response.completion_text:
+            chain = MessageChain().message(response.completion_text)
+        if chain:
+            data = AgentResponseData(chain=chain)
+            if response.tools_call_name:
+                data["has_tool_calls"] = True
+            events.append(AgentResponse(type="llm_result", data=data))
         return events
 
     def _apply_step_budget_notices(
@@ -1258,7 +1417,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     ) -> None:
         """Record tool calls and their results for the next provider round."""
         parts = []
-        if response.reasoning_content is not None or response.reasoning_signature:
+        if response.reasoning_content or response.reasoning_signature:
             parts.append(
                 ThinkPart(
                     think=response.reasoning_content or "",
@@ -1282,44 +1441,152 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if result_blocks:
             self._append_pending_follow_ups()
 
-    def _build_tool_result_image_parts(
+    def _tool_result_image_settings(self) -> tuple[bool, int, int]:
+        from astrbot.core.agent.request_preparation import (
+            image_compress_args_from_settings,
+        )
+
+        agent_ctx = getattr(self.run_context, "context", None)
+        execution_ctx = getattr(agent_ctx, "context", None)
+        get_config = getattr(execution_ctx, "get_config", None)
+        provider_settings: dict[str, object] | None = None
+        if callable(get_config):
+            event = getattr(agent_ctx, "event", None)
+            umo = getattr(event, "unified_msg_origin", None)
+            try:
+                config = get_config(umo=umo)
+            except TypeError:
+                config = get_config()
+            except Exception as exc:
+                logger.warning(
+                    "Failed to read image compression config: %s",
+                    safe_error("", exc),
+                )
+                config = None
+            if isinstance(config, dict):
+                raw = config.get("provider_settings")
+                if isinstance(raw, dict):
+                    provider_settings = raw
+        return image_compress_args_from_settings(provider_settings)
+
+    async def _build_tool_result_image_parts(
         self,
         cached_images: list[T.Any],
         *,
         tool_result_index: int | None = None,
-    ) -> list[ContentPart]:
+        max_bytes: int | None = None,
+    ) -> tuple[list[ContentPart], int]:
         if not cached_images:
-            return []
+            return [], 0
         modalities = self.provider.provider_config.get("modalities", [])
         if not isinstance(modalities, list) or "image" not in modalities:
-            return []
+            return [], 0
+
+        from astrbot.core.utils.media_utils import (
+            MODEL_IMAGE_MAX_INPUT_BYTES,
+            prepare_images_for_provider,
+        )
+
+        compress_enabled, max_size, quality = self._tool_result_image_settings()
         image_parts: list[ContentPart] = []
+        batch_bytes = 0
+        limit = (
+            self.TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES
+            if max_bytes is None
+            else max_bytes
+        )
         for cached_image in cached_images:
-            image_data = self.tool_image_cache.get_image_base64_by_path(
-                cached_image.file_path,
-                cached_image.mime_type,
-            )
-            if image_data is None:
+            file_path = getattr(cached_image, "file_path", "")
+            tool_name = getattr(cached_image, "tool_name", "unknown")
+            omit_reason: str | None = None
+            prepared_paths: list[str] = []
+            prepared_frames: list[bytes] = []
+            preview_note = ""
+            frame_bytes = 0
+            try:
+                source_path = self.tool_image_cache.resolve_image_path(file_path)
+                if source_path is None or not source_path.is_file():
+                    omit_reason = "cached image unavailable"
+                else:
+                    try:
+                        input_size = source_path.stat().st_size
+                    except OSError:
+                        omit_reason = "cached image unavailable"
+                    else:
+                        if input_size > MODEL_IMAGE_MAX_INPUT_BYTES:
+                            omit_reason = "exceeds input size limit"
+                        else:
+                            prepared_paths = await prepare_images_for_provider(
+                                str(source_path),
+                                max_size=max_size,
+                                quality=quality,
+                                resize=compress_enabled,
+                            )
+                            if not prepared_paths:
+                                omit_reason = "could not be prepared within limits"
+                            else:
+                                try:
+                                    prepared_frames = [
+                                        Path(path).read_bytes()
+                                        for path in prepared_paths
+                                    ]
+                                except OSError:
+                                    omit_reason = "could not be prepared within limits"
+                                    prepared_frames = []
+                                else:
+                                    frame_bytes = sum(
+                                        len(frame) for frame in prepared_frames
+                                    )
+                                    if batch_bytes + frame_bytes > limit:
+                                        omit_reason = "batch size limit reached"
+                                        prepared_frames = []
+                                        frame_bytes = 0
+                                    else:
+                                        preview_note = await asyncio.to_thread(
+                                            _tool_image_preview_note,
+                                            source_path,
+                                            prepared_frames[0],
+                                            len(prepared_frames),
+                                        )
+            finally:
+                for prepared_path in prepared_paths:
+                    with suppress(OSError):
+                        Path(prepared_path).unlink(missing_ok=True)
+
+            if omit_reason:
+                logger.warning("Omitting tool image %s: %s", file_path, omit_reason)
+                image_parts.append(
+                    TextPart(
+                        text=(
+                            f"[Image from tool '{tool_name}', path='{file_path}' "
+                            f"(omitted: {omit_reason})]"
+                        )
+                    )
+                )
                 continue
-            base64_data, mime_type = image_data
+            if not prepared_frames:
+                continue
+            batch_bytes += frame_bytes
             image_parts.append(
                 TextPart(
                     text=(
-                        f"[Image from tool '{cached_image.tool_name}', "
-                        f"path='{cached_image.file_path}']"
+                        f"[Image from tool '{tool_name}', path='{file_path}'"
+                        f"{preview_note}]"
                     )
                 )
             )
-            image_parts.append(
-                ImageURLPart(
-                    image_url=ImageURLPart.ImageURL(
-                        url=f"data:{mime_type};base64,{base64_data}",
-                        id=cached_image.file_path,
-                        tool_result_index=tool_result_index,
+            for frame in prepared_frames:
+                encoded = base64.b64encode(frame).decode("ascii")
+                image_parts.append(
+                    ImageURLPart(
+                        image_url=ImageURLPart.ImageURL(
+                            url=f"data:image/jpeg;base64,{encoded}",
+                            id=file_path,
+                            tool_result_index=tool_result_index,
+                        )
                     )
                 )
-            )
-        return image_parts
+        return image_parts, batch_bytes
 
     def _append_tool_result_images(self, image_parts: list[ContentPart]) -> None:
         if not image_parts:
@@ -1329,7 +1596,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.run_context.messages.append(image_message)
         logger.debug(
             "Appended %d cached image(s) to context for LLM review",
-            len(image_parts) // 2,
+            sum(isinstance(part, ImageURLPart) for part in image_parts),
         )
 
     async def _resolve_skills_like_tool_call(
@@ -1340,11 +1607,29 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if self.tool_schema_mode != "skills_like":
             return response, True
         requery_response, _ = await self._resolve_tool_exec(response)
+        if requery_response is response:
+            # No re-query ran (for example the selection named an unknown or
+            # inactive tool), so the original response and its replay state stay
+            # intact.
+            return response, True
         if not requery_response.tools_call_name:
             return requery_response, False
+        # The re-query produced the tool calls that actually run, so its provider
+        # replay state moves as one bundle: call IDs, per-call metadata (e.g. Gemini
+        # thought signatures) and the reasoning/signature pair. Mixing the two
+        # responses replays a missing or stale signature to the provider on the next
+        # turn. Unlike the no-tool-call fallback, which adopts the whole re-query
+        # response, the first response's narration is kept.
         response.tools_call_name = requery_response.tools_call_name
         response.tools_call_args = requery_response.tools_call_args
         response.tools_call_ids = requery_response.tools_call_ids
+        response.tools_call_extra_content = requery_response.tools_call_extra_content
+        response.reasoning_content = requery_response.reasoning_content
+        response.reasoning_signature = requery_response.reasoning_signature
+        # The merged assistant turn keeps the selection response's narration but
+        # replays the re-query's calls, so neither response's provider state matches
+        # it. Drop the selection state instead of continuing from discarded calls.
+        response.provider_state = None
         return response, True
 
     async def _fallback_assistant_response(
@@ -1354,7 +1639,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         logger.warning(
             "skills_like tool re-query returned no tool calls; fallback to assistant response."
         )
-        for response_event in self._final_response_events(resolved_response):
+        # The re-query reply was not streamed, so in real streaming delivery the
+        # trailing delta carries the whole final chain exactly once. Keeping the
+        # content llm_result as well would replay its media components.
+        emit_stream_delta = self.streaming and not self._stream_to_general
+        for response_event in self._final_response_events(
+            resolved_response, include_content=not emit_stream_delta
+        ):
             yield response_event
         await self._complete_with_assistant_response(resolved_response)
         if self.streaming:
@@ -1399,11 +1690,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 yield await self._finalize_aborted_step()
                 return
 
+            trusted_token_usage = self._trusted_token_usage()
             llm_resp_result = None
             streamed_output = False
             try:
                 async with aclosing(
-                    self._iter_llm_responses_with_fallback()
+                    self._iter_llm_responses_with_fallback(
+                        trusted_token_usage=trusted_token_usage
+                    )
                 ) as responses:
                     async for llm_response in responses:
                         if llm_response.is_chunk:
@@ -1476,6 +1770,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 yield response_event
             # 如果有工具调用，还需处理工具调用
             if llm_resp.tools_call_name:
+                if self.tool_schema_mode == "skills_like":
+                    self._usage_prefix_length = None
                 try:
                     (
                         resolved_response,
@@ -1576,13 +1872,56 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         function_tool = tool_set.get_tool(tool_name)
         available_tools = tool_set.names()
-        if not function_tool or not function_tool.handler:
+        if not function_tool:
             return function_tool, tool_args, available_tools
 
-        properties = (function_tool.parameters or {}).get("properties", {})
-        valid_params = {
-            key: value for key, value in tool_args.items() if key in properties
-        }
+        real_handler = function_tool.handler or getattr(
+            getattr(function_tool, "_wrapped", None), "handler", None
+        )
+        if not real_handler:
+            return function_tool, tool_args, available_tools
+
+        params_schema = (
+            function_tool.parameters
+            if isinstance(function_tool.parameters, dict)
+            else {}
+        )
+        accepts_var_kwargs = False
+        first_positional_name: str | None = None
+        try:
+            handler_params = inspect.signature(real_handler).parameters.values()
+        except TypeError, ValueError:
+            handler_params = ()
+        for param in handler_params:
+            if param.kind is inspect.Parameter.VAR_KEYWORD:
+                accepts_var_kwargs = True
+            elif first_positional_name is None and param.kind in {
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            }:
+                first_positional_name = param.name
+
+        reserved_names = _RESERVED_TOOL_ARG_NAMES
+        if first_positional_name:
+            reserved_names = reserved_names | {first_positional_name}
+
+        valid_params: dict[str, T.Any]
+        if (
+            accepts_var_kwargs
+            and params_schema.get("additionalProperties") is not False
+        ):
+            valid_params = {
+                key: value
+                for key, value in tool_args.items()
+                if key not in reserved_names
+            }
+        elif params_schema.get("properties"):
+            expected_params = set(params_schema["properties"].keys()) - reserved_names
+            valid_params = {
+                key: value for key, value in tool_args.items() if key in expected_params
+            }
+        else:
+            valid_params = {}
         ignored_params = set(tool_args) - set(valid_params)
         if ignored_params:
             logger.warning("工具 %s 忽略非期望参数: %s", tool_name, ignored_params)
@@ -1797,7 +2136,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         final_response: CallToolResult | None = None
         result_parts: list[str] = []
-        image_parts: list[ContentPart] = []
+        cached_images: list[T.Any] = []
         hook_started = False
         try:
             try:
@@ -1858,7 +2197,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         tool_call_id=tool_call_id,
                         tool_name=tool_name,
                     )
-                    image_parts.extend(self._build_tool_result_image_parts(images))
+                    cached_images.extend(images)
                     if inline_result:
                         if bool(
                             getattr(resp, "is_error", False)
@@ -1911,7 +2250,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             tool_call_id,
             tool_call_streak,
             content + guidance,
-            image_parts,
+            cached_images,
             final_response,
         )
 
@@ -1995,14 +2334,19 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             raise AgentStopRequested("Parallel tool execution interrupted.")
 
         result_blocks: list[ToolCallMessageSegment] = []
+        remaining_image_bytes = self.TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES
         for outcome in outcomes:
             if outcome is None:
                 continue
-            for image_part in outcome.image_parts:
-                if isinstance(image_part, ImageURLPart):
-                    image_part.image_url.tool_result_index = len(result_blocks)
-            if outcome.image_parts:
-                yield _HandleFunctionToolsResult.from_image_parts(outcome.image_parts)
+            if outcome.cached_images:
+                image_parts, used_bytes = await self._build_tool_result_image_parts(
+                    outcome.cached_images,
+                    tool_result_index=len(result_blocks),
+                    max_bytes=remaining_image_bytes,
+                )
+                remaining_image_bytes -= used_bytes
+                if image_parts:
+                    yield _HandleFunctionToolsResult.from_image_parts(image_parts)
             block = ToolCallMessageSegment(
                 role="tool",
                 tool_call_id=outcome.tool_call_id,
@@ -2042,6 +2386,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             return
 
         tool_call_result_blocks: list[ToolCallMessageSegment] = []
+        remaining_image_bytes = self.TOOL_RESULT_IMAGES_MAX_CONTEXT_BYTES
         logger.info(f"Agent 使用工具: {llm_response.tools_call_name}")
 
         def _append_tool_call_result(tool_call_id: str, content: str) -> None:
@@ -2155,10 +2500,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             tool_call_id=func_tool_id,
                             tool_name=func_tool_name,
                         )
-                        image_parts = self._build_tool_result_image_parts(
+                        (
+                            image_parts,
+                            used_bytes,
+                        ) = await self._build_tool_result_image_parts(
                             cached_images,
                             tool_result_index=len(tool_call_result_blocks),
+                            max_bytes=remaining_image_bytes,
                         )
+                        remaining_image_bytes -= used_bytes
                         if image_parts:
                             yield _HandleFunctionToolsResult.from_image_parts(
                                 image_parts

@@ -19,6 +19,7 @@ def _pending(
     unit_start: int | None = None,
     expected_total: int | None = None,
     checkpoint_id: str | None = None,
+    append_turn: bool = False,
 ):
     return build_pending_assistant_history(
         unified_msg_origin="aiocqhttp:GroupMessage:g1",
@@ -32,6 +33,7 @@ def _pending(
         base_history=base_history,
         unit_start=unit_start,
         expected_total=expected_total,
+        append_turn=append_turn,
     )
 
 
@@ -56,6 +58,65 @@ async def test_commit_without_merge_matches_today():
     ]
     manager.get_conversation = AsyncMock()
     manager.get_conversation.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "conversation",
+    [None, SimpleNamespace(history="invalid"), SimpleNamespace(history="[null]")],
+)
+async def test_work_turn_never_overwrites_missing_or_unreadable_history(conversation):
+    manager = SimpleNamespace(
+        get_conversation=AsyncMock(return_value=conversation),
+        update_conversation=AsyncMock(),
+    )
+    committer = AssistantHistoryCommitter()
+    assert not await committer.commit(manager, _pending(append_turn=True), _accepted())
+    manager.update_conversation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("work_first", [True, False])
+async def test_work_and_chat_can_finish_in_either_order_in_one_conversation(work_first):
+    base = [
+        {"role": "user", "content": "old"},
+        {"role": "assistant", "content": "reply"},
+    ]
+    stored = list(base)
+
+    async def write(_origin, _cid, *, history, token_usage):
+        stored[:] = history
+
+    manager = SimpleNamespace(
+        get_conversation=AsyncMock(return_value=SimpleNamespace(history=stored)),
+        update_conversation=write,
+    )
+    committer = AssistantHistoryCommitter()
+    work = _pending(
+        sequence=1,
+        append_turn=True,
+        snapshot=[{"role": "user", "content": "task"}],
+    )
+    chat = _pending(
+        sequence=2,
+        base_history=base,
+        unit_start=2,
+        expected_total=4,
+        snapshot=[*base, {"role": "user", "content": "chat"}],
+    )
+    updates = [(work, "done"), (chat, "said")]
+    if not work_first:
+        updates.reverse()
+    for pending, text in updates:
+        assert await committer.commit(manager, pending, _accepted(text))
+    assert not await committer.commit(manager, work, _accepted("duplicate"))
+    assert not await committer.commit(manager, chat, _accepted("duplicate"))
+    assert stored[:2] == base
+    assert [item["content"] for item in stored[2:]] == (
+        ["task", "done", "chat", "said"]
+        if work_first
+        else ["chat", "said", "task", "done"]
+    )
 
 
 @pytest.mark.asyncio

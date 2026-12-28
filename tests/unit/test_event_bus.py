@@ -47,6 +47,20 @@ def event_bus(event_queue, mock_pipeline_scheduler, mock_config_manager):
     )
 
 
+def _finite_event_queue(*events: object) -> AsyncMock:
+    """Return a queue mock that yields events and stops dispatch()."""
+    queue = AsyncMock(spec=asyncio.Queue)
+    queue.get.side_effect = [*events, asyncio.CancelledError]
+    return queue
+
+
+async def _run_dispatch(event_bus: EventBus) -> None:
+    """Run EventBus.dispatch() until queue exhaustion and await spawned tasks."""
+    with pytest.raises(asyncio.CancelledError):
+        await event_bus.dispatch()
+    await asyncio.gather(*list(event_bus._pending_tasks))
+
+
 class TestEventBusInit:
     """Tests for EventBus initialization."""
 
@@ -92,9 +106,9 @@ async def test_stop_platform_drains_only_owned_messages(event_bus, monkeypatch):
     event_bus._pending_tasks = {foreground: owned, unrelated: other}
     event_bus.event_queue.put_nowait(owned)
     event_bus.event_queue.put_nowait(other)
-    await asyncio.wait_for(started.wait(), 1)
     try:
-        await asyncio.wait_for(event_bus.stop_platform("bot"), 1)
+        await started.wait()
+        await asyncio.wait_for(event_bus.stop_platform("bot"), timeout=5)
         assert foreground.cancelled() and background.cancelled()
         assert cleaned.is_set()
         assert not unrelated.done()
@@ -168,16 +182,9 @@ class TestEventBusDispatch:
 
     @pytest.mark.asyncio
     async def test_dispatch_processes_event(
-        self, event_bus, event_queue, mock_pipeline_scheduler, mock_config_manager
+        self, event_bus, mock_pipeline_scheduler, mock_config_manager
     ):
         """Test that dispatch processes an event from the queue."""
-        processed = asyncio.Event()
-
-        async def execute_and_signal(event):  # noqa: ARG001
-            processed.set()
-
-        mock_pipeline_scheduler.execute.side_effect = execute_and_signal
-
         # Create a mock event
         mock_event = MagicMock()
         mock_event.unified_msg_origin = "test-platform:group:123"
@@ -187,34 +194,23 @@ class TestEventBusDispatch:
         mock_event.get_sender_id.return_value = "user123"
         mock_event.get_message_outline.return_value = "Hello"
 
-        # Put event in queue
-        await event_queue.put(mock_event)
-
-        # Start dispatch in background and cancel after processing
-        task = asyncio.create_task(event_bus.dispatch())
-        try:
-            await asyncio.wait_for(processed.wait(), timeout=1.0)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        event_bus.event_queue = _finite_event_queue(mock_event)
+        await _run_dispatch(event_bus)
 
         # Verify scheduler was called
-        mock_pipeline_scheduler.execute.assert_called_once_with(mock_event)
+        mock_pipeline_scheduler.execute.assert_awaited_once_with(mock_event)
         mock_config_manager.get_conf_info.assert_called_once_with(
             "test-platform:group:123"
         )
         mock_event.trace.record.assert_called_once_with(
             "config_routed", config_name="Test Config"
         )
+        assert not event_bus._pending_tasks
 
     @pytest.mark.asyncio
     async def test_dispatch_routes_webchat_thread_by_trusted_parent_session(
-        self, event_bus, event_queue, mock_pipeline_scheduler, mock_config_manager
+        self, event_bus, mock_pipeline_scheduler, mock_config_manager
     ):
-        processed = asyncio.Event()
-        mock_pipeline_scheduler.execute.side_effect = lambda _event: processed.set()
-
         mock_event = MagicMock()
         mock_event.unified_msg_origin = "webchat:FriendMessage:webchat!alice!thread-1"
         mock_event.get_extra.side_effect = lambda key, default=None: {
@@ -225,16 +221,10 @@ class TestEventBusDispatch:
         mock_event.get_platform_id.return_value = "webchat"
         mock_event.get_sender_name.return_value = "alice"
         mock_event.get_message_outline.return_value = "hello"
-        await event_queue.put(mock_event)
+        event_bus.event_queue = _finite_event_queue(mock_event)
+        await _run_dispatch(event_bus)
 
-        task = asyncio.create_task(event_bus.dispatch())
-        try:
-            await asyncio.wait_for(processed.wait(), timeout=1.0)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-
+        mock_pipeline_scheduler.execute.assert_awaited_once_with(mock_event)
         mock_config_manager.get_conf_info.assert_called_once_with(
             "webchat:FriendMessage:webchat!alice!parent-1"
         )
@@ -243,16 +233,10 @@ class TestEventBusDispatch:
     async def test_dispatch_handles_missing_scheduler(
         self,
         event_bus,
-        event_queue,
         mock_config_manager,
         mock_pipeline_scheduler,
     ):
         """Test that dispatch handles missing scheduler gracefully."""
-        logged = asyncio.Event()
-
-        def error_and_signal(*args, **kwargs):  # noqa: ARG001
-            logged.set()
-
         # Configure to return a config ID that has no scheduler
         mock_config_manager.get_conf_info.return_value = {
             "id": "missing-scheduler",
@@ -267,39 +251,22 @@ class TestEventBusDispatch:
         mock_event.get_sender_id.return_value = "user123"
         mock_event.get_message_outline.return_value = "Hello"
 
-        await event_queue.put(mock_event)
+        event_bus.event_queue = _finite_event_queue(mock_event)
 
         with patch("astrbot.core.event_bus.logger") as mock_logger:
-            mock_logger.error.side_effect = error_and_signal
-            task = asyncio.create_task(event_bus.dispatch())
-            try:
-                await asyncio.wait_for(logged.wait(), timeout=1.0)
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+            await _run_dispatch(event_bus)
 
             mock_logger.error.assert_called_once()
             assert "missing-scheduler" in mock_logger.error.call_args[0][0]
 
         mock_pipeline_scheduler.execute.assert_not_called()
+        assert not event_bus._pending_tasks
 
     @pytest.mark.asyncio
     async def test_dispatch_multiple_events(
-        self, event_bus, event_queue, mock_pipeline_scheduler, mock_config_manager
+        self, event_bus, mock_pipeline_scheduler, mock_config_manager
     ):
         """Test that dispatch processes multiple events."""
-        processed_all = asyncio.Event()
-        processed_count = 0
-
-        async def execute_and_count(event):  # noqa: ARG001
-            nonlocal processed_count
-            processed_count += 1
-            if processed_count == 3:
-                processed_all.set()
-
-        mock_pipeline_scheduler.execute.side_effect = execute_and_count
-
         events = []
         for i in range(3):
             mock_event = MagicMock()
@@ -310,36 +277,27 @@ class TestEventBusDispatch:
             mock_event.get_sender_id.return_value = f"user{i}"
             mock_event.get_message_outline.return_value = f"Message {i}"
             events.append(mock_event)
-            await event_queue.put(mock_event)
 
-        task = asyncio.create_task(event_bus.dispatch())
-        try:
-            await asyncio.wait_for(processed_all.wait(), timeout=1.0)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        event_bus.event_queue = _finite_event_queue(*events)
+        await _run_dispatch(event_bus)
 
-        assert mock_pipeline_scheduler.execute.call_count == 3
+        assert mock_pipeline_scheduler.execute.await_count == 3
+        assert [
+            call.args[0] for call in mock_pipeline_scheduler.execute.await_args_list
+        ] == events
+        assert not event_bus._pending_tasks
 
     @pytest.mark.asyncio
     async def test_dispatch_falls_back_to_conf_id_when_name_missing(
         self,
         event_bus,
-        event_queue,
         mock_config_manager,
         mock_pipeline_scheduler,
     ):
         """Test that missing conf name does not block dispatch."""
-        processed = asyncio.Event()
         mock_config_manager.get_conf_info.return_value = {
             "id": "test-conf-id",
         }
-
-        async def execute_and_signal(event):  # noqa: ARG001
-            processed.set()
-
-        mock_pipeline_scheduler.execute.side_effect = execute_and_signal
 
         mock_event = MagicMock()
         mock_event.unified_msg_origin = "test-platform:group:123"
@@ -349,19 +307,14 @@ class TestEventBusDispatch:
         mock_event.get_sender_id.return_value = "user123"
         mock_event.get_message_outline.return_value = "Hello"
 
-        await event_queue.put(mock_event)
+        event_bus.event_queue = _finite_event_queue(mock_event)
 
         with patch.object(event_bus, "_print_event") as mock_print_event:
-            task = asyncio.create_task(event_bus.dispatch())
-            try:
-                await asyncio.wait_for(processed.wait(), timeout=1.0)
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+            await _run_dispatch(event_bus)
 
         mock_print_event.assert_called_once_with(mock_event, "test-conf-id")
-        mock_pipeline_scheduler.execute.assert_called_once_with(mock_event)
+        mock_pipeline_scheduler.execute.assert_awaited_once_with(mock_event)
+        assert not event_bus._pending_tasks
 
 
 class _FakeSessionEvent:
@@ -495,15 +448,11 @@ class TestSessionIsolation:
         assert build_unique_session_id(event) is None
 
     @pytest.mark.asyncio
-    async def test_dispatch_isolates_before_execute(
-        self, event_queue, mock_config_manager
-    ):
+    async def test_dispatch_isolates_before_execute(self, mock_config_manager):
         observed = []
-        done = asyncio.Event()
 
         def record(event):
             observed.append(event.session_id)
-            done.set()
 
         scheduler = SimpleNamespace(
             ctx=SimpleNamespace(
@@ -511,23 +460,17 @@ class TestSessionIsolation:
             ),
             execute=AsyncMock(side_effect=record),
         )
-        bus = EventBus(event_queue, {"test-conf-id": scheduler}, mock_config_manager)
         event = _FakeSessionEvent("aiocqhttp", MessageType.GROUP_MESSAGE)
-
-        await event_queue.put(event)
-        task = asyncio.create_task(bus.dispatch())
-        try:
-            await asyncio.wait_for(done.wait(), timeout=2.0)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-            await asyncio.gather(*bus._pending_tasks, return_exceptions=True)
+        bus = EventBus(
+            _finite_event_queue(event), {"test-conf-id": scheduler}, mock_config_manager
+        )
+        await _run_dispatch(bus)
 
         assert observed == ["alice_group"]
         mock_config_manager.get_conf_info.assert_called_once_with(
             "aiocqhttp:GroupMessage:group"
         )
+        assert not bus._pending_tasks
 
 
 class TestPrintEvent:
@@ -627,12 +570,8 @@ class TestEventSubscription:
         assert event_bus.pipeline_scheduler_mapping["conf-id-2"] == scheduler2
 
     @pytest.mark.asyncio
-    async def test_multiple_subscribers_receive_events(
-        self, event_queue, mock_config_manager
-    ):
+    async def test_multiple_subscribers_receive_events(self, mock_config_manager):
         """Test that events are dispatched to the correct subscriber based on config."""
-        processed = asyncio.Event()
-        call_tracker = {"scheduler1": False, "scheduler2": False}
         mock_config_manager.get_conf_info.return_value = {
             "id": "conf-id-1",
             "name": "Test Config",
@@ -640,30 +579,16 @@ class TestEventSubscription:
 
         scheduler1 = MagicMock()
         scheduler1.execute = AsyncMock()
-
-        async def execute_scheduler1(event):  # noqa: ARG001
-            call_tracker["scheduler1"] = True
-            processed.set()
-
-        scheduler1.execute.side_effect = execute_scheduler1
+        scheduler1.ctx.astrbot_config = {"platform_settings": {}}
 
         scheduler2 = MagicMock()
         scheduler2.execute = AsyncMock()
-
-        async def execute_scheduler2(event):  # noqa: ARG001
-            call_tracker["scheduler2"] = True
-
-        scheduler2.execute.side_effect = execute_scheduler2
+        scheduler2.ctx.astrbot_config = {"platform_settings": {}}
 
         pipeline_mapping = {
             "conf-id-1": scheduler1,
             "conf-id-2": scheduler2,
         }
-        event_bus = EventBus(
-            event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
-            astrbot_config_mgr=mock_config_manager,
-        )
 
         mock_event = MagicMock()
         mock_event.unified_msg_origin = "platform:group:123"
@@ -673,19 +598,17 @@ class TestEventSubscription:
         mock_event.get_sender_id.return_value = "user1"
         mock_event.get_message_outline.return_value = "Test"
 
-        await event_queue.put(mock_event)
-
-        task = asyncio.create_task(event_bus.dispatch())
-        try:
-            await asyncio.wait_for(processed.wait(), timeout=1.0)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        event_bus = EventBus(
+            event_queue=_finite_event_queue(mock_event),
+            pipeline_scheduler_mapping=pipeline_mapping,
+            astrbot_config_mgr=mock_config_manager,
+        )
+        await _run_dispatch(event_bus)
 
         # Only scheduler1 should have been called (based on mock_config_manager default)
-        assert call_tracker["scheduler1"] is True
-        assert call_tracker["scheduler2"] is False
+        scheduler1.execute.assert_awaited_once_with(mock_event)
+        scheduler2.execute.assert_not_called()
+        assert not event_bus._pending_tasks
 
     @pytest.mark.asyncio
     async def test_unsubscribe_by_removing_scheduler(
@@ -712,38 +635,28 @@ class TestEventSubscription:
         assert "conf-id" not in event_bus.pipeline_scheduler_mapping
 
     @pytest.mark.asyncio
-    async def test_subscriber_exception_handling(
-        self, event_queue, mock_config_manager
-    ):
+    async def test_subscriber_exception_handling(self, mock_config_manager):
         """Test that exceptions in subscriber execution don't crash the event bus."""
-        exception_raised = asyncio.Event()
-        second_event_processed = asyncio.Event()
-        mock_config_manager.get_conf_info.return_value = {
-            "id": "conf-id-1",
-            "name": "Test Config",
+        routes = {
+            "platform:group:1": {"id": "conf-id-1", "name": "Test Config 1"},
+            "platform:group:2": {"id": "conf-id-2", "name": "Test Config 2"},
         }
+        mock_config_manager.get_conf_info.side_effect = routes.__getitem__
 
+        error = RuntimeError("Subscriber error")
         scheduler1 = MagicMock()
-        scheduler1.execute = AsyncMock()
-
-        async def execute_with_exception(event):  # noqa: ARG001
-            exception_raised.set()
-            raise RuntimeError("Subscriber error")
-
-        scheduler1.execute.side_effect = execute_with_exception
+        scheduler1.execute = AsyncMock(side_effect=error)
+        scheduler1.ctx.astrbot_config = {"platform_settings": {}}
 
         scheduler2 = MagicMock()
         scheduler2.execute = AsyncMock()
-
-        async def execute_normal(event):  # noqa: ARG001
-            second_event_processed.set()
-
-        scheduler2.execute.side_effect = execute_normal
+        scheduler2.ctx.astrbot_config = {"platform_settings": {}}
 
         pipeline_mapping = {
             "conf-id-1": scheduler1,
             "conf-id-2": scheduler2,
         }
+        event_queue = AsyncMock(spec=asyncio.Queue)
         event_bus = EventBus(
             event_queue=event_queue,
             pipeline_scheduler_mapping=pipeline_mapping,
@@ -755,22 +668,49 @@ class TestEventSubscription:
         mock_event1.unified_msg_origin = "platform:group:1"
         mock_event1.get_platform_id.return_value = "platform"
         mock_event1.get_platform_name.return_value = "Platform"
-        mock_event1.get_sender_name.return_value = "User"
+        mock_event1.get_sender_name.return_value = "User1"
         mock_event1.get_sender_id.return_value = "user1"
-        mock_event1.get_message_outline.return_value = "Test"
+        mock_event1.get_message_outline.return_value = "Test 1"
 
-        await event_queue.put(mock_event1)
+        # Second event verifies dispatch keeps serving subsequent events
+        mock_event2 = MagicMock()
+        mock_event2.unified_msg_origin = "platform:group:2"
+        mock_event2.get_platform_id.return_value = "platform"
+        mock_event2.get_platform_name.return_value = "Platform"
+        mock_event2.get_sender_name.return_value = "User2"
+        mock_event2.get_sender_id.return_value = "user2"
+        mock_event2.get_message_outline.return_value = "Test 2"
 
-        task = asyncio.create_task(event_bus.dispatch())
-        try:
-            await asyncio.wait_for(exception_raised.wait(), timeout=1.0)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        step = 0
 
-        # Verify the scheduler was called (exception occurred but didn't crash)
-        scheduler1.execute.assert_called_once()
+        async def next_event():
+            nonlocal step
+            step += 1
+            if step == 1:
+                return mock_event1
+            if step == 2:
+                # Let the failing subscriber finish and trigger _on_task_done
+                # before feeding the next event.
+                results = await asyncio.gather(
+                    *list(event_bus._pending_tasks), return_exceptions=True
+                )
+                assert results == [error]
+                return mock_event2
+            raise asyncio.CancelledError
+
+        event_queue.get.side_effect = next_event
+
+        with patch("astrbot.core.event_bus.logger") as mock_logger:
+            await _run_dispatch(event_bus)
+
+            mock_logger.error.assert_called_once_with(
+                "pipeline 任务执行异常", exc_info=error
+            )
+
+        # Both events were dispatched and pending tasks were cleaned up
+        scheduler1.execute.assert_awaited_once_with(mock_event1)
+        scheduler2.execute.assert_awaited_once_with(mock_event2)
+        assert not event_bus._pending_tasks
 
 
 class TestEventFiltering:
@@ -781,8 +721,10 @@ class TestEventFiltering:
         """Test filtering events by their unified_msg_origin."""
         scheduler1 = MagicMock()
         scheduler1.execute = AsyncMock()
+        scheduler1.ctx.astrbot_config = {"platform_settings": {}}
         scheduler2 = MagicMock()
         scheduler2.execute = AsyncMock()
+        scheduler2.ctx.astrbot_config = {"platform_settings": {}}
 
         config_mgr = MagicMock()
 
@@ -800,12 +742,6 @@ class TestEventFiltering:
             "telegram-conf": scheduler1,
             "discord-conf": scheduler2,
         }
-        event_queue = AsyncMock(spec=asyncio.Queue)
-        event_bus = EventBus(
-            event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
-            astrbot_config_mgr=config_mgr,
-        )
 
         # Create Telegram event
         mock_event = MagicMock()
@@ -816,36 +752,27 @@ class TestEventFiltering:
         mock_event.get_sender_id.return_value = "tg123"
         mock_event.get_message_outline.return_value = "TG Message"
 
-        event_queue.get.side_effect = [mock_event, asyncio.CancelledError]
-        with pytest.raises(asyncio.CancelledError):
-            await event_bus.dispatch()
-        await asyncio.gather(*event_bus._pending_tasks)
+        event_bus = EventBus(
+            event_queue=_finite_event_queue(mock_event),
+            pipeline_scheduler_mapping=pipeline_mapping,
+            astrbot_config_mgr=config_mgr,
+        )
+        await _run_dispatch(event_bus)
 
         # Only telegram scheduler should be called, resolved from the origin
         config_mgr.get_conf_info.assert_called_once_with(mock_event.unified_msg_origin)
         scheduler1.execute.assert_awaited_once_with(mock_event)
         scheduler2.execute.assert_not_called()
+        assert not event_bus._pending_tasks
 
     @pytest.mark.asyncio
-    async def test_filter_by_message_content_type(
-        self, event_queue, mock_config_manager
-    ):
+    async def test_filter_by_message_content_type(self, mock_config_manager):
         """Test filtering based on message content (e.g., group vs private)."""
-        processed = asyncio.Event()
         scheduler = MagicMock()
         scheduler.execute = AsyncMock()
-
-        async def execute_and_signal(event):  # noqa: ARG001
-            processed.set()
-
-        scheduler.execute.side_effect = execute_and_signal
+        scheduler.ctx.astrbot_config = {"platform_settings": {}}
 
         pipeline_mapping = {"test-conf-id": scheduler}
-        event_bus = EventBus(
-            event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
-            astrbot_config_mgr=mock_config_manager,
-        )
 
         # Create event with group message origin
         mock_event = MagicMock()
@@ -856,29 +783,30 @@ class TestEventFiltering:
         mock_event.get_sender_id.return_value = "user456"
         mock_event.get_message_outline.return_value = "Group message"
 
-        await event_queue.put(mock_event)
-
-        task = asyncio.create_task(event_bus.dispatch())
-        try:
-            await asyncio.wait_for(processed.wait(), timeout=1.0)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        event_bus = EventBus(
+            event_queue=_finite_event_queue(mock_event),
+            pipeline_scheduler_mapping=pipeline_mapping,
+            astrbot_config_mgr=mock_config_manager,
+        )
+        await _run_dispatch(event_bus)
 
         # Verify config was queried with correct origin
         mock_config_manager.get_conf_info.assert_called_once_with("platform:group:456")
-        scheduler.execute.assert_called_once()
+        scheduler.execute.assert_awaited_once_with(mock_event)
+        assert not event_bus._pending_tasks
 
     @pytest.mark.asyncio
-    async def test_combined_filter_conditions(self, event_queue):
+    async def test_combined_filter_conditions(self):
         """Test filtering with combined conditions (platform + message type)."""
         scheduler_telegram_group = MagicMock()
         scheduler_telegram_group.execute = AsyncMock()
+        scheduler_telegram_group.ctx.astrbot_config = {"platform_settings": {}}
         scheduler_telegram_private = MagicMock()
         scheduler_telegram_private.execute = AsyncMock()
+        scheduler_telegram_private.ctx.astrbot_config = {"platform_settings": {}}
         scheduler_discord = MagicMock()
         scheduler_discord.execute = AsyncMock()
+        scheduler_discord.ctx.astrbot_config = {"platform_settings": {}}
 
         config_mgr = MagicMock()
 
@@ -899,14 +827,6 @@ class TestEventFiltering:
             "tg-private-conf": scheduler_telegram_private,
             "discord-conf": scheduler_discord,
         }
-        event_bus = EventBus(
-            event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
-            astrbot_config_mgr=config_mgr,
-        )
-
-        processed = asyncio.Event()
-        scheduler_telegram_group.execute.side_effect = lambda e: processed.set()  # noqa: ARG001
 
         # Create Telegram group event
         mock_event = MagicMock()
@@ -917,26 +837,22 @@ class TestEventFiltering:
         mock_event.get_sender_id.return_value = "user789"
         mock_event.get_message_outline.return_value = "Group msg"
 
-        await event_queue.put(mock_event)
-
-        task = asyncio.create_task(event_bus.dispatch())
-        try:
-            await asyncio.wait_for(processed.wait(), timeout=1.0)
-        finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        event_bus = EventBus(
+            event_queue=_finite_event_queue(mock_event),
+            pipeline_scheduler_mapping=pipeline_mapping,
+            astrbot_config_mgr=config_mgr,
+        )
+        await _run_dispatch(event_bus)
 
         # Only telegram group scheduler should be called
-        scheduler_telegram_group.execute.assert_called_once()
+        scheduler_telegram_group.execute.assert_awaited_once_with(mock_event)
         scheduler_telegram_private.execute.assert_not_called()
         scheduler_discord.execute.assert_not_called()
+        assert not event_bus._pending_tasks
 
     @pytest.mark.asyncio
-    async def test_no_matching_filter_ignores_event(self, event_queue):
+    async def test_no_matching_filter_ignores_event(self):
         """Test that events with no matching filter are ignored."""
-        error_logged = asyncio.Event()
-
         scheduler = MagicMock()
         scheduler.execute = AsyncMock()
 
@@ -948,11 +864,6 @@ class TestEventFiltering:
         }
 
         pipeline_mapping = {"existing-conf": scheduler}
-        event_bus = EventBus(
-            event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
-            astrbot_config_mgr=config_mgr,
-        )
 
         mock_event = MagicMock()
         mock_event.unified_msg_origin = "unknown:platform:123"
@@ -962,17 +873,14 @@ class TestEventFiltering:
         mock_event.get_sender_id.return_value = "user123"
         mock_event.get_message_outline.return_value = "Test"
 
-        await event_queue.put(mock_event)
+        event_bus = EventBus(
+            event_queue=_finite_event_queue(mock_event),
+            pipeline_scheduler_mapping=pipeline_mapping,
+            astrbot_config_mgr=config_mgr,
+        )
 
         with patch("astrbot.core.event_bus.logger") as mock_logger:
-            mock_logger.error.side_effect = lambda *args, **kwargs: error_logged.set()  # noqa: ARG001
-            task = asyncio.create_task(event_bus.dispatch())
-            try:
-                await asyncio.wait_for(error_logged.wait(), timeout=1.0)
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+            await _run_dispatch(event_bus)
 
             # Verify error was logged
             mock_logger.error.assert_called_once()
@@ -980,12 +888,11 @@ class TestEventFiltering:
 
         # Scheduler should not have been called
         scheduler.execute.assert_not_called()
+        assert not event_bus._pending_tasks
 
     @pytest.mark.asyncio
-    async def test_empty_pipeline_mapping_filters_all(self, event_queue):
+    async def test_empty_pipeline_mapping_filters_all(self):
         """Test that empty pipeline mapping filters out all events."""
-        error_logged = asyncio.Event()
-
         config_mgr = MagicMock()
         config_mgr.get_conf_info.return_value = {
             "id": "some-conf",
@@ -993,11 +900,6 @@ class TestEventFiltering:
         }
 
         pipeline_mapping = {}  # Empty mapping
-        event_bus = EventBus(
-            event_queue=event_queue,
-            pipeline_scheduler_mapping=pipeline_mapping,
-            astrbot_config_mgr=config_mgr,
-        )
 
         mock_event = MagicMock()
         mock_event.unified_msg_origin = "platform:group:123"
@@ -1007,20 +909,20 @@ class TestEventFiltering:
         mock_event.get_sender_id.return_value = "user123"
         mock_event.get_message_outline.return_value = "Test"
 
-        await event_queue.put(mock_event)
+        event_bus = EventBus(
+            event_queue=_finite_event_queue(mock_event),
+            pipeline_scheduler_mapping=pipeline_mapping,
+            astrbot_config_mgr=config_mgr,
+        )
 
         with patch("astrbot.core.event_bus.logger") as mock_logger:
-            mock_logger.error.side_effect = lambda *args, **kwargs: error_logged.set()  # noqa: ARG001
-            task = asyncio.create_task(event_bus.dispatch())
-            try:
-                await asyncio.wait_for(error_logged.wait(), timeout=1.0)
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+            await _run_dispatch(event_bus)
 
             # Verify error was logged for missing scheduler
             mock_logger.error.assert_called_once()
+            assert "some-conf" in mock_logger.error.call_args[0][0]
+
+        assert not event_bus._pending_tasks
 
 
 class TestEventBusBackpressure:

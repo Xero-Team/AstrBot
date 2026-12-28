@@ -9,6 +9,7 @@ from typing import Any, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from astrbot import logger
+from astrbot.core.agent.loop_policy import MAX_BTW_INTEGER
 from astrbot.core.astr_agent_runtime.computer.booters.local import LocalShellComponent
 from astrbot.core.astr_agent_runtime.computer.local_policy import (
     MAX_VALIDATION_ERRORS,
@@ -19,7 +20,7 @@ from astrbot.core.config.agent_runner import (
     get_agent_runner_config_default,
     normalize_agent_runner,
 )
-from astrbot.core.config.astrbot_config import AstrBotConfig
+from astrbot.core.config.astrbot_config import AstrBotConfig, ConfigRevisionConflict
 from astrbot.core.config.default import (
     CONFIG_METADATA_2,
     CONFIG_METADATA_3,
@@ -181,8 +182,9 @@ def _stored_twins(posted: list, current: list) -> list[Any]:
     failure this exists to prevent, and it is also what makes the match survive
     a reordering.  An entry the stored list does not name -- a new one, or one
     the client renamed, which it has no way to say -- falls back to its own
-    position, but only while that stored item is not already claimed by a name,
-    so a fallback can never hand the same stored value out twice.
+    position, but only while that stored item is not already claimed by a name
+    and the posted identity is not itself duplicated, so neither a reorder nor
+    a repeated id can hand out a different entry's stored value.
     """
     current_by_id = _items_by_identity(current)
     if not current_by_id:
@@ -191,18 +193,29 @@ def _stored_twins(posted: list, current: list) -> list[Any]:
             for index in range(len(posted))
         ]
 
+    posted_counts: dict[str, int] = {}
+    for item in posted:
+        identity = _item_identity(item)
+        if identity is not None:
+            posted_counts[identity] = posted_counts.get(identity, 0) + 1
+
     twins: list[Any] = [None] * len(posted)
     matched: set[int] = set()
     claimed: set[int] = set()
     for index, item in enumerate(posted):
         position = current_by_id.get(_item_identity(item) or "")
-        if position is None:
+        if position is None or position in claimed:
             continue
         twins[index] = current[position]
         matched.add(index)
         claimed.add(position)
     for index in range(len(posted)):
         if index in matched or index >= len(current) or index in claimed:
+            continue
+        identity = _item_identity(posted[index])
+        if identity is not None and (
+            posted_counts[identity] > 1 or identity in current_by_id
+        ):
             continue
         twins[index] = current[index]
     return twins
@@ -529,10 +542,65 @@ def sanitize_filename(name: str) -> str:
     return _sanitize_filename(name)
 
 
+_MISSING_CONFIG_VALUE = object()
+
+
+def _same_config_value(left: object, right: object) -> bool:
+    """Compare configuration values without treating bools as integers."""
+    return type(left) is type(right) and left == right
+
+
+def _validate_btw_settings(
+    btw: object,
+    errors: list[str],
+    baseline_btw: object = _MISSING_CONFIG_VALUE,
+) -> None:
+    """Check BTW numeric policy fields, allowing unchanged legacy values.
+
+    A stored profile may already contain a value that predates the current
+    bounds. Validating only fields that changed from the baseline lets an
+    operator save unrelated edits and correct the invalid field, while new
+    invalid input is still rejected.
+    """
+    if not isinstance(btw, dict):
+        if not _same_config_value(btw, baseline_btw):
+            errors.append("btw must be an object")
+        return
+    for section, key in (
+        ("classifier", "confidence_threshold"),
+        ("work_loop", "max_concurrent"),
+        ("work_session", "max_age_seconds"),
+    ):
+        settings = btw.get(section, {})
+        baseline_section = (
+            baseline_btw.get(section, _MISSING_CONFIG_VALUE)
+            if isinstance(baseline_btw, dict)
+            else _MISSING_CONFIG_VALUE
+        )
+        if not isinstance(settings, dict):
+            if not _same_config_value(settings, baseline_section):
+                errors.append(f"btw.{section} must be an object")
+            continue
+        if key not in settings:
+            continue
+        value = settings[key]
+        if isinstance(baseline_section, dict) and key in baseline_section:
+            if _same_config_value(value, baseline_section[key]):
+                continue
+        path = f"btw.{section}.{key}"
+        if key == "confidence_threshold":
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                errors.append(f"{path} must be a number between 0 and 1")
+        elif type(value) is not int or not 1 <= value <= MAX_BTW_INTEGER:
+            errors.append(f"{path} must be an integer between 1 and {MAX_BTW_INTEGER}")
+
+
 def validate_config(
     data,
     schema: dict,
     is_core: bool,
+    *,
+    existing_config: dict | None = None,
 ) -> tuple[list[str], dict]:
     errors = []
 
@@ -636,6 +704,13 @@ def validate_config(
         validate(data, meta_all)
         if isinstance(data, dict):
             AstrBotConfig._strip_unknown_config_keys(DEFAULT_CONFIG, data)
+            if "btw" in data:
+                baseline_btw = (
+                    existing_config.get("btw", _MISSING_CONFIG_VALUE)
+                    if isinstance(existing_config, dict)
+                    else _MISSING_CONFIG_VALUE
+                )
+                _validate_btw_settings(data["btw"], errors, baseline_btw)
         _validate_local_permissions(data, errors)
     else:
         validate(data, schema)
@@ -819,6 +894,8 @@ async def save_config_async(
     post_config: dict,
     config: AstrBotConfig,
     is_core: bool = False,
+    *,
+    managed_fields: frozenset[str] = frozenset(),
 ) -> bool:
     """Validate and persist a Dashboard configuration update.
 
@@ -826,6 +903,16 @@ async def save_config_async(
     before its file write is moved off the event loop. Callers must await this
     function before reloading runtime state that consumes the new values.
     """
+    prepared = _prepare_config_update(post_config, config, is_core)
+    if managed_fields:
+        return await config.save_config_async(prepared, managed_fields=managed_fields)
+    return await config.save_config_async(prepared)
+
+
+def _prepare_config_update(
+    post_config: dict, config: AstrBotConfig, is_core: bool
+) -> dict:
+    """Restore unchanged fields and validate before reserving a write."""
     if isinstance(post_config, dict):
         post_config = copy.deepcopy(dict(post_config))
     else:
@@ -852,6 +939,7 @@ async def save_config_async(
                 post_config,
                 CONFIG_METADATA_2,
                 is_core,
+                existing_config=current_config,
             )
         else:
             errors, post_config = validate_config(
@@ -866,7 +954,7 @@ async def save_config_async(
     if errors:
         raise DashboardValidationError(f"格式校验未通过: {errors}")
 
-    return await config.save_config_async(post_config)
+    return post_config
 
 
 def _require_config_save_commit(committed: bool) -> None:
@@ -905,6 +993,13 @@ def _llm_access_occupancy_error(
     )
 
 
+def _managed_profile_fields(config_id: str) -> frozenset[str]:
+    """Fields owned by the separate provider and platform endpoints."""
+    if config_id == "default":
+        return frozenset({"provider_sources", "provider", "platform"})
+    return frozenset()
+
+
 class ConfigProfileService:
     def __init__(
         self,
@@ -931,10 +1026,12 @@ class ConfigProfileService:
         }
 
     def get_system_schema(self) -> dict:
+        config, revision = self.acm.confs["default"].edit_snapshot(
+            managed_fields=_managed_profile_fields("default")
+        )
         return {
-            "config": _redact_sensitive_config(
-                copy.deepcopy(dict(self.acm.confs["default"]))
-            ),
+            "config": _redact_sensitive_config(config),
+            "revision": revision,
             "metadata": ConfigMetadataI18n.convert_to_i18n_keys(
                 CONFIG_METADATA_3_SYSTEM
             ),
@@ -992,10 +1089,12 @@ class ConfigProfileService:
     def get_profile(self, config_id: str) -> dict:
         if config_id not in self.acm.confs:
             raise DashboardValidationError(f"Config file {config_id} does not exist")
+        config, revision = self.acm.confs[config_id].edit_snapshot(
+            managed_fields=_managed_profile_fields(config_id)
+        )
         return {
-            "config": _redact_sensitive_config(
-                copy.deepcopy(dict(self.acm.confs[config_id]))
-            ),
+            "config": _redact_sensitive_config(config),
+            "revision": revision,
             "metadata": ConfigMetadataI18n.convert_to_i18n_keys(CONFIG_METADATA_3),
         }
 
@@ -1006,13 +1105,15 @@ class ConfigProfileService:
         *,
         subject: str,
         two_factor_code: str | None = None,
+        expected_revision: str | None = None,
     ) -> str | None:
         if config_id not in self.acm.confs:
             raise DashboardValidationError(f"Config file {config_id} does not exist")
         config = copy.deepcopy(config)
-        if config_id == "default":
+        managed_fields = _managed_profile_fields(config_id)
+        if managed_fields:
             default_conf = getattr(self.acm, "default_conf", self.acm.confs["default"])
-            for key in ("provider_sources", "provider", "platform"):
+            for key in managed_fields:
                 config[key] = default_conf.get(key, [])
 
         current_config = self.acm.confs[config_id]
@@ -1048,16 +1149,32 @@ class ConfigProfileService:
                 data=occupancy_error,
             )
 
-        committed = await save_config_async(
-            config,
-            self.acm.confs[config_id],
-            is_core=True,
-        )
-        if not committed:
-            raise ApiError(
-                "Configuration save was superseded by a newer update.",
-                status_code=409,
+        saved_revision = None
+        if expected_revision is None:
+            _require_config_save_commit(
+                await save_config_async(
+                    config,
+                    current_config,
+                    is_core=True,
+                    managed_fields=managed_fields,
+                )
             )
+        else:
+            prepared = _prepare_config_update(config, current_config, is_core=True)
+            try:
+                saved_revision = await current_config.save_config_revision(
+                    prepared,
+                    expected_revision=expected_revision,
+                    managed_fields=managed_fields,
+                )
+                if saved_revision is None:
+                    raise ConfigRevisionConflict
+            except ConfigRevisionConflict as exc:
+                raise ApiError(
+                    "Configuration changed since it was loaded. Reload before saving.",
+                    status_code=409,
+                    data={"revision_conflict": True},
+                ) from exc
         if protected_2fa_changed:
             await self.totp_runtime_state.clear_all()
         if self.computer_runtime is not None:
@@ -1068,7 +1185,7 @@ class ConfigProfileService:
             if booter is not None and isinstance(booter.shell, LocalShellComponent):
                 await booter.shell.shutdown_sessions(invalid_only=True)
         await self.core_control.reload_pipeline_scheduler(config_id)
-        return "保存成功~"
+        return saved_revision
 
     async def _verify_config_2fa(
         self,
@@ -1170,7 +1287,6 @@ class ConfigDisplayService:
             "config_template"
         ]
         platform_i18n_translations = {}
-        logo_registration_tasks = []
 
         for platform in self.platform_catalog.metadata():
             if not platform.default_config_tmpl:
@@ -1185,13 +1301,10 @@ class ConfigDisplayService:
                     metadata,
                     platform_i18n_translations,
                 )
-            if platform.logo_path:
-                logo_registration_tasks.append(
-                    self.register_platform_logo(platform, platform_default_tmpl),
-                )
 
-        if logo_registration_tasks:
-            await asyncio.gather(*logo_registration_tasks, return_exceptions=True)
+        metadata["platform_group"]["metadata"]["platform"][
+            "logo_tokens"
+        ] = await self.get_platform_logo_tokens()
 
         provider_default_tmpl = metadata["provider_group"]["metadata"]["provider"][
             "config_template"
@@ -1229,30 +1342,59 @@ class ConfigDisplayService:
 
         return result
 
-    async def register_platform_logo(self, platform, platform_default_tmpl) -> None:
+    async def get_platform_logo_tokens(self) -> dict[str, str]:
+        """Resolve reusable file tokens for all registered platform adapter logos.
+
+        Returns:
+            Mapping from platform adapter name to reusable file token.
+        """
+        platforms_with_logo = [
+            platform
+            for platform in self.platform_catalog.metadata()
+            if platform.logo_path
+        ]
+        if not platforms_with_logo:
+            return {}
+
+        results = await asyncio.gather(
+            *(
+                self.resolve_platform_logo_token(platform)
+                for platform in platforms_with_logo
+            ),
+            return_exceptions=True,
+        )
+        logo_tokens: dict[str, str] = {}
+        for platform, token in zip(platforms_with_logo, results, strict=True):
+            if isinstance(token, str) and token:
+                logo_tokens[platform.name] = token
+        return logo_tokens
+
+    async def resolve_platform_logo_token(self, platform) -> str | None:
+        """Resolve or register a reusable file token for a platform adapter logo.
+
+        Args:
+            platform: Registered adapter metadata including its logo path.
+
+        Returns:
+            Reusable file token string, or None when unavailable.
+        """
         if not platform.logo_path:
-            return
+            return None
 
         try:
             cache_key = f"{platform.name}:{platform.logo_path}"
             if cached_token := self._logo_token_cache.get(cache_key):
-                if await self.file_token_service.check_token_expired(cached_token):
-                    self._logo_token_cache.pop(cache_key, None)
-                else:
-                    self._set_platform_logo_token(
-                        platform_default_tmpl,
-                        platform.name,
-                        cached_token,
-                    )
+                if not await self.file_token_service.check_token_expired(cached_token):
                     logger.debug(
                         f"Using cached logo token for platform {platform.name}"
                     )
-                    return
+                    return cached_token
+                self._logo_token_cache.pop(cache_key, None)
 
             registration = self.platform_catalog.get(platform.name)
             if registration is None:
                 logger.warning(f"Platform class not found for {platform.name}")
-                return
+                return None
             platform_cls = registration.cls_type
 
             module_file = inspect.getfile(platform_cls)
@@ -1263,19 +1405,15 @@ class ConfigDisplayService:
                 logger.warning(
                     f"Platform {platform.name} logo file not found: {logo_file_path}",
                 )
-                return
+                return None
 
             logo_token = await self.file_token_service.register_snapshot(
                 logo_file_path,
                 ttl_seconds=3600,
             )
-            self._set_platform_logo_token(
-                platform_default_tmpl,
-                platform.name,
-                logo_token,
-            )
             self._logo_token_cache[cache_key] = logo_token
             logger.debug(f"Logo token registered for platform {platform.name}")
+            return logo_token
 
         except (ImportError, AttributeError) as exc:
             logger.warning(
@@ -1289,19 +1427,7 @@ class ConfigDisplayService:
             logger.warning(
                 f"Unexpected error registering logo for platform {platform.name}: {exc}",
             )
-
-    @staticmethod
-    def _set_platform_logo_token(
-        platform_default_tmpl: dict,
-        platform_name: str,
-        logo_token: str,
-    ) -> None:
-        if platform_name not in platform_default_tmpl or not isinstance(
-            platform_default_tmpl[platform_name],
-            dict,
-        ):
-            platform_default_tmpl[platform_name] = {}
-        platform_default_tmpl[platform_name]["logo_token"] = logo_token
+        return None
 
     @staticmethod
     def inject_platform_metadata_with_i18n(
@@ -1640,29 +1766,39 @@ class BotConfigService:
         self.platform_manager = platform_manager
         self.core_lifecycle = core_lifecycle
 
-    def list_bot_types(self) -> dict:
+    def list_bot_types(self, *, logo_tokens: dict[str, str] | None = None) -> dict:
+        """List registered platform adapter types and optional logo tokens.
+
+        Args:
+            logo_tokens: Optional mapping from adapter type name to reusable
+                logo file token.
+
+        Returns:
+            Dictionary containing the ``bot_types`` list.
+        """
         _ensure_dashboard_platform_metadata_loaded(self.platform_catalog)
         bot_types = []
         for platform in self.platform_catalog.metadata():
             registration = self.platform_catalog.get(platform.name)
             platform_cls = registration.cls_type if registration is not None else None
-            bot_types.append(
-                {
-                    "type": platform.name,
-                    "id": platform.id,
-                    "description": platform.description,
-                    "display_name": platform.adapter_display_name or platform.name,
-                    "default_config": copy.deepcopy(platform.default_config_tmpl),
-                    "schema": copy.deepcopy(platform.config_metadata or {}),
-                    "support_streaming_message": platform.support_streaming_message,
-                    "support_proactive_message": platform.support_proactive_message,
-                    "supported_actions": (
-                        platform_cls.declared_supported_actions()
-                        if platform_cls is not None
-                        else []
-                    ),
-                }
-            )
+            item = {
+                "type": platform.name,
+                "id": platform.id,
+                "description": platform.description,
+                "display_name": platform.adapter_display_name or platform.name,
+                "default_config": copy.deepcopy(platform.default_config_tmpl),
+                "schema": copy.deepcopy(platform.config_metadata or {}),
+                "support_streaming_message": platform.support_streaming_message,
+                "support_proactive_message": platform.support_proactive_message,
+                "supported_actions": (
+                    platform_cls.declared_supported_actions()
+                    if platform_cls is not None
+                    else []
+                ),
+            }
+            if logo_tokens and (logo_token := logo_tokens.get(platform.name)):
+                item["logo_token"] = logo_token
+            bot_types.append(item)
         return {"bot_types": bot_types}
 
     def list_bots(
@@ -1687,6 +1823,7 @@ class BotConfigService:
         return self.platform_manager.get_all_stats()
 
     async def create_bot(self, config: dict) -> None:
+        config.pop("logo_token", None)
         bot_id = config.get("id")
         if not bot_id:
             raise DashboardValidationError("Bot config must have an 'id' field")
@@ -1704,6 +1841,7 @@ class BotConfigService:
         await self.platform_manager.load_platform(config)
 
     async def update_bot(self, bot_id: str, config: dict) -> None:
+        config.pop("logo_token", None)
         if config.get("id") != bot_id:
             raise DashboardValidationError("Bot id cannot be changed")
         current_bot = self._find_bot(bot_id)

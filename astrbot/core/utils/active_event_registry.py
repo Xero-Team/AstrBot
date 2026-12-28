@@ -49,8 +49,11 @@ class ActiveEventRegistry:
             defaultdict(dict)
         )
         self._background_cancel_requested: set[asyncio.Task] = set()
+        self._pending_temp_cleanup: set[AstrMessageEvent] = set()
+        self._stopping_platforms: set[str] = set()
 
     def register(self, event: AstrMessageEvent) -> None:
+        self._pending_temp_cleanup.discard(event)
         self._events[event.unified_msg_origin].add(event)
 
     def unregister(self, event: AstrMessageEvent) -> None:
@@ -109,20 +112,70 @@ class ActiveEventRegistry:
                 if not tasks:
                     del self._background_tasks[umo]
             self._background_cancel_requested.discard(done_task)
+            if event in self._pending_temp_cleanup and not self.has_background_tasks(
+                event
+            ):
+                self._pending_temp_cleanup.discard(event)
+                event.cleanup_temporary_local_files()
 
         task.add_done_callback(remove_task)
-        if self.get_background_stop_signal(event).is_set():
+        if (
+            self.get_background_stop_signal(event).is_set()
+            or umo.partition(":")[0] in self._stopping_platforms
+        ):
             self._background_cancel_requested.add(task)
             task.cancel()
 
-    def _events_for_umo(self, umo: str) -> set[AstrMessageEvent]:
-        events = set(self._events.get(umo, ()))
+    def has_background_tasks(self, event: AstrMessageEvent) -> bool:
+        """Return whether the event still owns active background tasks."""
+        tasks = self._background_tasks.get(event.unified_msg_origin)
+        return bool(tasks) and any(owner is event for owner in tasks.values())
+
+    def cleanup_or_defer_temp_files(self, event: AstrMessageEvent) -> None:
+        """Clean up event temp files now, or defer until its background tasks finish.
+
+        Args:
+            event: Event exiting its outermost ``event_context()``.
+        """
+        if self.has_background_tasks(event):
+            self._pending_temp_cleanup.add(event)
+            return
+        self._pending_temp_cleanup.discard(event)
+        event.cleanup_temporary_local_files()
+
+    @staticmethod
+    def _is_targetless(event: AstrMessageEvent) -> bool:
+        return getattr(event, "targetless", False) is True
+
+    def _events_for_umo(
+        self, umo: str, *, skip_targetless: bool = False
+    ) -> set[AstrMessageEvent]:
+        events = {
+            event
+            for event in self._events.get(umo, ())
+            if not (skip_targetless and self._is_targetless(event))
+        }
         events.update(
             event
             for task, event in self._background_tasks.get(umo, {}).items()
-            if not task.done()
+            if not task.done() and not (skip_targetless and self._is_targetless(event))
         )
         return events
+
+    def _stop_events(
+        self,
+        umo: str,
+        *,
+        exclude: AstrMessageEvent | None = None,
+        skip_targetless: bool = False,
+    ) -> int:
+        for event in self._events_for_umo(umo, skip_targetless=skip_targetless):
+            if event is not exclude:
+                event.stop_event()
+                event.clear_result()
+        return self._request_agent_stop(
+            umo, exclude=exclude, skip_targetless=skip_targetless
+        )
 
     def stop_all(
         self,
@@ -141,24 +194,76 @@ class ActiveEventRegistry:
         Returns:
             被终止的事件数量。
         """
-        for event in self._events_for_umo(umo):
-            if event is not exclude:
-                event.stop_event()
-                event.clear_result()
-        return self.request_agent_stop_all(umo, exclude)
+        return self._stop_events(umo, exclude=exclude)
 
     async def stop_platform(self, platform_id: str) -> None:
         """Stop and drain background executions owned by an adapter.
 
+        Targetless sessions (such as internal cron runs) are never owned by an
+        adapter and stay untouched even when they share a UMO with real traffic.
+        Work that registers while this teardown is in progress is cancelled
+        immediately and drained before teardown completes.
+
         Args:
             platform_id: Exact adapter instance whose data is being removed.
         """
-        tasks = []
-        for umo in set(self._events) | set(self._background_tasks):
-            if umo.partition(":")[0] == platform_id:
-                tasks.extend(self._background_tasks.get(umo, {}))
-                self.stop_all(umo)
-        await asyncio.gather(*tasks, return_exceptions=True)
+        self._stopping_platforms.add(platform_id)
+        try:
+            while True:
+                tasks = []
+                for umo in set(self._events) | set(self._background_tasks):
+                    if umo.partition(":")[0] != platform_id:
+                        continue
+                    owned_events = self._events_for_umo(umo, skip_targetless=True)
+                    owned_background = [
+                        task
+                        for task, event in self._background_tasks.get(umo, {}).items()
+                        if not task.done() and not self._is_targetless(event)
+                    ]
+                    if owned_events or owned_background:
+                        tasks.extend(owned_background)
+                        self._stop_events(umo, skip_targetless=True)
+                if not tasks:
+                    return
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            self._stopping_platforms.discard(platform_id)
+
+    def _request_agent_stop(
+        self,
+        umo: str,
+        *,
+        exclude: AstrMessageEvent | None = None,
+        skip_targetless: bool = False,
+    ) -> int:
+        tasks = self._background_tasks.get(umo, {})
+        count = 0
+        for event in self._events_for_umo(umo, skip_targetless=skip_targetless):
+            if event is exclude:
+                continue
+            event.set_extra("agent_stop_requested", True)
+            self.get_background_stop_signal(event).set()
+            for callback in tuple(self._agent_stop_callbacks.get(event, ())):
+                try:
+                    callback()
+                except Exception as exc:  # noqa: BLE001
+                    logger.error(
+                        "Failed to stop active Agent for %s: %s",
+                        umo,
+                        safe_error("", exc),
+                    )
+            count += 1
+        for task, event in tuple(tasks.items()):
+            if skip_targetless and self._is_targetless(event):
+                continue
+            if (
+                event is not exclude
+                and not task.done()
+                and task not in self._background_cancel_requested
+            ):
+                self._background_cancel_requested.add(task)
+                task.cancel()
+        return count
 
     def request_agent_stop_all(
         self,
@@ -170,28 +275,4 @@ class ActiveEventRegistry:
         与 stop_all 不同，这里不会调用 event.stop_event()，
         因此不会中断事件传播，后续流程（如历史记录保存）仍可继续。
         """
-        tasks = self._background_tasks.get(umo, {})
-        count = 0
-        for event in self._events_for_umo(umo):
-            if event is not exclude:
-                event.set_extra("agent_stop_requested", True)
-                self.get_background_stop_signal(event).set()
-                for callback in tuple(self._agent_stop_callbacks.get(event, ())):
-                    try:
-                        callback()
-                    except Exception as exc:  # noqa: BLE001
-                        logger.error(
-                            "Failed to stop active Agent for %s: %s",
-                            umo,
-                            safe_error("", exc),
-                        )
-                count += 1
-        for task, event in tuple(tasks.items()):
-            if (
-                event is not exclude
-                and not task.done()
-                and task not in self._background_cancel_requested
-            ):
-                self._background_cancel_requested.add(task)
-                task.cancel()
-        return count
+        return self._request_agent_stop(umo, exclude=exclude)

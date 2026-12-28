@@ -1044,7 +1044,10 @@ async def test_gemini_handle_api_error_raises_when_no_keys_remain():
 async def test_gemini_handle_api_error_logs_connection_failure(monkeypatch):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.chosen_api_key = "key-a"
-    provider.provider_config = {"proxy": "http://proxy.test"}
+    provider.provider_config = {
+        "proxy_mode": "custom",
+        "proxy_url": "http://proxy.test",
+    }
     connection_log = []
 
     monkeypatch.setattr(gemini_source_module, "is_connection_error", lambda e: True)
@@ -1443,14 +1446,14 @@ async def test_gemini_prepare_query_config_downgrades_stream_image_and_sets_tool
         "gm_native_coderunner": True,
         "gm_native_search": True,
         "gm_url_context": True,
-        "gm_thinking_config": {"budget": 32},
+        "gm_thinking_config": {"level": "HIGH"},
     }
     provider.provider_settings = {"streaming_response": True}
     provider.safety_settings = []
-    provider.get_model = lambda: "gemini-2.5-flash"
+    provider.get_model = lambda: "gemini-3.8-flash"
 
     config = await provider._prepare_query_config(
-        {"model": "gemini-2.5-flash", "max_tokens": 128, "temperature": 1.2},
+        {"model": "gemini-3.8-flash", "max_tokens": 128, "temperature": 1.2},
         tools=FakeToolSet(),
         tool_choice="required",
         system_instruction="system",
@@ -1467,7 +1470,7 @@ async def test_gemini_prepare_query_config_downgrades_stream_image_and_sets_tool
         config.tool_config.function_calling_config.mode
         is google_types.FunctionCallingConfigMode.ANY
     )
-    assert config.thinking_config.thinking_budget == 32
+    assert config.thinking_config.thinking_level == google_types.ThinkingLevel.HIGH
     assert config.automatic_function_calling.disable is True
 
 
@@ -1475,6 +1478,12 @@ async def test_gemini_prepare_query_config_downgrades_stream_image_and_sets_tool
 @pytest.mark.parametrize(
     ("model", "tool_choice", "expected_mode", "expected_flag"),
     [
+        (
+            "gemini-3",
+            "auto",
+            google_types.FunctionCallingConfigMode.VALIDATED,
+            True,
+        ),
         (
             "gemini-3.7-flash",
             "auto",
@@ -1584,7 +1593,7 @@ async def test_gemini_prepare_query_config_rejects_unsupported_custom_extra_body
 
 
 @pytest.mark.asyncio
-async def test_gemini_prepare_query_config_ignores_native_tools_for_gemini_2_lite():
+async def test_gemini_prepare_query_config_no_longer_special_cases_gemini_2_lite():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.provider_config = {
         "gm_native_coderunner": True,
@@ -1597,21 +1606,32 @@ async def test_gemini_prepare_query_config_ignores_native_tools_for_gemini_2_lit
 
     config = await provider._prepare_query_config({"model": "gemini-2.0-lite"})
 
-    assert config.tools is None
+    assert config.tools is not None
+    assert len(config.tools) == 3
     assert config.tool_config is None
     assert config.response_modalities == ["TEXT"]
 
 
 @pytest.mark.asyncio
-async def test_gemini_thinking_level_is_serialized_on_every_request():
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3",
+        "models/gemini-3.5-flash-lite",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-3.1-pro-preview",
+    ],
+)
+async def test_gemini_thinking_level_is_serialized_on_every_request(model):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.provider_config = {"gm_thinking_config": {"level": "HIGH"}}
     provider.provider_settings = {"streaming_response": False}
     provider.safety_settings = []
-    provider.get_model = lambda: "gemini-3.7-flash"
+    provider.get_model = lambda: model
 
-    first_config = await provider._prepare_query_config({"model": "gemini-3.7-flash"})
-    second_config = await provider._prepare_query_config({"model": "gemini-3.7-flash"})
+    first_config = await provider._prepare_query_config({"model": model})
+    second_config = await provider._prepare_query_config({"model": model})
 
     assert first_config.thinking_config is not None
     assert second_config.thinking_config is not None
@@ -1620,6 +1640,36 @@ async def test_gemini_thinking_level_is_serialized_on_every_request():
     }
     assert second_config.thinking_config.model_dump(exclude_none=True) == {
         "thinking_level": google_types.ThinkingLevel.HIGH,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-helium",
+        "models/gemini-helium",
+        "gemini-4-helium",
+        "[AN]gemini-helium",
+        "【中转】gemini-helium",
+    ],
+)
+async def test_gemini_helium_ids_accept_minimal_reasoning_effort(model):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {
+        "gm_thinking_config": {"level": "HIGH"},
+        "custom_extra_body": {"reasoning_effort": "minimal"},
+    }
+    provider.provider_settings = {}
+    provider.model_name = model
+    provider.safety_settings = []
+
+    config = await provider._prepare_query_config({"model": model})
+
+    assert config.response_modalities == ["TEXT"]
+    assert config.thinking_config is not None
+    assert config.thinking_config.model_dump(exclude_none=True) == {
+        "thinking_level": google_types.ThinkingLevel.MINIMAL,
     }
 
 
@@ -1638,6 +1688,10 @@ async def test_gemini_thinking_level_is_serialized_on_every_request():
         ),
         ("gemini-4-argon", {"custom_extra_body": {"reasoning_effort": "xhigh"}}),
         ("gemini-3.8-flash", {"gm_thinking_config": {"level": "MINIMAL"}}),
+        (
+            "gemini-2.5-flash",
+            {"gm_thinking_config": {"budget": 128, "level": "HIGH"}},
+        ),
     ],
 )
 async def test_gemini_omits_unset_or_unsupported_thinking_config(
@@ -1726,19 +1780,6 @@ async def test_gemini_4_forces_text_modality_and_ignores_sampling_controls():
 
 
 @pytest.mark.asyncio
-async def test_gemini_prepare_query_config_omits_null_thinking_budget():
-    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
-    provider.provider_config = {"gm_thinking_config": {"budget": None}}
-    provider.provider_settings = {}
-    provider.model_name = "gemini-2.5-flash"
-    provider.safety_settings = []
-
-    config = await provider._prepare_query_config({"model": "gemini-2.5-flash"})
-
-    assert "thinking_config" not in config.model_dump(exclude_none=True)
-
-
-@pytest.mark.asyncio
 async def test_gemini_prepare_query_config_ignores_invalid_thinking_level(caplog):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.provider_config = {
@@ -1764,6 +1805,8 @@ async def test_gemini_prepare_query_config_ignores_invalid_thinking_level(caplog
         ("models/gemini-2.5-flash", "gemini-2.5-flash"),
         ("[AN]gemini-4-hydrogen", "gemini-4-hydrogen"),
         ("【中转】gemini-4-hydrogen", "gemini-4-hydrogen"),
+        ("[AN]gemini-helium", "gemini-helium"),
+        ("【中转】gemini-helium", "gemini-helium"),
         ("projects/example/models/Gemini-4-Carbon", "gemini-4-carbon"),
         ("non-gemini-model", "non-gemini-model"),
         ("abcgemini-4-hydrogen", "abcgemini-4-hydrogen"),
@@ -1823,45 +1866,17 @@ async def test_gemini_relay_alias_applies_gemini_3_thinking_level():
     "model",
     [
         "gemini-2.5-pro",
-        "gemini-2.5-pro-preview",
-        "gemini-2.5-pro-preview-06-05",
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-preview",
         "gemini-2.5-flash-preview-09-2025",
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-flash-lite-preview-09-2025",
         "[AN]gemini-2.5-flash-preview-09-2025",
-    ],
-)
-async def test_gemini_dated_2_5_thinking_models_receive_thinking_budget(model):
-    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
-    provider.provider_config = {"gm_thinking_config": {"budget": 128}}
-    provider.provider_settings = {}
-    provider.safety_settings = []
-    provider.model_name = model
-
-    config = await provider._prepare_query_config({"model": model})
-
-    assert config.thinking_config is not None
-    assert config.thinking_config.thinking_budget == 128
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "model",
-    [
         "gemini-2.5-flash-image",
-        "gemini-2.5-flash-image-preview",
-        "gemini-2.5-flash-preview-tts",
         "gemini-2.5-pro-preview-tts",
-        "gemini-2.5-flash-preview-native-audio-dialog",
-        "gemini-2.5-flash-native-audio-preview-12-2025",
-        "gemini-2.5-computer-use-preview-10-2025",
     ],
 )
-async def test_gemini_non_thinking_2_5_variants_do_not_receive_thinking_config(model):
+async def test_gemini_2_5_models_ignore_legacy_thinking_budget(model):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
-    provider.provider_config = {"gm_thinking_config": {"budget": 128}}
+    provider.provider_config = {
+        "gm_thinking_config": {"budget": 128, "level": "HIGH"},
+    }
     provider.provider_settings = {}
     provider.safety_settings = []
     provider.model_name = model

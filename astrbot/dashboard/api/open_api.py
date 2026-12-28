@@ -68,11 +68,11 @@ async def require_file_scope(request: Request) -> AuthContext:
     return auth
 
 
-def get_service(request: Request) -> OpenApiService:
+async def get_service(request: Request) -> OpenApiService:
     return request.app.state.services.open_api
 
 
-def get_chat_service(request: Request) -> ChatService:
+async def get_chat_service(request: Request) -> ChatService:
     return request.app.state.services.chat
 
 

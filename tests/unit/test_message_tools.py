@@ -1,12 +1,17 @@
 """Tests for send_message_to_user session handling."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import pytest_asyncio
 
 from astrbot.core.astr_agent_runtime.tools.computer_tools.util import session_temp_roots
 from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
+from astrbot.core.auth.models import AuthContext, Resource, Role, Subject
+from astrbot.core.auth.service import AuthorizationService
+from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.message.message_event_result import (
     MessageEventResult,
     ResultContentType,
@@ -16,12 +21,26 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.send_result import PlatformSendResult
 
 
+@pytest_asyncio.fixture
+async def authorization(tmp_path):
+    db = SQLiteDatabase(str(tmp_path / "authorization.db"))
+    await db.initialize()
+    service = AuthorizationService(db)
+    await service.start()
+    try:
+        yield service
+    finally:
+        await service.close()
+        await db.close()
+
+
 def _make_context(
     current_session="feishu:GroupMessage:oc_xxx",
     role="admin",
     require_admin=True,
     runtime="local",
     computer_runtime=None,
+    targetless=False,
 ):
     """Build a minimal ContextWrapper for SendMessageToUserTool."""
     cfg = {
@@ -30,13 +49,27 @@ def _make_context(
         }
     }
     extras = {}
+    subject = Subject.im(
+        platform_instance="feishu",
+        bot_account_id="bot-1",
+        sender_id="user-1",
+    )
+    resource = Resource.session("default", current_session)
     event = SimpleNamespace(
         unified_msg_origin=current_session,
         role=role,
-        subject=SimpleNamespace(id="im:test:bot:user", authenticated=True),
-        resource=SimpleNamespace(config_id="default"),
-        auth_context=SimpleNamespace(),
+        subject=subject,
+        resource=resource,
+        auth_context=AuthContext(
+            subject=subject,
+            source="im",
+            config_id="default",
+            message_type="GroupMessage",
+            authenticated=True,
+            origin_session_resource_id=resource.id,
+        ),
         _has_send_oper=False,
+        targetless=targetless,
         get_sender_id=lambda: "user-1",
         get_self_id=lambda: "bot-1",
         trace=MagicMock(),
@@ -420,6 +453,24 @@ async def test_cron_context_current_session_is_target_session():
 
 
 @pytest.mark.asyncio
+async def test_targetless_cron_rejects_default_session_delivery():
+    """A targetless cron event must require an explicit target session."""
+    tool = SendMessageToUserTool()
+    ctx = _make_context(
+        current_session="cron:OtherMessage:job-1",
+        targetless=True,
+    )
+
+    result = await tool.call(
+        ctx,
+        messages=[{"type": "plain", "text": "hello"}],
+    )
+
+    assert "no default delivery target" in result
+    ctx.context.context.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_send_message_empty_messages_returns_error():
     """Empty or missing messages returns error before session resolution."""
     tool = SendMessageToUserTool()
@@ -590,3 +641,49 @@ async def test_non_admin_can_send_temp_file(tmp_path, monkeypatch):
 
     assert "Message sent to session" in result
     ctx.context.context.send_message.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_private_session_owner_cannot_send_to_other_session(authorization):
+    tool = SendMessageToUserTool()
+    current_session = "feishu:FriendMessage:user-1"
+    ctx = _make_context(current_session=current_session)
+    ctx.context.event.auth_context = replace(
+        ctx.context.event.auth_context,
+        message_type="FriendMessage",
+    )
+    ctx.context.context.authorization = authorization
+    msg = [{"type": "plain", "text": "hello"}]
+
+    result = await tool.call(ctx, messages=msg, session="feishu:GroupMessage:oc_other")
+
+    assert result.startswith("error: Permission denied.")
+    ctx.context.context.send_message.assert_not_awaited()
+    same_session = await tool.call(ctx, messages=msg, session=current_session)
+    assert "Message sent to session" in same_session
+
+
+@pytest.mark.asyncio
+async def test_instance_operator_can_send_to_other_session(authorization):
+    tool = SendMessageToUserTool()
+    current_session = "feishu:GroupMessage:oc_origin"
+    ctx = _make_context(current_session=current_session)
+    ctx.context.context.authorization = authorization
+    await authorization.grant_binding(
+        actor=Subject.system("test"),
+        subject_id=ctx.context.event.subject.id,
+        role=Role.INSTANCE_OPERATOR,
+        scope_type="instance",
+        scope_id="default",
+        config_id="default",
+        enforce_actor=False,
+    )
+
+    result = await tool.call(
+        ctx,
+        messages=[{"type": "plain", "text": "hello"}],
+        session="feishu:GroupMessage:oc_other",
+    )
+
+    assert result == "Message sent to session feishu:GroupMessage:oc_other"
+    ctx.context.context.send_message.assert_awaited_once()

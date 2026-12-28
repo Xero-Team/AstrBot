@@ -120,6 +120,133 @@ async def test_background_stop_cancels_only_matching_session(stop_method: str) -
 
 
 @pytest.mark.asyncio
+async def test_stop_platform_leaves_targetless_events_and_background_work() -> None:
+    registry = ActiveEventRegistry()
+    targetless = _Event("cron:OtherMessage:job-1")
+    targetless.targetless = True
+    targetless_task = asyncio.create_task(asyncio.Event().wait())
+    registry.register(targetless)
+    registry.register_background_task(targetless, targetless_task)
+
+    real = _Event("cron:GroupMessage:123")
+    real.targetless = False
+    real_task = asyncio.create_task(asyncio.Event().wait())
+    registry.register(real)
+    registry.register_background_task(real, real_task)
+
+    try:
+        await registry.stop_platform("cron")
+
+        assert targetless.stopped is False
+        assert not targetless_task.done()
+        assert real.stopped is True
+        results = await asyncio.gather(real_task, return_exceptions=True)
+        assert len(results) == 1 and isinstance(results[0], asyncio.CancelledError)
+    finally:
+        targetless_task.cancel()
+        real_task.cancel()
+        await asyncio.gather(targetless_task, real_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stop_platform_skips_targetless_only_sessions() -> None:
+    registry = ActiveEventRegistry()
+    targetless = _Event("cron:OtherMessage:job-2")
+    targetless.targetless = True
+    task = asyncio.create_task(asyncio.Event().wait())
+    registry.register(targetless)
+    registry.register_background_task(targetless, task)
+
+    try:
+        await registry.stop_platform("cron")
+
+        assert targetless.stopped is False
+        assert not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stop_platform_stops_only_real_entries_when_umo_is_shared() -> None:
+    registry = ActiveEventRegistry()
+    shared_umo = "cron:OtherMessage:job-3"
+    targetless = _Event(shared_umo)
+    targetless.targetless = True
+    targetless_task = asyncio.create_task(asyncio.Event().wait())
+    real = _Event(shared_umo)
+    real.targetless = False
+    real_task = asyncio.create_task(asyncio.Event().wait())
+    registry.register(targetless)
+    registry.register_background_task(targetless, targetless_task)
+    registry.register(real)
+    registry.register_background_task(real, real_task)
+
+    try:
+        await registry.stop_platform("cron")
+
+        assert targetless.stopped is False
+        assert targetless.extras.get("agent_stop_requested") is None
+        assert not targetless_task.done()
+        assert real.stopped is True
+        assert real.extras["agent_stop_requested"] is True
+        results = await asyncio.gather(real_task, return_exceptions=True)
+        assert len(results) == 1 and isinstance(results[0], asyncio.CancelledError)
+    finally:
+        targetless_task.cancel()
+        real_task.cancel()
+        await asyncio.gather(targetless_task, real_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stop_platform_cancels_and_drains_late_background_work() -> None:
+    registry = ActiveEventRegistry()
+    first = _Event("bot:FriendMessage:1")
+    late = _Event("bot:FriendMessage:2")
+    cleaning = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def existing_work() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await release_cleanup.wait()
+
+    late_cleaned = asyncio.Event()
+
+    async def late_work() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            late_cleaned.set()
+
+    existing = asyncio.create_task(existing_work())
+    late_task = asyncio.create_task(late_work())
+    registry.register_background_task(first, existing)
+    try:
+        await asyncio.sleep(0)
+        stop_task = asyncio.create_task(registry.stop_platform("bot"))
+        await asyncio.wait_for(cleaning.wait(), timeout=1)
+        assert "bot" in registry._stopping_platforms
+
+        registry.register_background_task(late, late_task)
+        release_cleanup.set()
+
+        await asyncio.wait_for(stop_task, timeout=1)
+        assert late_task.cancelled()
+        assert late_cleaned.is_set()
+        assert "bot" not in registry._stopping_platforms
+        assert not registry._events
+        assert not registry._background_tasks
+    finally:
+        release_cleanup.set()
+        for task in (existing, late_task):
+            task.cancel()
+        await asyncio.gather(existing, late_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_repeated_stop_does_not_interrupt_background_cleanup() -> None:
     registry = ActiveEventRegistry()
     event = _Event("session")

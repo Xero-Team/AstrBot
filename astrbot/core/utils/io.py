@@ -208,6 +208,7 @@ async def download_image_by_url(
     async with aiohttp.ClientSession(
         trust_env=False,
         connector=connector,
+        timeout=aiohttp.ClientTimeout(total=30, connect=10),
     ) as session:
         proxy = current_aiohttp_proxy()
         request = (
@@ -218,6 +219,25 @@ async def download_image_by_url(
         async with request as resp:
             _raise_for_download_status(resp, url)
             content = await resp.read()
+            ctype = (getattr(resp, "content_type", "") or "").lower()
+            if (
+                not content
+                or ctype.startswith(("text/", "application/json", "application/xml"))
+                or (
+                    ctype.startswith("application/")
+                    and ctype.endswith(("+json", "+xml"))
+                )
+            ):
+                logger.error(
+                    "Invalid image response from %s (content_type=%s, bytes=%s)",
+                    _safe_url_for_log(url),
+                    ctype or "unknown",
+                    len(content),
+                )
+                raise DownloadFileHTTPError(
+                    f"Invalid image response from {_safe_url_for_log(url)} "
+                    f"(content_type={ctype or 'unknown'}, bytes={len(content)})"
+                )
 
     if not path:
         return save_temp_img(content)

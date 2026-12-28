@@ -24,24 +24,27 @@ async def require_btw_scope(request: Request) -> AuthContext:
     return auth
 
 
-def get_service(request: Request) -> BtwService:
+async def get_service(request: Request) -> BtwService:
     return request.app.state.services.btw
 
 
 @router.get("/btw/work-sessions")
 async def list_work_sessions(
     request: Request,
+    config_id: str | None = None,
+    summary: bool = False,
+    session_id: str | None = None,
     _auth: AuthContext = Depends(require_btw_scope),
     service: BtwService = Depends(get_service),
 ):
     """List active and retained BTW work sessions with delegation progress."""
-    config_id = request.query_params.get("config_id") or request.headers.get(
-        "X-AstrBot-Config-Id"
-    )
+    config_id = config_id or request.headers.get("X-AstrBot-Config-Id")
     return ok(
         {
             "sessions": await service.list_work_sessions(
-                config_id=config_id.strip() if config_id else None
+                config_id=config_id.strip() if config_id else None,
+                session_id=session_id,
+                summary=summary,
             )
         }
     )

@@ -1,3 +1,4 @@
+import copy
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -92,6 +93,31 @@ class TestNormalizeMcpInputSchema:
             "required"
             not in normalized["properties"]["server"]["properties"]["transport"]
         )
+
+    def test_preserves_literal_values_inside_a_property_named_default(self):
+        literal = {"properties": {"mode": {"required": True}}}
+        values = {
+            "const": literal,
+            "enum": [literal],
+            "default": literal,
+            "examples": [literal],
+        }
+        expected = copy.deepcopy(values)
+        schema = {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "type": "object",
+                    "properties": {"payload": {"required": True, **values}},
+                },
+            },
+        }
+
+        normalized = _normalize_mcp_input_schema(schema)
+
+        nested = normalized["properties"]["default"]
+        assert nested["required"] == ["payload"]
+        assert nested["properties"]["payload"] == expected
 
     def test_ignores_non_boolean_required_values_and_non_dict_properties(self):
         schema = {
@@ -448,6 +474,32 @@ async def test_connect_to_server_rejects_unsupported_mcp_major(monkeypatch, vers
         await client.connect_to_server({"command": "bash"}, "demo_server")
 
     assert client._connection_task is None
+
+
+@pytest.mark.asyncio
+async def test_stdio_connect_closes_log_pipe_on_teardown(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    pipes = []
+
+    @asynccontextmanager
+    async def fake_stdio(_params, errlog=None):
+        pipes.append(errlog)
+        raise RuntimeError("boom")
+        yield
+
+    async def fake_sleep(_delay):
+        return None
+
+    monkeypatch.setattr(mcp_client_module, "stdio_client", fake_stdio)
+    monkeypatch.setattr(mcp_client_module.asyncio, "sleep", fake_sleep)
+    client = mcp_client_module.MCPClient()
+    with pytest.raises(RuntimeError, match="boom"):
+        await client.connect_to_server({"command": "python"}, "demo")
+    await client.cleanup()
+    assert pipes and all(
+        (p.join(timeout=2) or not p.is_alive()) and p.fd_write is None for p in pipes
+    )
 
 
 @pytest.mark.asyncio

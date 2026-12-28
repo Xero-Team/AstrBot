@@ -29,6 +29,8 @@ class PlatformManagerPort(Protocol):
 
     def get_all_stats(self) -> dict: ...
 
+    def loaded_platforms(self) -> tuple[object, ...]: ...
+
     async def invoke_action(
         self,
         platform_id: str,
@@ -143,11 +145,12 @@ class PlatformService:
                 action=action,
                 payload=payload,
                 platform_config=platform_config,
+                platform_manager=self.platform_manager,
             )
         except PlatformServiceError:
             raise
         except PlatformProvisioningValidationError as exc:
-            raise PlatformServiceError(str(exc), 400) from exc
+            raise PlatformServiceError(str(exc), exc.status_code) from exc
         except Exception as exc:
             logger.error(
                 "处理平台一键创建请求失败: %s", safe_error("", exc), exc_info=True

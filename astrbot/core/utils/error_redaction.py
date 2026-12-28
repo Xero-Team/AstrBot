@@ -131,8 +131,8 @@ def redact_sensitive_text(text: str, *, redact_paths: bool = True) -> str:
         Redacted text.
     """
     text = _redact_json_like(text)
-    text = _redact_query_like(text)
     text = _redact_tokens(text)
+    text = _redact_query_like(text)
     text = _redact_urls(text)
     if redact_paths:
         return _redact_paths(text)

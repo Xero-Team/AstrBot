@@ -169,7 +169,7 @@ yield event.plain_result(response.completion_text)
 - `get(provider_id)`；
 - `using_chat(umo)`；
 - `chat()`；
-- 对应的 TTS、STT 和 Embedding 查询方法。
+- 对应的 TTS、STT、Embedding、Rerank 和 Classifier 查询方法。
 
 这些返回当前 Provider 抽象实例。插件可以调用抽象能力，但不得导入 `provider/sources/*` 或依赖某个具体适配器的私有字段。需要某服务专用参数时，把它作为插件配置并通过受支持的公共调用传入。
 

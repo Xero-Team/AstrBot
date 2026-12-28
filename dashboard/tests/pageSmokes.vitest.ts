@@ -94,6 +94,7 @@ vi.mock('@/utils/confirmDialog', () => ({
 
 vi.mock('@/components/config/UnsavedChangesConfirmDialog.vue', () => ({
   default: {
+    methods: { open: async () => true },
     template: '<div class="unsaved-changes-dialog-stub"></div>',
   },
 }));
@@ -173,7 +174,9 @@ describe('page smoke tests', () => {
     });
     testState.configProfileGetMock.mockResolvedValue({
       data: {
+        status: 'ok',
         data: {
+          revision: 'r1',
           config: {
             provider: { model: 'gpt-4.1-mini' },
           },
@@ -184,11 +187,13 @@ describe('page smoke tests', () => {
       },
     });
     testState.configProfileUpdateMock.mockResolvedValue({
-      data: { status: 'ok', message: 'saved' },
+      data: { status: 'ok', message: 'saved', data: { revision: 'r2' } },
     });
     testState.systemConfigGetMock.mockResolvedValue({
       data: {
+        status: 'ok',
         data: {
+          revision: 'system-1',
           config: {},
           metadata: {},
         },
@@ -196,7 +201,7 @@ describe('page smoke tests', () => {
     });
     testState.systemConfigUpdateMock.mockResolvedValue({
       status: 200,
-      data: { status: 'ok', message: 'saved', data: {} },
+      data: { status: 'ok', message: 'saved', data: { revision: 'system-2' } },
     });
 
     testState.systemConfigRuntimeMock.mockResolvedValue({
@@ -219,8 +224,12 @@ describe('page smoke tests', () => {
                 platform: {
                   config_template: {
                     wecom: {
-                      logo_token: 'logo-token-1',
+                      id: 'default',
+                      type: 'wecom',
                     },
+                  },
+                  logo_tokens: {
+                    wecom: 'logo-token-1',
                   },
                 },
               },
@@ -278,6 +287,80 @@ describe('page smoke tests', () => {
     expect(hasAttrWarning(warnSpy.mock.calls)).toBe(false);
     expect(hasCriticalRuntimeWarning(warnSpy.mock.calls)).toBe(false);
     expect(hasCriticalRuntimeWarning(errorSpy.mock.calls)).toBe(false);
+  });
+
+  it('keeps the general editor bound to the most recently saved profile revision', async () => {
+    const wrapper = mountWithVuetify(ConfigPage);
+    await flushPromises();
+    const save = wrapper.get('button[aria-label="Save Configuration"]');
+    await save.trigger('click');
+    await flushPromises();
+    expect(testState.configProfileUpdateMock).toHaveBeenLastCalledWith(
+      'default',
+      expect.anything(),
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r1' } }),
+    );
+    testState.configProfileUpdateMock.mockResolvedValueOnce({
+      status: 409,
+      data: { status: 'error', data: { revision_conflict: true } },
+    });
+    await save.trigger('click');
+    await flushPromises();
+    expect(testState.configProfileUpdateMock).toHaveBeenLastCalledWith(
+      'default',
+      expect.anything(),
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r2' } }),
+    );
+    expect(wrapper.text()).toContain('This profile changed elsewhere');
+    expect(wrapper.find('.config-wrapper-stub').exists()).toBe(true);
+    expect(testState.systemConfigUpdateMock).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('also sends the loaded revision through the system editor branch', async () => {
+    const wrapper = mountWithVuetify(ConfigPage);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      configType: string;
+      onConfigTypeToggle: () => Promise<void>;
+    };
+    vm.configType = 'system';
+    await vm.onConfigTypeToggle();
+    await flushPromises();
+    const save = wrapper.get('button[aria-label="Save Configuration"]');
+    for (const revision of ['system-1', 'system-2']) {
+      await save.trigger('click');
+      await flushPromises();
+      expect(testState.systemConfigUpdateMock).toHaveBeenLastCalledWith(
+        {},
+        expect.objectContaining({ headers: { 'X-Config-Revision': revision } }),
+      );
+    }
+    expect(testState.configProfileUpdateMock).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('keeps the editor and draft when save-and-switch conflicts', async () => {
+    const wrapper = mountWithVuetify(ConfigPage);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      configType: string;
+      config_data: Record<string, unknown>;
+      onConfigTypeToggle: () => Promise<void>;
+    };
+    testState.configProfileUpdateMock.mockResolvedValueOnce({
+      status: 409,
+      data: { status: 'error', data: { revision_conflict: true } },
+    });
+    vm.config_data.btw = { enabled: true };
+    vm.configType = 'system';
+    await vm.onConfigTypeToggle();
+    await flushPromises();
+    expect(vm.configType).toBe('normal');
+    expect(vm.config_data.btw).toEqual({ enabled: true });
+    expect(wrapper.text()).toContain('This profile changed elsewhere');
+    expect(testState.systemConfigGetMock).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it('renders PlatformPage status and action surfaces without crashing', async () => {

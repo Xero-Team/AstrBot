@@ -640,7 +640,7 @@ async def require_scope(
     return auth
 
 
-def get_auth_service(request: Request) -> AuthService:
+async def get_auth_service(request: Request) -> AuthService:
     return request.app.state.services.auth
 
 

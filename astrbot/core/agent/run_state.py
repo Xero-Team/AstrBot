@@ -6,7 +6,10 @@ import BTW to report that one of its runs failed or stopped.
 """
 
 WORK_FAILED_EXTRA = "btw_work_failed"
+WORK_INTERMEDIATE_EXTRA = "btw_work_intermediate"
 THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY = "_third_party_runner_error"
+ACK_DELIVERY_RECEIPT_EXTRA = "btw_ack_delivery_receipt"
+ACK_HISTORY_PROJECTION_EXTRA = "btw_ack_history_projection"
 
 
 def mark_work_run_failed(event) -> None:

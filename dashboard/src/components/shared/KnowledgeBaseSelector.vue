@@ -74,7 +74,9 @@
               @click="selectKnowledgeBase(kb.kb_name)"
             >
               <template #prepend>
-                <span class="emoji-icon">{{ kb.emoji || '📚' }}</span>
+                <span class="emoji-icon" aria-hidden="true">{{
+                  kb.emoji || '📚'
+                }}</span>
               </template>
               <v-list-item-title>{{ kb.kb_name }}</v-list-item-title>
               <v-list-item-subtitle>

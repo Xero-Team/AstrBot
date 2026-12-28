@@ -16,6 +16,7 @@ from astrbot.core.agent.btw.work_loop import WorkLoop
 from astrbot.core.agent.btw.work_sessions import WorkSessionManager
 from astrbot.core.auth.models import AuthContext, Resource, Subject
 from astrbot.core.tools.work_tools import SubmitWorkTaskTool
+from astrbot.core.utils import trace
 
 UMO = "webchat:FriendMessage:webchat!user!session"
 
@@ -36,7 +37,7 @@ class StubWorkExecutor:
             yield
 
 
-def _requesting_event(*, config_id: str = "default"):
+def _requesting_event(*, config_id: str = "default", targetless: bool = False):
     subject = Subject.dashboard_account("account-1", "user")
     resource = Resource.session(config_id, UMO)
     return SimpleNamespace(
@@ -47,6 +48,7 @@ def _requesting_event(*, config_id: str = "default"):
         platform_role_source="config",
         platform_role_expires_at=None,
         plugins_name=["allowed"],
+        targetless=targetless,
         auth_context=AuthContext(
             subject=subject,
             source="webchat",
@@ -107,6 +109,49 @@ def test_work_event_mirrors_identity_without_a_consumed_proof():
     assert work_event.auth_context.request_id != event.auth_context.request_id
     assert work_event.auth_context.step_up_token is None
     assert work_event.auth_context.metadata == {"dashboard_session_id": "sid-1"}
+
+
+def test_work_event_inherits_targetless_delivery_isolation():
+    """Detached work from a targetless run stays targetless."""
+    event = _requesting_event(targetless=True)
+
+    work_event = work_event_for(_work_loop_context(), event, "the task")
+
+    assert work_event.targetless is True
+    assert (
+        work_event_for(_work_loop_context(), _requesting_event(), "x").targetless
+        is False
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_work_keeps_locale_and_finishes_its_own_trace(monkeypatch):
+    monkeypatch.setattr(trace, "_config", {"trace": {"enable": True}})
+    store = MagicMock()
+    store.append.return_value = True
+    monkeypatch.setattr(trace, "get_trace_store", lambda _config: store)
+    monkeypatch.setattr(trace, "_get_log_broker", lambda: None)
+    executor, loop = await _register_work_loop("profile-trace")
+    request = _requesting_event(config_id="profile-trace")
+    request.get_extra = {"locale": "en-US"}.get
+    request.trace = trace.TraceSpan("request")
+    try:
+        with trace.trace_execution(request.trace):
+            session = await submit_work_task(_work_loop_context(), request, "work")
+        await asyncio.wait_for(executor.started.wait(), timeout=1)
+        [event] = executor.events
+        assert event.get_extra("locale") == "en-US"
+        assert event.trace is not request.trace
+        assert request.trace._finished and not event.trace._finished
+        attributes = event.trace._summary["attributes"]
+        assert attributes["astrbot.parent_trace_id"] == request.trace.trace_id
+        assert attributes["astrbot.work_session_id"] == session.id
+        await loop.close()
+        assert event.trace._finished
+        assert event.trace._root.attributes["astrbot.work_status"] == "cancelled"
+    finally:
+        await loop.close()
+        runtime_registry.unregister_work_loop("profile-trace", loop)
 
 
 @pytest.mark.asyncio
@@ -216,6 +261,48 @@ async def test_submit_work_task_registers_the_run_for_stop():
         await asyncio.wait_for(work_loop.close(), timeout=5)
     finally:
         runtime_registry.unregister_work_loop("profile-d", work_loop)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_submission_does_not_mark_the_work_trace_failed(monkeypatch):
+    monkeypatch.setattr(trace, "_config", {"trace": {"enable": True}})
+    store = MagicMock()
+    store.append.return_value = True
+    monkeypatch.setattr(trace, "get_trace_store", lambda _config: store)
+    monkeypatch.setattr(trace, "_get_log_broker", lambda: None)
+    started = asyncio.Event()
+    scheduled = []
+
+    class BlockingWorkLoop(WorkLoop):
+        async def schedule(self, event):
+            scheduled.append(event)
+            started.set()
+            await asyncio.Event().wait()
+
+    work_loop = BlockingWorkLoop(StubWorkExecutor(), WorkSessionManager())
+    runtime_registry.register_work_loop("profile-cancel", work_loop)
+    context = _work_loop_context()
+    try:
+        task = asyncio.create_task(
+            submit_work_task(
+                context,
+                _requesting_event(config_id="profile-cancel"),
+                "run the tools",
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        [work_event] = scheduled
+        assert work_event.trace._finished
+        assert work_event.trace._summary["has_errors"] is False
+        assert work_event.trace._root.attributes["astrbot.status"] == "cancelled"
+        context.active_event_registry.register.assert_called_once_with(work_event)
+        context.active_event_registry.unregister.assert_called_once_with(work_event)
+    finally:
+        runtime_registry.unregister_work_loop("profile-cancel", work_loop)
 
 
 @pytest.mark.asyncio

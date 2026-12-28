@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -16,6 +17,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
 from astrbot.core.utils.io import remove_dir
 from astrbot.core.utils.pip_installer import PipInstaller
 
+from .plugin_catalog import PluginCatalog
 from .plugin_runtime_common import (
     PluginVersionUnsupportedError,
     ensure_plugin_requirements,
@@ -113,6 +115,10 @@ class PluginPackageInstaller:
         self._pip_installer.prefer_installed_dependencies(
             requirements_path=requirements_path,
         )
+
+    def install_import_guard(self) -> AbstractAsyncContextManager[None]:
+        """Serialize plugin imports with active package installation subprocesses."""
+        return self._pip_installer.install_import_guard()
 
     @staticmethod
     def _read_plugin_info(plugin_path: str, plugin) -> dict[str, str | None] | None:
@@ -572,6 +578,21 @@ class PluginPackageInstaller:
                     logger.info("已删除插件 %s 的配置文件", plugin_label)
                 except OSError as exc:
                     logger.warning("删除插件配置文件失败 (%s): %s", plugin_label, exc)
+            try:
+                module_prefix = f"data.plugins.{root_dir_name}"
+                database = self._execution_context.database
+                handler_names = [
+                    config.handler_full_name
+                    for config in await database.get_command_configs()
+                    if PluginCatalog.is_plugin_module_path(
+                        config.module_path,
+                        module_prefix,
+                    )
+                ]
+                if handler_names:
+                    await database.delete_command_configs(handler_names)
+            except Exception as exc:
+                logger.warning("删除插件命令配置失败 (%s): %s", plugin_label, exc)
 
         if not delete_data:
             return

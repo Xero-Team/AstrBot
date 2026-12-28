@@ -190,7 +190,7 @@ describe('ts gap coverage', () => {
     expect(getPlatformDescription({}, 'vocechat-bot')).toContain('Hikari');
     expect(getPlatformDescription({}, 'kook')).toContain('wuyan');
     expect(getPlatformDescription({}, 'telegram')).toBe('');
-    expect(getPlatformDisplayName('lark')).toContain('飞书');
+    expect(getPlatformDisplayName('lark')).toContain('Feishu');
     expect(getPlatformDisplayName('nope')).toBe('nope');
     expect(getPlatformColor('webchat')).toBe('orange');
     expect(getPlatformColor('nope')).toBe('grey');

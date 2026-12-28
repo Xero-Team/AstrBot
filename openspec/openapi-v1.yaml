@@ -606,6 +606,7 @@ paths:
     get:
       tags: [System Config]
       summary: Get the system configuration
+      description: The returned data.revision identifies the read snapshot of the default profile. Send it as X-Config-Revision when saving edits.
       operationId: getSystemConfig
       x-astrbot-scope: config
       responses:
@@ -616,6 +617,8 @@ paths:
       summary: Replace the system configuration
       operationId: updateSystemConfig
       x-astrbot-scope: config
+      parameters:
+        - $ref: '#/components/parameters/ConfigRevision'
       requestBody:
         required: true
         content:
@@ -624,7 +627,9 @@ paths:
               $ref: '#/components/schemas/DynamicConfig'
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          $ref: '#/components/responses/ConfigSaved'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
 
   /api/v1/system-config/runtime:
     get:
@@ -674,6 +679,7 @@ paths:
     get:
       tags: [Config Profiles]
       summary: Get a configuration profile
+      description: The returned data.revision identifies the read snapshot. Send it as X-Config-Revision when saving edits.
       operationId: getConfigProfile
       x-astrbot-scope: config
       parameters:
@@ -688,6 +694,7 @@ paths:
       x-astrbot-scope: config
       parameters:
         - $ref: '#/components/parameters/ConfigId'
+        - $ref: '#/components/parameters/ConfigRevision'
       requestBody:
         required: true
         content:
@@ -696,7 +703,9 @@ paths:
               $ref: '#/components/schemas/DynamicConfig'
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          $ref: '#/components/responses/ConfigSaved'
+        '409':
+          $ref: '#/components/responses/ConfigConflict'
     patch:
       tags: [Config Profiles]
       summary: Rename a configuration profile
@@ -764,9 +773,12 @@ paths:
     get:
       tags: [BTW]
       summary: List BTW work sessions and coding-agent delegation progress
-      description: Requires an authenticated Dashboard session; developer API keys are not accepted for instance-wide run data.
+      description: Requires an authenticated Dashboard session to read instance-wide run data.
       operationId: listBtwWorkSessions
       x-astrbot-scope: chat
+      security:
+        - DashboardBearerAuth: []
+        - DashboardCookieAuth: []
       parameters:
         - name: config_id
           in: query
@@ -774,6 +786,17 @@ paths:
           description: Return sessions only for this configuration profile id.
           schema:
             type: string
+        - name: session_id
+          in: query
+          description: Return only the selected session within the requested profile scope.
+          schema:
+            type: string
+        - name: summary
+          in: query
+          description: Keep progress counts and latest action, returning an empty recent_events list until details are requested.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Retained BTW work sessions, newest first
@@ -5536,6 +5559,18 @@ components:
       in: cookie
       name: astrbot_dashboard_jwt
   responses:
+    ConfigSaved:
+      description: A successful conditional save returns the new revision in data.revision.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/SuccessEnvelope'
+    ConfigConflict:
+      description: A stale profile returns data.revision_conflict set to true. Re-read and reconcile the edits before retrying.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
     Ok:
       description: Standard AstrBot success response
       content:
@@ -5667,6 +5702,13 @@ components:
       schema:
         type: string
         enum: [claude_code, codex]
+    ConfigRevision:
+      name: X-Config-Revision
+      in: header
+      description: Opaque revision from the read. A stale revision rejects the update before the profile is replaced.
+      required: false
+      schema:
+        type: string
     ConfigId:
       name: config_id
       in: path
@@ -6603,13 +6645,16 @@ components:
       properties:
         action:
           type: string
-          enum: [start, poll]
+          enum: [start, poll, verify]
         platform_config:
           $ref: '#/components/schemas/DynamicConfig'
         registration_code:
           type: string
         device_code:
           type: string
+        verify_code:
+          type: string
+          description: Digits shown by WeChat for the current QR challenge.
         qrcode:
           type: string
       additionalProperties: true
@@ -8182,6 +8227,22 @@ components:
           type: string
         cron_expression:
           type: string
+          description: Five-field Cron expression. Empty for interval or one-shot jobs.
+        interval_seconds:
+          type:
+            - integer
+            - 'null'
+          minimum: 60
+          maximum: 2147483647
+          multipleOf: 60
+          description: >-
+            Fixed elapsed interval in whole minutes, expressed in seconds.
+            Mutually exclusive with cron_expression and run_once=true/run_at.
+            The server persists a UTC interval_anchor_at and first runs one
+            interval after it. Restart and enable/disable preserve this anchor;
+            changing the interval resets it. Send null to clear an interval
+            when switching to Cron or a one-shot schedule. Omitting this field
+            in a patch preserves the existing interval.
         timezone:
           type: string
         session:

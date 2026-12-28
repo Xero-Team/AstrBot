@@ -1,3 +1,4 @@
+import asyncio
 from typing import TYPE_CHECKING
 
 from ..chat_model import ChatModel
@@ -20,52 +21,6 @@ else:
 
 from astrbot.core.utils.error_redaction import safe_error
 
-from ..context.truncator import ContextTruncator
-
-
-class TruncateByTurnsCompressor:
-    """Truncate by turns compressor implementation.
-    Truncates the message list by removing older turns.
-    """
-
-    def __init__(
-        self, truncate_turns: int = 1, compression_threshold: float = 0.82
-    ) -> None:
-        """Initialize the truncate by turns compressor.
-
-        Args:
-            truncate_turns: The number of turns to remove when truncating (default: 1).
-            compression_threshold: The compression trigger threshold (default: 0.82).
-        """
-        self.truncate_turns = truncate_turns
-        self.compression_threshold = compression_threshold
-
-    def should_compress(
-        self, messages: list[Message], current_tokens: int, max_tokens: int
-    ) -> bool:
-        """Check if compression is needed.
-
-        Args:
-            messages: The message list to evaluate.
-            current_tokens: The current token count.
-            max_tokens: The maximum allowed tokens.
-
-        Returns:
-            True if compression is needed, False otherwise.
-        """
-        if max_tokens <= 0 or current_tokens <= 0:
-            return False
-        usage_rate = current_tokens / max_tokens
-        return usage_rate > self.compression_threshold
-
-    async def __call__(self, messages: list[Message]) -> list[Message]:
-        truncator = ContextTruncator()
-        truncated_messages = truncator.truncate_by_dropping_oldest_turns(
-            messages,
-            drop_turns=self.truncate_turns,
-        )
-        return truncated_messages
-
 
 def _extract_system_messages(messages: list[Message]) -> list[Message]:
     """Return the leading system messages from a message list."""
@@ -75,6 +30,42 @@ def _extract_system_messages(messages: list[Message]) -> list[Message]:
             result.append(msg)
         else:
             break
+    return result
+
+
+def _is_durable_message(message: Message) -> bool:
+    """Return whether a non-system message has persisted content to summarize."""
+    if message._no_save:
+        return False
+    if isinstance(message.content, list):
+        return bool(message.tool_calls) or any(
+            not getattr(part, "_no_save", False) for part in message.content
+        )
+    return True
+
+
+def _summary_context_messages(rounds: list[list[Message]]) -> list[Message]:
+    """Return the durable summary request messages for the selected rounds."""
+    result: list[Message] = []
+    for rnd in rounds:
+        for message in rnd:
+            if message._no_save:
+                continue
+            if isinstance(message.content, list) and any(
+                getattr(part, "_no_save", False) for part in message.content
+            ):
+                durable_parts = [
+                    part
+                    for part in message.content
+                    if not getattr(part, "_no_save", False)
+                ]
+                if not durable_parts and not message.tool_calls:
+                    continue
+                if not durable_parts:
+                    message = message.model_copy(update={"content": None})
+                else:
+                    message = message.model_copy(update={"content": durable_parts})
+            result.append(message)
     return result
 
 
@@ -173,8 +164,15 @@ class LLMSummaryCompressor:
         """Use LLM to generate a summary of the conversation history.
 
         Uses round-based splitting to preserve user-assistant turn boundaries.
-        On LLM failure, returns the original messages unchanged (caller should
-        fall back to truncation).
+
+        Args:
+            messages: Conversation history including the active request.
+
+        Returns:
+            The summary and retained context, or the input if there is no history to summarize.
+
+        Raises:
+            RuntimeError: If the model fails or returns no summary.
         """
         from .round_utils import split_into_rounds
 
@@ -188,30 +186,88 @@ class LLMSummaryCompressor:
             total_tokens,
         )
 
-        # The latest user message is the active request. Keep its whole round
-        # exact even when the ratio is 0 or the ratio budget would otherwise
-        # summarize every round.
-        if messages and messages[-1].role == "user" and old_rounds:
-            latest_old_round = old_rounds[-1]
-            if latest_old_round and latest_old_round[-1] is messages[-1]:
-                old_rounds = old_rounds[:-1]
-                recent_rounds = [latest_old_round, *recent_rounds]
+        if not messages:
+            return messages
+        trailing = next(
+            (
+                m
+                for m in reversed(messages)
+                if not (m.role == "user" and m._turn_continuation)
+            ),
+            messages[-1],
+        )
+        is_tool_loop = trailing.role == "tool" or (
+            trailing.role == "assistant" and bool(trailing.tool_calls)
+        )
+        if (
+            (messages[-1].role == "user" or is_tool_loop)
+            and old_rounds
+            and old_rounds[-1]
+            and old_rounds[-1][-1] is messages[-1]
+        ):
+            old_rounds, recent_rounds = (
+                old_rounds[:-1],
+                [old_rounds[-1], *recent_rounds],
+            )
 
-        if not old_rounds:
-            if recent_rounds and messages and messages[-1].role == "user":
+        def _has_summarizable(rnds: list[list[Message]]) -> bool:
+            return any(
+                m.role != "system" and _is_durable_message(m) for r in rnds for m in r
+            )
+
+        if not _has_summarizable(old_rounds) and len(recent_rounds) > 1:
+            old_rounds, recent_rounds = (
+                [*old_rounds, *recent_rounds[:-1]],
+                recent_rounds[-1:],
+            )
+
+        if not _has_summarizable(old_rounds):
+            if recent_rounds and messages[-1].role == "user" and not is_tool_loop:
                 return messages
-            old_rounds = message_rounds
-            recent_rounds = []
+            active = recent_rounds[-1] if is_tool_loop and recent_rounds else []
+            tail_start = next(
+                (
+                    i
+                    for i in range(len(active) - 1, -1, -1)
+                    if active[i].role == "assistant" and active[i].tool_calls
+                ),
+                0,
+            )
+            prefix = active[:tail_start]
+            keep = [
+                m
+                for m in prefix
+                if m.role == "user"
+                and not (
+                    m._turn_continuation
+                    and isinstance(m.content, list)
+                    and any(getattr(p, "type", None) != "text" for p in m.content)
+                )
+            ]
+            if keep and any(
+                m.role not in {"user", "system"} and _is_durable_message(m)
+                for m in prefix
+            ):
+                old_rounds, recent_rounds = (
+                    [*old_rounds, prefix],
+                    [[*keep, *active[tail_start:]]],
+                )
+            elif active and active[-1] is not trailing:
+                # Keep images, steering and budget notices that arrived after the
+                # only tool batch. The chat model has not seen them yet.
+                end = len(active)
+                while end and active[end - 1] is not trailing:
+                    end -= 1
+                old_rounds = [*old_rounds, active[:end]]
+                recent_rounds = [active[end:]]
+            else:
+                old_rounds, recent_rounds = message_rounds, []
+            if not _has_summarizable(old_rounds):
+                return messages
 
-        summary_contexts = [msg for rnd in old_rounds for msg in rnd]
+        summary_contexts = _summary_context_messages(old_rounds)
         if not any(msg.role != "system" for msg in summary_contexts):
-            if recent_rounds and messages and messages[-1].role == "user":
-                return messages
-            old_rounds = message_rounds
-            recent_rounds = []
-            summary_contexts = [msg for rnd in old_rounds for msg in rnd]
-            if not any(msg.role != "system" for msg in summary_contexts):
-                return messages
+            return messages
 
         if summary_contexts[-1].role != "assistant":
             summary_contexts.append(
@@ -237,21 +293,22 @@ class LLMSummaryCompressor:
         )
         log_context_sanitize_stats(sanitize_stats)
 
-        # A failed summary falls back to truncation, so retries only delay the
-        # active request without improving the result.
         try:
             response = await self.provider.text_chat(
                 contexts=sanitized_summary_contexts,
                 request_max_retries=1,
             )
             summary_content = (response.completion_text or "").strip()
-        except Exception as e:
-            logger.error("Failed to generate summary: %s", safe_error("", e))
-            return messages
-
-        if not summary_content:
-            logger.warning("LLM context compression returned an empty summary.")
-            return messages
+            if response.role == "err":
+                raise RuntimeError(summary_content or "Summary model returned an error")
+            if not summary_content:
+                raise RuntimeError("Summary model returned an empty summary")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error_message = safe_error("", exc)
+            logger.error("Failed to generate summary: %s", error_message)
+            raise RuntimeError(f"Context compression failed: {error_message}") from exc
 
         # Build result: system messages + summary pair + recent rounds
         result = _extract_system_messages(messages)

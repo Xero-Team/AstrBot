@@ -60,6 +60,101 @@ async def test_v1_active_umos_uses_session_service(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("classifier", "confidence_threshold", 2),
+        ("work_loop", "max_concurrent", 1.5),
+        ("work_session", "max_age_seconds", 0),
+    ],
+)
+async def test_invalid_btw_policy_does_not_consume_the_profile_revision(
+    asgi_client, fake_core_lifecycle, tmp_path, section, key, value
+):
+    from astrbot.core.config.astrbot_config import AstrBotConfig
+
+    current = AstrBotConfig(str(tmp_path / "settings.json"))
+    fake_core_lifecycle.astrbot_config_mgr.confs["btw"] = current
+    url = "/api/v1/config-profiles/btw"
+    read = (await asgi_client.get(url, headers=_jwt_headers())).json()["data"]
+    headers = {**_jwt_headers(), "X-Config-Revision": read["revision"]}
+    read["config"]["btw"][section][key] = value
+    result = await asgi_client.put(url, headers=headers, json=read["config"])
+    assert result.status_code == 400
+    assert f"btw.{section}.{key}" in result.json()["message"]
+    assert current.edit_snapshot()[1] == read["revision"]
+    assert not fake_core_lifecycle.reloaded_config_ids
+
+
+@pytest.mark.asyncio
+async def test_v1_profile_rejects_a_stale_edit_and_returns_its_own_revision(
+    asgi_client,
+    fake_core_lifecycle,
+    tmp_path,
+):
+    from astrbot.core.config.astrbot_config import AstrBotConfig
+
+    path = tmp_path / "settings.json"
+    current = AstrBotConfig(str(path))
+    fake_core_lifecycle.astrbot_config_mgr.confs["btw"] = current
+    url = "/api/v1/config-profiles/btw"
+    read = (await asgi_client.get(url, headers=_jwt_headers())).json()["data"]
+    headers = {**_jwt_headers(), "X-Config-Revision": read["revision"]}
+    original = read["config"]
+    first = copy.deepcopy(original)
+    first["btw"]["cli_providers"] = [
+        {"id": "sample", "name": "Test", "model": "example"}
+    ]
+    saved = await asgi_client.put(url, headers=headers, json=first)
+    assert saved.status_code == 200, saved.text
+    version = saved.json()["data"]["revision"]
+    assert version != read["revision"]
+    stored = path.read_bytes()
+
+    original["btw"]["enabled"] = True
+    stale = await asgi_client.put(url, headers=headers, json=original)
+    assert stale.status_code == 409
+    assert stale.json()["data"]["revision_conflict"] is True
+    assert path.read_bytes() == stored
+    assert current["btw"]["cli_providers"] == first["btw"]["cli_providers"]
+    assert fake_core_lifecycle.reloaded_config_ids == ["btw"]
+
+    headers["X-Config-Revision"] = version
+    first["btw"]["enabled"] = True
+    retry = await asgi_client.put(url, headers=headers, json=first)
+    assert retry.status_code == 200
+    assert current["btw"]["enabled"]
+    assert fake_core_lifecycle.reloaded_config_ids == ["btw", "btw"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("system_first", [True, False])
+async def test_system_and_default_profile_use_the_same_revision(
+    asgi_client, fake_core_lifecycle, tmp_path, system_first
+):
+    from astrbot.core.config.astrbot_config import AstrBotConfig
+
+    current = AstrBotConfig(str(tmp_path / "default.json"))
+    fake_core_lifecycle.astrbot_config_mgr.confs["default"] = current
+    first, second = "/api/v1/system-config", "/api/v1/config-profiles/default"
+    if not system_first:
+        first, second = second, first
+    a = (await asgi_client.get(first, headers=_jwt_headers())).json()["data"]
+    b = (await asgi_client.get(second, headers=_jwt_headers())).json()["data"]
+    assert a["revision"] == b["revision"]
+    headers = {**_jwt_headers(), "X-Config-Revision": a["revision"]}
+    a["config"]["btw"]["enabled"] = True
+    result = await asgi_client.put(first, headers=headers, json=a["config"])
+    assert result.status_code == 200, result.text
+    assert result.json()["data"]["revision"] != a["revision"]
+    b["config"]["timezone"] = "UTC"
+    stale = await asgi_client.put(second, headers=headers, json=b["config"])
+    assert stale.status_code == 409
+    assert stale.json()["data"]["revision_conflict"] is True
+    assert current["btw"]["enabled"]
+
+
+@pytest.mark.asyncio
 async def test_v1_system_config_update_preserves_independent_bot_provider_sections(
     asgi_client: httpx.AsyncClient,
     fake_core_lifecycle,
@@ -69,9 +164,10 @@ async def test_v1_system_config_update_preserves_independent_bot_provider_sectio
         post_config: dict,
         config: FakeAstrBotConfig,
         is_core=False,
+        **kwargs,
     ) -> bool:
         _ = is_core
-        return await config.save_config_async(post_config)
+        return await config.save_config_async(post_config, **kwargs)
 
     monkeypatch.setattr(config_service, "save_config_async", fake_save_config_async)
 
@@ -467,9 +563,22 @@ async def test_v1_safe_provider_routes_accept_slash_ids(
     assert get_response.json()["data"]["provider"]["id"] == provider_id
     assert schema_response.status_code == 200
     config_schema = schema_response.json()["data"]["config_schema"]
-    reasoning_effort_preset = config_schema["provider"]["items"]["custom_extra_body"][
-        "template_schema"
-    ]["reasoning_effort"]
+    provider_fields = config_schema["provider"]["items"]
+    thinking_config = provider_fields["gm_thinking_config"]
+    assert thinking_config["type"] == "object"
+    assert "invisible" not in thinking_config
+    assert "budget" not in thinking_config["items"]
+    assert thinking_config["items"]["level"]["options"] == [
+        "AUTO",
+        "MINIMAL",
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "XHIGH",
+    ]
+    reasoning_effort_preset = provider_fields["custom_extra_body"]["template_schema"][
+        "reasoning_effort"
+    ]
     assert reasoning_effort_preset["type"] == "string"
     assert reasoning_effort_preset["default"] == "high"
     assert path_test_response.status_code == 200
@@ -582,6 +691,35 @@ async def test_v1_bot_types_include_napcat_schema_and_actions(
     assert napcat["schema"]["timeout_seconds"]["collapsed"] is True
     assert napcat["schema"]["reconnect_interval_seconds"]["type"] == "float"
     assert napcat["schema"]["max_frame_size_mb"]["type"] == "int"
+
+
+@pytest.mark.asyncio
+async def test_v1_bot_types_include_platform_logo_tokens(
+    asgi_client: httpx.AsyncClient,
+    asgi_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def fake_logo_tokens() -> dict[str, str]:
+        return {"napcat": "logo-token"}
+
+    monkeypatch.setattr(
+        asgi_app.state.services.config_display,
+        "get_platform_logo_tokens",
+        fake_logo_tokens,
+    )
+
+    response = await asgi_client.get(
+        "/api/v1/bot-types",
+        headers=_jwt_headers(),
+    )
+
+    assert response.status_code == 200
+    napcat = next(
+        item
+        for item in response.json()["data"]["bot_types"]
+        if item["type"] == "napcat"
+    )
+    assert napcat["logo_token"] == "logo-token"
 
 
 @pytest.mark.asyncio

@@ -23,7 +23,7 @@ from .error_handling import internal_error_response, service_error_response
 router = APIRouter(tags=["Sessions"])
 
 
-def get_service(request: Request) -> SessionManagementService:
+async def get_service(request: Request) -> SessionManagementService:
     return request.app.state.services.sessions
 
 

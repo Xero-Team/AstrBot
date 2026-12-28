@@ -40,7 +40,7 @@ KB_UPLOAD_MAX_FIELDS = 100
 router = APIRouter(tags=["Knowledge Bases"])
 
 
-def get_service(request: Request) -> KnowledgeBaseService:
+async def get_service(request: Request) -> KnowledgeBaseService:
     return request.app.state.services.knowledge_bases
 
 

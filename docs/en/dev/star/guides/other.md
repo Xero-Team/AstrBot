@@ -67,6 +67,18 @@ Lagrange API: <https://lagrange-onebot.apifox.cn/>
 plugins = self.context.runtime_info.plugins()  # read-only PluginInfo
 ```
 
+## Reload a plugin
+
+```py
+success, error = await self.context.runtime_info.reload_plugin(plugin_name)
+```
+
+`plugin_name` is the exact plugin metadata name. The call returns whether the
+plugin loaded successfully and an error message on failure. A plugin that is
+not published yet is first-loaded from `data/plugins/<plugin_name>/`, which
+requires `main.py` and a matching `name` in `metadata.yaml`; any other unknown
+name returns `(False, "Plugin <plugin_name> was not found.")`.
+
 ## List loaded platforms
 
 Plugins no longer get an API that enumerates every platform instance.

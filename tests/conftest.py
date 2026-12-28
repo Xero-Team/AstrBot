@@ -440,7 +440,6 @@ def main_agent_build_config():
         streaming_response=True,
         sanitize_context_by_modalities=False,
         kb_agentic_mode=False,
-        context_limit_reached_strategy="truncate_by_turns",
         llm_safety_mode=True,
         computer_use_runtime="local",
         add_cron_tools=True,

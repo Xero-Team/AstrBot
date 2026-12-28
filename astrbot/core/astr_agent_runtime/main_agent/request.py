@@ -2,11 +2,13 @@
 
 import datetime
 import zoneinfo
+from copy import deepcopy
 from typing import TYPE_CHECKING
 
 from astrbot import logger
 from astrbot.core import agent_media
 from astrbot.core.agent.chat_model import ChatModel
+from astrbot.core.agent.context.round_utils import split_into_rounds
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.message import TextPart
 from astrbot.core.conversation_mgr import (
@@ -125,6 +127,11 @@ async def _prepare_loop_contexts(
     )
     if not work_cid:
         return contexts
+    if work_cid == conversation.cid:
+        # The two loops can now commit to the same conversation. Preserve
+        # any work accepted between this read and the chat receipt.
+        event.set_extra("_history_merge_base", deepcopy(contexts))
+        return contexts
     work_conversation = await conv_mgr.get_conversation(
         event.unified_msg_origin, work_cid
     )
@@ -137,24 +144,52 @@ async def _prepare_loop_contexts(
 
 def _provider_only_turns(history: list[dict]) -> list[dict]:
     """Return the trailing complete turns of ``history``, marked provider-only."""
-    turns: list[dict] = []
-    for message in history:
-        if message.get("role") not in {"user", "assistant"}:
+    complete: list[list[dict]] = []
+    for group in reversed(split_into_rounds(history)):
+        # Check completion before projecting away the tools. An explanation
+        # accompanying a tool call does not finish the turn.
+        last = next(
+            (
+                item
+                for item in reversed(group)
+                if isinstance(item, dict) and item.get("role") != "_checkpoint"
+            ),
+            None,
+        )
+        if (
+            not last
+            or last.get("role") != "assistant"
+            or last.get("tool_calls")
+            or not last.get("content")
+        ):
             continue
-        if not message.get("content"):
-            continue
-        turn = {
-            "role": message["role"],
-            "content": message["content"],
-            "_no_save": True,
-        }
-        if message.get("_turn_continuation"):
-            turn["_turn_continuation"] = True
-        turns.append(turn)
-    if turns and turns[-1]["role"] == "user":
-        # Hand over whole turns so the block never ends on an unanswered request.
-        turns.pop()
-    return turns[-2 * _LOOP_HANDOFF_TURNS :]
+        turn: list[dict] = []
+        for message in group:
+            if not isinstance(message, dict) or message.get("role") not in {
+                "user",
+                "assistant",
+            }:
+                continue
+            if not message.get("content"):
+                continue
+            item = {
+                "role": message["role"],
+                "content": message["content"],
+                "_no_save": True,
+            }
+            if message.get("_turn_continuation"):
+                item["_turn_continuation"] = True
+            turn.append(item)
+        if (
+            turn
+            and turn[0]["role"] == "user"
+            and not turn[0].get("_turn_continuation")
+            and turn[-1]["role"] == "assistant"
+        ):
+            complete.append(turn)
+            if len(complete) == _LOOP_HANDOFF_TURNS:
+                break
+    return [item for turn in reversed(complete) for item in turn]
 
 
 def _apply_prompt_prefix(req: ProviderRequest, cfg: dict) -> None:
@@ -333,5 +368,5 @@ async def _prepare_request_for_agent(
     if config.llm_safety_mode:
         persona._apply_llm_safety_mode(config, req)
     if config.computer_use_runtime == "local":
-        await computer_use._apply_local_env_tools(req, plugin_context, event)
+        computer_use._apply_local_env_tools(req)
     return True

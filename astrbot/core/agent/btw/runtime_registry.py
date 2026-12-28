@@ -100,7 +100,8 @@ async def record_work_artifacts(event, paths: list[str]) -> bool:
 
     Args:
         event: The work event the delegation ran under.
-        paths: Root-relative artifact paths the delegated run reported.
+        paths: Display paths the delegated run reported, relative to the
+            reported workspace or ``project/`` alias.
 
     Returns:
         Whether a work session was found and the paths were recorded.
@@ -155,8 +156,10 @@ async def latest_status_snapshot(
     )
 
 
-async def list_work_sessions() -> list[tuple[str, WorkSession]]:
-    """Return a stable snapshot of every registered profile's sessions.
+async def list_work_sessions(
+    *, config_id: str | None = None, session_id: str | None = None
+) -> list[tuple[str, WorkSession]]:
+    """Return a snapshot scoped to the requested profile and work session.
 
     The Dashboard reads this without taking ownership of a pipeline's manager.
     Each manager applies its own expiry cleanup and lock; this function copies
@@ -164,10 +167,22 @@ async def list_work_sessions() -> list[tuple[str, WorkSession]]:
     dictionary while it is being iterated.
     """
     sessions: list[tuple[str, WorkSession]] = []
-    for config_id, manager in list(_managers.items()):
-        sessions.extend(
-            (config_id, session) for session in await manager.list_sessions()
-        )
+    if config_id is not None:
+        manager = _managers.get(config_id)
+        if manager is None:
+            return []
+        managers = [(config_id, manager)]
+    else:
+        managers = list(_managers.items())
+    for profile, manager in managers:
+        if session_id is not None:
+            session = await manager.get_by_id(session_id)
+            if session is not None:
+                sessions.append((profile, session))
+        else:
+            sessions.extend(
+                (profile, session) for session in await manager.list_sessions()
+            )
     sessions.sort(key=lambda item: item[1].created_at, reverse=True)
     return sessions
 

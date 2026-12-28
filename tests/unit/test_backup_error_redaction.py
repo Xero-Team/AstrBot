@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import zipfile
 from pathlib import Path
@@ -256,7 +257,7 @@ async def test_importer_database_clear_failure_hides_internal_cause(
     backup_path = tmp_path / "backup.zip"
     with zipfile.ZipFile(backup_path, "w") as archive:
         archive.writestr("manifest.json", f'{{"astrbot_version": "{VERSION}"}}')
-        archive.writestr("databases/main_db.json", "{}")
+        archive.writestr("databases/main_db.json", json.dumps({"umo_aliases": []}))
     session = MagicMock()
     session.begin.return_value = _AsyncContext(None)
     main_db = MagicMock()
@@ -280,10 +281,11 @@ async def test_exporter_unknown_exception_log_is_redacted(
     caplog,
 ) -> None:
     exporter = AstrBotExporter(main_db=MagicMock())
+    monkeypatch.setattr(exporter, "_export_main_database", AsyncMock(return_value={}))
     monkeypatch.setattr(
         exporter,
-        "_export_main_database_stage",
-        AsyncMock(side_effect=RuntimeError(_SENSITIVE_ERROR)),
+        "_export_all_sync",
+        MagicMock(side_effect=RuntimeError(_SENSITIVE_ERROR)),
     )
 
     with caplog.at_level(logging.ERROR, logger="astrbot"):
@@ -306,7 +308,7 @@ async def test_exporter_failure_log_is_redacted(monkeypatch, caplog) -> None:
 
     with caplog.at_level(logging.WARNING, logger="astrbot"):
         with pytest.raises(RuntimeError, match="导出附件失败"):
-            await exporter._export_attachments(
+            exporter._export_attachments(
                 archive,
                 [{"path": "attachment.txt", "attachment_id": "attachment"}],
             )
@@ -320,10 +322,11 @@ async def test_exporter_cancellation_cleans_partial_archive(
     tmp_path: Path,
 ) -> None:
     exporter = AstrBotExporter(main_db=MagicMock())
+    monkeypatch.setattr(exporter, "_export_main_database", AsyncMock(return_value={}))
     monkeypatch.setattr(
         exporter,
-        "_export_main_database_stage",
-        AsyncMock(side_effect=asyncio.CancelledError),
+        "_export_all_sync",
+        MagicMock(side_effect=asyncio.CancelledError),
     )
 
     with pytest.raises(asyncio.CancelledError):

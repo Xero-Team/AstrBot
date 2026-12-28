@@ -15,6 +15,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
+from pydantic import JsonValue, TypeAdapter
+
 from astrbot.core.agent.llm_types import LLMResponse
 from astrbot.core.agent.message import Message
 from astrbot.core.agent.tool import FunctionTool, ToolSet
@@ -42,6 +44,7 @@ from astrbot.core.provider.provider import (
     EmbeddingProvider,
     Provider,
     Providers,
+    RerankProvider,
     STTProvider,
     TTSProvider,
 )
@@ -65,12 +68,14 @@ if TYPE_CHECKING:
     from astrbot.core.prompt_mgr import PromptManager
     from astrbot.core.provider.manager import ProviderManager
     from astrbot.core.runtime_catalogs import RuntimeCatalogs
+    from astrbot.core.utils.session_waiter import SessionWait
     from astrbot.core.utils.shared_preferences import SharedPreferences
     from astrbot.core.utils.t2i.renderer import HtmlRenderer
 
 
 logger = logging.getLogger("astrbot")
 _VT = TypeVar("_VT")
+_JSON_VALUE = TypeAdapter(JsonValue)
 
 
 class PluginLifecycleControl(Protocol):
@@ -79,6 +84,13 @@ class PluginLifecycleControl(Protocol):
     async def turn_off_plugin(self, plugin_name: str) -> None: ...
 
     async def turn_on_plugin(self, plugin_name: str) -> None: ...
+
+    async def reload(
+        self,
+        specified_plugin_name: str | None = None,
+        *,
+        load_if_missing: bool = False,
+    ) -> tuple[bool, str | None]: ...
 
     async def install_plugin(self, repo_url: str) -> object | None: ...
 
@@ -151,6 +163,26 @@ class MessageCapability:
             is_wake=is_wake,
         )
 
+    def start_wait(
+        self,
+        event: AstrMessageEvent,
+        handler: Callable[[Any, AstrMessageEvent], Awaitable[Any]],
+        *,
+        timeout_seconds: int = 30,
+        record_history_chains: bool = False,
+    ) -> SessionWait:
+        """Register a wait immediately and return its completion handle.
+
+        Use this instead of ``wait_for`` when asynchronous setup must happen
+        after the wait is active. Callers must ``close()`` the returned handle.
+        """
+        return self._execution.session_waiter_registry.start_wait(
+            event,
+            handler,
+            timeout_seconds=timeout_seconds,
+            record_history_chains=record_history_chains,
+        )
+
     async def wait_for(
         self,
         event: AstrMessageEvent,
@@ -160,12 +192,16 @@ class MessageCapability:
         record_history_chains: bool = False,
     ) -> None:
         """Wait for one later message in the current runtime-owned session."""
-        await self._execution.session_waiter_registry.wait_for(
+        wait = self.start_wait(
             event,
             handler,
             timeout_seconds=timeout_seconds,
             record_history_chains=record_history_chains,
         )
+        try:
+            await wait.future
+        finally:
+            wait.close()
 
     async def dispatch_waiter(self, event: AstrMessageEvent) -> bool:
         """Dispatch an inbound event to matching interactive waits."""
@@ -386,6 +422,10 @@ class ModelCapability:
         """Return configured embedding providers."""
         return tuple(self._execution.get_all_embedding_providers())
 
+    def rerank(self) -> tuple[RerankProvider, ...]:
+        """Return configured rerank providers."""
+        return tuple(self._execution.get_all_rerank_providers())
+
     def classifiers(self) -> tuple[ClassifierProvider, ...]:
         """Return configured typed classifier providers."""
         return tuple(self._execution.get_all_classifier_providers())
@@ -542,17 +582,9 @@ class PluginStorageCapability:
         self._preferences = preferences
         self._catalogs = catalogs
 
-    async def get(self, plugin_id: str, key: str, default: _VT = None) -> _VT:
-        """Read one key from a plugin's isolated KV namespace."""
-        return await self._preferences.get_async("plugin", plugin_id, key, default)
-
-    async def put(self, plugin_id: str, key: str, value: Any) -> None:
-        """Store one value in a plugin's isolated KV namespace."""
-        await self._preferences.put_async("plugin", plugin_id, key, value)
-
-    async def remove(self, plugin_id: str, key: str) -> None:
-        """Delete one key from a plugin's isolated KV namespace."""
-        await self._preferences.remove_async("plugin", plugin_id, key)
+    def for_plugin(self, plugin_id: str) -> PluginStorage:
+        """Return a KV storage handle bound to one plugin."""
+        return PluginStorage(plugin_id, self)
 
     def data_directory(self, plugin_name: str | None = None) -> Path:
         """Return and create a dedicated plugin data directory.
@@ -589,6 +621,122 @@ class PluginStorageCapability:
                 f"Unable to create directory {data_dir}: {exc!s}"
             ) from exc
         return data_dir.resolve()
+
+
+class PluginStorage:
+    """Persistent key-value storage bound to one plugin, including across awaits."""
+
+    __slots__ = ("_plugin_id", "_storage")
+
+    def __init__(self, plugin_id: str | None, storage: PluginStorageCapability) -> None:
+        """Bind the storage handle to its owner.
+
+        Args:
+            plugin_id: Full plugin identity captured from the current callback.
+            storage: Shared capability providing preference and directory access.
+
+        Raises:
+            RuntimeError: No plugin is active.
+        """
+        # An absent scope ID would turn a range read into a cross-plugin query.
+        if not plugin_id:
+            raise RuntimeError("Access context.storage from a plugin callback")
+        self._plugin_id = plugin_id
+        self._storage = storage
+
+    @staticmethod
+    def _validate_key(key: str) -> str:
+        # None is a wildcard for preference queries. Never pass it as a key.
+        if not isinstance(key, str):
+            raise TypeError("Storage keys must be strings")
+        return key
+
+    async def get(self, key: str, default: Any = None) -> Any:
+        """Read one value.
+
+        Args:
+            key: Storage key.
+            default: Fallback for a missing key.
+
+        Returns:
+            The stored value, including None, or the fallback.
+        """
+        return await self._storage._preferences.get_async(
+            "plugin",
+            self._plugin_id,
+            self._validate_key(key),
+            default,
+        )
+
+    async def set(self, key: str, value: JsonValue) -> None:
+        """Insert or replace a value.
+
+        Args:
+            key: Storage key.
+            value: JSON-compatible value to persist.
+
+        Raises:
+            ValueError: The value contains unsupported data.
+        """
+        # SharedPreferences updates its cache before the database serializes the value.
+        await self._storage._preferences.put_async(
+            "plugin",
+            self._plugin_id,
+            self._validate_key(key),
+            _JSON_VALUE.validate_python(value, strict=True),
+        )
+
+    async def delete(self, key: str) -> None:
+        """Delete a key if present.
+
+        Args:
+            key: Storage key.
+        """
+        await self._storage._preferences.remove_async(
+            "plugin",
+            self._plugin_id,
+            self._validate_key(key),
+        )
+
+    async def has(self, key: str) -> bool:
+        """Check whether a key exists without reading its value.
+
+        Args:
+            key: Storage key.
+
+        Returns:
+            True even if the stored value is None.
+        """
+        matches = await self._storage._preferences.count_async(
+            "plugin",
+            self._plugin_id,
+            key=self._validate_key(key),
+        )
+        return matches > 0
+
+    async def clear(self) -> None:
+        """Delete all KV entries belonging to this plugin."""
+        await self._storage._preferences.clear_async("plugin", self._plugin_id)
+
+    async def keys(self) -> list[str]:
+        """Return this plugin's keys in ascending order."""
+        return await self._storage._preferences.keys_async("plugin", self._plugin_id)
+
+    async def items(self) -> list[tuple[str, JsonValue]]:
+        """Return a snapshot of this plugin's key-value pairs ordered by key."""
+        rows = await self._storage._preferences.range_get_async(
+            "plugin",
+            self._plugin_id,
+        )
+        return sorted((row.key, row.value["val"]) for row in rows)
+
+    async def count(self) -> int:
+        """Return the number of keys belonging to this plugin."""
+        return await self._storage._preferences.count_async("plugin", self._plugin_id)
+
+    def data_directory(self, plugin_name: str | None = None) -> Path:
+        """Return and create a dedicated plugin data directory."""
+        return self._storage.data_directory(plugin_name)
 
 
 class ConfigurationCapability:
@@ -1452,6 +1600,25 @@ class RuntimeInfoCapability:
         """Disable a plugin through the runtime's lifecycle owner."""
         await self._require_plugin_control().turn_off_plugin(plugin_name)
 
+    async def reload_plugin(self, plugin_name: str) -> tuple[bool, str | None]:
+        """Reload a plugin by metadata name.
+
+        A plugin that is installed under ``data/plugins`` with a directory name
+        matching its metadata name is loaded on the first call.
+
+        Args:
+            plugin_name: Exact metadata name of the plugin.
+
+        Returns:
+            Whether the plugin loaded successfully and an error message on failure.
+        """
+        if not isinstance(plugin_name, str) or not plugin_name.strip():
+            return False, "A plugin name is required."
+        return await self._require_plugin_control().reload(
+            plugin_name,
+            load_if_missing=True,
+        )
+
     async def install_plugin(self, repo_url: str) -> None:
         """Install a plugin through the runtime's lifecycle owner."""
         await self._require_plugin_control().install_plugin(repo_url)
@@ -1613,7 +1780,7 @@ class PluginContext:
         messages: MessageCapability,
         models: ModelCapability,
         tools: ToolCapability,
-        storage: PluginStorageCapability,
+        storage: PluginStorageCapability | PluginStorage,
         preferences: PreferenceCapability,
         config: ConfigurationCapability,
         conversations: ConversationCapability,
@@ -1733,12 +1900,14 @@ class PluginContext:
         allow_core_actions: bool = False,
     ) -> PluginContext:
         """Create a plugin-scoped SDK view with a restricted authz capability."""
-
+        storage = self.storage
+        if not isinstance(storage, PluginStorageCapability):
+            raise RuntimeError("Cannot scope an already plugin-scoped context")
         return PluginContext(
             messages=self.messages,
             models=self.models,
             tools=self.tools,
-            storage=self.storage,
+            storage=storage.for_plugin(plugin_id),
             preferences=self.preferences,
             config=self.config,
             conversations=self.conversations,
@@ -1770,7 +1939,9 @@ class PluginContext:
         facades retain a direct catalog reference; the remaining facades call
         their execution context and therefore follow its live catalog assignment.
         """
-        self.storage._catalogs = catalogs
+        storage = self.storage
+        if isinstance(storage, PluginStorageCapability):
+            storage._catalogs = catalogs
         self.runtime_info._catalogs = catalogs
         self.i18n._catalogs = catalogs
 
@@ -1794,6 +1965,7 @@ __all__ = [
     "PluginContext",
     "PluginInfo",
     "PluginLifecycleControl",
+    "PluginStorage",
     "PluginStorageCapability",
     "PreferenceCapability",
     "RenderingCapability",

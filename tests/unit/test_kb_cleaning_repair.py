@@ -61,3 +61,47 @@ async def test_malformed_reply_then_valid_reply_uses_the_valid_repair():
     assert result == ["fixed"]
     assert provider.calls == 2
     assert provider.retry_limits == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_clean_and_rechunk_fallbacks_forward_chunk_parameters():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from astrbot.core.knowledge_base._kb_helper_cleaning import (
+        clean_and_rechunk_content,
+    )
+
+    chunker = MagicMock()
+    chunker.chunk = AsyncMock(return_value=["chunk"])
+
+    async def report_progress(*_args, **_kwargs) -> None:
+        return None
+
+    common = {
+        "content": "raw",
+        "url": "https://example.com",
+        "chunker": chunker,
+        "provider_manager": MagicMock(),
+        "report_progress": report_progress,
+        "enable_cleaning": True,
+        "chunk_size": 128,
+        "chunk_overlap": 16,
+    }
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            "astrbot.core.knowledge_base._kb_helper_cleaning.get_cleaning_provider",
+            AsyncMock(side_effect=RuntimeError("provider unavailable")),
+        )
+        assert await clean_and_rechunk_content(
+            **common, cleaning_provider_id="cleaner"
+        ) == ["chunk"]
+
+    assert await clean_and_rechunk_content(**common, cleaning_provider_id=None) == [
+        "chunk"
+    ]
+
+    assert chunker.chunk.await_args_list == [
+        (("raw",), {"chunk_size": 128, "chunk_overlap": 16}),
+        (("raw",), {"chunk_size": 128, "chunk_overlap": 16}),
+    ]

@@ -4,7 +4,9 @@
       <div class="page-header__copy">
         <h1 class="page-header__title">
           {{ greetingText }}
-          <span class="overview-greeting__emoji">{{ greetingEmoji }}</span>
+          <span class="overview-greeting__emoji" aria-hidden="true">{{
+            greetingEmoji
+          }}</span>
         </h1>
         <p class="page-header__subtitle">{{ tm('subtitle') }}</p>
       </div>
@@ -245,18 +247,13 @@ import OverviewSystemStats from '@/components/overview/OverviewSystemStats.vue';
 import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
 import ProviderConfigDialog from '@/components/chat/ProviderConfigDialog.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
-import {
-  configProfileApi,
-  providerApi,
-  statsApi,
-  systemConfigApi,
-} from '@/api/v1';
+import { providerApi, statsApi, systemConfigApi } from '@/api/v1';
 import type { StatsDailyUsage, StatsSystemResources } from '@/api/v1';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { docsHref } from '@/utils/docsHref';
 import { resolveErrorMessage } from '@/utils/errorUtils';
-import { runConfigMutationWithStepUp, stepUpHeaders } from '@/utils/stepUp';
+import { useDefaultProfileUpdate } from '@/composables/useConfigProfileSave';
 import { useToast } from '@/utils/toast';
 
 type StepState = 'pending' | 'completed' | 'skipped';
@@ -327,6 +324,8 @@ const {
   submitStepUp,
   cancelStepUp,
 } = useDashboardStepUp();
+const defaultProfile =
+  useDefaultProfileUpdate<DefaultConfigPayload>(requestStepUp);
 
 const helpLinks = [
   {
@@ -554,13 +553,6 @@ async function loadPlatformConfigBase() {
   platformConfigData.value = payload.config || {};
 }
 
-async function fetchDefaultConfig(): Promise<DefaultConfigPayload> {
-  const res = await configProfileApi.get('default');
-  const payload = res.data?.data as
-    { config?: DefaultConfigPayload } | undefined;
-  return payload?.config || {};
-}
-
 function getChatProvidersFromTemplatePayload(payload: ProviderTemplatePayload) {
   const providers = payload?.providers || [];
   return providers.filter(
@@ -591,7 +583,7 @@ async function syncDefaultConfigProviderIfNeeded() {
   const targetProviderId = pickDefaultProviderId(providers);
   if (!targetProviderId) return;
 
-  const configData = await fetchDefaultConfig();
+  const { config: configData, revision } = await defaultProfile.read();
   if (configData?.agent_runner?.runner_type !== 'local') {
     return;
   }
@@ -602,16 +594,7 @@ async function syncDefaultConfigProviderIfNeeded() {
 
   modelConfig.provider_id = targetProviderId;
 
-  const updateRes = await runConfigMutationWithStepUp(
-    (stepUp) =>
-      configProfileApi.update(
-        'default',
-        configData,
-        stepUp ? { headers: stepUpHeaders(stepUp) } : undefined,
-      ),
-    'default',
-    requestStepUp,
-  );
+  const updateRes = await defaultProfile.update(configData, revision);
   if (!updateRes) {
     return;
   }
@@ -651,7 +634,7 @@ const computerAccessOptions = computed(() => [
 async function saveComputerAccessRuntime() {
   savingComputerAccess.value = true;
   try {
-    const configData = await fetchDefaultConfig();
+    const { config: configData, revision } = await defaultProfile.read();
     if (!configData.provider_settings) {
       configData.provider_settings = {};
     }
@@ -659,16 +642,7 @@ async function saveComputerAccessRuntime() {
     configData.provider_settings.computer_use_runtime =
       computerAccessRuntime.value;
 
-    const updateRes = await runConfigMutationWithStepUp(
-      (stepUp) =>
-        configProfileApi.update(
-          'default',
-          configData,
-          stepUp ? { headers: stepUpHeaders(stepUp) } : undefined,
-        ),
-      'default',
-      requestStepUp,
-    );
+    const updateRes = await defaultProfile.update(configData, revision);
     if (!updateRes) {
       computerAccessRuntime.value = savedComputerAccessRuntime.value;
       return;
@@ -723,7 +697,7 @@ onMounted(async () => {
   }
 
   try {
-    const defaultConfig = await fetchDefaultConfig();
+    const { config: defaultConfig } = await defaultProfile.read();
     syncComputerAccessRuntime(defaultConfig);
   } catch (e) {
     console.error(e);

@@ -3,11 +3,13 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 import pytest
 
-from astrbot import __version__
 from astrbot.core.platform.sources.weixin_oc.weixin_oc_client import (
+    ILINK_APP_HEADERS,
     ILINK_APP_ID,
+    ILINK_BASE_INFO,
+    ILINK_VERSION,
     WeixinOCClient,
-    build_base_info,
+    WeixinOCUnavailable,
     is_allowed_weixin_https_url,
     resolve_weixin_https_base_url,
 )
@@ -28,17 +30,27 @@ def _client() -> WeixinOCClient:
     )
 
 
-def test_build_base_info_includes_version_and_bot_agent():
-    info = build_base_info()
-    assert info["channel_version"] == __version__
-    assert info["bot_agent"] == f"AstrBot/{__version__}"
+def test_ilink_constants_match_openclaw_weixin_protocol():
+    assert ILINK_VERSION == (2, 4, 10)
+    assert ILINK_APP_ID == "bot"
+    assert ILINK_APP_HEADERS == {
+        "iLink-App-Id": "bot",
+        "iLink-App-ClientVersion": str(int.from_bytes(bytes(ILINK_VERSION), "big")),
+    }
+    assert ILINK_BASE_INFO == {
+        "channel_version": "2.4.10",
+        "bot_agent": "AstrBot",
+    }
 
 
 def test_authenticated_headers_include_ilink_app_fields():
     client = _client()
     headers = client._build_base_headers(token_required=True)
     assert headers["iLink-App-Id"] == ILINK_APP_ID
-    assert headers["iLink-App-ClientVersion"] == client.client_version
+    assert (
+        headers["iLink-App-ClientVersion"]
+        == ILINK_APP_HEADERS["iLink-App-ClientVersion"]
+    )
     assert headers["Authorization"] == "Bearer bot-token"
     assert headers["AuthorizationType"] == "ilink_bot_token"
 
@@ -49,10 +61,7 @@ def test_qr_status_headers_omit_authorization():
         token_required=False,
         include_auth_headers=False,
     )
-    assert headers == {
-        "iLink-App-Id": ILINK_APP_ID,
-        "iLink-App-ClientVersion": client.client_version,
-    }
+    assert headers == ILINK_APP_HEADERS
 
 
 @pytest.mark.asyncio
@@ -217,3 +226,73 @@ async def test_upload_to_cdn_retries_transport_error(tmp_path, monkeypatch):
 
     assert download_param == "download-param"
     assert session.post.call_count == 2
+
+
+def _request_response(status: int, text: str = "") -> AsyncMock:
+    response = AsyncMock()
+    response.status = status
+    response.text = AsyncMock(return_value=text)
+    response.__aenter__.return_value = response
+    response.__aexit__.return_value = False
+    return response
+
+
+@pytest.mark.asyncio
+async def test_attach_base_info_uses_ilink_base_info():
+    client = _client()
+    response = _request_response(200, "{}")
+    session = MagicMock()
+    session.closed = False
+    session.request.return_value = response
+    client._http_session = session
+
+    payload = await client.notify_start()
+
+    assert payload == {}
+    call = session.request.call_args
+    assert call.kwargs["json"] == {"base_info": ILINK_BASE_INFO}
+    assert call.kwargs["allow_redirects"] is False
+    assert call.kwargs["headers"]["Authorization"] == "Bearer bot-token"
+
+
+@pytest.mark.asyncio
+async def test_login_requests_bind_params_and_reject_http_errors():
+    client = _client()
+    response = _request_response(200, '{"status": "wait"}')
+    session = MagicMock()
+    session.closed = False
+    session.request.return_value = response
+    client._http_session = session
+
+    payload = await client.get_bot_qrcode("3", ["token-a"])
+    assert payload == {"status": "wait"}
+    call = session.request.call_args
+    assert call.args[0] == "POST"
+    assert call.kwargs["params"] == {"bot_type": "3"}
+    assert call.kwargs["json"] == {"local_token_list": ["token-a"]}
+    assert call.kwargs["allow_redirects"] is False
+    assert call.kwargs["headers"]["Content-Type"] == "application/json"
+
+    status_payload = await client.get_qrcode_status(
+        "qr-1",
+        verify_code="1234",
+        timeout_ms=1_000,
+        base_url="https://ilink-b.weixin.qq.com",
+    )
+    assert status_payload == {"status": "wait"}
+    call = session.request.call_args
+    assert call.args[0] == "GET"
+    assert call.args[1] == "https://ilink-b.weixin.qq.com/ilink/bot/get_qrcode_status"
+    assert call.kwargs["params"] == {"qrcode": "qr-1", "verify_code": "1234"}
+    assert call.kwargs["allow_redirects"] is False
+    assert "Authorization" not in call.kwargs["headers"]
+
+    session.request.return_value = _request_response(302, "secret-body")
+    with pytest.raises(RuntimeError, match="HTTP 302") as exc_info:
+        await client.get_qrcode_status("qr-1", timeout_ms=1_000)
+    assert "secret-body" not in str(exc_info.value)
+
+    session.request.return_value = _request_response(503, "secret-body")
+    with pytest.raises(WeixinOCUnavailable, match="HTTP 503") as unavailable:
+        await client.get_bot_qrcode("3")
+    assert "secret-body" not in str(unavailable.value)

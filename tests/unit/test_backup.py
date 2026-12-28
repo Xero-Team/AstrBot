@@ -1,9 +1,13 @@
 """备份功能单元测试"""
 
+import asyncio
 import hashlib
 import json
 import os
 import re
+import shutil
+import threading
+import warnings
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -44,7 +48,9 @@ from astrbot.core.db.po import (
     UmoSender,
 )
 from astrbot.core.db.sqlite import SQLiteDatabase
+from astrbot.dashboard.api.backups import list_backups
 from astrbot.dashboard.services.backup_service import (
+    BackupService,
     generate_unique_filename,
     secure_filename,
 )
@@ -259,6 +265,221 @@ class TestAstrBotExporter:
             assert "manifest.json" in namelist
             assert "databases/main_db.json" in namelist
             assert "config/cmd_config.json" in namelist
+
+    @pytest.mark.asyncio
+    async def test_main_db_export_failure_aborts_and_preserves_concurrent_archive(
+        self, temp_backup_dir, tmp_path, monkeypatch
+    ):
+        """A table export error aborts and removes only its own partial ZIP."""
+        empty = MagicMock()
+        empty.scalars.return_value.all.return_value = []
+        ok_db, bad_db = MagicMock(), MagicMock()
+        ok_db.get_db.return_value.__aenter__ = AsyncMock(
+            return_value=AsyncMock(execute=AsyncMock(return_value=empty))
+        )
+        bad_db.get_db.return_value.__aenter__ = AsyncMock(
+            return_value=AsyncMock(
+                execute=AsyncMock(side_effect=[None, RuntimeError("boom")])
+            )
+        )
+        monkeypatch.setattr(
+            "astrbot.core.backup.exporter.get_backup_directories", lambda: {}
+        )
+        fixed = MagicMock(now=MagicMock(return_value=datetime(2026, 1, 2, 3, 4, 5)))
+        monkeypatch.setattr("astrbot.core.backup.exporter.datetime", fixed)
+
+        cfg = str(tmp_path / "missing.json")
+        ok_res, bad_res = await asyncio.gather(
+            AstrBotExporter(ok_db, config_path=cfg).export_all(str(temp_backup_dir)),
+            AstrBotExporter(bad_db, config_path=cfg).export_all(str(temp_backup_dir)),
+            return_exceptions=True,
+        )
+        assert isinstance(bad_res, RuntimeError)
+        assert isinstance(ok_res, str) and list(temp_backup_dir.glob("*.zip")) == [
+            Path(ok_res)
+        ]
+
+    @pytest.mark.asyncio
+    async def test_export_all_streams_sqlite_off_event_loop(
+        self, temp_backup_dir, tmp_path, monkeypatch
+    ):
+        """SQLite streaming runs off the event loop with consistent WAL snapshot."""
+        import threading
+        from datetime import UTC
+
+        source, target = (
+            SQLiteDatabase(str(tmp_path / "source.db")),
+            SQLiteDatabase(str(tmp_path / "target.db")),
+        )
+        monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+        monkeypatch.setattr("astrbot.core.backup.exporter.MAIN_DB_STREAM_BATCH_SIZE", 5)
+        monkeypatch.setattr(
+            "astrbot.core.backup.exporter.get_backup_directories", lambda: {}
+        )
+        monkeypatch.setattr(
+            "astrbot.core.backup._importer_files.get_backup_directories", lambda: {}
+        )
+        try:
+            now = datetime.now(UTC)
+            async with source.get_db() as s, s.begin():
+                for i in range(12):
+                    s.add(
+                        po.PlatformStat(
+                            timestamp=now,
+                            platform_id=f"p{i}",
+                            platform_type="qq",
+                            count=i,
+                        )
+                    )
+                s.add(
+                    po.Preference(
+                        scope="global",
+                        scope_id="global",
+                        key="before",
+                        value={"label": "中文"},
+                    )
+                )
+
+            exporter = AstrBotExporter(
+                source, config_path=str(tmp_path / "missing.json")
+            )
+            loop, loop_tid = asyncio.get_running_loop(), threading.get_ident()
+            worker_tids, reached, allow, orig = (
+                set(),
+                asyncio.Event(),
+                threading.Event(),
+                exporter._model_to_dict,
+            )
+
+            def gated(record):
+                worker_tids.add(threading.get_ident())
+                if not reached.is_set():
+                    loop.call_soon_threadsafe(reached.set)
+                    assert allow.wait(timeout=5.0), "Event loop was blocked"
+                return orig(record)
+
+            monkeypatch.setattr(exporter, "_model_to_dict", gated)
+            stages: list[str] = []
+
+            async def on_progress(stage, *_):
+                stages.append(stage)
+
+            task = asyncio.create_task(
+                exporter.export_all(str(temp_backup_dir), on_progress)
+            )
+            try:
+                await asyncio.wait_for(reached.wait(), timeout=5.0)
+                async with source.get_db() as s, s.begin():
+                    s.add(
+                        po.Preference(
+                            scope="global",
+                            scope_id="global",
+                            key="after",
+                            value={"v": 2},
+                        )
+                    )
+                allow.set()
+                zip_path = await task
+            finally:
+                allow.set()
+                if not task.done():
+                    await asyncio.gather(task, return_exceptions=True)
+
+            assert worker_tids and loop_tid not in worker_tids
+            assert "main_db" in stages and "manifest" in stages
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                manifest = json.loads(zf.read("manifest.json"))
+                raw = zf.read("databases/main_db.json")
+                assert manifest["statistics"]["main_db"]["platform_stats"] == 12
+                assert manifest["statistics"]["main_db"]["preferences"] == 1
+                assert (
+                    manifest["checksums"]["databases/main_db.json"]
+                    == "sha256:" + hashlib.sha256(raw).hexdigest()
+                )
+
+            res = await AstrBotImporter(
+                target, config_path=str(tmp_path / "missing.json")
+            ).import_all(zip_path)
+            assert res.success, res.errors
+            async with target.get_db() as s:
+                assert (
+                    len((await s.execute(select(po.PlatformStat))).scalars().all())
+                    == 12
+                )
+                prefs = (await s.execute(select(po.Preference))).scalars().all()
+                assert {r.key: r.value for r in prefs} == {"before": {"label": "中文"}}
+        finally:
+            await source.engine.dispose()
+            await target.engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_export_all_cancellation_cleans_up_partial_zip(
+        self, temp_backup_dir, tmp_path, monkeypatch
+    ):
+        """Cancelling an in-flight export waits for worker exit and removes partial ZIP."""
+        import threading
+
+        source = SQLiteDatabase(str(tmp_path / "source.db"))
+        monkeypatch.setattr("astrbot.core.backup.exporter.MAIN_DB_STREAM_BATCH_SIZE", 2)
+        monkeypatch.setattr(
+            "astrbot.core.backup.exporter.get_backup_directories", lambda: {}
+        )
+        try:
+            async with source.get_db() as s, s.begin():
+                for i in range(6):
+                    s.add(
+                        po.Preference(
+                            scope="global",
+                            scope_id="global",
+                            key=f"c{i}",
+                            value={"i": i},
+                        )
+                    )
+
+            exporter = AstrBotExporter(
+                source, config_path=str(tmp_path / "missing.json")
+            )
+            loop = asyncio.get_running_loop()
+            reached, allow, exited = (
+                asyncio.Event(),
+                threading.Event(),
+                threading.Event(),
+            )
+            orig_dump, orig_sync = exporter._model_to_dict, exporter._export_all_sync
+
+            def tracked_sync(*args, **kwargs):
+                try:
+                    return orig_sync(*args, **kwargs)
+                finally:
+                    exited.set()
+
+            def gated(record):
+                if not reached.is_set():
+                    loop.call_soon_threadsafe(reached.set)
+                    allow.wait(timeout=5.0)
+                return orig_dump(record)
+
+            monkeypatch.setattr(exporter, "_export_all_sync", tracked_sync)
+            monkeypatch.setattr(exporter, "_model_to_dict", gated)
+
+            task = asyncio.create_task(exporter.export_all(str(temp_backup_dir)))
+            try:
+                await asyncio.wait_for(reached.wait(), timeout=5.0)
+                task.cancel()
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert not task.done() and not exited.is_set()
+                allow.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert exited.is_set()
+                assert list(temp_backup_dir.glob("*.zip")) == []
+            finally:
+                allow.set()
+                if not task.done():
+                    await asyncio.gather(task, return_exceptions=True)
+        finally:
+            await source.engine.dispose()
 
 
 class TestAstrBotImporter:
@@ -680,9 +901,7 @@ class TestAstrBotImporter:
         assert any("主版本不兼容" in err for err in result.errors)
 
     @pytest.mark.asyncio
-    async def test_import_replace_fails_when_clear_main_db_fails(
-        self, mock_main_db, tmp_path
-    ):
+    async def test_import_replace_fails_when_clear_main_db_fails(self, tmp_path):
         """测试 replace 模式下主库清空失败会直接终止导入"""
         zip_path = tmp_path / "valid_backup.zip"
         manifest = {
@@ -695,17 +914,202 @@ class TestAstrBotImporter:
             zf.writestr("manifest.json", json.dumps(manifest))
             zf.writestr("databases/main_db.json", json.dumps(main_data))
 
-        importer = AstrBotImporter(main_db=mock_main_db)
-        importer._clear_main_db = AsyncMock(
-            side_effect=DatabaseClearError("清空表 platform_stats 失败: db locked")
+        db = SQLiteDatabase(str(tmp_path / "main.db"))
+        await db.initialize()
+        try:
+            async with db.get_db() as session, session.begin():
+                session.add(UmoAlias(umo="keep", creator_sender_id="u1"))
+            importer = AstrBotImporter(
+                main_db=db, config_path=str(tmp_path / "cmd_config.json")
+            )
+            importer._clear_main_db = AsyncMock(
+                side_effect=DatabaseClearError("清空表 platform_stats 失败: db locked")
+            )
+            importer._import_main_database = AsyncMock(return_value={})
+
+            result = await importer.import_all(str(zip_path), mode="replace")
+
+            assert result.success is False
+            assert result.errors == ["清空主数据库失败"]
+            importer._import_main_database.assert_not_awaited()
+            async with db.get_db() as session:
+                rows = (await session.execute(select(UmoAlias))).scalars().all()
+            assert [row.umo for row in rows] == ["keep"]
+        finally:
+            await db.engine.dispose()
+
+
+class TestBackupListing:
+    """Backup listing must use metadata from the archive it actually read."""
+
+    @staticmethod
+    def _listing_service(backup_dir: Path) -> BackupService:
+        service = BackupService.__new__(BackupService)
+        service.backup_dir = str(backup_dir)
+        service.chunked_uploads = SimpleNamespace(
+            ensure_cleanup_task_started=lambda: None
         )
-        importer._import_main_database = AsyncMock(return_value={})
+        return service
 
-        result = await importer.import_all(str(zip_path), mode="replace")
+    @pytest.mark.asyncio
+    async def test_list_backups_reads_zip_manifests_off_the_event_loop(
+        self, temp_backup_dir, monkeypatch
+    ):
+        for filename in ("alpha.zip", "beta.zip"):
+            with zipfile.ZipFile(temp_backup_dir / filename, "w") as archive:
+                archive.writestr(
+                    "manifest.json",
+                    json.dumps({"origin": "exported", "astrbot_version": "4.0.0"}),
+                )
 
-        assert result.success is False
-        assert result.errors == ["清空主数据库失败"]
-        importer._import_main_database.assert_not_awaited()
+        original_read = zipfile.ZipFile.read
+        manifest_reads: list[tuple[str, int]] = []
+
+        def record_manifest_thread(archive, name, pwd=None):
+            if name == "manifest.json":
+                manifest_reads.append(
+                    (Path(str(archive.filename)).name, threading.get_ident())
+                )
+            return original_read(archive, name, pwd)
+
+        monkeypatch.setattr(zipfile.ZipFile, "read", record_manifest_thread)
+        service = self._listing_service(temp_backup_dir)
+        loop_thread = threading.get_ident()
+        response = await list_backups(
+            page=1, page_size=10, _auth=object(), service=service
+        )
+
+        assert response["status"] == "ok"
+        assert response["data"]["total"] == 2
+        assert sorted(name for name, _ in manifest_reads) == ["alpha.zip", "beta.zip"]
+        assert all(thread != loop_thread for _, thread in manifest_reads)
+
+    @pytest.mark.asyncio
+    async def test_list_backups_starts_upload_cleanup_on_the_event_loop(
+        self, temp_backup_dir
+    ):
+        with zipfile.ZipFile(temp_backup_dir / "delta.zip", "w") as archive:
+            archive.writestr(
+                "manifest.json",
+                json.dumps({"origin": "exported", "astrbot_version": "4.0.0"}),
+            )
+        started_threads: list[int] = []
+
+        async def noop_cleanup() -> None:
+            return None
+
+        def record_cleanup_thread() -> None:
+            started_threads.append(threading.get_ident())
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            loop.create_task(noop_cleanup())
+
+        service = self._listing_service(temp_backup_dir)
+        service.chunked_uploads = SimpleNamespace(
+            ensure_cleanup_task_started=record_cleanup_thread
+        )
+        loop_thread = threading.get_ident()
+        response = await list_backups(
+            page=1, page_size=10, _auth=object(), service=service
+        )
+
+        assert response["status"] == "ok"
+        assert started_threads and started_threads[0] == loop_thread
+
+    @pytest.mark.asyncio
+    async def test_shutdown_stops_owned_upload_cleanup_task(self, tmp_path):
+        from astrbot.dashboard.services.chunked_upload_service import (
+            ChunkedUploadService,
+        )
+
+        service = BackupService.__new__(BackupService)
+        service.chunked_uploads = ChunkedUploadService(tmp_path / ".chunks")
+        service.chunked_uploads.ensure_cleanup_task_started()
+        task = service.chunked_uploads._cleanup_task
+        assert task is not None and not task.done()
+
+        await service.shutdown()
+
+        assert task.done()
+        assert service.chunked_uploads._cleanup_task is None
+
+    @pytest.mark.parametrize("valid_zip", [False, True])
+    def test_list_backups_skips_archive_without_readable_manifest(
+        self, temp_backup_dir, valid_zip
+    ):
+        """Unreadable archives and archives without manifests are omitted."""
+        invalid = temp_backup_dir / "invalid.zip"
+        if valid_zip:
+            with zipfile.ZipFile(invalid, "w") as archive:
+                archive.writestr("not-manifest.txt", "payload")
+        else:
+            invalid.write_bytes(b"not a zip archive")
+
+        survivor = temp_backup_dir / "survivor.zip"
+        with zipfile.ZipFile(survivor, "w") as archive:
+            archive.writestr(
+                "manifest.json",
+                json.dumps({"origin": "exported", "astrbot_version": "4.0.0"}),
+            )
+
+        result = self._listing_service(temp_backup_dir).list_backups(
+            page=1, page_size=10
+        )
+
+        assert [item["filename"] for item in result["items"]] == ["survivor.zip"]
+        assert result["total"] == 1
+
+    @pytest.mark.parametrize("replace_archive", [False, True])
+    def test_list_backups_skips_archive_changed_after_manifest_read(
+        self, temp_backup_dir, monkeypatch, replace_archive
+    ):
+        """A vanished or replaced archive must not produce a stale listing row."""
+        victim = temp_backup_dir / "victim.zip"
+        survivor = temp_backup_dir / "survivor.zip"
+        for path in (victim, survivor):
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(
+                    "manifest.json",
+                    json.dumps(
+                        {
+                            "origin": "exported",
+                            "astrbot_version": "4.0.0",
+                        }
+                    ),
+                )
+
+        service = self._listing_service(temp_backup_dir)
+
+        manifest_read = False
+        real_read = zipfile.ZipFile.read
+
+        def read_then_race(archive, name, *args, **kwargs):
+            nonlocal manifest_read
+            data = real_read(archive, name, *args, **kwargs)
+            if name == "manifest.json" and Path(archive.filename).name == victim.name:
+                manifest_read = True
+            return data
+
+        real_stat = os.stat
+
+        def racing_stat(path, *args, **kwargs):
+            if manifest_read and os.fspath(path) == str(victim):
+                if not replace_archive:
+                    raise FileNotFoundError(2, "No such file or directory", str(path))
+                values = list(real_stat(path, *args, **kwargs))
+                values[1] += 1
+                return os.stat_result(values)
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(zipfile.ZipFile, "read", read_then_race)
+        monkeypatch.setattr(os, "stat", racing_stat)
+
+        result = service.list_backups(page=1, page_size=10)
+
+        assert [item["filename"] for item in result["items"]] == ["survivor.zip"]
+        assert result["total"] == 1
 
 
 class TestSecureFilename:
@@ -1459,12 +1863,10 @@ async def test_kb_source_blobs_export_import_roundtrip(tmp_path):
     (files_dir / "doc-1").write_bytes(b"stored source unique")
     (files_dir / "doc-1.staging").write_bytes(b"staging leftover")
     (files_dir / "doc-1.bak").write_bytes(b"bak leftover")
-    helper = MagicMock()
-    helper.kb_files_dir = files_dir
     exporter = AstrBotExporter.__new__(AstrBotExporter)
     zip_path = tmp_path / "backup.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
-        await exporter._export_kb_source_files(zf, helper, kb_id)
+        exporter._export_kb_source_files(zf, kb_id, files_dir)
         names = zf.namelist()
         assert f"files/kb_files/{kb_id}/doc-1" in names
         assert f"files/kb_files/{kb_id}/doc-1.staging" not in names
@@ -1554,7 +1956,7 @@ async def test_restored_source_blob_can_reindex(tmp_path):
         exporter = AstrBotExporter.__new__(AstrBotExporter)
         zip_path = tmp_path / "kb.zip"
         with zipfile.ZipFile(zip_path, "w") as zf:
-            await exporter._export_kb_source_files(zf, helper, helper.kb.kb_id)
+            exporter._export_kb_source_files(zf, helper.kb.kb_id, helper.kb_files_dir)
         blob = helper.kb_files_dir / uploaded.document.doc_id
         blob.unlink()
         importer = AstrBotImporter.__new__(AstrBotImporter)
@@ -1584,10 +1986,11 @@ async def test_backup_round_trips_backend_vector_index(tmp_path, filename):
     (kb_dir / filename).write_bytes(b"vector-index")
 
     zip_path = tmp_path / "kb-index.zip"
+    snapshot = tmp_path / f"snapshot-{filename}"
+    snapshot.write_bytes(b"vector-index")
     exporter = AstrBotExporter.__new__(AstrBotExporter)
-    helper = SimpleNamespace(kb_dir=kb_dir)
     with zipfile.ZipFile(zip_path, "w") as zf:
-        await exporter._export_kb_vector_index(zf, helper, kb_id)
+        exporter._export_kb_vector_index(zf, kb_id, [(filename, snapshot)])
     with zipfile.ZipFile(zip_path) as zf:
         assert f"databases/kb_{kb_id}/{filename}" in zf.namelist()
 
@@ -1784,7 +2187,7 @@ async def test_export_kb_metadata_fails_the_backup_on_table_error():
             return None
 
     session = MagicMock()
-    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+    session.execute = AsyncMock(side_effect=[None, RuntimeError("db down")])
     kb_manager = SimpleNamespace(
         kb_db=SimpleNamespace(get_db=lambda: _Context()),
     )
@@ -1974,7 +2377,7 @@ async def test_export_directories_skips_rebuildable_cache_dirs(tmp_path, monkeyp
     exporter = AstrBotExporter(main_db=MagicMock())
     zip_path = tmp_path / "backup.zip"
     with zipfile.ZipFile(zip_path, "w") as zf:
-        stats = await exporter._export_directories(zf)
+        stats = exporter._export_directories(zf)
         names = set(zf.namelist())
 
     assert "directories/plugins/demo/main.py" in names
@@ -2022,13 +2425,56 @@ async def test_export_directories_aggregates_unreadable_file_skips(
     )
     exporter = AstrBotExporter(main_db=MagicMock())
     with patch("astrbot.core.backup.exporter.logger.warning") as warning_mock:
-        stats = await exporter._export_directories(_FailingZip())
+        stats = exporter._export_directories(_FailingZip())
 
     assert stats["plugins"] == {"files": 0, "size": 0}
     warning_mock.assert_called_once()
     message = warning_mock.call_args.args[0]
     assert "skipped 7" in message
     assert message.count("file-") == 5
+
+
+@pytest.mark.asyncio
+async def test_export_directories_skips_transient_and_locked_runtime_files(
+    tmp_path, monkeypatch
+):
+    for name in ("uv.lock", "runtime.lock", "runtime.pid", "module.pyc"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(
+        "astrbot.core.backup.exporter.get_backup_directories",
+        lambda: {"test": tmp_path},
+    )
+
+    def write(path, _):
+        if str(path).endswith("runtime.lock"):
+            raise PermissionError("locked")
+
+    zf = MagicMock(write=MagicMock(side_effect=write))
+    with patch("astrbot.core.backup.exporter.logger.debug") as debug_mock:
+        stats = AstrBotExporter(MagicMock())._export_directories(zf)
+    written = {Path(call.args[0]).name for call in zf.write.call_args_list}
+    assert written == {"uv.lock", "runtime.lock"}
+    assert stats["test"] == {"files": 1, "size": len("uv.lock")}
+    assert any(
+        "Skipped locked runtime file" in call.args[0]
+        for call in debug_mock.call_args_list
+    )
+
+
+def test_platform_message_history_list_content_serialization():
+    content = [{"type": "Plain", "text": "hello"}]
+    record = po.PlatformMessageHistory(
+        platform_id="test", user_id="user", content=content
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        dumped = record.model_dump(mode="python")
+    assert dumped["content"] == content
+    assert not any(
+        issubclass(warning.category, UserWarning)
+        and "PydanticSerializationUnexpectedValue" in str(warning.message)
+        for warning in caught
+    )
 
 
 def test_should_skip_backup_dir_keeps_plugin_python_cache_package(tmp_path):
@@ -2045,3 +2491,647 @@ def test_should_skip_backup_dir_keeps_plugin_python_cache_package(tmp_path):
     assert _should_skip_backup_dir("plugin_data", parent / "demo", "cache") is True
     assert _should_skip_backup_dir("plugins", tmp_path, "__pycache__") is True
     assert _should_skip_backup_dir("plugins", tmp_path, "demo") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["exact", "faiss"])
+async def test_kb_restore_preserves_sparse_document_ids(tmp_path, backend):
+    """Restoring sparse KB documents preserves integer IDs for the vector store and FTS."""
+    if backend == "faiss":
+        pytest.importorskip("faiss")
+    from astrbot.core.db.vec_db import create_vector_store, vector_index_filename
+
+    orig_dir, rest_dir = tmp_path / "orig", tmp_path / "rest" / "kb1"
+    orig_dir.mkdir()
+    rest_dir.mkdir(parents=True)
+    vecs = {"alpha": [1.0, 0.0], "bravo": [0.5, 0.5], "charlie": [0.0, 1.0]}
+    provider = MagicMock(get_dim=MagicMock(return_value=2))
+    provider.get_embedding = AsyncMock(side_effect=lambda c: vecs[c])
+    index_filename = vector_index_filename(backend)
+    orig_index = str(orig_dir / index_filename)
+    rest_index = str(rest_dir / index_filename)
+
+    orig = create_vector_store(
+        backend,
+        doc_store_path=str(orig_dir / "doc.db"),
+        index_store_path=orig_index,
+        embedding_provider=provider,
+    )
+    await orig.initialize()
+    try:
+        for name in ("alpha", "bravo", "charlie"):
+            await orig.insert(name, id=name)
+        await orig.delete("bravo")
+        docs = await orig.document_storage.get_documents({})
+    finally:
+        await orig.close()
+
+    await AstrBotImporter(
+        MagicMock(), kb_root_dir=str(tmp_path / "rest")
+    )._import_kb_documents("kb1", rest_dir, {"documents": docs}, ImportResult())
+    shutil.copyfile(orig_index, rest_index)
+
+    rest = create_vector_store(
+        backend,
+        doc_store_path=str(rest_dir / "doc.db"),
+        index_store_path=rest_index,
+        embedding_provider=provider,
+    )
+    await rest.initialize()
+    try:
+        assert [r.data["doc_id"] for r in await rest.retrieve("charlie", k=1)] == [
+            "charlie"
+        ]
+        sparse = await rest.document_storage.search_sparse(["charlie"], limit=1)
+        assert [(d["id"], d["doc_id"]) for d in sparse] == [(3, "charlie")]
+        assert await rest.insert("alpha", id="delta") == 4
+    finally:
+        await rest.close()
+
+
+@pytest.mark.asyncio
+async def test_import_kb_documents_skips_malformed_document_rows(tmp_path):
+    from astrbot.core.db.vec_db.document_storage import DocumentStorage
+
+    kb_dir = tmp_path / "kb1"
+    kb_dir.mkdir()
+    docs = [
+        {"id": 1, "doc_id": "ok", "text": "first", "metadata": {}},
+        {"id": 1, "doc_id": "dup", "text": "duplicate", "metadata": {}},
+        {"id": 2, "doc_id": "ok2", "text": "second", "metadata": {}},
+    ]
+    result = ImportResult()
+
+    await AstrBotImporter(MagicMock(), kb_root_dir=str(tmp_path))._import_kb_documents(
+        "kb1", kb_dir, {"documents": docs}, result
+    )
+
+    assert result.warnings == ["导入知识库文档失败"]
+    storage = DocumentStorage(str(kb_dir / "doc.db"))
+    await storage.initialize()
+    try:
+        stored = await storage.get_documents({})
+        assert {doc["doc_id"] for doc in stored} == {"ok", "ok2"}
+    finally:
+        await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_pre_check_and_import_validate_archive_checksums(tmp_path, mock_main_db):
+    """Checksum metadata is validated before pre-check succeeds or import mutates."""
+    payload = json.dumps({"umo_aliases": []})
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    base_manifest = {
+        "version": BACKUP_MANIFEST_VERSION,
+        "astrbot_version": VERSION,
+        "tables": {"main_db": ["umo_aliases"]},
+    }
+
+    async def _assert_rejected(
+        filename: str,
+        checksums: object,
+        fragment: str,
+        *,
+        include_payload: bool = True,
+    ) -> None:
+        zip_path = tmp_path / filename
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr(
+                "manifest.json",
+                json.dumps({**base_manifest, "checksums": checksums}),
+            )
+            if include_payload:
+                zf.writestr("databases/main_db.json", payload)
+        importer = AstrBotImporter(main_db=mock_main_db)
+        pre = importer.pre_check(str(zip_path))
+        assert pre.valid is False
+        assert fragment in pre.error
+
+        result = await importer.import_all(str(zip_path))
+        assert result.success is False
+        assert any(fragment in err for err in result.errors)
+
+    await _assert_rejected(
+        "mismatch.zip",
+        {"databases/main_db.json": "sha256:" + "0" * 64},
+        "Checksum mismatch",
+    )
+    await _assert_rejected(
+        "missing.zip",
+        {"databases/main_db.json": f"sha256:{digest}"},
+        "missing checksummed file",
+        include_payload=False,
+    )
+    await _assert_rejected(
+        "malformed.zip",
+        {"databases/main_db.json": "md5:abc"},
+        "Unsupported checksum format",
+    )
+    await _assert_rejected(
+        "bad-container.zip",
+        ["databases/main_db.json"],
+        "Invalid checksums metadata",
+    )
+    await _assert_rejected(
+        "bad-entry.zip",
+        {"databases/main_db.json": 123},
+        "Invalid checksum entry",
+    )
+
+    valid_zip = tmp_path / "valid.zip"
+    with zipfile.ZipFile(valid_zip, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    **base_manifest,
+                    "checksums": {"databases/main_db.json": f"sha256:{digest}"},
+                }
+            ),
+        )
+        zf.writestr("databases/main_db.json", payload)
+    valid = AstrBotImporter(main_db=mock_main_db).pre_check(str(valid_zip))
+    assert valid.valid is True
+
+
+@pytest.mark.asyncio
+async def test_pre_check_and_import_reject_duplicate_payload_members(
+    tmp_path, mock_main_db
+):
+    """Duplicate non-manifest members are rejected before any restore."""
+    payload = json.dumps({"umo_aliases": []})
+    zip_path = tmp_path / "duplicate.zip"
+    manifest = {
+        "version": BACKUP_MANIFEST_VERSION,
+        "astrbot_version": VERSION,
+        "tables": {"main_db": ["umo_aliases"]},
+    }
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("databases/main_db.json", payload)
+        zf.writestr("databases/main_db.json", payload)
+
+    importer = AstrBotImporter(main_db=mock_main_db)
+    pre = importer.pre_check(str(zip_path))
+    assert pre.valid is False
+    assert "duplicate entry" in pre.error
+
+    result = await importer.import_all(str(zip_path))
+    assert result.success is False
+    assert any("duplicate entry" in err for err in result.errors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [{}, {"unknown_table": []}],
+    ids=["empty", "unknown-only"],
+)
+async def test_replace_rejects_empty_or_unknown_payload_without_clearing(
+    tmp_path, monkeypatch, payload
+):
+    """An empty or unrecognized main_db payload must not wipe existing rows."""
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    db = SQLiteDatabase(str(tmp_path / "main.db"))
+    await db.initialize()
+    try:
+        async with db.get_db() as session, session.begin():
+            session.add(
+                UmoAlias(
+                    umo="aiocqhttp:GroupMessage:1",
+                    creator_sender_id="sender-1",
+                )
+            )
+
+        zip_path = tmp_path / "empty-main.zip"
+        manifest = {
+            "version": BACKUP_MANIFEST_VERSION,
+            "astrbot_version": VERSION,
+            "tables": {"main_db": []},
+        }
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+            zf.writestr("databases/main_db.json", json.dumps(payload))
+
+        importer = AstrBotImporter(
+            main_db=db, config_path=str(tmp_path / "cmd_config.json")
+        )
+        result = await importer.import_all(str(zip_path))
+
+        assert result.success is False
+        assert "导入主数据库失败" in result.errors
+        async with db.get_db() as session:
+            rows = (await session.execute(select(UmoAlias))).scalars().all()
+        assert [row.umo for row in rows] == ["aiocqhttp:GroupMessage:1"]
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_replace_restore_rolls_back_real_delete_when_import_fails(
+    tmp_path, monkeypatch
+):
+    """A failure after real DELETEs inside the replace transaction rolls back."""
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    db = SQLiteDatabase(str(tmp_path / "main.db"))
+    await db.initialize()
+    try:
+        async with db.get_db() as session, session.begin():
+            session.add(UmoAlias(umo="keep", creator_sender_id="u1"))
+
+        zip_path = tmp_path / "main.zip"
+        manifest = {
+            "version": BACKUP_MANIFEST_VERSION,
+            "astrbot_version": VERSION,
+            "tables": {"main_db": ["umo_aliases"]},
+        }
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+            zf.writestr("databases/main_db.json", json.dumps({"umo_aliases": []}))
+
+        importer = AstrBotImporter(
+            main_db=db, config_path=str(tmp_path / "cmd_config.json")
+        )
+        rows_after_clear = []
+
+        async def fail_import(main_data, *, session=None, result=None):
+            rows_after_clear.extend(
+                (await session.execute(select(UmoAlias))).scalars().all()
+            )
+            raise RuntimeError("import write failed")
+
+        monkeypatch.setattr(importer, "_import_main_database", fail_import)
+        result = await importer.import_all(str(zip_path), mode="replace")
+
+        assert result.success is False
+        assert result.errors == ["导入主数据库失败"]
+        assert rows_after_clear == []
+        async with db.get_db() as session:
+            rows = (await session.execute(select(UmoAlias))).scalars().all()
+        assert [row.umo for row in rows] == ["keep"]
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_export_all_includes_unloaded_doc_db_index_media_and_sources(
+    tmp_path, monkeypatch
+):
+    """Unloaded or failed KBs still export their on-disk state and manifest files."""
+    from astrbot.core.db.vec_db.document_storage import DocumentStorage
+    from astrbot.core.knowledge_base.kb_db_sqlite import KBSQLiteDatabase
+    from astrbot.core.knowledge_base.models import KnowledgeBase
+
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        "astrbot.core.backup.exporter.get_backup_directories", lambda: {}
+    )
+    kb_id = "unloaded-kb"
+    kb_root = tmp_path / "kb_root"
+    kb_root.mkdir()
+    kb_dir = kb_root / kb_id
+    kb_dir.mkdir()
+    storage = DocumentStorage(str(kb_dir / "doc.db"))
+    await storage.initialize()
+    try:
+        await storage.insert_document(
+            doc_id="doc-1",
+            text="stored text",
+            metadata={"source": "test"},
+            integer_id=1,
+        )
+    finally:
+        await storage.close()
+    (kb_dir / "index.npz").write_bytes(b"exact-index")
+    media_file = kb_dir / "medias" / kb_id / "doc-1" / "image.png"
+    media_file.parent.mkdir(parents=True)
+    media_file.write_bytes(b"png")
+    source_file = kb_dir / "files" / kb_id / "doc-1"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_bytes(b"source-blob")
+
+    db = KBSQLiteDatabase(str(kb_root / "kb.db"))
+    await db.initialize()
+    try:
+        async with db.get_db() as session, session.begin():
+            session.add(KnowledgeBase(kb_id=kb_id, kb_name="Unloaded KB"))
+
+        exporter = AstrBotExporter(
+            main_db=MagicMock(),
+            kb_manager=SimpleNamespace(kb_insts={}, kb_db=db),
+            config_path=str(tmp_path / "missing-config.json"),
+        )
+        exporter._export_main_database = AsyncMock(return_value={})
+        zip_path = await exporter.export_all(output_dir=str(tmp_path / "backups"))
+        with zipfile.ZipFile(zip_path) as zf:
+            names = set(zf.namelist())
+            documents = json.loads(zf.read(f"databases/kb_{kb_id}/documents.json"))
+            manifest = json.loads(zf.read("manifest.json"))
+        assert f"databases/kb_{kb_id}/documents.json" in names
+        assert f"databases/kb_{kb_id}/index.npz" in names
+        assert f"files/kb_media/{kb_id}/medias/{kb_id}/doc-1/image.png" in names
+        assert f"files/kb_files/{kb_id}/doc-1" in names
+        assert [doc["doc_id"] for doc in documents["documents"]] == ["doc-1"]
+        assert manifest["has_knowledge_bases"] is True
+        assert manifest["tables"]["kb_documents"] == {kb_id: "documents"}
+        assert manifest["files"]["kb_media"] == {kb_id: ["image.png"]}
+
+        from astrbot.core.backup.exporter import AstrBotExporter as ExporterCls
+
+        ready_exporter = ExporterCls.__new__(ExporterCls)
+        with pytest.raises(FileNotFoundError, match="doc.db"):
+            await ready_exporter._export_kb_documents(
+                None, kb_dir=tmp_path / "missing-kb", expect_documents=True
+            )
+    finally:
+        await db.close()
+
+
+def test_resolve_safe_kb_dir_rejects_symlinks_and_reserved_names(tmp_path):
+    from astrbot.core.backup.constants import resolve_safe_kb_dir
+
+    root = tmp_path / "kbs"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if os.name != "nt":
+        (root / "link").symlink_to(outside, target_is_directory=True)
+        assert resolve_safe_kb_dir(root, "link") is None
+    for reserved in (
+        "kb.db",
+        "kb.db-wal",
+        "kb.db-shm",
+        "kb.db-journal",
+        "../escape",
+        "a/b",
+        "",
+        None,
+    ):
+        assert resolve_safe_kb_dir(root, reserved) is None
+    assert resolve_safe_kb_dir(root, "valid-id_1") == (root / "valid-id_1").resolve()
+
+
+@pytest.mark.asyncio
+async def test_clear_kb_data_removes_stale_kb_dirs_and_preserves_sidecars(tmp_path):
+    class _Begin:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class _Result:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [SimpleNamespace(kb_id="known-kb")]
+
+    class _Session:
+        def begin(self):
+            return _Begin()
+
+        async def execute(self, _statement):
+            return _Result()
+
+    class _SessionContext:
+        async def __aenter__(self):
+            return _Session()
+
+        async def __aexit__(self, *_args):
+            return False
+
+    root = tmp_path / "kb_root"
+    root.mkdir()
+    kb_db = SimpleNamespace(
+        db_path=str(root / "kb.db"),
+        get_db=lambda: _SessionContext(),
+    )
+    for name in ("kb.db", "kb.db-wal", "kb.db-shm", "kb.db-journal"):
+        (root / name).write_bytes(b"sqlite")
+    stale_doc = root / "stale-doc-kb"
+    stale_doc.mkdir()
+    (stale_doc / "doc.db").write_bytes(b"old")
+    stale_index = root / "stale-index-kb"
+    stale_index.mkdir()
+    (stale_index / "index.faiss").write_bytes(b"old")
+    known_dir = root / "known-kb"
+    known_dir.mkdir()
+    unrelated = root / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
+    unmarked = root / "unmarked-dir"
+    unmarked.mkdir()
+
+    manager = SimpleNamespace(kb_db=kb_db, kb_insts={})
+    importer = AstrBotImporter(main_db=MagicMock(), kb_manager=manager)
+    await importer._clear_kb_data()
+
+    assert not stale_doc.exists()
+    assert not stale_index.exists()
+    assert not known_dir.exists()
+    assert unrelated.is_dir()
+    assert (unrelated / "keep.txt").is_file()
+    assert unmarked.is_dir()
+    for name in ("kb.db", "kb.db-wal", "kb.db-shm", "kb.db-journal"):
+        assert (root / name).is_file()
+
+
+@pytest.mark.asyncio
+async def test_kb_media_import_only_restores_medias_subtree(tmp_path):
+    kb_id = "kb-media"
+    zip_path = tmp_path / "media.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(f"files/kb_media/{kb_id}/doc.db", b"evil")
+        zf.writestr(f"files/kb_media/{kb_id}/index.faiss", b"evil")
+        zf.writestr(f"files/kb_media/{kb_id}/medias/{kb_id}/doc-1/pic.png", b"png")
+    kb_dir = tmp_path / "restored" / kb_id
+    kb_dir.mkdir(parents=True)
+    importer = AstrBotImporter.__new__(AstrBotImporter)
+    result = ImportResult()
+    with zipfile.ZipFile(zip_path) as zf:
+        await importer._import_single_kb_media_files(zf, kb_id, kb_dir, result)
+
+    assert not (kb_dir / "doc.db").exists()
+    assert not (kb_dir / "index.faiss").exists()
+    restored = kb_dir / "medias" / kb_id / "doc-1" / "pic.png"
+    assert restored.read_bytes() == b"png"
+    assert result.errors == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs extra privileges")
+async def test_kb_media_import_rejects_symlinked_medias_root(tmp_path):
+    kb_id = "kb-link"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    kb_dir = tmp_path / "restored" / kb_id
+    kb_dir.mkdir(parents=True)
+    (kb_dir / "medias").symlink_to(outside, target_is_directory=True)
+    zip_path = tmp_path / "media.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(f"files/kb_media/{kb_id}/medias/{kb_id}/doc-1/pic.png", b"png")
+    importer = AstrBotImporter.__new__(AstrBotImporter)
+    result = ImportResult()
+    with zipfile.ZipFile(zip_path) as zf:
+        await importer._import_single_kb_media_files(zf, kb_id, kb_dir, result)
+
+    assert not (outside / kb_id / "doc-1" / "pic.png").exists()
+
+
+def test_generate_manifest_sets_config_and_kb_content_flags(
+    mock_main_db, mock_kb_manager, tmp_path
+):
+    exporter = AstrBotExporter(
+        main_db=mock_main_db,
+        kb_manager=mock_kb_manager,
+        config_path=str(tmp_path / "missing-config.json"),
+    )
+    manifest = exporter._generate_manifest(
+        {},
+        {"knowledge_bases": [], "kb_documents": [], "kb_media": []},
+        {},
+    )
+    assert manifest["has_config"] is False
+    assert manifest["has_knowledge_bases"] is False
+
+    exporter._add_checksum("config/cmd_config.json", "{}")
+    manifest = exporter._generate_manifest(
+        {},
+        {
+            "knowledge_bases": [{"kb_id": "kb1"}],
+            "kb_documents": [],
+            "kb_media": [],
+        },
+        {},
+    )
+    assert manifest["has_config"] is True
+    assert manifest["has_knowledge_bases"] is True
+
+
+@pytest.mark.asyncio
+async def test_pre_check_infers_content_flags_for_older_manifests(
+    tmp_path, mock_main_db
+):
+    zip_path = tmp_path / "older.zip"
+    manifest = {
+        "version": BACKUP_MANIFEST_VERSION,
+        "astrbot_version": VERSION,
+        "tables": {},
+    }
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("config/cmd_config.json", "{}")
+        zf.writestr("databases/kb_kb1/documents.json", "{}")
+
+    result = AstrBotImporter(main_db=mock_main_db).pre_check(str(zip_path))
+    assert result.valid is True
+    assert result.backup_summary["has_config"] is True
+    assert result.backup_summary["has_knowledge_bases"] is True
+
+    explicit_zip = tmp_path / "explicit.zip"
+    explicit_manifest = {
+        "version": BACKUP_MANIFEST_VERSION,
+        "astrbot_version": VERSION,
+        "tables": {},
+        "has_config": False,
+        "has_knowledge_bases": False,
+    }
+    with zipfile.ZipFile(explicit_zip, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(explicit_manifest))
+        zf.writestr("config/cmd_config.json", "{}")
+    explicit = AstrBotImporter(main_db=mock_main_db).pre_check(str(explicit_zip))
+    assert explicit.valid is True
+    assert explicit.backup_summary["has_config"] is False
+    assert explicit.backup_summary["has_knowledge_bases"] is False
+
+    invalid_zip = tmp_path / "invalid-flags.zip"
+    invalid_manifest = {
+        "version": BACKUP_MANIFEST_VERSION,
+        "astrbot_version": VERSION,
+        "tables": {},
+        "has_knowledge_bases": "yes",
+    }
+    with zipfile.ZipFile(invalid_zip, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(invalid_manifest))
+    invalid = AstrBotImporter(main_db=mock_main_db).pre_check(str(invalid_zip))
+    assert invalid.valid is False
+    assert "boolean" in invalid.error
+
+
+@pytest.mark.asyncio
+async def test_replace_rejects_payload_missing_manifest_declared_tables(
+    tmp_path, monkeypatch
+):
+    """A payload missing manifest-declared tables must not wipe existing rows."""
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    db = SQLiteDatabase(str(tmp_path / "main.db"))
+    await db.initialize()
+    try:
+        async with db.get_db() as session, session.begin():
+            session.add(
+                UmoAlias(
+                    umo="aiocqhttp:GroupMessage:1",
+                    creator_sender_id="sender-1",
+                )
+            )
+
+        zip_path = tmp_path / "missing-declared-table.zip"
+        manifest = {
+            "version": BACKUP_MANIFEST_VERSION,
+            "astrbot_version": VERSION,
+            "tables": {"main_db": ["umo_aliases", "preferences"]},
+        }
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("manifest.json", json.dumps(manifest))
+            zf.writestr("databases/main_db.json", json.dumps({"preferences": []}))
+
+        importer = AstrBotImporter(
+            main_db=db, config_path=str(tmp_path / "cmd_config.json")
+        )
+        result = await importer.import_all(str(zip_path))
+
+        assert result.success is False
+        assert "导入主数据库失败" in result.errors
+        async with db.get_db() as session:
+            rows = (await session.execute(select(UmoAlias))).scalars().all()
+        assert [row.umo for row in rows] == ["aiocqhttp:GroupMessage:1"]
+    finally:
+        await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_accepts_null_directories_manifest_field(
+    tmp_path, monkeypatch, mock_main_db
+):
+    """An explicit null directories field is treated as an empty directory list."""
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    zip_path = tmp_path / "null-directories.zip"
+    manifest = {
+        "version": BACKUP_MANIFEST_VERSION,
+        "astrbot_version": VERSION,
+        "tables": {"main_db": ["umo_aliases"]},
+        "directories": None,
+    }
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr("databases/main_db.json", json.dumps({"umo_aliases": []}))
+
+    importer = AstrBotImporter(
+        main_db=mock_main_db, config_path=str(tmp_path / "cmd_config.json")
+    )
+    pre = importer.pre_check(str(zip_path))
+    assert pre.valid is True
+    assert pre.backup_summary["directories"] == []
+
+    result = await importer.import_all(str(zip_path))
+    assert result.success is True
+    assert result.imported_directories == {}
+
+    invalid_zip = tmp_path / "invalid-directories.zip"
+    invalid_manifest = {**manifest, "directories": "plugins"}
+    with zipfile.ZipFile(invalid_zip, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(invalid_manifest))
+        zf.writestr("databases/main_db.json", json.dumps({"umo_aliases": []}))
+    invalid = importer.pre_check(str(invalid_zip))
+    assert invalid.valid is False

@@ -136,6 +136,113 @@ async def test_download_image_does_not_retry_without_tls_verification(monkeypatc
     assert calls == 1
 
 
+class _ImageResponse:
+    def __init__(self, *, status: int, content_type: str, body: bytes):
+        self.status = status
+        self.content_type = content_type
+        self._body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def read(self) -> bytes:
+        return self._body
+
+
+class _ImageSession:
+    def __init__(self, response: _ImageResponse):
+        self._response = response
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def get(self, *_args, **_kwargs):
+        return self._response
+
+    def post(self, *_args, **_kwargs):
+        return self._response
+
+
+def _patch_image_session(monkeypatch, response: _ImageResponse):
+    monkeypatch.setattr(io.aiohttp, "TCPConnector", lambda **_kwargs: object())
+    monkeypatch.setattr(
+        io.aiohttp,
+        "ClientSession",
+        lambda **_kwargs: _ImageSession(response),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "text/html",
+        "application/json",
+        "application/problem+json",
+        "application/xml",
+        "application/atom+xml",
+    ],
+)
+async def test_download_image_rejects_non_image_response(
+    monkeypatch,
+    tmp_path,
+    content_type,
+):
+    target_path = tmp_path / "out.jpg"
+    _patch_image_session(
+        monkeypatch,
+        _ImageResponse(status=200, content_type=content_type, body=b"not an image"),
+    )
+
+    with pytest.raises(io.DownloadFileHTTPError, match="Invalid image response"):
+        await io.download_image_by_url(
+            "https://t2i.example/generate",
+            path=str(target_path),
+        )
+
+    assert not target_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_download_image_rejects_empty_body(monkeypatch, tmp_path):
+    target_path = tmp_path / "out.jpg"
+    _patch_image_session(
+        monkeypatch,
+        _ImageResponse(status=200, content_type="image/jpeg", body=b""),
+    )
+
+    with pytest.raises(io.DownloadFileHTTPError, match="Invalid image response"):
+        await io.download_image_by_url(
+            "https://t2i.example/generate",
+            path=str(target_path),
+        )
+
+    assert not target_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_download_image_writes_valid_image_response(monkeypatch, tmp_path):
+    target_path = tmp_path / "out.jpg"
+    _patch_image_session(
+        monkeypatch,
+        _ImageResponse(status=200, content_type="image/jpeg", body=b"\xff\xd8\xff"),
+    )
+
+    saved = await io.download_image_by_url(
+        "https://t2i.example/generate",
+        path=str(target_path),
+    )
+
+    assert saved == str(target_path)
+    assert target_path.read_bytes() == b"\xff\xd8\xff"
+
+
 @pytest.mark.asyncio
 async def test_download_file_writes_successful_response(monkeypatch, tmp_path):
     target_path = tmp_path / "ok.bin"

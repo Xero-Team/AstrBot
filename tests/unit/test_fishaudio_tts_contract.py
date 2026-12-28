@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from astrbot.core.config.default import CONFIG_METADATA_2
 from astrbot.core.provider.sources import fishaudio_tts_api_source
 from astrbot.core.provider.sources.fishaudio_tts_api_source import (
     ProviderFishAudioTTSAPI,
@@ -117,7 +118,7 @@ def _patch_client(
 
 @pytest.mark.parametrize(
     ("configured_model", "expected_model"),
-    [(None, "s2-pro"), ("", "s2-pro"), ("custom-model", "custom-model")],
+    [(None, "s3-pro"), ("", "s3-pro"), ("custom-model", "custom-model")],
 )
 def test_fishaudio_tts_sets_a_model_header(
     configured_model: str | None,
@@ -131,6 +132,20 @@ def test_fishaudio_tts_sets_a_model_header(
 
     assert provider.get_model() == expected_model
     assert provider.headers["model"] == expected_model
+
+
+def test_fishaudio_tts_dashboard_template_uses_s3_pro() -> None:
+    provider_metadata = CONFIG_METADATA_2["provider_group"]["metadata"]["provider"]
+    template = provider_metadata["config_template"]["FishAudio TTS(API)"]
+    assert template["model"] == "s3-pro"
+
+    provider = ProviderFishAudioTTSAPI(
+        {"type": template["type"], "model": template["model"]},
+        {},
+    )
+
+    assert provider.get_model() == "s3-pro"
+    assert provider.headers["model"] == "s3-pro"
 
 
 def test_fishaudio_tts_does_not_log_proxy_credentials(caplog) -> None:

@@ -10,9 +10,10 @@ import sqlite3
 import threading
 import time
 import weakref
-from contextlib import closing, suppress
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from opentelemetry.sdk.trace import Span, TracerProvider
@@ -375,31 +376,25 @@ async def test_discarded_message_finishes_trace(persisted, monkeypatch):
         dropped.unified_msg_origin: {"id": "missing", "name": "Missing profile"},
         healthy.unified_msg_origin: {"id": "healthy", "name": "Healthy profile"},
     }
-    processed = asyncio.Event()
     executed = []
 
     async def execute(event):
         executed.append(event)
-        processed.set()
 
     schedulers = {
         "healthy": SimpleNamespace(
             ctx=SimpleNamespace(astrbot_config={}), execute=execute
         ),
     }
-    queue = asyncio.Queue()
+    queue = AsyncMock(spec=asyncio.Queue)
+    queue.get.side_effect = [dropped, healthy, asyncio.CancelledError]
     bus = EventBus(queue, schedulers, SimpleNamespace(get_conf_info=routes.__getitem__))
-    queue.put_nowait(dropped)
-    queue.put_nowait(healthy)
-    dispatch = asyncio.create_task(bus.dispatch())
-    try:
-        await asyncio.wait_for(processed.wait(), timeout=2)
-    finally:
-        dispatch.cancel()
-        with suppress(asyncio.CancelledError):
-            await dispatch
+    with pytest.raises(asyncio.CancelledError):
+        await bus.dispatch()
+    await asyncio.gather(*list(bus._pending_tasks))
 
     assert executed == [healthy]
+    assert not bus._pending_tasks
     frames = [
         frame for frame in live if frame["trace"]["trace_id"] == dropped.trace.trace_id
     ]

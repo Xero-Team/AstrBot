@@ -198,3 +198,30 @@ async def test_rank_fusion_calibrates_dense_scores_across_knowledge_bases():
     results = await RankFusion(kb_db=None).fuse(dense_results, sparse_results)
 
     assert [result.chunk_id for result in results] == ["strong", "moderate", "weak"]
+
+
+@pytest.mark.asyncio
+async def test_rank_fusion_dense_weight_override_and_validation():
+    dense = [
+        _dense_result_with_metadata("dense-best", 0.99, "kb", "doc-1", "dense-best"),
+        _dense_result_with_metadata("sparse-best", 0.50, "kb", "doc-2", "sparse-best"),
+    ]
+    sparse = [
+        _sparse_result("sparse-best", "kb", 10.0, 1),
+        _sparse_result("dense-best", "kb", 1.0, 2),
+    ]
+    fusion = RankFusion(kb_db=None)
+
+    default = await fusion.fuse(dense_results=dense, sparse_results=sparse)
+    tuned = await fusion.fuse(
+        dense_results=dense, sparse_results=sparse, dense_weight=0.2
+    )
+    assert [result.chunk_id for result in default] == ["dense-best", "sparse-best"]
+    assert [result.chunk_id for result in tuned] == ["sparse-best", "dense-best"]
+    assert tuned[0].score == pytest.approx(0.8)
+
+    for invalid in (-0.1, 1.1):
+        with pytest.raises(ValueError, match="dense_weight"):
+            await fusion.fuse(
+                dense_results=dense, sparse_results=sparse, dense_weight=invalid
+            )

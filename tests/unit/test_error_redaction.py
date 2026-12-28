@@ -1,5 +1,6 @@
 from astrbot.core.utils.error_redaction import (
     redact_sensitive_text,
+    safe_error,
     sanitize_error_text,
 )
 
@@ -206,3 +207,12 @@ def test_redact_sensitive_text_matches_hyphenated_credential_keys():
         redacted = redact_sensitive_text(text)
         assert secret not in redacted
         assert "[REDACTED]" in redacted
+
+
+def test_redacts_bearer_tokens_in_and_after_query_values():
+    message = safe_error(
+        "", "api_key=Bearer first-secret&key=value\nBearer second-secret"
+    )
+    assert "first-secret" not in message
+    assert "second-secret" not in message
+    assert "\nBearer [REDACTED]" in message

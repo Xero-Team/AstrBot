@@ -1,17 +1,23 @@
 """Tests for the work loop's delegation tool."""
 
 import asyncio
+import json
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from astrbot.core.agent.btw import coding_runner, runtime_registry
 from astrbot.core.agent.btw.work_sessions import WorkSessionManager
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
 from astrbot.core.tools.coding_tools import (
     NO_AGENT_REPLY,
     DelegateCodingTaskTool,
 )
+from astrbot.core.tools.function_tool_manager import FunctionToolManager
 
 UMO = "webchat:FriendMessage:webchat!user!session"
 RUNNER_CODE = (
@@ -29,8 +35,8 @@ class FakeEvent:
     def set_extra(self, key, value) -> None:
         self.extras[key] = value
 
-    def get_extra(self, key):
-        return self.extras.get(key)
+    def get_extra(self, key, default=None):
+        return self.extras.get(key, default)
 
     def is_stopped(self) -> bool:
         return self._stopped
@@ -106,6 +112,138 @@ async def test_delegation_reports_the_folder_the_artifacts_and_the_run(
     assert f"- {workspace.name}/report.md" in reply
     assert (workspace / coding_runner.OUTPUT_LOG_NAME).is_file()
     assert session.artifacts == [f"{workspace.name}/report.md"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outer", "inner", "status", "source"),
+    [
+        (1, 5, "timed_out", "tool_call_timeout"),
+        (5, 1, "timed_out", "coding_agent.timeout_seconds"),
+        (5, 5, "completed", "coding_agent.timeout_seconds"),
+    ],
+)
+async def test_executor_and_delegation_share_a_deadline(
+    tmp_path, monkeypatch, outer, inner, status, source
+):
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    manager = WorkSessionManager()
+    session = await manager.create(UMO, "task")
+    monkeypatch.setitem(runtime_registry._managers, "cfg", manager)
+    event = FakeEvent(session.id)
+    event.resource = SimpleNamespace(config_id="cfg")
+    event.subject = SimpleNamespace(id="test", authenticated=True)
+    event.auth_context = SimpleNamespace()
+    event.set_extra("btw_loop", "work")
+    project = tmp_path / "external"
+    project.mkdir()
+    code = """
+import sys, time
+from pathlib import Path
+time.sleep(1.5)
+Path("same.txt").write_text("task")
+(Path(sys.argv[1]) / "same.txt").write_text("project")
+(Path(sys.argv[1]) / "only.txt").write_text("other")
+"""
+    profile = _profile(
+        [
+            _fake_agent(
+                timeout_seconds=inner,
+                project_dir=str(project),
+                extra_args=["-IB", "-c", code, str(project)],
+            )
+        ]
+    )
+    ctx = _context(profile, event).context
+    ctx.context.authorization = SimpleNamespace(
+        authorize=AsyncMock(return_value=SimpleNamespace(allowed=True))
+    )
+    context = ContextWrapper(context=ctx, tool_call_timeout=outer)
+    tool = FunctionToolManager().get_builtin_tool(DelegateCodingTaskTool)
+    replies = [
+        item.content[0].text
+        async for item in FunctionToolExecutor.execute(tool, context, task="write")
+    ]
+    assert len(replies) == 1
+    reply = replies[0]
+    (delegation,) = session.delegations
+    folder = coding_runner.workspace_root(profile) / delegation.workspace
+    disk = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    assert disk["status"] == delegation.status == status
+    assert disk["timeout_seconds"] == min(outer, inner)
+    assert disk["timeout_source"] == source
+    assert f"timeout: {min(outer, inner)}s ({source})" in reply
+    assert f"status: {status}" in reply
+    assert str(tmp_path) not in reply
+    if status == "timed_out":
+        assert source in delegation.detail
+        # The child writes at 1.5s; wait past that before checking that the
+        # stopped or timed-out tree left no files behind.
+        await asyncio.sleep(1.5)
+        assert not list(project.iterdir())
+        assert not (folder / "same.txt").exists()
+        return
+
+    paths = [f"{folder.name}/same.txt", "project/only.txt", "project/same.txt"]
+    assert session.artifacts == delegation.artifacts == disk["artifacts"] == paths
+    assert all(f"- {path}" in reply for path in paths)
+    assert (folder / "same.txt").read_text() == "task"
+    assert (project / "same.txt").read_text() == "project"
+    assert (project / "only.txt").read_text() == "other"
+    assert not (folder / "only.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_tool_with_the_same_name_keeps_the_executor_timeout():
+    async def sleep(_event):
+        await asyncio.sleep(10)
+
+    tool = FunctionTool(
+        name=DelegateCodingTaskTool().name,
+        description="ordinary tool",
+        parameters={},
+        handler=sleep,
+    )
+    context = _context({}, FakeEvent())
+    context.tool_call_timeout = 0.02
+    with pytest.raises(Exception, match="execution timeout after 0.02 seconds"):
+        async for _ in FunctionToolExecutor._execute_local(tool, context):
+            pytest.fail("ordinary tool ran beyond its limit")
+
+
+@pytest.mark.asyncio
+async def test_delegation_limit_covers_setup_without_mutating_context(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    manager = WorkSessionManager()
+    session = await manager.create(UMO, "task")
+    monkeypatch.setitem(runtime_registry._managers, "cfg", manager)
+    event = FakeEvent(session.id)
+    event.resource = SimpleNamespace(config_id="cfg")
+    profile = _profile([_fake_agent()])
+    context = _context(profile, event)
+    context.tool_call_timeout = 5
+
+    async def blocked(_path):
+        await asyncio.sleep(2)
+        return coding_runner.ArtifactBaseline(started_at=0)
+
+    monkeypatch.setattr(coding_runner, "snapshot_artifacts", blocked)
+    replies = [
+        item.content[0].text
+        async for item in FunctionToolExecutor._execute_local(
+            DelegateCodingTaskTool(), context, task="test", tool_call_timeout=1
+        )
+    ]
+    assert context.tool_call_timeout == 5
+    assert replies[0].startswith("status: timed_out")
+    assert "timeout: 1s (tool_call_timeout)" in replies[0]
+    (delegation,) = session.delegations
+    folder = coding_runner.workspace_root(profile) / delegation.workspace
+    assert not (folder / "report.md").exists()
+    assert delegation.status == "timed_out"
+    assert delegation.exit_code is None
 
 
 @pytest.mark.asyncio

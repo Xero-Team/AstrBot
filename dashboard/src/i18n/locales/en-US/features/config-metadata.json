@@ -289,6 +289,10 @@
           "description": "Fusion Search Results Count",
           "hint": "Number of results returned after fusing search results from multiple knowledge bases"
         },
+        "dense_weight": {
+          "description": "Dense Retrieval Weight",
+          "hint": "Fusion weight between dense and sparse (BM25) retrieval results, from 0 to 1 (default 0.9). Lowering to 0.4–0.5 improves exact keyword recall for corpora rich in proper nouns."
+        },
         "final_top_k": {
           "description": "Final Results Count",
           "hint": "Number of results retrieved from the knowledge base. Higher values may provide more relevant information but could also introduce noise. Adjust based on actual needs"
@@ -421,7 +425,9 @@
         "execution": "Allow code execution",
         "network": "Allow execution network access",
         "networkAlwaysOn": "Always on",
+        "requiresIsolation": "Requires isolation",
         "windowsHostNetworkHint": "Windows cannot disable networking while executing code with entire-environment access. Switch to workspace access to disable networking.",
+        "isolationUnavailableNetworkHint": "Network access cannot be disabled during code execution while local isolation is unavailable. Enable local isolation to control networking in Workspace scope.",
         "filesystem": "File access scope",
         "scopes": {
           "workspace": "Workspace",
@@ -464,6 +470,7 @@
           },
           "close": "Close",
           "windowsSetupHint": "Save the configuration and restart AstrBot. If prompted for administrator approval, allow it to initialize the sandbox.",
+          "isolationUnavailableNotice": "{reason} Workspace file access restrictions remain active, while workspace code execution and network restrictions are unavailable. For isolated execution, configure local isolation and restart AstrBot, or use a third-party sandbox.",
           "errorDetails": "View diagnostic details",
           "setupHint": {
             "missing": "Install {dependency} to enable all local isolation features.",
@@ -570,7 +577,7 @@
           },
           "read_only": {
             "description": "Read-only work loop",
-            "hint": "On by default. The work loop keeps only reading and searching: Shell, Python, file writing, browser, and MCP write tools are removed, and writes are carried out by a coding agent inside its own task folder. This setting only removes capabilities; it grants none."
+            "hint": "Enabled by default. Removes shell, Python, direct file writes, browser tools and MCP write tools. Authorized coding agents can still receive delegated writes. This setting grants no extra permissions."
           },
           "report_via_conversation": {
             "description": "Report work results from the conversation loop",
@@ -582,7 +589,7 @@
           },
           "coding_agents": {
             "description": "Third-party coding agents",
-            "hint": "Local CLI agents that can be handed write tasks (for example Claude Code or Codex). Each entry carries an id, type, command, model, output cap, permission mode, and the extra directory it may write to. A delegation starts a local process and writes files, so the work loop's Computer Use runtime must also be local, and `tool.local_exec` and `tool.file_write` must both be authorized. Claude Code runs non-interactively under `-p`, so there is no terminal to answer a permission prompt: `acceptEdits` approves edits alone, and a task that runs shell commands waits until it times out unless `bypassPermissions` is chosen deliberately. The provider an agent runs against is managed on the Third-party Agent Config page, which switches that CLI's own global configuration."
+            "hint": "Delegate writes to local CLI agents such as Claude Code, Codex or OpenCode. Set the agent ID, command, model, output limit, permission mode and writable directory. The work loop requires a local Computer Use runtime and authorization for `tool.local_exec` and `tool.file_write`. Claude Code runs non-interactively and may time out on commands that require confirmation. Global switches change the local CLI configuration and preserve independent agent presets."
           }
         },
         "work_session": {
@@ -633,19 +640,6 @@
       "agent_runner": {
         "config": {
           "compression": {
-            "max_turns": {
-              "description": "Max Turns Before Compression",
-              "hint": "Persistent conversation history is truncated or LLM-compressed by the strategy below only after it exceeds this many turns. Request-time contexts are also constrained by this value before sending. -1 means no turn-based limit."
-            },
-            "trim_turns": {
-              "description": "Turns to Discard When Limit Exceeded",
-              "hint": "When history exceeds 'Max Turns Before Compression' and LLM compression is unavailable, discard this many oldest turns at once. Request-time truncation also reuses this value."
-            },
-            "overflow_strategy": {
-              "description": "Compression Strategy",
-              "labels": ["Truncate by Turns", "Compress by LLM"],
-              "hint": "Strategy for handling model context limits."
-            },
             "instruction": {
               "description": "Context Compression Instruction",
               "hint": "If empty, the default prompt will be used."
@@ -768,6 +762,11 @@
               "description": "Tool Schema Mode",
               "hint": "Skills-like sends name/description first and re-queries for parameters; Full sends the complete schema in one step.",
               "labels": ["Skills-like (two-stage)", "Full schema"]
+            },
+            "follow_up_mode": {
+              "description": "Message Handling During Generation",
+              "hint": "Steer cancels the current request and folds the new message into the active turn; Queue waits for the current turn to finish and processes the message as a new turn.",
+              "labels": ["Steer", "Queue"]
             },
             "tool_call_timeout": {
               "description": "Tool Call Timeout (seconds)"
@@ -1538,6 +1537,10 @@
           "description": "Group Chat Image Caption Model",
           "hint": "Used for image understanding in group chat context awareness, configured separately from the default image caption model."
         },
+        "image_caption_prompt": {
+          "description": "Group Chat Image Caption Prompt",
+          "hint": "Only affects image captions in group chat history. This field follows the default image caption prompt until edited. Clear it to use the default again."
+        },
         "image_caption_scope": {
           "description": "Group Chat Image Caption Scope",
           "hint": "all allows every group; allowlist only full UMOs in the list; denylist rejects full UMOs in the list."
@@ -1872,7 +1875,7 @@
       },
       "custom_extra_body": {
         "description": "Custom request body parameters",
-        "hint": "Add extra parameters to requests, such as temperature, top_p, max_tokens, etc.",
+        "hint": "Add extra parameters to requests, such as temperature, top_p, max_tokens, etc. Keys are sent directly as top-level request body fields (the SDK extra_body content); do not wrap them inside another extra_body object. Note: OpenAI-compatible endpoints (including Google Gemini OpenAI) do not support native Gemini safety settings; use the native Google Gemini provider for full thinking and safety controls.",
         "template_schema": {
           "temperature": {
             "description": "Temperature",
@@ -2153,10 +2156,6 @@
       },
       "gm_thinking_config": {
         "description": "Thinking Config",
-        "budget": {
-          "description": "Thinking Budget",
-          "hint": "Thinking token budget for Gemini 2.5. Leave blank to use the model default. See https://ai.google.dev/gemini-api/docs/thinking#set-budget"
-        },
         "level": {
           "description": "Thinking Level",
           "hint": "See https://ai.google.dev/gemini-api/docs/thinking#thinking-levels"

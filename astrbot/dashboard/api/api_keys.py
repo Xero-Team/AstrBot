@@ -64,7 +64,7 @@ async def require_api_key_write(request: Request) -> AuthContext:
     return await require_api_key_access(request, action="identity.manage")
 
 
-def get_service(request: Request) -> ApiKeyService:
+async def get_service(request: Request) -> ApiKeyService:
     return request.app.state.services.api_keys
 
 

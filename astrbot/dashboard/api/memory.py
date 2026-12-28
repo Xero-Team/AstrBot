@@ -20,7 +20,7 @@ from .error_handling import internal_error_response
 router = APIRouter(tags=["Memory"])
 
 
-def get_service(request: Request) -> MemoryService:
+async def get_service(request: Request) -> MemoryService:
     return request.app.state.services.memory
 
 

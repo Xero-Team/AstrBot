@@ -5,15 +5,37 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from astrbot.core.agent.btw import runtime_registry
+from astrbot.core.agent.btw import work_loop as work_loop_module
+from astrbot.core.agent.btw.conversation_report import compose_work_report
+from astrbot.core.agent.btw.submission import work_event_for
 from astrbot.core.agent.btw.types import WorkSessionStatus
 from astrbot.core.agent.btw.work_loop import WorkLoop
 from astrbot.core.agent.btw.work_sessions import WorkSessionManager
-from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
+from astrbot.core.agent.conversation_loop import ConversationLoop
+from astrbot.core.agent.llm_types import LLMResponse
+from astrbot.core.agent.run_state import (
+    ACK_DELIVERY_RECEIPT_EXTRA,
+    ACK_HISTORY_PROJECTION_EXTRA,
+)
+from astrbot.core.assistant_history import (
+    AssistantHistoryCommitter,
+    build_pending_assistant_history,
+)
+from astrbot.core.message.message_event_result import (
+    MessageChain,
+    MessageEventResult,
+    ResultContentType,
+)
+from astrbot.core.pipeline.process_stage.method.agent_sub_stages import internal
+from astrbot.core.pipeline.process_stage.method.agent_sub_stages.third_party import (
+    ThirdPartyAgentSubStage,
+)
 from astrbot.core.pipeline.respond.stage import RespondStage
 from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
 from astrbot.core.pipeline.scheduler import PipelineScheduler
 from astrbot.core.pipeline.stage import Stage
 from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.utils import trace
 from astrbot.core.utils.active_event_registry import ActiveEventRegistry
 from astrbot.core.webchat.emitter import emit_webchat_response
 from astrbot.core.webchat.queue_manager import WebChatQueueManager
@@ -52,6 +74,9 @@ class WorkEvent:
 
     def set_result(self, result):
         self.result = result
+
+    def get_result(self):
+        return self.result
 
     def is_stopped(self):
         return self._stopped
@@ -148,12 +173,18 @@ class StopAfterAcknowledgementStage(Stage):
         event.stop_event()
 
 
-async def setup_work(tmp_path, *, stop_after_acknowledgement: bool = False):
+async def setup_work(
+    tmp_path,
+    *,
+    stop_after_acknowledgement: bool = False,
+    max_concurrent=2,
+    requests=("first", "second"),
+):
     queues = WebChatQueueManager()
     coordinator = WebChatRunCoordinator(queues)
     executor = BlockingExecutor()
     sessions = WorkSessionManager()
-    work = WorkLoop(executor, sessions)
+    work = WorkLoop(executor, sessions, max_concurrent=max_concurrent)
     ctx = SimpleNamespace(
         execution_context=SimpleNamespace(
             active_event_registry=ActiveEventRegistry(),
@@ -167,7 +198,7 @@ async def setup_work(tmp_path, *, stop_after_acknowledgement: bool = False):
     scheduler.stage_classes = stage_classes
     await scheduler.initialize()
     events = []
-    for request_id in ("first", "second"):
+    for request_id in requests:
         run = coordinator.create_run(
             session_id="shared", username="test", request_id=request_id
         )
@@ -185,7 +216,7 @@ async def test_background_webchat_keeps_each_request_until_its_final_result(tmp_
         await scheduler.execute(first)
         await scheduler.execute(second)
         await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
-        await asyncio.wait_for(executor.started["second"].wait(), timeout=1)
+        assert not executor.started["second"].is_set()
         for event in events:
             ack = queues.back_queues[event.message_id].get_nowait()
             assert ack["type"] == "plain"
@@ -196,6 +227,7 @@ async def test_background_webchat_keeps_each_request_until_its_final_result(tmp_
         executor.release["first"].set()
         first_task = next(t for t, (event, _) in work._tasks.items() if event is first)
         await asyncio.wait_for(first_task, timeout=1)
+        await asyncio.wait_for(executor.started["second"].wait(), timeout=1)
         messages = [queues.back_queues["first"].get_nowait() for _ in range(3)]
         assert [message["type"] for message in messages] == ["plain", "plain", "end"]
         assert messages[0]["chain_type"] == "agent_stats"
@@ -210,6 +242,127 @@ async def test_background_webchat_keeps_each_request_until_its_final_result(tmp_
         await scheduler.close()
     assert second.cleaned == 1
     assert queues.back_queues["second"].get_nowait()["type"] == "end"
+
+
+@pytest.mark.asyncio
+async def test_other_origins_can_run_while_same_origin_waits_for_its_turn(tmp_path):
+    scheduler, work, executor, _, events = await setup_work(
+        tmp_path, requests=("a1", "a2", "b1")
+    )
+    events[2].unified_msg_origin = "webchat:FriendMessage:other"
+    try:
+        for event in events:
+            await scheduler.execute(event)
+        await asyncio.wait_for(executor.started["b1"].wait(), timeout=1)
+        assert executor.started["a1"].is_set()
+        assert not executor.started["a2"].is_set()
+        waiting = await work.sessions.get_by_id(
+            events[1].get_extra("btw_work_session_id")
+        )
+        assert waiting.status is WorkSessionStatus.PENDING
+        executor.release["a1"].set()
+        await asyncio.wait_for(executor.started["a2"].wait(), timeout=1)
+        assert waiting.status is WorkSessionStatus.RUNNING
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [True, False])
+async def test_platform_stop_drains_work_even_before_executor_start(tmp_path, queued):
+    scheduler, work, executor, queues, (first, other) = await setup_work(
+        tmp_path, max_concurrent=1
+    )
+    registry = scheduler.ctx.execution_context.active_event_registry
+    other.unified_msg_origin = "other:FriendMessage:shared"
+    try:
+        if queued:
+            await scheduler.execute(first)
+            await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+        await scheduler.execute(other)
+        if queued:
+            await asyncio.sleep(0)
+        await asyncio.wait_for(registry.stop_platform("other"), timeout=1)
+        session = await work.sessions.get_for_origin(other.unified_msg_origin)
+        assert session.status is WorkSessionStatus.CANCELLED
+        assert not executor.started["second"].is_set()
+        assert other.cleaned == 1
+        assert other.unified_msg_origin not in registry._events
+        assert other.unified_msg_origin not in registry._background_tasks
+        assert first.cleaned == 0
+        assert [
+            queues.back_queues["second"].get_nowait()["type"] for _ in range(2)
+        ] == ["plain", "end"]
+    finally:
+        await scheduler.close()
+    assert other.cleaned == 1
+
+
+@pytest.mark.asyncio
+async def test_agent_stop_withdraws_a_waiter_without_releasing_its_predecessor(
+    tmp_path,
+):
+    scheduler, work, executor, _, (first, second) = await setup_work(tmp_path)
+    registry = scheduler.ctx.execution_context.active_event_registry
+    try:
+        await scheduler.execute(first)
+        await scheduler.execute(second)
+        await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+        waiting = next(t for t, (event, _) in work._tasks.items() if event is second)
+        registry.request_agent_stop_all(second.unified_msg_origin, exclude=first)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiting, timeout=1)
+        session = await work.sessions.get_for_origin(second.unified_msg_origin)
+        assert session.status is WorkSessionStatus.CANCELLED
+        assert not executor.started["second"].is_set()
+        assert (first.cleaned, second.cleaned) == (0, 1)
+    finally:
+        await scheduler.close()
+
+
+@pytest.fixture
+def request_trace(monkeypatch):
+    monkeypatch.setattr(trace, "_config", {"trace": {"enable": True}})
+    store = MagicMock()
+    store.append.return_value = True
+    monkeypatch.setattr(trace, "get_trace_store", lambda _config: store)
+    monkeypatch.setattr(trace, "_get_log_broker", lambda: None)
+    return trace.TraceSpan("request")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_detached_trace_records_work_after_acknowledgement_ends(
+    tmp_path, request_trace, failed
+):
+    from astrbot.core.agent.btw.types import WORK_FAILED_EXTRA
+
+    scheduler, work, executor, _, (event, _) = await setup_work(tmp_path)
+    event.trace = request_trace
+    try:
+        await scheduler.execute(event)
+        assert request_trace._finished
+        await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+        assert event.trace is event.span and event.trace is not request_trace
+        assert not event.trace._finished
+        before = event.trace._events
+        event.trace.record("coding_agent_event", summary="working")
+        assert event.trace._events == before + 1
+        attrs = event.trace._summary["attributes"]
+        assert attrs["astrbot.parent_trace_id"] == request_trace.trace_id
+        assert attrs["astrbot.work_session_id"] == event.get_extra(
+            "btw_work_session_id"
+        )
+        event.set_extra(WORK_FAILED_EXTRA, failed)
+        executor.release["first"].set()
+        await asyncio.wait_for(next(iter(work._tasks)), timeout=1)
+        assert event.trace._finished
+        assert event.trace._summary["has_errors"] is failed
+        assert event.trace._root.attributes["astrbot.work_status"] == (
+            "failed" if failed else "completed"
+        )
+    finally:
+        await scheduler.close()
 
 
 @pytest.mark.asyncio
@@ -243,6 +396,33 @@ async def test_finalizer_releases_resources_even_when_completion_delivery_fails(
         await scheduler.finalize_detached_event(event)
     assert event.cleaned == 1
     assert not scheduler.ctx.execution_context.active_event_registry._events
+
+
+@pytest.mark.asyncio
+async def test_finalizer_defers_temp_cleanup_while_background_task_is_running(
+    tmp_path,
+):
+    scheduler, _, _, _, events = await setup_work(tmp_path)
+    event = events[0]
+    registry = scheduler.ctx.execution_context.active_event_registry
+    registry.register(event)
+    release = asyncio.Event()
+    task = asyncio.create_task(release.wait())
+    registry.register_background_task(event, task)
+    try:
+        await scheduler.finalize_detached_event(event)
+        assert event.cleaned == 0
+        assert event in registry._pending_temp_cleanup
+        release.set()
+        await task
+        await asyncio.sleep(0)
+        assert event.cleaned == 1
+        assert event not in registry._pending_temp_cleanup
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -428,10 +608,10 @@ def _rejected() -> PlatformSendResult:
     )
 
 
-async def setup_receipt_work(executor, send_results):
+async def setup_receipt_work(executor, send_results, *, max_concurrent=2):
     """Wire a real scheduler and respond stage around one work submission."""
     sessions = WorkSessionManager()
-    work = WorkLoop(executor, sessions)
+    work = WorkLoop(executor, sessions, max_concurrent=max_concurrent)
     ctx = SimpleNamespace(
         astrbot_config={},
         file_token_service=MagicMock(),
@@ -465,6 +645,30 @@ async def _run_receipt_work(scheduler, work, executor, event):
 
 
 @pytest.mark.asyncio
+async def test_cancelled_work_does_not_inherit_the_acknowledgement_receipt(
+    request_trace,
+):
+    executor = WorkResultExecutor()
+    scheduler, work, event = await setup_receipt_work(executor, [_accepted()])
+    event.trace = request_trace
+    try:
+        await scheduler.execute(event)
+        await asyncio.wait_for(executor.started.wait(), timeout=1)
+        task = next(iter(work._tasks))
+        registry = scheduler.ctx.execution_context.active_event_registry
+        registry.request_agent_stop_all(event.unified_msg_origin)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1)
+        assert event.trace is not request_trace
+        assert event.trace._root.attributes["astrbot.work_status"] == "cancelled"
+        assert "astrbot.delivery_status" not in event.trace._root.attributes
+        assert event.get_extra("delivery_receipt") is None
+        assert event.get_extra("history_projection") is None
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
 async def test_rejected_result_delivery_marks_the_work_failed():
     """The platform refused the final result after accepting the ack."""
     executor = WorkResultExecutor()
@@ -482,6 +686,106 @@ async def test_rejected_result_delivery_marks_the_work_failed():
     assert session is not None
     assert session.status is WorkSessionStatus.FAILED
     assert session.error == "Work result was not delivered."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "report", "receipt_status", "work_status"),
+    [
+        (True, True, "accepted", WorkSessionStatus.COMPLETED),
+        (True, False, "partial", WorkSessionStatus.UNCONFIRMED),
+        (False, True, "partial", WorkSessionStatus.UNCONFIRMED),
+        (False, False, "failed", WorkSessionStatus.FAILED),
+    ],
+)
+async def test_streamed_tool_work_projects_only_accepted_chunks(
+    body, report, receipt_status, work_status
+):
+    async def parts():
+        yield MessageChain().message("body")
+
+    async def process(event):
+        event.set_result(
+            MessageEventResult()
+            .set_result_content_type(ResultContentType.STREAMING_RESULT)
+            .set_async_stream(parts())
+        )
+        yield
+
+    runtime = SimpleNamespace(
+        send_message=AsyncMock(
+            side_effect=[_accepted() if ok else _rejected() for ok in (body, report)]
+        ),
+        active_event_registry=ActiveEventRegistry(),
+        background_tasks=set(),
+    )
+    ctx = SimpleNamespace(
+        execution_context=runtime, astrbot_config={}, file_token_service=MagicMock()
+    )
+    request = SimpleNamespace(unified_msg_origin="test:FriendMessage:shared")
+    event = work_event_for(runtime, request, "task")
+    event.set_extra("locale", "en-US")
+    event._schedule_metric = MagicMock()
+    runtime.active_event_registry.register(event)
+    respond = ReceiptRespondStage()
+    await respond.initialize(ctx)
+    owner = ConversationLoop(SimpleNamespace(process=process))
+    owner.work_loop = WorkLoop(owner.agent_request, owner.work_sessions)
+    owner.configure_detached_work(
+        background_tasks=runtime.background_tasks,
+        result_dispatcher=respond.process,
+        event_finalizer=PipelineScheduler(ctx).finalize_detached_event,
+    )
+    try:
+        session = await owner.work_loop.schedule(event)
+        await asyncio.wait_for(asyncio.gather(*runtime.background_tasks), timeout=5)
+    finally:
+        await owner.close()
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == receipt_status
+    assert session.status is work_status
+    assert len(receipt.attempts) == runtime.send_message.await_count == 2
+    expected = ("body" if body else "") + (
+        "\n\n✅ Work task completed." if report else ""
+    )
+    assert receipt.history_text == expected
+    projection = event.get_extra("history_projection")
+    assert (projection.text if projection else "") == expected.strip()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted_body", [True, False])
+async def test_partial_delivery_retains_the_accepted_fragment_only(accepted_body):
+    executor = WorkResultExecutor()
+    fragments = (
+        [_accepted(), _rejected()] if accepted_body else [_rejected(), _accepted()]
+    )
+    scheduler, work, event = await setup_receipt_work(
+        executor, [_accepted(), *fragments]
+    )
+    respond = scheduler.stages[-1]
+    respond.enable_seg = True
+    respond.only_llm_result = False
+    respond.interval_method = "random"
+    respond.interval = (0, 0)
+
+    async def report(event, session_id):
+        compose_work_report(event, await work.sessions.get_by_id(session_id), "en-US")
+        await scheduler.deliver_detached_result(event)
+
+    work._result_reporter = report
+    try:
+        await _run_receipt_work(scheduler, work, executor, event)
+    finally:
+        await scheduler.close()
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "partial"
+    assert len(receipt.accepted_attempts) == 1
+    assert ("work result" in receipt.history_text) is accepted_body
+    assert ("Work task completed." in receipt.history_text) is not accepted_body
+    session = await work.sessions.get_for_origin(event.unified_msg_origin)
+    assert session.status is WorkSessionStatus.UNCONFIRMED
+    assert session.error == "Work result was only partially delivered."
 
 
 @pytest.mark.asyncio
@@ -524,6 +828,71 @@ class StoppingThirdPartyRunner(FakeThirdPartyRunner):
 
 def _third_party_chunk(text: str, kind: str = "llm_result"):
     return SimpleNamespace(type=kind, data={"chain": MessageChain().message(text)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("failure", ["chunk", "terminal", "both"])
+@pytest.mark.parametrize("report", [True, False])
+async def test_third_party_work_fails_the_webchat_run_once(
+    tmp_path, streaming, failure, report
+):
+    chunks = [_third_party_chunk("partial", "streaming_delta")]
+    if failure != "terminal":
+        chunks.append(_third_party_chunk("provider detail", "err"))
+    runner = FakeThirdPartyRunner(
+        chunks,
+        final_resp=LLMResponse(
+            role="assistant" if failure == "chunk" else "err",
+            result_chain=MessageChain().message("final detail"),
+        ),
+    )
+    queues = WebChatQueueManager()
+    coordinator = WebChatRunCoordinator(queues)
+    async with coordinator.open_run(session_id="shared", username="test") as run:
+        event = WorkEvent(run, queues, tmp_path)
+        event.set_extra("btw_detached_work", True)
+        event.set_extra("btw_loop", "work")
+        stage = ThirdPartyAgentSubStage()
+        if streaming:
+            execution = stage._handle_streaming_response(
+                runner=runner,
+                event=event,
+                custom_error_message="safe reply",
+                close_runner_once=runner.close,
+                mark_stream_consumed=MagicMock(),
+            )
+        else:
+            execution = stage._handle_non_streaming_response(
+                runner=runner,
+                event=event,
+                stream_to_general=False,
+                custom_error_message="safe reply",
+            )
+        async for _ in execution:
+            if event.result is None:
+                continue
+            if report:
+                compose_work_report(event, None, "en-US")
+            if streaming:
+                async for chunk in event.result.async_stream:
+                    await event.send(chunk)
+            else:
+                await event.send(event.result)
+        await event.send(None)
+        records = []
+        while not run.back_queue.empty():
+            records.append(await coordinator.next_result(run))
+        assert [r["type"] for r in records] == (
+            ["plain", "error", "end"] if streaming else ["error", "end"]
+        )
+        if streaming:
+            assert records[0]["data"] == "partial"
+        assert records[-2]["data"] == {
+            "code": "provider_error",
+            "message": "safe reply",
+        }
+        assert run.status == "failed"
 
 
 def _work_event(tmp_path, request_id: str = "first"):
@@ -739,3 +1108,228 @@ async def test_stopped_local_work_is_cancelled_not_completed(tmp_path):
     session = await sessions.get_for_origin(event.unified_msg_origin)
     assert session is not None
     assert session.status is WorkSessionStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_close_interrupts_a_finalizer_stuck_after_cancellation(tmp_path):
+    """A task already unwinding can still be stopped when the profile closes."""
+    event = _work_event(tmp_path)
+    started = asyncio.Event()
+    finalizer_started = asyncio.Event()
+
+    class WaitingExecutor:
+        async def process(self, event):
+            del event
+            started.set()
+            await asyncio.Event().wait()
+            if False:  # noqa: SIM223 -- keeps this an async generator
+                yield
+
+    async def stuck_finalizer(_event):
+        finalizer_started.set()
+        await asyncio.Event().wait()
+
+    work = WorkLoop(WaitingExecutor(), WorkSessionManager())
+    work.configure_detached_execution(
+        background_tasks=set(),
+        result_dispatcher=AsyncMock(),
+        event_finalizer=stuck_finalizer,
+    )
+    await work.schedule(event)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task = next(iter(work._tasks))
+    task.cancel()
+    await asyncio.wait_for(finalizer_started.wait(), timeout=1)
+    assert task.cancelling()
+
+    await asyncio.wait_for(work.close(), timeout=1)
+    assert task.done()
+
+
+@pytest.mark.asyncio
+async def test_failed_finalizer_still_finishes_the_work_trace(tmp_path, request_trace):
+    event = _work_event(tmp_path)
+
+    class ResultExecutor:
+        async def process(self, event):
+            event.set_result(MessageEventResult().message("done"))
+            yield
+
+    async def failing_finalizer(_event):
+        raise OSError("cleanup failed")
+
+    work = WorkLoop(ResultExecutor(), WorkSessionManager())
+    work.configure_detached_execution(
+        background_tasks=set(),
+        result_dispatcher=AsyncMock(),
+        event_finalizer=failing_finalizer,
+    )
+    await work.schedule(event)
+    task = next(iter(work._tasks))
+    with pytest.raises(OSError, match="cleanup failed"):
+        await asyncio.wait_for(task, timeout=5)
+
+    assert event.trace._finished
+    assert event.trace._root.attributes["astrbot.work_status"] == "completed"
+    assert event.trace._summary["has_errors"] is True
+
+
+@pytest.mark.asyncio
+async def test_work_scheduled_during_platform_teardown_is_cancelled(tmp_path):
+    registry = ActiveEventRegistry()
+    executor = BlockingExecutor()
+    first = _work_event(tmp_path, "first")
+    late = _work_event(tmp_path, "second")
+    for event in (first, late):
+        event.unified_msg_origin = "bot:FriendMessage:shared"
+        executor.started[event.message_id] = asyncio.Event()
+        executor.release[event.message_id] = asyncio.Event()
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def finalizer(event):
+        if event is first:
+            cleanup_started.set()
+            await release_cleanup.wait()
+        event.cleanup_temporary_local_files()
+        registry.unregister(event)
+
+    work = WorkLoop(executor, WorkSessionManager(), max_concurrent=1)
+    work.configure_detached_execution(
+        background_tasks=set(),
+        result_dispatcher=AsyncMock(),
+        event_finalizer=finalizer,
+        active_event_registry=registry,
+    )
+    registry.register(first)
+    await work.schedule(first)
+    await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+    try:
+        stop_task = asyncio.create_task(registry.stop_platform("bot"))
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+        registry.register(late)
+        late_session = await work.schedule(late)
+        release_cleanup.set()
+        await asyncio.wait_for(stop_task, timeout=1)
+
+        assert late_session.status is WorkSessionStatus.CANCELLED
+        assert not executor.started["second"].is_set()
+        assert (first.cleaned, late.cleaned) == (1, 1)
+        assert not registry._events
+        assert not registry._background_tasks
+        assert not work._tasks
+    finally:
+        release_cleanup.set()
+        await work.close()
+
+
+@pytest.mark.asyncio
+async def test_trace_setup_failure_finalizes_queued_work(tmp_path, monkeypatch):
+    scheduler, work, _, _, (event, _) = await setup_work(tmp_path)
+
+    def fail_trace(*_args, **_kwargs):
+        raise RuntimeError("tracing unavailable")
+
+    monkeypatch.setattr(work_loop_module, "TraceSpan", fail_trace)
+    try:
+        await scheduler.execute(event)
+        tasks = list(work._tasks)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.sleep(0)
+        session = await work.sessions.get_for_origin(event.unified_msg_origin)
+        assert session is not None
+        assert session.status is WorkSessionStatus.FAILED
+        assert session.error == "Work task failed."
+        assert event.cleaned == 1
+        registry = scheduler.ctx.execution_context.active_event_registry
+        assert not registry._events
+        assert not registry._background_tasks
+        assert not work._tasks
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+async def test_queued_work_keeps_acknowledgement_receipt_for_request_history(
+    monkeypatch,
+):
+    executor = WorkResultExecutor()
+    scheduler, work, event = await setup_receipt_work(
+        executor,
+        [_accepted()],
+        max_concurrent=1,
+    )
+    await work._semaphore.acquire()
+    try:
+        await scheduler.execute(event)
+        for _ in range(10):
+            if event.get_extra("delivery_receipt") is None:
+                break
+            await asyncio.sleep(0)
+        assert event.get_extra("delivery_receipt") is None
+        assert event.get_extra("history_projection") is None
+        receipt = event.get_extra(ACK_DELIVERY_RECEIPT_EXTRA)
+        assert receipt is not None
+        assert receipt.status == "accepted"
+        assert event.get_extra(ACK_HISTORY_PROJECTION_EXTRA) is not None
+
+        conversation_manager = SimpleNamespace(update_conversation=AsyncMock())
+        stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+        stage.conv_manager = conversation_manager
+        stage.ctx = SimpleNamespace(
+            execution_context=SimpleNamespace(
+                assistant_history_committer=AssistantHistoryCommitter(),
+                memory_manager=None,
+            ),
+            handlers=SimpleNamespace(),
+            plugins=SimpleNamespace(),
+        )
+        pending = build_pending_assistant_history(
+            unified_msg_origin=event.unified_msg_origin,
+            conversation_id="conversation-1",
+            history_snapshot=[{"role": "user", "content": "question"}],
+            token_usage=7,
+            assistant_semantic_output="model-only text",
+            checkpoint_id=None,
+            run_id="run-1",
+            sequence=1,
+        )
+        monkeypatch.setattr(internal, "call_event_hook", AsyncMock())
+        await stage._finalize_pending_history(event, SimpleNamespace(), pending)
+
+        assert conversation_manager.update_conversation.await_count == 1
+        history = conversation_manager.update_conversation.await_args.kwargs["history"]
+        assert history[-1] == {"role": "assistant", "content": receipt.history_text}
+        assert event.get_extra(ACK_DELIVERY_RECEIPT_EXTRA) is None
+        assert event.get_extra(ACK_HISTORY_PROJECTION_EXTRA) is None
+    finally:
+        work._semaphore.release()
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_detached_work_updates_status_once(tmp_path):
+    scheduler, work, executor, _, (event, _) = await setup_work(tmp_path)
+    updates = []
+    original = work.sessions.update_status
+
+    async def record(session_id, status, *, error=None):
+        updates.append(status)
+        return await original(session_id, status, error=error)
+
+    work.sessions.update_status = record
+    try:
+        await scheduler.execute(event)
+        await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+        task = next(iter(work._tasks))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        session = await work.sessions.get_for_origin(event.unified_msg_origin)
+        assert session is not None
+        assert session.status is WorkSessionStatus.CANCELLED
+        assert updates.count(WorkSessionStatus.CANCELLED) == 1
+        assert event.cleaned == 1
+    finally:
+        await scheduler.close()

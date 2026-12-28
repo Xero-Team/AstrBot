@@ -8,10 +8,13 @@
 """
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import shutil
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from inspect import isawaitable
 from pathlib import Path
@@ -26,10 +29,7 @@ from astrbot.core.auth.registry import dashboard_api_capability_specs
 from astrbot.core.config.default import VERSION
 from astrbot.core.db.po import ApiKey, AuthCapability
 from astrbot.core.db.protocols import DatabaseSessionStore
-from astrbot.core.utils.astrbot_path import (
-    get_astrbot_data_path,
-    get_astrbot_knowledge_base_path,
-)
+from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 
 from ._importer_datetime import convert_datetime_fields
@@ -64,8 +64,12 @@ from ._importer_versioning import (
 # 从共享常量模块导入
 from .constants import (
     EXCLUDED_MAIN_DB_MODELS,
+    KB_METADATA_MODELS,
     KB_VECTOR_INDEX_FILENAMES,
     MAIN_DB_MODELS,
+    normalize_kb_id,
+    resolve_kb_root,
+    resolve_safe_kb_dir,
 )
 
 if TYPE_CHECKING:
@@ -85,7 +89,6 @@ def _archive_member_size_allowed(zf: zipfile.ZipFile, name: str) -> bool:
 
 
 CMD_CONFIG_FILE_PATH = os.path.join(get_astrbot_data_path(), "cmd_config.json")
-KB_PATH = get_astrbot_knowledge_base_path()
 _IMPORT_ERROR = "Backup import failed"
 _PRE_CHECK_ERROR = "Backup pre-check failed"
 
@@ -215,12 +218,14 @@ class AstrBotImporter:
         main_db: DatabaseSessionStore,
         kb_manager: KnowledgeBaseManager | None = None,
         config_path: str = CMD_CONFIG_FILE_PATH,
-        kb_root_dir: str = KB_PATH,
+        kb_root_dir: str | Path | None = None,
     ) -> None:
         self.main_db = main_db
         self.kb_manager = kb_manager
         self.config_path = config_path
-        self.kb_root_dir = kb_root_dir
+        self.kb_root_dir = str(
+            resolve_kb_root(kb_root_dir, getattr(kb_manager, "kb_db", None))
+        )
 
     async def _report_progress(
         self,
@@ -249,9 +254,30 @@ class AstrBotImporter:
         zf: zipfile.ZipFile,
         mode: str,
         result: ImportResult,
+        manifest: dict[str, Any],
     ) -> dict[str, list[dict]] | None:
         try:
             main_data = json.loads(zf.read("databases/main_db.json"))
+            self._validate_main_database_payload(
+                main_data,
+                require_recognized=(mode == "replace"),
+            )
+            declared_tables = (
+                manifest.get("tables", {}).get("main_db")
+                if isinstance(manifest.get("tables"), dict)
+                else None
+            )
+            if mode == "replace" and isinstance(declared_tables, list):
+                missing = [
+                    table_name
+                    for table_name in declared_tables
+                    if (table_name == "conversations" or table_name in MAIN_DB_MODELS)
+                    and (not isinstance(main_data, dict) or table_name not in main_data)
+                ]
+                if missing:
+                    raise ValueError(
+                        f"main_db.json is missing manifest-declared tables: {missing}"
+                    )
             if mode == "replace":
                 async with self.main_db.get_db() as session:
                     async with session.begin():
@@ -352,14 +378,123 @@ class AstrBotImporter:
         manifest = self._load_manifest_from_backup(zf, result)
         if manifest is None:
             return None
+        if not isinstance(manifest, dict):
+            result.add_error("manifest.json 格式错误: 必须为 JSON 对象")
+            return None
 
         try:
             self._validate_version(manifest)
+            self._validate_checksums(zf, manifest)
+            build_backup_summary(manifest, set(zf.namelist()))
+            if manifest.get("directories") is None:
+                manifest["directories"] = []
+            self._validate_archive_kb_metadata(zf)
         except ValueError as exc:
             result.add_error(str(exc))
             return None
 
         return manifest
+
+    def _validate_archive_kb_metadata(self, zf: zipfile.ZipFile) -> None:
+        if not self.kb_manager or "databases/kb_metadata.json" not in zf.namelist():
+            return
+        kb_meta_data = json.loads(zf.read("databases/kb_metadata.json"))
+        self._validate_kb_metadata(kb_meta_data)
+
+    def _validate_checksums(self, zf: zipfile.ZipFile, manifest: dict) -> None:
+        """Verify archive uniqueness and SHA-256 checksums declared in ``manifest``.
+
+        Duplicate payload member names are rejected (except ``manifest.json``,
+        which upload provenance marking may append).
+
+        Args:
+            zf: Open backup ZIP archive.
+            manifest: Parsed ``manifest.json`` dictionary.
+
+        Raises:
+            ValueError: If duplicate payload members exist, checksum metadata
+                is malformed, a listed entry is missing, or a digest mismatches.
+        """
+        seen_names: set[str] = set()
+        for info in zf.infolist():
+            name = info.filename
+            if name != "manifest.json" and name in seen_names:
+                raise ValueError(f"Backup archive contains duplicate entry: {name}")
+            seen_names.add(name)
+
+        if "checksums" not in manifest or manifest["checksums"] is None:
+            return
+        checksums = manifest["checksums"]
+        if not isinstance(checksums, dict):
+            raise ValueError("Invalid checksums metadata in manifest.json")
+        if not checksums:
+            return
+
+        for archive_path, expected in checksums.items():
+            if not isinstance(archive_path, str) or not isinstance(expected, str):
+                raise ValueError("Invalid checksum entry in manifest.json")
+            algo, sep, expected_hex = expected.partition(":")
+            if sep != ":" or algo.lower() != "sha256" or not expected_hex:
+                raise ValueError(
+                    f"Unsupported checksum format for {archive_path}: {expected}"
+                )
+
+            hasher = hashlib.sha256()
+            try:
+                with zf.open(archive_path) as entry_file:
+                    while chunk := entry_file.read(65536):
+                        hasher.update(chunk)
+            except KeyError as exc:
+                raise ValueError(
+                    f"Backup archive is missing checksummed file: {archive_path}"
+                ) from exc
+
+            if not hmac.compare_digest(hasher.hexdigest(), expected_hex.lower()):
+                raise ValueError(f"Checksum mismatch for {archive_path}")
+
+    def _validate_kb_metadata(self, kb_meta_data: Any) -> None:
+        """Validate KB metadata structure and all referenced ``kb_id`` values.
+
+        Args:
+            kb_meta_data: Parsed ``databases/kb_metadata.json`` payload.
+
+        Raises:
+            ValueError: If the payload structure is invalid or any ``kb_id``
+                cannot be safely resolved as a direct child of ``kb_root_dir``.
+        """
+        if not isinstance(kb_meta_data, dict) or "knowledge_bases" not in kb_meta_data:
+            raise ValueError(
+                "Invalid kb_metadata.json format: expected object with knowledge_bases"
+            )
+
+        kb_root = Path(self.kb_root_dir)
+        seen_kb_ids: set[str] = set()
+        for table_name in KB_METADATA_MODELS:
+            rows = kb_meta_data.get(table_name, [])
+            if not isinstance(rows, list):
+                raise ValueError(f"Invalid KB table {table_name}: expected list")
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError(
+                        f"Invalid row in KB table {table_name}: expected object"
+                    )
+                kb_id = row.get("kb_id")
+                if table_name == "knowledge_bases":
+                    if resolve_safe_kb_dir(kb_root, kb_id) is None:
+                        raise ValueError(
+                            f"Invalid or unsafe kb_id in knowledge_bases: {kb_id!r}"
+                        )
+                    normalized = normalize_kb_id(kb_id)
+                    if normalized in seen_kb_ids:
+                        raise ValueError(
+                            f"Duplicate kb_id in knowledge_bases: {kb_id!r}"
+                        )
+                    if normalized is not None:
+                        seen_kb_ids.add(normalized)
+                elif kb_id is not None and resolve_safe_kb_dir(kb_root, kb_id) is None:
+                    raise ValueError(
+                        f"Unsafe kb_id in KB table {table_name}: {kb_id!r}"
+                    )
 
     async def _run_import_stage(
         self,
@@ -402,11 +537,22 @@ class AstrBotImporter:
                 except ManifestLoadError as exc:
                     result.error = redact_sensitive_text(str(exc))
                     return result
+                if not isinstance(manifest, dict):
+                    result.error = "manifest.json 格式错误: 必须为 JSON 对象"
+                    return result
 
                 result.backup_version = manifest.get("astrbot_version", "未知")
                 result.backup_time = manifest.get("exported_at", "未知")
+                try:
+                    self._validate_checksums(zf, manifest)
+                    result.backup_summary = build_backup_summary(
+                        manifest, set(zf.namelist())
+                    )
+                except ValueError as exc:
+                    result.error = str(exc)
+                    return result
+
                 result.valid = True
-                result.backup_summary = build_backup_summary(manifest)
                 version_check = self._check_version_compatibility(result.backup_version)
                 result.version_status = version_check["status"]
                 result.can_import = version_check["can_import"]
@@ -437,6 +583,7 @@ class AstrBotImporter:
         zip_path: str,
         mode: str = "replace",  # "replace" 清空后导入
         progress_callback: Any | None = None,
+        on_main_db_imported: Callable[[], None] | None = None,
     ) -> ImportResult:
         """从 ZIP 文件导入所有数据
 
@@ -444,6 +591,8 @@ class AstrBotImporter:
             zip_path: ZIP 备份文件路径
             mode: 导入模式，目前仅支持 "replace"（清空后导入）
             progress_callback: 进度回调函数，接收参数 (stage, current, total, message)
+            on_main_db_imported: Optional callback invoked after the main-database
+                restore transaction commits.
 
         Returns:
             ImportResult: 导入结果
@@ -472,10 +621,14 @@ class AstrBotImporter:
                     "main_db",
                     "正在导入主数据库...",
                     "主数据库导入完成",
-                    lambda: self._import_main_database_stage(zf, mode, result),
+                    lambda: self._import_main_database_stage(
+                        zf, mode, result, manifest
+                    ),
                 )
                 if main_data is None:
                     return result
+                if on_main_db_imported is not None:
+                    on_main_db_imported()
                 await self._run_import_stage(
                     progress_callback,
                     "kb",
@@ -574,7 +727,31 @@ class AstrBotImporter:
 
     async def _clear_kb_data(self) -> None:
         """清空知识库数据"""
-        await clear_kb_data(self.kb_manager)
+        await clear_kb_data(self.kb_manager, self.kb_root_dir)
+
+    def _validate_main_database_payload(
+        self,
+        data: Any,
+        *,
+        require_recognized: bool,
+    ) -> None:
+        if not isinstance(data, dict):
+            raise ValueError("Invalid main_db.json format: expected JSON object")
+        recognized_tables = [
+            table_name
+            for table_name in data
+            if table_name == "conversations" or table_name in MAIN_DB_MODELS
+        ]
+        if require_recognized and not recognized_tables:
+            raise ValueError("Invalid main_db.json: no recognized tables found")
+        for table_name in recognized_tables:
+            rows = data[table_name]
+            if not isinstance(rows, list) or not all(
+                isinstance(row, dict) for row in rows
+            ):
+                raise ValueError(
+                    f"Invalid main_db.json table {table_name}: expected list of objects"
+                )
 
     async def _import_main_database(
         self,
@@ -584,6 +761,7 @@ class AstrBotImporter:
         result: ImportResult | None = None,
     ) -> dict[str, int]:
         """导入主数据库数据"""
+        self._validate_main_database_payload(data, require_recognized=False)
         if session is not None:
             return await self._import_main_database_rows(data, session, result)
         async with self.main_db.get_db() as db_session:
@@ -742,9 +920,8 @@ class AstrBotImporter:
         )
 
     def _resolve_kb_dir(self, kb_id: str) -> Path:
-        kb_root = Path(self.kb_root_dir).resolve(strict=False)
-        kb_dir = (kb_root / kb_id).resolve(strict=False)
-        if kb_dir == kb_root or not kb_dir.is_relative_to(kb_root):
+        kb_dir = resolve_safe_kb_dir(Path(self.kb_root_dir), kb_id)
+        if kb_dir is None:
             raise ValueError("Knowledge base id escapes the knowledge base root.")
         return kb_dir
 
@@ -789,7 +966,7 @@ class AstrBotImporter:
                 raise ValueError("Knowledge base documents exceed the size limit.")
             with zf.open(doc_path) as source:
                 doc_data = json.load(source)
-            await self._import_kb_documents(kb_id, kb_dir, doc_data)
+            await self._import_kb_documents(kb_id, kb_dir, doc_data, result)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -830,13 +1007,19 @@ class AstrBotImporter:
         result: ImportResult,
     ) -> None:
         media_prefix = f"files/kb_media/{kb_id}/"
+        media_root = kb_dir / "medias"
+        media_root_safe = not media_root.is_symlink() and _validate_path_within(
+            media_root, kb_dir
+        )
         for name in zf.namelist():
             if not name.startswith(media_prefix):
                 continue
             try:
                 rel_path = name[len(media_prefix) :]
                 target_path = kb_dir / rel_path
-                if not _validate_path_within(target_path, kb_dir):
+                if not media_root_safe or not _validate_path_within(
+                    target_path, media_root
+                ):
                     logger.warning("媒体文件路径越界，已跳过")
                     continue
                 if not _archive_member_size_allowed(zf, name):
@@ -886,6 +1069,7 @@ class AstrBotImporter:
         kb_id: str,
         kb_dir: Path,
         doc_data: dict,
+        result: ImportResult,
     ) -> None:
         """导入知识库文档到向量数据库"""
         from astrbot.core.db.vec_db.document_storage import DocumentStorage
@@ -900,15 +1084,25 @@ class AstrBotImporter:
             documents = doc_data.get("documents", [])
             for doc in documents:
                 try:
+                    raw_metadata = doc.get("metadata")
+                    metadata = (
+                        json.loads(raw_metadata)
+                        if isinstance(raw_metadata, str)
+                        else raw_metadata
+                        if isinstance(raw_metadata, dict)
+                        else {}
+                    )
                     await doc_storage.insert_document(
                         doc_id=doc.get("doc_id", ""),
                         text=doc.get("text", ""),
-                        metadata=json.loads(doc.get("metadata", "{}")),
+                        metadata=metadata,
+                        # The copied FAISS index refers to these integer IDs.
+                        integer_id=doc.get("id"),
                     )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    logger.warning("导入文档块失败: %s", safe_error("", exc))
+                    result.add_internal_warning("导入知识库文档失败", exc)
         finally:
             await doc_storage.close()
 

@@ -1,6 +1,8 @@
 # 插件配置
 
-Star 可以在插件根目录提供 `_conf_schema.json`。AstrBot 会根据 schema 创建插件配置文件、在 WebUI 渲染表单，并在插件实例化时注入 `AstrBotConfig`。
+Star 可以在插件根目录提供 `config.schema.json`。AstrBot 会根据 schema 创建插件配置文件、在 WebUI 渲染表单，并在插件实例化时注入 `AstrBotConfig`。
+
+AstrBot 只读取 `config.schema.json`。已有的 `_conf_schema.json` 需要重命名为 `config.schema.json`；用户配置的保存位置不会改变。
 
 Schema 文件必须是**严格 JSON**，不能包含注释、尾随逗号或 Python 的 `True` / `False`。
 
@@ -106,7 +108,7 @@ Schema 文件必须是**严格 JSON**，不能包含注释、尾随逗号或 Pyt
 
 插件可稳定使用的常见 `_special` 值包括：
 
-- `select_provider`、`select_provider_tts`、`select_provider_stt`：返回 Provider ID 字符串；
+- `select_provider`（对话）、`select_provider_stt`、`select_provider_tts`、`select_provider_classifier`、`select_provider_embedding`、`select_provider_rerank`：返回 Provider ID 字符串；
 - `select_prompt`：返回 Prompt ID 字符串；
 - `select_knowledgebase`：返回知识库 ID 列表，对应字段应为 `list`；
 - `sender_id`：打开可搜索的用户选择器并返回用户 ID，使用 `type: list`、`default: []`；
@@ -267,6 +269,6 @@ class Main(Star):
 
 1. 保持同一键的类型稳定，或在插件初始化中执行明确迁移；
 2. 不要依赖已经从 schema 删除的隐藏字段继续保存数据；
-3. 用真实 JSON 解析 `_conf_schema.json`；
+3. 用真实 JSON 解析 `config.schema.json`；
 4. 在空配置、旧配置和 WebUI 保存/重载三条路径上测试；
 5. secret 字段不要写入日志、示例或错误详情。

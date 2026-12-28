@@ -2,14 +2,17 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.dashboard.services.config_service import ConfigProfileService
 
 
-def test_get_system_config_includes_effective_server_time() -> None:
+def test_get_system_config_includes_effective_server_time(tmp_path) -> None:
     fixed_time = datetime(2026, 8, 7, 2, 31, tzinfo=UTC)
+    current = AstrBotConfig(str(tmp_path / "settings.json"))
+    current["timezone"] = "Asia/Shanghai"
     service = ConfigProfileService(
         config_manager=SimpleNamespace(
-            confs={"default": {"timezone": "Asia/Shanghai"}},
+            confs={"default": current},
         ),
         config_router=SimpleNamespace(),
         core_control=SimpleNamespace(),

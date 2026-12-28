@@ -7,6 +7,7 @@ from astrbot import logger
 from astrbot.core.assistant_history import make_projection
 from astrbot.core.message.message_event_result import MessageChain, ResultContentType
 from astrbot.core.platform.astr_message_event import (
+    STREAMING_DELIVERY_ATTEMPTS_EXTRA,
     AstrMessageEvent,
     streaming_response_event,
 )
@@ -241,17 +242,50 @@ class RespondStage(Stage):
 
         return extracted
 
-    def _chain_semantic_text(self, chain: MessageChain) -> str:
-        """Return submitted user-visible text without transport wrappers."""
-        text_parts: list[str] = []
+    def _chain_semantic_segments(self, chain: MessageChain) -> list[tuple[bool, str]]:
+        """Return submitted semantic tokens with a component-marker flag."""
+        segments: list[tuple[bool, str]] = []
         for component in chain.chain:
             if isinstance(component, (Comp.Mention, Comp.MentionAll, Comp.Reply)):
                 continue
-            if isinstance(component, (Comp.Plain, Comp.Unknown)) and component.text:
-                text_parts.append(component.text)
-            elif isinstance(component, Comp.Markdown) and component.content:
-                text_parts.append(component.content)
-        return "".join(text_parts)
+            if isinstance(component, (Comp.Plain, Comp.Unknown)):
+                if component.text:
+                    segments.append((False, component.text))
+            elif isinstance(component, Comp.Markdown):
+                if component.content:
+                    segments.append((False, component.content))
+            elif isinstance(component, Comp.Json):
+                segments.append((False, f"{component.data}"))
+            else:
+                segments.append((True, f"[{component.__class__.__name__}]"))
+        return segments
+
+    def _chain_semantic_text(self, chain: MessageChain) -> str:
+        """Return submitted user-visible text without transport wrappers."""
+        return " ".join(text for _, text in self._chain_semantic_segments(chain))
+
+    @staticmethod
+    def _streaming_semantic_text(segments: list[tuple[bool, str]]) -> str:
+        """Combine submitted streaming fragments while preserving markers.
+
+        Consecutive text fragments are stream chunks and concatenate directly;
+        structured component markers stay visible in submission order.
+        """
+        text = ""
+        previous_marker = False
+        for is_marker, part in segments:
+            if not part:
+                continue
+            if (
+                text
+                and (is_marker or previous_marker)
+                and not text.endswith((" ", "\n"))
+                and not part.startswith((" ", "\n"))
+            ):
+                text += " "
+            text += part
+            previous_marker = is_marker
+        return text
 
     def _receipt_for_attempts(
         self,
@@ -335,7 +369,7 @@ class RespondStage(Stage):
             == "realtime_segmenting"
         )
         logger.info("应用流式输出(%s)", event.get_platform_id())
-        streamed_text: list[str] = []
+        streamed_segments: list[tuple[bool, str]] = []
         stream_outline: list[str] = []
         outline_bytes = 0
         outline_truncated = False
@@ -358,7 +392,7 @@ class RespondStage(Stage):
                         "break",
                         "tool_call",
                     }:
-                        streamed_text.append(self._chain_semantic_text(chain))
+                        streamed_segments.extend(self._chain_semantic_segments(chain))
                     if chain.type not in {
                         "break",
                         "reasoning",
@@ -384,62 +418,77 @@ class RespondStage(Stage):
                 tracked_stream(), realtime_segmenting
             )
         except asyncio.CancelledError:
+            interrupted = event.get_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA)
+            if interrupted:
+                self._store_delivery_receipt(
+                    event, self._receipt_for_attempts(event, list(interrupted))
+                )
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error("流式消息发送异常: %s", safe_error("", exc))
+            interrupted = event.get_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA)
+            if interrupted:
+                return self._receipt_for_attempts(event, list(interrupted))
             return self._receipt_for_attempts(
                 event,
                 [
                     DeliveryAttempt(
                         status="unknown",
-                        semantic_text="".join(streamed_text),
+                        semantic_text=self._streaming_semantic_text(streamed_segments),
                         error_summary="platform streaming outcome unknown",
                     )
                 ],
             )
         finally:
             streaming_response_event.reset(stream_token)
-        outline = "".join(stream_outline)
-        trace = getattr(event, "trace", None)
-        if outline.strip() and trace is not None:
-            trace.record(
-                "response_sent",
-                kind="response",
-                message=outline,
-                streaming=True,
-                **({"truncated": True} if outline_truncated else {}),
-            )
+        semantic_text = self._streaming_semantic_text(streamed_segments)
         if not isinstance(send_result, PlatformSendResult):
-            return self._receipt_for_attempts(
+            receipt = self._receipt_for_attempts(
                 event,
                 [
                     DeliveryAttempt(
                         status="unknown",
-                        semantic_text="".join(streamed_text),
+                        semantic_text=semantic_text,
                         error_summary="platform did not return an acceptance receipt",
                     )
                 ],
             )
-        self._log_send_result(send_result)
-        logger.info(
-            "Platform streaming message accepted",
-            extra={
-                "category": "platform_send",
-                "privacy": "internal",
-                "platform": event.get_platform_id(),
-                "conversation_id": getattr(event, "unified_msg_origin", ""),
-                "sender_id": str(event.get_sender_id()),
-                "summary": "Platform streaming message accepted",
-            },
-        )
-        return self._receipt_for_attempts(
-            event,
-            list(
-                send_result.to_delivery_attempts(
-                    semantic_text="".join(streamed_text),
+            delivered = True
+        else:
+            self._log_send_result(send_result)
+            receipt = self._receipt_for_attempts(
+                event,
+                list(
+                    send_result.to_delivery_attempts(
+                        semantic_text=semantic_text,
+                    ),
                 ),
-            ),
-        )
+            )
+            delivered = receipt.status in {"accepted", "partial"}
+            if delivered:
+                logger.info(
+                    "Platform streaming message accepted",
+                    extra={
+                        "category": "platform_send",
+                        "privacy": "internal",
+                        "platform": event.get_platform_id(),
+                        "conversation_id": getattr(event, "unified_msg_origin", ""),
+                        "sender_id": str(event.get_sender_id()),
+                        "summary": "Platform streaming message accepted",
+                    },
+                )
+        if delivered:
+            outline = "".join(stream_outline)
+            trace = getattr(event, "trace", None)
+            if outline.strip() and trace is not None:
+                trace.record(
+                    "response_sent",
+                    kind="response",
+                    message=outline,
+                    streaming=True,
+                    **({"truncated": True} if outline_truncated else {}),
+                )
+        return receipt
 
     async def _prepare_result_chain(self, result) -> bool:
         """Map files and remove empty content before ordinary delivery."""
@@ -601,7 +650,7 @@ class RespondStage(Stage):
         self._store_delivery_receipt(event, receipt)
         await self.ctx.execution_context.persist_accepted_group_response(event, receipt)
 
-        if await call_event_hook(
+        if receipt.status in {"accepted", "partial"} and await call_event_hook(
             event,
             EventType.OnAfterMessageSentEvent,
             handler_registry=self.ctx.handlers,

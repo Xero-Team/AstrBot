@@ -92,7 +92,7 @@ class ToolImageCache:
         """
         ext = self._get_file_extension(mime_type)
         safe_tool_call_id = self._sanitize_tool_call_id(tool_call_id)
-        file_name = f"{safe_tool_call_id}_{index}{ext}"
+        file_name = f"{safe_tool_call_id}_{index}_{uuid.uuid4().hex}{ext}"
         file_path = self._resolve_cache_path(file_name)
 
         # Decode before creating a target file. StorageCleaner can remove an
@@ -131,6 +131,24 @@ class ToolImageCache:
             mime_type=mime_type,
         )
 
+    def resolve_image_path(self, file_path: str) -> Path | None:
+        """Resolve a cached image path within this cache directory.
+
+        Args:
+            file_path: The file path of the cached image.
+
+        Returns:
+            The resolved path when it stays inside the cache directory, or None.
+        """
+        cache_root = self._cache_dir.resolve(strict=False)
+        resolved_path = Path(file_path).resolve(strict=False)
+        try:
+            resolved_path.relative_to(cache_root)
+        except ValueError:
+            logger.warning("Rejected read outside tool image cache: %s", file_path)
+            return None
+        return resolved_path
+
     def get_image_base64_by_path(
         self, file_path: str, mime_type: str = "image/png"
     ) -> tuple[str, str] | None:
@@ -143,14 +161,9 @@ class ToolImageCache:
         Returns:
             Tuple of (base64_data, mime_type) if found, None otherwise.
         """
-        cache_root = self._cache_dir.resolve(strict=False)
-        resolved_path = Path(file_path).resolve(strict=False)
-        try:
-            resolved_path.relative_to(cache_root)
-        except ValueError:
-            logger.warning("Rejected read outside tool image cache: %s", file_path)
+        resolved_path = self.resolve_image_path(file_path)
+        if resolved_path is None:
             return None
-
         if not resolved_path.exists():
             return None
 

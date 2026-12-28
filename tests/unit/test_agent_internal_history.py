@@ -1,5 +1,7 @@
 import pytest
 
+from astrbot.core.agent.context.config import ContextConfig
+from astrbot.core.agent.context.manager import ContextManager
 from astrbot.core.agent.message import bind_checkpoint_messages
 from astrbot.core.assistant_history import (
     AssistantHistoryCommitter,
@@ -7,6 +9,67 @@ from astrbot.core.assistant_history import (
     make_projection,
 )
 from tests.unit.agent_sub_stage_support import *  # noqa: F403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefilled", [False, True])
+async def test_work_history_appends_accepted_turns_without_replaying_snapshots(
+    prefilled,
+):
+    stage = internal.InternalAgentSubStage()
+    committer = AssistantHistoryCommitter()
+    stored = []
+
+    async def read(_origin, _cid):
+        return SimpleNamespace(history=list(stored))
+
+    async def write(_origin, _cid, *, history, token_usage):
+        stored[:] = history
+
+    stage.conv_manager = manager = SimpleNamespace(
+        get_conversation=read, update_conversation=write
+    )
+    for index in range(1, 5):
+        event = FakeEvent(
+            extras={
+                "btw_loop": "work",
+                "_assistant_history_sequence": committer.next_sequence(),
+            }
+        )
+        req = ProviderRequest(
+            conversation=SimpleNamespace(
+                cid="work",
+                history=list(stored),
+                token_usage=0,
+            )
+        )
+        previous = [Message(**message) for message in stored] if prefilled else []
+        pending = await stage._save_to_history(
+            event,
+            req,
+            LLMResponse(role="assistant", completion_text="raw"),
+            [
+                *previous,
+                Message(role="user", content=f"task{index}"),
+                Message(role="assistant", content="raw"),
+            ],
+            runner_stats=None,
+        )
+        assert pending is not None
+        assert not await committer.commit(manager, pending, None)
+        if index == 4:
+            stored.clear()  # An operator cleared the conversation before delivery.
+        receipt = DeliveryReceipt.aggregate(
+            [DeliveryAttempt(status="accepted", semantic_text=f"sent{index}")]
+        )
+        projection = make_projection(receipt)
+        assert await committer.commit(manager, pending, projection)
+        assert not await committer.commit(manager, pending, projection)
+        assert [message["content"] for message in stored] == [
+            text
+            for n in range(4 if index == 4 else 1, index + 1)
+            for text in (f"task{n}", f"sent{n}")
+        ]
 
 
 @pytest.mark.asyncio
@@ -138,6 +201,36 @@ async def test_internal_save_to_history_skips_empty_non_aborted_response():
 
     stage.conv_manager.update_conversation.assert_not_called()
     assert pending is None
+
+
+@pytest.mark.asyncio
+async def test_internal_save_to_history_keeps_media_only_response():
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(SimpleNamespace())
+
+    pending = await stage._save_to_history(
+        FakeEvent(),
+        ProviderRequest(conversation=SimpleNamespace(cid="conv-media")),
+        LLMResponse(
+            role="assistant",
+            result_chain=MessageChain(
+                chain=[
+                    Image(file="file:///tmp/reply.png"),
+                    Face(id=1),
+                ]
+            ),
+        ),
+        [Message(role="user", content="draw")],
+        runner_stats=None,
+        user_aborted=False,
+    )
+
+    assert pending is not None
+    assert pending.assistant_semantic_output == "[Image] [Face]"
+    assert list(pending.history_snapshot) == [
+        {"role": "user", "content": "draw"},
+    ]
 
 
 @pytest.mark.asyncio
@@ -395,7 +488,7 @@ async def test_internal_save_to_history_does_not_postprocess_empty_terminal_tool
 
 
 @pytest.mark.asyncio
-async def test_internal_save_to_history_uses_conversation_token_usage():
+async def test_internal_save_to_history_clears_stale_token_usage_without_report():
     stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
     stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
     stage.ctx = _pipeline_context(SimpleNamespace())
@@ -423,7 +516,122 @@ async def test_internal_save_to_history_uses_conversation_token_usage():
     assert list(pending.history_snapshot) == [
         {"role": "user", "content": "hello"},
     ]
-    assert pending.token_usage == 64
+    assert pending.token_usage == 0
+
+
+@pytest.mark.asyncio
+async def test_internal_save_to_history_uses_reported_response_token_usage():
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(SimpleNamespace())
+
+    contextual_pending = await stage._save_to_history(
+        FakeEvent(),
+        ProviderRequest(
+            conversation=SimpleNamespace(cid="conv-context", token_usage=64)
+        ),
+        LLMResponse(
+            role="assistant",
+            completion_text="final answer",
+            usage=TokenUsage(input_other=20, output=5),
+            context_token_usage=41,
+        ),
+        [
+            Message(role="user", content="hello"),
+            Message(role="assistant", content="final answer"),
+        ],
+        runner_stats=SimpleNamespace(token_usage=TokenUsage(output=42)),
+    )
+    usage_pending = await stage._save_to_history(
+        FakeEvent(),
+        ProviderRequest(conversation=SimpleNamespace(cid="conv-usage", token_usage=64)),
+        LLMResponse(
+            role="assistant",
+            completion_text="final answer",
+            usage=TokenUsage(input_other=10, output=5),
+        ),
+        [
+            Message(role="user", content="hello"),
+            Message(role="assistant", content="final answer"),
+        ],
+        runner_stats=SimpleNamespace(token_usage=TokenUsage(output=42)),
+    )
+
+    assert contextual_pending is not None
+    assert contextual_pending.token_usage == 41
+    assert usage_pending is not None
+    assert usage_pending.token_usage == 15
+
+
+@pytest.mark.asyncio
+async def test_usage_less_response_does_not_suppress_next_turn_compression():
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(SimpleNamespace())
+
+    pending = await stage._save_to_history(
+        FakeEvent(),
+        ProviderRequest(
+            conversation=SimpleNamespace(cid="conv-compress", token_usage=500)
+        ),
+        LLMResponse(role="assistant", completion_text="final answer"),
+        [
+            Message(role="system", content="drop me"),
+            Message(role="user", content="hello"),
+            Message(role="assistant", content="final answer"),
+        ],
+        runner_stats=SimpleNamespace(token_usage=TokenUsage(output=42)),
+    )
+    assert pending is not None
+    assert pending.token_usage == 0
+
+    committer = AssistantHistoryCommitter()
+    manager = SimpleNamespace(
+        update_conversation=AsyncMock(),
+        get_conversation=AsyncMock(),
+    )
+    assert await committer.commit(
+        manager,
+        pending,
+        make_projection(
+            DeliveryReceipt.aggregate(
+                [DeliveryAttempt(status="accepted", semantic_text="final answer")]
+            )
+        ),
+    )
+    committed_token_usage = manager.update_conversation.await_args.kwargs["token_usage"]
+    assert committed_token_usage == 0
+
+    class RecordingCompressor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def should_compress(self, messages, current_tokens, max_tokens):
+            del messages
+            return current_tokens > max_tokens * 0.82
+
+        async def __call__(self, messages):
+            del messages
+            self.calls += 1
+            return [Message(role="user", content="summary")]
+
+    context_manager = ContextManager(ContextConfig(max_context_tokens=1000))
+    compressor = RecordingCompressor()
+    context_manager.compressor = compressor  # type: ignore[assignment]
+    large_history = [
+        Message(role="system", content="system"),
+        Message(role="user", content="x" * 12_000),
+        Message(role="assistant", content="y" * 12_000),
+    ]
+    assert context_manager.token_counter.count_tokens(large_history) > 1000
+
+    result = await context_manager.process(
+        large_history,
+        trusted_token_usage=committed_token_usage,
+    )
+
+    assert compressor.calls == 1
+    assert result == [Message(role="user", content="summary")]
 
 
 @pytest.mark.asyncio

@@ -194,6 +194,17 @@ class SharedPreferences:
         if self._writer_task is not None:
             await self._writer_task
 
+    def invalidate_cache(self) -> None:
+        """Clear the in-memory preference overlay and temporary cache.
+
+        Call after external replacement of the ``preferences`` table (such as
+        backup restore) so subsequent reads load the restored rows from the
+        database instead of returning stale process-local overlay values.
+        """
+        with self._cache_lock:
+            self._cache.clear()
+            self.temporary_cache.clear()
+
     async def terminate(self) -> None:
         """Flush preference writes and stop the runtime-owned cache scheduler."""
         if self._terminated:
@@ -234,6 +245,39 @@ class SharedPreferences:
         """Get preferences matching a scope, optional scope ID, and optional key."""
         await self.flush()
         return await self.db_helper.get_preferences(scope, scope_id, key)
+
+    async def keys_async(self, scope: str, scope_id: str) -> list[str]:
+        """List keys without fetching potentially large JSON values.
+
+        Args:
+            scope: Preference category.
+            scope_id: Owner within the category.
+
+        Returns:
+            Keys in ascending order after pending writes have completed.
+        """
+        await self.flush()
+        return await self.db_helper.get_preference_keys(scope, scope_id)
+
+    async def count_async(
+        self,
+        scope: str,
+        scope_id: str,
+        *,
+        key: str | None = None,
+    ) -> int:
+        """Count matching entries without loading their values.
+
+        Args:
+            scope: Preference category.
+            scope_id: Owner within the category.
+            key: Optional exact key to count.
+
+        Returns:
+            The number of matching entries after pending writes have completed.
+        """
+        await self.flush()
+        return await self.db_helper.count_preferences(scope, scope_id, key=key)
 
     @overload
     async def session_get(self, umo: str, key: str, default: _VT = None) -> _VT: ...

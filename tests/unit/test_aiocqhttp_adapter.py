@@ -225,7 +225,7 @@ async def test_aiocqhttp_group_whitespace_between_mentions_renders_separator(
 async def test_aiocqhttp_group_handler_background_dispatches_processing(monkeypatch):
     from astrbot.core.platform.sources.aiocqhttp import aiocqhttp_platform_adapter
 
-    monkeypatch.setattr(aiocqhttp_platform_adapter, "CQHttp", _FakeCQHttp)
+    monkeypatch.setattr(aiocqhttp_platform_adapter, "_SafeCQHttp", _FakeCQHttp)
     AiocqhttpAdapter = aiocqhttp_platform_adapter.AiocqhttpAdapter
 
     adapter = AiocqhttpAdapter(
@@ -371,7 +371,7 @@ async def test_aiocqhttp_reply_conversion_skips_eager_get_msg(monkeypatch):
 async def test_aiocqhttp_reply_only_wake_resolves_sender_lazily(monkeypatch):
     from astrbot.core.platform.sources.aiocqhttp import aiocqhttp_platform_adapter
 
-    monkeypatch.setattr(aiocqhttp_platform_adapter, "CQHttp", _FakeCQHttp)
+    monkeypatch.setattr(aiocqhttp_platform_adapter, "_SafeCQHttp", _FakeCQHttp)
     AiocqhttpAdapter = aiocqhttp_platform_adapter.AiocqhttpAdapter
 
     adapter = AiocqhttpAdapter(
@@ -731,3 +731,27 @@ async def test_aiocqhttp_inline_keyboard_segments_are_ignored_with_debug_log(
     logger.debug.assert_called_once_with(
         "Ignoring unsupported aiocqhttp message segment type: inline_keyboard, count=2"
     )
+
+
+def test_wsr_reconnect_old_disconnect_does_not_evict_new_api_client(monkeypatch):
+    from astrbot.core.platform.sources.aiocqhttp import (
+        aiocqhttp_platform_adapter as adapter_mod,
+    )
+
+    bot = adapter_mod.AiocqhttpAdapter(
+        {"id": "t", "ws_reverse_host": "127.0.0.1", "ws_reverse_port": 6199},
+        {},
+        asyncio.Queue(),
+    ).bot
+    old_ws, new_ws = object(), object()
+    bot._wsr_api_clients["123"] = new_ws
+    for ws, expected in ((old_ws, new_ws), (new_ws, None)):
+        monkeypatch.setattr(
+            adapter_mod,
+            "websocket",
+            SimpleNamespace(
+                _get_current_object=lambda w=ws: w, headers={"X-Self-ID": "123"}
+            ),
+        )
+        bot._remove_wsr_api_client()
+        assert bot._wsr_api_clients.get("123") is expected

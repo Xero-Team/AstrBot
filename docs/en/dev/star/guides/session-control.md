@@ -75,9 +75,31 @@ Send results with `await next_event.send(...)` instead. The
 `await self.context.messages.wait_for(...)` call remains pending until
 `controller.stop()`, a timeout, or an exception from the callback.
 
+## Registering the Wait Before Setup
+
+`messages.start_wait(...)` registers the same wait immediately and returns a
+handle instead of awaiting it. Use it when asynchronous preparation must happen
+after the wait is active, such as sending a greeting or loading a session. Wait
+on `handle.future` and always call `handle.close()` in a `finally` block so the
+wait is released on every exit path.
+
+```python
+handle = self.context.messages.start_wait(
+    event,
+    waiter,
+    timeout_seconds=60,
+)
+try:
+    yield event.plain_result("Ready.")
+    await handle.future
+finally:
+    handle.close()
+    event.stop_event()
+```
+
 ## Default Session Key
 
-`messages.wait_for()` uses `event.unified_msg_origin` as its session key, not
+`messages.wait_for()` and `messages.start_wait()` use `event.unified_msg_origin` as their session key, not
 only `sender_id`. This string identifies the platform instance and
 corresponding conversation. Only later events that produce the same
 `unified_msg_origin` enter the active wait.
@@ -96,8 +118,8 @@ not imported by plugins; use the controller passed to the callback.
   the remaining time. A resulting timeout at or below zero ends the session.
 - `stop()` ends the session immediately.
 - `get_history_chains()` returns recorded message chains. Subsequent inputs are
-  recorded only when `messages.wait_for()` uses `record_history_chains=True`.
+  recorded only when `messages.wait_for()` or `messages.start_wait()` uses `record_history_chains=True`.
 
-When a wait times out, `await self.context.messages.wait_for(...)` raises
+When a wait times out, awaiting `handle.future` or `messages.wait_for(...)` raises
 `TimeoutError`. Handle timeouts and other errors at the outer level, and stop
 any other long-running tasks created by the plugin in `terminate()`.

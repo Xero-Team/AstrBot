@@ -81,7 +81,10 @@ class StatisticsStoreMixin(DatabaseStoreMixin):
             result = await session.execute(
                 select(PlatformStat)
                 .where(col(PlatformStat.timestamp) >= start_time)
-                .order_by(col(PlatformStat.timestamp).asc()),
+                .order_by(
+                    col(PlatformStat.timestamp).asc(),
+                    col(PlatformStat.id).asc(),
+                ),
             )
             return list(result.scalars().all())
 

@@ -13,13 +13,14 @@ environment layer.  Switching a provider therefore never rewrites the CLI
 configuration the user runs interactively.
 """
 
+import hashlib
 import json
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from astrbot.core.agent.btw import cli_global_config
 from astrbot.core.agent.btw.coding_events import adapter_for
 from astrbot.core.agent.loop_policy import is_work_loop_enabled
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
@@ -55,7 +56,7 @@ MIN_TIMEOUT_SECONDS = 1
 MIN_MAX_OUTPUT_CHARS = 200
 
 CODEX_PROFILE_NAME = "astrbot-btw"
-CODEX_PROVIDER_ID = "astrbot_btw"
+CODEX_PROVIDER_ID = cli_global_config.CODEX_PROVIDER_ID
 
 TASK_FILE_NAME = "TASK.md"
 # Codex can write its final message to a file, which survives a run whose JSON
@@ -269,43 +270,59 @@ def active_provider(agent: Mapping) -> dict | None:
     return None
 
 
+def agent_id_slug(agent_id: object, *, environment: bool = False) -> str:
+    """Name an agent's layer consistently even on case-insensitive filesystems."""
+    raw = str(agent_id or "agent")
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw).strip("-.").lower() or "agent"
+    if environment:
+        safe = safe.replace("-", "_").replace(".", "_")
+    # Preserve ordinary ids. Reserve the suffix so even an id copied from a
+    # generated filename cannot select a different agent's settings.
+    if raw == safe and len(safe) <= 64 and not re.search(r"__[0-9a-f]{24}$", safe):
+        return safe
+    suffix = "__" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    return safe[: 64 - len(suffix)] + suffix
+
+
+def _layer_slug(agent: Mapping) -> str:
+    """Disambiguate same-id agents across profiles using only public settings."""
+    slug = agent_id_slug(agent.get("id"))
+    provider = active_provider(agent)
+    if provider is None or not _provider_is_configured(agent, provider):
+        return slug
+    # The key is supplied per process. Neither rotating it nor starting a new
+    # run should leave an additional file behind.
+    fields = [provider.get("base_url"), provider.get("model") or agent.get("model")]
+    if agent.get("type") == "codex":
+        fields.extend([provider.get("name"), provider.get("wire_api")])
+    digest = hashlib.sha256(json.dumps(fields).encode("utf-8")).hexdigest()[:24]
+    return f"{slug}-{digest}"
+
+
 def settings_home(agent: Mapping) -> Path:
     """Return the AstrBot-owned directory holding one agent's generated config."""
     root = Path(get_astrbot_data_path()) / "btw" / "coding-agents"
-    return root / agent_id_slug(agent.get("id"))
+    return root / _layer_slug(agent)
 
 
-def _profile_home() -> Path:
-    """Return the Codex home the generated profile layer is written into."""
-    configured = os.environ.get("CODEX_HOME")
-    return Path(configured) if configured else Path.home() / ".codex"
-
-
-def agent_id_slug(agent_id: object) -> str:
-    """Return the filesystem-safe form of an agent id.
-
-    The id comes from a profile, so it is sanitized rather than trusted: it
-    names generated files, and a configured id must not be able to place them
-    outside the directory they belong in.
-    """
-    safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(agent_id or "agent")).strip("-.")
-    return safe[:64] or "agent"
-
-
-def codex_profile_path(agent: Mapping) -> Path:
+def codex_profile_path(agent: Mapping, *, workspace: Path | None = None) -> Path:
     """Return the Codex config layer one agent's provider is written to.
 
     Each agent gets its own file.  A single shared file would have two agents
     running at once overwrite each other's provider, because the settings are
     written before the run and read by the CLI while it runs.
     """
-    name = f"{CODEX_PROFILE_NAME}-{agent_id_slug(agent.get('id'))}"
-    return _profile_home() / f"{name}.config.toml"
+    configured = agent.get("env", {}).get("CODEX_HOME")
+    if configured:
+        home = (workspace or Path.cwd()) / Path(configured).expanduser()
+    else:
+        home = cli_global_config.codex_home()
+    return home.resolve() / f"{codex_profile_name(agent)}.config.toml"
 
 
 def codex_profile_name(agent: Mapping) -> str:
     """Return the ``--profile`` name that selects one agent's Codex layer."""
-    return f"{CODEX_PROFILE_NAME}-{agent_id_slug(agent.get('id'))}"
+    return f"{CODEX_PROFILE_NAME}-{_layer_slug(agent)}"
 
 
 def codex_credential_env_name(agent: Mapping) -> str:
@@ -315,25 +332,8 @@ def codex_credential_env_name(agent: Mapping) -> str:
     two agents started together hold different keys, and a shared variable name
     would let the later child's export decide which key the earlier one uses.
     """
-    return f"ASTRBOT_BTW_CODEX_KEY_{agent_id_slug(agent.get('id')).upper().replace('-', '_')}"
-
-
-def _write_json(path: Path, payload: dict) -> None:
-    """Replace a JSON file atomically so a reader never sees a partial write."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    os.replace(temporary, path)
-
-
-def _write_text(path: Path, text: str) -> None:
-    """Replace a text file atomically so a reader never sees a partial write."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    slug = agent_id_slug(agent.get("id"), environment=True)
+    return f"ASTRBOT_BTW_CODEX_KEY_{slug.upper()}"
 
 
 def _claude_settings(agent: Mapping, provider: Mapping) -> tuple[Path, dict[str, str]]:
@@ -352,15 +352,19 @@ def _claude_settings(agent: Mapping, provider: Mapping) -> tuple[Path, dict[str,
     if model:
         layer["ANTHROPIC_MODEL"] = model
     path = settings_home(agent) / "claude-settings.json"
-    _write_json(path, {"env": {key: value for key, value in layer.items() if value}})
     env = {key: value for key, value in layer.items() if value}
+    cli_global_config.write_generated_layer(
+        path, json.dumps({"env": env}, ensure_ascii=False, indent=2) + "\n"
+    )
     api_key = str(provider.get("api_key", ""))
     if api_key:
         env["ANTHROPIC_AUTH_TOKEN"] = api_key
     return path, env
 
 
-def _codex_profile(agent: Mapping, provider: Mapping) -> tuple[Path, dict[str, str]]:
+def _codex_profile(
+    agent: Mapping, provider: Mapping, workspace: Path
+) -> tuple[Path, dict[str, str]]:
     """Write the Codex config layer for one provider.
 
     Codex layers ``$CODEX_HOME/<name>.config.toml`` over the user's own config,
@@ -374,18 +378,19 @@ def _codex_profile(agent: Mapping, provider: Mapping) -> tuple[Path, dict[str, s
     name = str(provider.get("name", "")) or "AstrBot BTW"
     model = str(provider.get("model", "")) or str(agent.get("model", ""))
     credential_env = codex_credential_env_name(agent)
-    lines = [f"model_provider = {json.dumps(CODEX_PROVIDER_ID)}"]
-    if model:
-        lines.append(f"model = {json.dumps(model)}")
-    lines.append("")
-    lines.append(f"[model_providers.{CODEX_PROVIDER_ID}]")
-    lines.append(f"name = {json.dumps(name)}")
-    lines.append(f"base_url = {json.dumps(base_url)}")
-    lines.append(f'env_key = "{credential_env}"')
-    lines.append(f"wire_api = {json.dumps(str(provider.get('wire_api', 'responses')))}")
-    path = codex_profile_path(agent)
-    _write_text(path, "\n".join(lines) + "\n")
-    return path, {credential_env: str(provider.get("api_key", ""))}
+    text = cli_global_config.codex_provider_toml(
+        base_url,
+        model,
+        credential_env,
+        name=name,
+        wire_api=str(provider.get("wire_api", "responses")),
+    )
+    path = codex_profile_path(agent, workspace=workspace)
+    cli_global_config.write_generated_layer(path, text + "\n")
+    return path, {
+        "CODEX_HOME": str(path.parent),
+        credential_env: str(provider.get("api_key", "")),
+    }
 
 
 def _opencode_project_dir(agent: Mapping, workspace: Path) -> Path | None:
@@ -451,11 +456,11 @@ def _opencode_config(
 
 
 def _settings_layer(
-    agent: Mapping, provider: Mapping
+    agent: Mapping, provider: Mapping, workspace: Path
 ) -> tuple[Path | None, dict[str, str]]:
     """Prepare the CLI config layer that makes one provider take effect."""
     if agent.get("type") == "codex":
-        return _codex_profile(agent, provider)
+        return _codex_profile(agent, provider, workspace)
     return _claude_settings(agent, provider)
 
 
@@ -505,7 +510,7 @@ def build_invocation(
     provider_env: dict[str, str] = {}
     if agent_type != "opencode" and _provider_is_configured(agent, provider):
         assert provider is not None
-        settings_path, provider_env = _settings_layer(agent, provider)
+        settings_path, provider_env = _settings_layer(agent, provider, workspace)
     selected_model = str(agent.get("model", "")).strip()
     if not selected_model and provider is not None:
         # An official-login preset writes no config layer, but the provider's

@@ -21,38 +21,34 @@ def is_connection_error(exc: BaseException) -> bool:
     Returns:
         True if the exception is a connection/network error
     """
-    # Check for httpx network errors
-    if isinstance(
-        exc,
-        (
-            httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.ReadTimeout,
-            httpx.WriteTimeout,
-            httpx.PoolTimeout,
-            httpx.NetworkError,
-            httpx.ProxyError,
-            httpx.RequestError,
-            httpx2.ConnectError,
-            httpx2.ConnectTimeout,
-            httpx2.ReadTimeout,
-            httpx2.WriteTimeout,
-            httpx2.PoolTimeout,
-            httpx2.NetworkError,
-            httpx2.ProxyError,
-            httpx2.RequestError,
-        ),
-    ):
-        return True
-
-    # Check for common Python network errors
-    if isinstance(exc, (TimeoutError, OSError, ConnectionError)):
-        return True
-
-    # Check the __cause__ chain for wrapped connection errors
-    cause = getattr(exc, "__cause__", None)
-    if cause is not None and cause is not exc:
-        return is_connection_error(cause)
+    connection_errors = (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.ReadTimeout,
+        httpx.WriteTimeout,
+        httpx.PoolTimeout,
+        httpx.NetworkError,
+        httpx.ProxyError,
+        httpx.RequestError,
+        httpx2.ConnectError,
+        httpx2.ConnectTimeout,
+        httpx2.ReadTimeout,
+        httpx2.WriteTimeout,
+        httpx2.PoolTimeout,
+        httpx2.NetworkError,
+        httpx2.ProxyError,
+        httpx2.RequestError,
+        TimeoutError,
+        OSError,
+        ConnectionError,
+    )
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, connection_errors):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
 
     return False
 
@@ -62,10 +58,7 @@ def log_connection_failure(
     error: Exception,
     proxy: str | None = None,
 ) -> None:
-    """Log a connection failure with proxy information.
-
-    If proxy is not provided, will fallback to check os.environ for
-    http_proxy/https_proxy environment variables.
+    """Log a connection failure without inferring the failed request's route.
 
     Args:
         provider_label: The provider name for log prefix (e.g., "OpenAI", "Gemini")
@@ -75,32 +68,26 @@ def log_connection_failure(
     import os
 
     from astrbot.core.utils.error_redaction import safe_error
-    from astrbot.core.utils.proxy_route import redact_proxy_url
 
-    error_type = type(error).__name__
-
-    # Fallback to environment proxy if not configured
-    effective_proxy = proxy
-    if not effective_proxy:
-        effective_proxy = os.environ.get(
-            "http_proxy", os.environ.get("https_proxy", "")
-        )
-
-    if effective_proxy:
-        logger.error(
-            "[%s] 网络/代理连接失败 (%s)。代理地址: %s，错误: %s",
-            provider_label,
-            error_type,
-            redact_proxy_url(effective_proxy),
-            safe_error("", error),
-        )
+    if proxy:
+        proxy_context = "（已配置 Provider 代理）"
     else:
-        logger.error(
-            "[%s] 网络连接失败 (%s)。错误: %s",
-            provider_label,
-            error_type,
-            safe_error("", error),
+        variables = [
+            name
+            for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+            if os.getenv(name) or os.getenv(name.lower())
+        ]
+        proxy_context = (
+            f"（已设置代理环境变量: {', '.join(variables)}）" if variables else ""
         )
+
+    logger.error(
+        "[%s] 网络连接失败 (%s)%s。错误: %s",
+        provider_label,
+        type(error).__name__,
+        proxy_context,
+        safe_error("", error),
+    )
 
 
 def create_proxy_client(

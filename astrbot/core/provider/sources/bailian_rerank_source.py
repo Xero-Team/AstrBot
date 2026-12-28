@@ -7,7 +7,6 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from astrbot import logger
-from astrbot.core.utils.error_redaction import safe_error
 
 from ..entities import ProviderType, RerankResult
 from ..provider import RerankProvider
@@ -205,7 +204,7 @@ class BailianRerankProvider(RerankProvider):
                 rerank_results.append(rerank_result)
             except Exception as exc:
                 logger.warning(
-                    "Bailian rerank result parsing failed: %s", safe_error("", exc)
+                    f"Bailian failed to parse result {idx}: {type(exc).__name__}"
                 )
                 continue
 
@@ -290,13 +289,11 @@ class BailianRerankProvider(RerankProvider):
 
         except asyncio.CancelledError:
             raise
-        except aiohttp.ClientError as exc:
-            logger.error("Bailian rerank network failure: %s", safe_error("", exc))
+        except aiohttp.ClientError:
             raise BailianNetworkError(_REQUEST_ERROR) from None
         except BailianRerankError:
             raise
-        except Exception as exc:
-            logger.error("Bailian rerank request failed: %s", safe_error("", exc))
+        except Exception:
             raise BailianRerankError(_REQUEST_ERROR) from None
 
     async def terminate(self) -> None:
@@ -312,6 +309,4 @@ class BailianRerankProvider(RerankProvider):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning(
-                "Bailian rerank client close failed: %s", safe_error("", exc)
-            )
+            logger.warning("Bailian rerank client close failed: %s", type(exc).__name__)

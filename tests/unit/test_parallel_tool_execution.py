@@ -119,13 +119,20 @@ async def test_parallel_tools_overlap_and_preserve_result_order(tmp_path):
 
 @pytest.mark.asyncio
 async def test_parallel_tool_images_keep_their_result_index(tmp_path):
-    from base64 import b64encode
+    from base64 import b64decode, b64encode
+    from io import BytesIO
 
     from mcp.types import CallToolResult, ImageContent
+    from PIL import Image
 
     from astrbot.core.agent.message import ImageURLPart
 
-    payloads = {"a": b"image-a", "b": b"image-b"}
+    sizes = {"a": (8, 8), "b": (24, 12)}
+    payloads = {}
+    for value, size in sizes.items():
+        output = BytesIO()
+        Image.new("RGB", size, "red").save(output, format="PNG")
+        payloads[value] = output.getvalue()
 
     async def execute(tool, run_context, value):
         image = ImageContent(
@@ -180,10 +187,13 @@ async def test_parallel_tool_images_keep_their_result_index(tmp_path):
     ]
 
     assert [part.image_url.tool_result_index for part in image_parts] == [0, 1]
-    assert [part.image_url.url for part in image_parts] == [
-        f"data:image/png;base64,{b64encode(payloads[value]).decode()}"
-        for value in ("a", "b")
-    ]
+    for part, value in zip(image_parts, ("a", "b"), strict=True):
+        prefix = "data:image/jpeg;base64,"
+        assert part.image_url.url.startswith(prefix)
+        with Image.open(
+            BytesIO(b64decode(part.image_url.url.removeprefix(prefix)))
+        ) as preview:
+            assert preview.size == sizes[value]
 
 
 @pytest.mark.asyncio

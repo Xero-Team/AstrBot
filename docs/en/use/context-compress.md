@@ -1,6 +1,6 @@
 # Context Compression
 
-When the local Agent Runner approaches a model's context-window limit, AstrBot automatically compacts older messages so the request does not fail because of an oversized context. The default strategy summarizes older history with an LLM while preserving recent conversation turns exactly.
+When the local Agent Runner approaches a model's context-window limit, AstrBot automatically summarizes older messages so the request does not fail because of an oversized context. Recent conversation turns are preserved exactly.
 
 ![Context compression settings](https://files.astrbot.app/docs/source/images/context-compress/image.png)
 
@@ -8,13 +8,11 @@ When the local Agent Runner approaches a model's context-window limit, AstrBot a
 
 1. Open **Config** in the WebUI sidebar and select the profile your bot uses.
 2. Go to **AI → Advanced → Context Management Strategy**. If this section is missing, confirm that you are using AstrBot Built-in AI and that **Enable AI** is on. See [Agent Execution Mode](./agent-runner.md) for switching modes.
-3. Choose a **Compression Strategy**. New profiles default to **Compress by LLM**.
-4. Leave **Compression Model** empty to use the current chat model. To adjust parameters, expand **More Settings**. To get started, keep the recent context ratio at `0.15` and **Max Turns Before Compression** at `-1` to avoid an additional turn-based history limit.
+3. Choose a **Compression Model** or leave it empty to use the current chat model.
+4. Expand **More Settings** to adjust **Context Compression Instruction**, **Recent Context Token Ratio to Keep**, or **Fallback context window size**.
 5. Click **Save Configuration** at the bottom right.
 
-Label changes: **Handling for History Limits or Context Window Pressure** → **Compression Strategy**; **Model Provider ID for Context Compression** → **Compression Model**.
-
-**Max Turns Before Compression**, **Turns to Discard When Limit Exceeded**, **Context Compression Instruction**, **Recent Context Token Ratio to Keep**, and **Fallback context window size** are now under **More Settings**, collapsed by default. The instruction and recent-context ratio appear only when LLM compression is selected. Configuration keys, default values and runtime behavior are unchanged; no data migration is required.
+After an upgrade, AstrBot ignores previous turn limits and truncation settings; profiles that used to discard old turns now summarize them with a model. Each summary requires an extra model request and may incur a charge.
 
 ## When compression runs
 
@@ -30,13 +28,9 @@ For custom model IDs or model names rewritten by a proxy, set an accurate `max_c
 
 ![Model context-window setting](https://files.astrbot.app/docs/source/images/context-compress/image1.png)
 
-## Compression strategies
+## How compression works
 
-Choose a strategy with `agent_runner.config.compression.overflow_strategy` in the profile's Agent Runner settings.
-
-### `llm_compress`: LLM summary (default)
-
-AstrBot asks a compression model to summarize complete older turns, then combines that summary with the most recent original turns.
+AstrBot asks the compression model to summarize complete older turns, then combines that summary with the most recent original turns.
 
 - `agent_runner.config.compression.provider_id` selects the chat model used for summarization. When left empty, AstrBot uses the model active for the current session.
 - `agent_runner.config.compression.keep_recent_ratio` is the share of the pre-compression token count preserved as exact recent context. It defaults to `0.15`, is clamped to the range `0`–`0.3`, and is mapped to whole conversation turns rather than splitting a turn. AstrBot also tries to preserve the active, latest user request exactly.
@@ -50,17 +44,8 @@ The default instruction asks the summary to preserve:
 4. the user's original goal and current progress;
 5. the user's language, plus the latest result and concrete next step for work in progress.
 
-If the configured compression model is unavailable, AstrBot tries the model active for the current session. If no usable model is available, it uses turn-based truncation. The runtime also applies a truncation safeguard when summarization fails or the summarized context is still over the threshold.
+Messages the model has not seen yet, such as input added after the latest tool batch, stay in the exact recent context instead of being folded into the summary.
 
-### `truncate_by_turns`: turn-based truncation
+If the configured compression model is unavailable, AstrBot reports that error when preparing the chat request; select another model or clear **Compression Model**. If the summary model fails or returns an empty summary, AstrBot stops the request, reports the error, and keeps the original conversation history instead of truncating it.
 
-This strategy makes no extra LLM call. It removes the oldest complete conversation turns, with `agent_runner.config.compression.trim_turns` controlling how many turns are dropped at a time. The default is `1`. It is fast and has no summary-model cost, but old details are discarded instead of condensed.
-
-## Maximum conversation turns
-
-`agent_runner.config.compression.max_turns` is a turn limit independent of the token threshold:
-
-- `-1` disables the turn limit, which is the default;
-- a positive integer keeps only that many recent turns before token-based compression runs.
-
-When both limits are configured, the turn limit is enforced first. For long-running tasks with substantial tool output, keep `llm_compress` enabled and configure an accurate context-window size. Use turn-based truncation when avoiding an additional summarization call matters more than retaining older details.
+If the summary and recent messages are still over the model's window, AstrBot keeps them together. The chat model may then report a context limit error; reduce the input or tool-output size, or choose a model with a larger context window.

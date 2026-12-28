@@ -29,19 +29,12 @@ class MainAgentBuildConfig:
     kb_agentic_mode: bool = False
     """Whether to use agentic mode for knowledge base retrieval.
     This will inject the knowledge base query tool into the main agent's toolset to allow dynamic querying."""
-    context_limit_reached_strategy: str = "llm_compress"
-    """The strategy to handle context length limit reached."""
     llm_compress_instruction: str = ""
-    """The instruction for compression in llm_compress strategy."""
+    """Custom instructions for the summary model."""
     llm_compress_keep_recent_ratio: float = 0.15
-    """Percent of current context tokens to keep as exact recent context during llm_compress strategy."""
+    """Percent of current context tokens to keep as exact recent context during compression."""
     llm_compress_provider_id: str = ""
     """The provider ID for the LLM used in context compression."""
-    max_context_length: int = 50
-    """The maximum number of turns to keep in context. -1 means no limit.
-    This enforce max turns before compression"""
-    dequeue_context_length: int = 10
-    """The number of oldest turns to remove when context length limit is reached."""
     fallback_max_context_tokens: int = 128000
     """Fallback context limit when the runtime metadata catalog has no model entry."""
     llm_safety_mode: bool = True

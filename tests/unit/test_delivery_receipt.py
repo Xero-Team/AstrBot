@@ -5,7 +5,27 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from astrbot.core.message.components import Mention, MentionAll, Plain, Record, Reply
+from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.llm_types import LLMResponse, ProviderRequest
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.agent.tool import FunctionTool, ToolSet
+from astrbot.core.agent.tool_image_cache import ToolImageCache
+from astrbot.core.assistant_history import (
+    AssistantHistoryCommitter,
+    build_pending_assistant_history,
+    make_projection,
+)
+from astrbot.core.astr_agent_runtime.runner import run_agent
+from astrbot.core.message.components import (
+    Face,
+    Image,
+    Mention,
+    MentionAll,
+    Plain,
+    Record,
+    Reply,
+)
 from astrbot.core.message.message_event_result import (
     MessageChain,
     MessageEventResult,
@@ -148,7 +168,27 @@ async def test_standard_record_and_text_failures_aggregate_to_partial():
 
     receipt = event.get_extra("delivery_receipt")
     assert receipt.status == "partial"
-    assert receipt.history_text == ""
+    assert receipt.history_text == "[Record]"
+
+
+@pytest.mark.asyncio
+async def test_standard_receipt_preserves_media_markers_in_order():
+    event = _Event(
+        MessageEventResult(
+            chain=[
+                Plain("hello"),
+                Image(file="file:///tmp/image.png"),
+                Face(id=1),
+            ]
+        ),
+        [_success()],
+    )
+
+    await _stage().process(event)
+
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
+    assert receipt.history_text == "hello [Image] [Face]"
 
 
 @pytest.mark.asyncio
@@ -272,6 +312,28 @@ async def test_send_exception_is_unknown_not_success():
 
 
 @pytest.mark.asyncio
+async def test_after_message_sent_hook_is_skipped_on_total_failure(monkeypatch):
+    hook = AsyncMock(return_value=False)
+    monkeypatch.setattr("astrbot.core.pipeline.respond.stage.call_event_hook", hook)
+    event = _Event(MessageEventResult().message("hello"), [TimeoutError("timeout")])
+
+    await _stage().process(event)
+
+    hook.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_after_message_sent_hook_runs_after_platform_acceptance(monkeypatch):
+    hook = AsyncMock(return_value=False)
+    monkeypatch.setattr("astrbot.core.pipeline.respond.stage.call_event_hook", hook)
+    event = _Event(MessageEventResult(chain=[Plain("hello")]), [_success()])
+
+    await _stage().process(event)
+
+    hook.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_empty_message_is_skipped():
     event = _Event(MessageEventResult(chain=[]), [])
     stage = _stage()
@@ -309,6 +371,219 @@ async def test_streaming_receipt_captures_accepted_text():
     receipt = event.get_extra("delivery_receipt")
     assert receipt.status == "accepted"
     assert receipt.history_text == "first second"
+
+
+class _FakeAgentRunner:
+    def __init__(self, responses, *, event: _Event) -> None:
+        self._responses = responses
+        self._done = False
+        self.streaming = True
+        self.req = SimpleNamespace(func_tool="toolset")
+        self.run_context = SimpleNamespace(
+            context=SimpleNamespace(event=event),
+            messages=[],
+        )
+        self.provider = SimpleNamespace(get_model=lambda: "fake-model")
+        self.stop_requested = False
+
+    def done(self) -> bool:
+        return self._done
+
+    def request_stop(self) -> None:
+        self.stop_requested = True
+
+    async def step(self):
+        for response in self._responses:
+            yield response
+        self._done = True
+
+
+def _streaming_event(runner) -> tuple[_Event, list[MessageChain]]:
+    event = _Event(
+        MessageEventResult(result_content_type=ResultContentType.STREAMING_RESULT),
+        [],
+    )
+    runner.run_context.context.event = event
+    delivered: list[MessageChain] = []
+
+    async def stream():
+        async for chain in run_agent(runner):
+            if chain is None:
+                continue
+            delivered.append(chain)
+            yield chain
+
+    async def send_streaming(generator, _fallback):
+        async for _ in generator:
+            pass
+        return _success()
+
+    event._result.async_stream = stream()
+    event.send_streaming.side_effect = send_streaming
+    return event, delivered
+
+
+@pytest.mark.asyncio
+async def test_streaming_media_only_acceptance_projects_submitted_markers():
+    pending = build_pending_assistant_history(
+        unified_msg_origin="test:private:1",
+        conversation_id="conversation-1",
+        history_snapshot=[{"role": "user", "content": "draw"}],
+        token_usage=3,
+        assistant_semantic_output="stale snapshot",
+        checkpoint_id=None,
+        run_id="run-1",
+        sequence=1,
+    )
+    event, delivered = _streaming_event(
+        _FakeAgentRunner(
+            [
+                SimpleNamespace(
+                    type="llm_result",
+                    data={
+                        "chain": MessageChain(
+                            chain=[Image(file="file:///tmp/reply.png")],
+                        )
+                    },
+                )
+            ],
+            event=None,  # type: ignore[arg-type]
+        )
+    )
+
+    await _stage().process(event)
+
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
+    assert receipt.history_text == "[Image]"
+    assert len(delivered) == 1
+    manager = SimpleNamespace(update_conversation=AsyncMock())
+    assert await AssistantHistoryCommitter().commit(
+        manager,
+        pending,
+        make_projection(receipt),
+    )
+    history = manager.update_conversation.await_args.kwargs["history"]
+    assert history[-1] == {"role": "assistant", "content": "[Image]"}
+
+
+@pytest.mark.asyncio
+async def test_streaming_mixed_text_media_keeps_ordered_markers_without_duplicate_text():
+    event, delivered = _streaming_event(
+        _FakeAgentRunner(
+            [
+                SimpleNamespace(
+                    type="streaming_delta",
+                    data={"chain": MessageChain(chain=[Plain("look ")])},
+                ),
+                SimpleNamespace(
+                    type="llm_result",
+                    data={
+                        "chain": MessageChain(
+                            chain=[
+                                Plain("look "),
+                                Image(file="file:///tmp/reply.png"),
+                            ]
+                        )
+                    },
+                ),
+            ],
+            event=None,  # type: ignore[arg-type]
+        )
+    )
+
+    await _stage().process(event)
+
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
+    assert receipt.history_text == "look [Image]"
+    assert [[type(comp) for comp in chain.chain] for chain in delivered] == [
+        [Plain],
+        [Image],
+    ]
+
+
+class _SkillsLikeStreamingProvider:
+    """Stream a tool selection, then answer the re-query with media and text."""
+
+    def __init__(self, requery_response: LLMResponse) -> None:
+        self.provider_config = {"id": "skills-like-stream", "max_context_tokens": 0}
+        self.requery_response = requery_response
+        self.call_count = 0
+
+    def get_current_key(self) -> str:
+        return "test-key"
+
+    def set_key(self, key: str) -> None:
+        del key
+
+    def get_model(self) -> str:
+        return "fake-model"
+
+    async def get_models(self) -> list[str]:
+        return ["fake-model"]
+
+    async def text_chat(self, **kwargs) -> LLMResponse:
+        del kwargs
+        self.call_count += 1
+        return self.requery_response
+
+    async def text_chat_stream(self, **kwargs):
+        del kwargs
+        yield LLMResponse(role="assistant", completion_text="", is_chunk=True)
+        yield LLMResponse(
+            role="assistant",
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "test"}],
+            tools_call_ids=["call_selection"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_streaming_skills_like_fallback_delivers_media_once(tmp_path):
+    tool = FunctionTool(
+        name="test_tool",
+        description="test tool",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+        },
+        handler=AsyncMock(),
+    )
+    provider = _SkillsLikeStreamingProvider(
+        LLMResponse(
+            role="assistant",
+            result_chain=MessageChain(
+                chain=[Image(file="file:///tmp/reply.png"), Plain("caption")]
+            ),
+        )
+    )
+    runner = ToolLoopAgentRunner(ToolImageCache(tmp_path / "tool_images"))
+    await runner.reset(
+        provider=provider,
+        request=ProviderRequest(
+            prompt="请看图",
+            func_tool=ToolSet(tools=[tool]),
+            contexts=[],
+        ),
+        run_context=ContextWrapper(context=SimpleNamespace(event=None)),
+        tool_executor=SimpleNamespace(),
+        agent_hooks=BaseAgentRunHooks(),
+        streaming=True,
+        tool_schema_mode="skills_like",
+    )
+    event, delivered = _streaming_event(runner)
+
+    await _stage().process(event)
+
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
+    assert receipt.history_text == "[Image] caption"
+    assert provider.call_count == 1
+    assert [[type(comp) for comp in chain.chain] for chain in delivered] == [
+        [Image, Plain]
+    ]
+    assert delivered[0].get_plain_text() == "caption"
 
 
 @pytest.mark.asyncio

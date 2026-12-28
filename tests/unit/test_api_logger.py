@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import astrbot.api as api
-from astrbot.core.log import LogBroker, LogManager, log_context
+from astrbot.core.log import LogBroker, LogManager, LogQueueHandler, log_context
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.star.plugin_catalog import PluginCatalog
 from astrbot.core.star.star import StarMetadata
@@ -97,6 +97,31 @@ async def test_concurrent_log_contexts_do_not_mix_platforms() -> None:
     )
     assert qq_entry["platform_type"] == "aiocqhttp"
     assert telegram_entry["platform_type"] == "telegram"
+
+
+def test_core_queue_handler_wires_hypercorn_error_logger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The core queue initialization also routes Hypercorn error records."""
+    broker = LogBroker()
+    hypercorn_logger = logging.Logger("hypercorn.error")
+    requested: list[str] = []
+
+    def fake_get_logger(name: str = "default") -> logging.Logger:
+        requested.append(name)
+        return hypercorn_logger
+
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    monkeypatch.setattr(LogManager, "GetLogger", fake_get_logger)
+    core_logger = logging.Logger("astrbot")
+    LogManager.set_queue_handler(core_logger, broker)
+
+    assert "hypercorn.error" in requested
+    assert any(
+        isinstance(handler, LogQueueHandler) for handler in hypercorn_logger.handlers
+    )
+    hypercorn_logger.error("hypercorn failed to bind")
+    assert "hypercorn failed to bind" in broker.log_cache[-1]["data"]
 
 
 def test_live_catalog_routes_sdk_logger_and_unpublish_restores_fallback(

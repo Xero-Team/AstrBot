@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 SCRIPT_PATH = (
     Path(__file__).resolve().parents[2]
     / ".agents"
@@ -163,6 +165,33 @@ class DemoPlugin(Star):
         yield event.plain_result("ok")
 """,
     )
+    code, output = _run_main(module, plugin, monkeypatch, capsys)
+    assert code == 0, output
+
+
+def test_rejects_invalid_config_schema(tmp_path, monkeypatch, capsys):
+    module = _load()
+    plugin = _write_plugin(
+        tmp_path,
+        "demo_plugin",
+        VALID_MAIN,
+        extra={"config.schema.json": '{"broken":'},
+    )
+    code, output = _run_main(module, plugin, monkeypatch, capsys)
+    assert code == 1
+    assert "config.schema.json: invalid strict JSON" in output
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"_conf_schema.json": '{"broken":'},
+        {"config.schema.json": "{}", "_conf_schema.json": "{broken"},
+    ],
+)
+def test_ignores_legacy_schema(tmp_path, monkeypatch, capsys, extra):
+    module = _load()
+    plugin = _write_plugin(tmp_path, "demo_plugin", VALID_MAIN, extra=extra)
     code, output = _run_main(module, plugin, monkeypatch, capsys)
     assert code == 0, output
 

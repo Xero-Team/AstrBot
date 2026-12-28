@@ -286,6 +286,7 @@ def create_dashboard_asgi_app(
             db,
             runtime.astrbot_config,
             runtime.knowledge_base_manager,
+            preferences=runtime.services.preferences,
         ),
         chat=ChatService(
             db,
@@ -315,7 +316,9 @@ def create_dashboard_asgi_app(
         ),
         cron=CronService(runtime.cron_manager, runtime.astrbot_config_mgr),
         files=FileService(runtime.services.file_token_service),
-        knowledge_bases=KnowledgeBaseService(runtime.knowledge_base_manager, db),
+        knowledge_bases=KnowledgeBaseService(
+            runtime.knowledge_base_manager, db, runtime.astrbot_config
+        ),
         memory=MemoryService(db, runtime.memory_manager),
         webchat=WebChatService(
             db,
@@ -517,6 +520,7 @@ def create_dashboard_asgi_app(
 
     async def shutdown_plugin_dashboard_services() -> None:
         await app.state.services.knowledge_bases.shutdown()
+        await app.state.services.backups.shutdown()
         await plugin_page_sessions.shutdown()
         await plugin_file_tickets.shutdown()
 

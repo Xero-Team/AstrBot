@@ -6,6 +6,7 @@ import astrbot.api.message_components as Comp
 from astrbot import logger
 from astrbot.api import star
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.platform import MessageType
 from astrbot.api.provider import ProviderRequest
 
 from .group_chat_context import GroupChatContext
@@ -46,7 +47,12 @@ class Main(star.Star):
     async def handle_empty_mention(self, event: AstrMessageEvent):
         """Wait for the next message when the user sent only a command prefix."""
         try:
-            messages = event.get_messages()
+            # Ignore empty text segments for detection without changing the event.
+            messages = [
+                message
+                for message in event.get_messages()
+                if not (isinstance(message, Comp.Plain) and not message.text.strip())
+            ]
             cfg = self.context.config.get(umo=event.unified_msg_origin)
             p_settings = cfg["platform_settings"]
             command_prefixes = cfg.get("command_prefixes", [])
@@ -76,69 +82,99 @@ class Main(star.Star):
                 await self.context.get_locale(event.unified_msg_origin),
                 MESSAGES["zh-CN"],
             )
-            if p_settings.get("empty_mention_waiting_need_reply", True):
-                try:
-                    # This handler stops the event before on_message runs, so a
-                    # bare @ is never recorded. Record it before the awaits below:
-                    # a group message arriving meanwhile would otherwise be
-                    # recorded ahead of the mention and be wrongly included in
-                    # this reply.
-                    if self.group_chat_context and self.group_context_enabled(event):
-                        try:
-                            await self.group_chat_context.handle_message(event)
-                        except Exception as e:
-                            logger.error(f"group chat context: {e}")
-
-                    curr_cid = await self.context.conversations.current_id(
-                        event.unified_msg_origin,
-                    )
-                    conversation = None
-
-                    if curr_cid:
-                        conversation = await self.context.conversations.get(
-                            event.unified_msg_origin,
-                            curr_cid,
-                        )
-                    else:
-                        curr_cid = await self.context.conversations.create(
-                            event.unified_msg_origin,
-                            platform_id=event.get_platform_id(),
-                        )
-
-                    yield event.request_llm(
-                        prompt=messages_i18n["empty_mention_prompt"],
-                        session_id=curr_cid,
-                        contexts=[],
-                        system_prompt="",
-                        conversation=conversation,
-                    )
-                except Exception as e:
-                    logger.error(f"LLM response failed: {e!s}")
-                    yield event.plain_result(messages_i18n["empty_mention"])
+            should_reply = p_settings.get("empty_mention_waiting_need_reply", True)
+            prepare_group_context = (
+                should_reply
+                and self.group_chat_context is not None
+                and self.group_context_enabled(event)
+                and event.get_message_type() == MessageType.GROUP_MESSAGE
+            )
+            group_context_recorded = False
+            pending_follow_up: AstrMessageEvent | None = None
 
             async def prefix_only_waiter(
                 controller,
-                event: AstrMessageEvent,
+                follow_event: AstrMessageEvent,
             ) -> None:
-                if not event.message_str or not event.message_str.strip():
+                nonlocal pending_follow_up
+                if not follow_event.message_str or not follow_event.message_str.strip():
                     return
-                new_event = copy.copy(event)
+                new_event = copy.copy(follow_event)
+                # Route the follow-up as an explicit turn on its second pass.
+                new_event.is_wake = False
+                new_event._extras = dict(follow_event.get_extra())
                 new_event.set_extra("explicit_surface", True)
-                self.context.messages.submit(new_event)
-                event.stop_event()
+                if prepare_group_context:
+                    pending_follow_up = new_event
+                else:
+                    self.context.messages.submit(new_event)
+                follow_event.stop_event()
                 controller.stop()
 
+            wait = None
             try:
-                await self.context.messages.wait_for(
+                wait = self.context.messages.start_wait(
                     event,
                     prefix_only_waiter,
                     timeout_seconds=60,
                 )
+                # A queued follow-up can run during greeting preparation.
+                if should_reply:
+                    try:
+                        # Record the bare prefix before newer group messages can
+                        # be recorded ahead of it.
+                        if prepare_group_context and self.group_chat_context:
+                            try:
+                                await self.group_chat_context.handle_message(event)
+                                group_context_recorded = True
+                            except Exception as e:
+                                logger.error(f"group chat context: {e}")
+                        curr_cid = await self.context.conversations.current_id(
+                            event.unified_msg_origin,
+                        )
+                        conversation = None
+                        if curr_cid:
+                            conversation = await self.context.conversations.get(
+                                event.unified_msg_origin,
+                                curr_cid,
+                            )
+                        else:
+                            curr_cid = await self.context.conversations.create(
+                                event.unified_msg_origin,
+                                platform_id=event.get_platform_id(),
+                            )
+                        request = event.request_llm(
+                            prompt=messages_i18n["empty_mention_prompt"],
+                            session_id=curr_cid,
+                            contexts=[],
+                            system_prompt="",
+                            conversation=conversation,
+                        )
+                        if group_context_recorded and self.group_chat_context:
+                            try:
+                                # Snapshot the greeting's history before the
+                                # follow-up can record newer group messages.
+                                await self.group_chat_context.on_req_llm(event, request)
+                                event.set_extra("_empty_mention_context_prepared", True)
+                            except Exception as e:
+                                logger.error(f"group chat context: {e}")
+                        reply = request
+                    except Exception as e:
+                        logger.error(f"LLM response failed: {e!s}")
+                        reply = event.plain_result(messages_i18n["empty_mention"])
+                    finally:
+                        prepare_group_context = False
+                        if pending_follow_up is not None:
+                            self.context.messages.submit(pending_follow_up)
+                    yield reply
+                await wait.future
             except TimeoutError:
                 pass
             except Exception as e:
                 yield event.plain_result(messages_i18n["error"].format(detail=str(e)))
             finally:
+                if wait is not None:
+                    wait.close()
                 event.stop_event()
         except Exception as e:
             logger.error("handle_empty_mention error: " + str(e))
@@ -187,6 +223,8 @@ class Main(star.Star):
         self, event: AstrMessageEvent, req: ProviderRequest
     ) -> None:
         """在请求 LLM 前注入提示词信息、Identifier、时间、回复内容等 System Prompt"""
+        if event.get_extra("_empty_mention_context_prepared", False):
+            return
         if self.group_chat_context and self.group_context_enabled(event):
             try:
                 await self.group_chat_context.on_req_llm(event, req)

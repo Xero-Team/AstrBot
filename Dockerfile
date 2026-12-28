@@ -371,6 +371,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         texlive-latex-recommended \
         texlive-pictures \
         texlive-xetex \
+        tini \
         tree \
         vim-common \
         zsh \
@@ -489,6 +490,7 @@ EOF
 
 EXPOSE 6185
 
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["python", "main.py"]
 
 # Keep the development image above separate from the production runtime. The
@@ -531,7 +533,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
             *) echo "Unknown AstrBot feature: ${feature}" >&2; exit 1 ;; \
         esac; \
     done \
-    && apt_packages="bash ca-certificates curl file git jq openssh-client procps psmisc ripgrep sqlite3 unzip wget xxd zip" \
+    && apt_packages="bash ca-certificates curl file git jq openssh-client procps psmisc ripgrep sqlite3 tini unzip wget xxd zip" \
     && if [[ ",${features}," == *,media,* ]]; then \
         apt_packages="${apt_packages} ffmpeg ghostscript imagemagick libavcodec-extra libmagic1"; \
     fi \
@@ -560,4 +562,5 @@ COPY --from=builder /AstrBot/main.py /AstrBot/runtime_bootstrap.py \
 
 EXPOSE 6185
 
+ENTRYPOINT ["/usr/bin/tini", "-s", "--"]
 CMD ["python", "main.py"]

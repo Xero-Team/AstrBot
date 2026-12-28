@@ -16,7 +16,7 @@ async def require_config_scope(request: Request) -> AuthContext:
     return await require_scope(request, "config")
 
 
-def get_service(request: Request) -> SubAgentService:
+async def get_service(request: Request) -> SubAgentService:
     return request.app.state.services.subagents
 
 

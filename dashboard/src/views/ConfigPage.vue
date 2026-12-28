@@ -56,6 +56,10 @@
             </div>
           </div>
         </div>
+        <ConfigRevisionConflict
+          v-if="revisionConflict"
+          @reload="getConfig(selectedConfigID)"
+        />
         <v-slide-y-transition>
           <div
             v-if="fetched && hasUnsavedChanges"
@@ -101,6 +105,7 @@
                 size="x-large"
                 color="primary"
                 :aria-label="tm('actions.save')"
+                :disabled="revisionConflict || profileSaving"
                 @click="updateConfig"
               >
               </v-btn>
@@ -171,7 +176,10 @@
               @click="applyStrConfig()"
               >{{ tm('editor.applyConfig') }}</v-btn
             >
-            <small class="ms-4">💡 {{ tm('editor.applyTip') }}</small>
+            <small class="ms-4"
+              ><span aria-hidden="true">💡</span>
+              {{ tm('editor.applyTip') }}</small
+            >
           </v-toolbar-items>
         </v-toolbar>
         <v-card-text class="pa-0">
@@ -374,6 +382,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { configProfileApi, systemConfigApi, type OpenConfig } from '@/api/v1';
 import AstrBotCoreConfigWrapper from '@/components/config/AstrBotCoreConfigWrapper.vue';
 import ConfigProfileMenu from '@/components/config/ConfigProfileMenu.vue';
+import ConfigRevisionConflict from '@/components/config/ConfigRevisionConflict.vue';
 import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
 import StandaloneChat from '@/components/chat/StandaloneChat.vue';
 import { LazyMonacoEditor as VueMonacoEditor } from '@/components/shared/LazyMonacoEditor';
@@ -387,7 +396,11 @@ import FloatingActionStack from '@/components/ui/FloatingActionStack.vue';
 import DashboardTwoFactorDialog from '@/components/shared/DashboardTwoFactorDialog.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
-import { runConfigMutationWithStepUp, stepUpHeaders } from '@/utils/stepUp';
+import {
+  profileUpdateHeaders,
+  runConfigMutationWithStepUp,
+  stepUpHeaders,
+} from '@/utils/stepUp';
 import { normalizeTextInput } from '@/utils/inputValue';
 
 defineOptions({
@@ -412,6 +425,8 @@ interface ConfigFormData {
 interface ConfigPostData {
   conf_id?: string;
   config: OpenConfig;
+  revision: string;
+  system: boolean;
 }
 
 interface SaveResult {
@@ -465,6 +480,10 @@ const config_data_has_changed = ref(false);
 const config_data_str = ref('');
 const config_data = ref<OpenConfig>({ config: {} });
 const fetched = ref(false);
+const revisionConflict = ref(false);
+const profileSaving = ref(false);
+let profileRevision = '';
+let loadSequence = 0;
 const metadata = ref<OpenConfig>({});
 const save_message_snack = ref(false);
 const save_message = ref('');
@@ -484,6 +503,7 @@ const configSearchInput = ref<{ focus?: () => void } | null>(null);
 const isSystemConfig = ref(false);
 const selectedConfigID = ref<string | null>(null);
 const currentConfigId = ref<string | null>(null);
+const loadedConfigKey = ref<string | null>(null);
 const configInfoList = ref<ConfigInfoItem[]>([]);
 const configFormData = ref<ConfigFormData>({ name: '' });
 const editingConfigId = ref<string | null>(null);
@@ -793,7 +813,17 @@ async function getConfigInfoList(targetConfigId?: string | null) {
 }
 
 async function getConfig(targetConfigId?: string | null) {
+  const sequence = ++loadSequence;
+  const targetKey = isSystemConfig.value
+    ? 'system'
+    : targetConfigId || selectedConfigID.value || '';
+  const wasLoaded = fetched.value;
   fetched.value = false;
+
+  const markFailed = () => {
+    showSnack(messages.value.loadError, 'error');
+    if (wasLoaded && loadedConfigKey.value === targetKey) fetched.value = true;
+  };
 
   try {
     const res = isSystemConfig.value
@@ -801,34 +831,53 @@ async function getConfig(targetConfigId?: string | null) {
       : await configProfileApi.get(
           targetConfigId || selectedConfigID.value || '',
         );
+    if (sequence !== loadSequence) return;
     const payload = asRecord(res.data.data);
-    config_data.value = toOpenConfig(payload?.config);
-    metadata.value = toOpenConfig(payload?.metadata);
-    lastSavedConfigSnapshot.value = getConfigSnapshot(config_data.value);
-    fetched.value = true;
-    configContentKey.value += 1;
-
-    await nextTick();
+    const revision = getString(payload?.revision);
+    if (!revision || !asRecord(payload?.config)) {
+      markFailed();
+      return;
+    }
+    profileRevision = revision;
     if (!isSystemConfig.value) {
       currentConfigId.value = targetConfigId || selectedConfigID.value;
     }
+    config_data.value = toOpenConfig(payload?.config);
+    metadata.value = toOpenConfig(payload?.metadata);
+    lastSavedConfigSnapshot.value = getConfigSnapshot(config_data.value);
+    loadedConfigKey.value = targetKey;
+    revisionConflict.value = false;
+    fetched.value = true;
+    configContentKey.value += 1;
   } catch {
-    showSnack(messages.value.loadError, 'error');
+    if (sequence === loadSequence) markFailed();
   }
 }
 
 async function updateConfig(): Promise<SaveResult | undefined> {
-  if (!fetched.value) {
+  if (
+    !fetched.value ||
+    profileSaving.value ||
+    revisionConflict.value ||
+    (!isSystemConfig.value && currentConfigId.value !== selectedConfigID.value)
+  ) {
     return undefined;
   }
 
   const postData: ConfigPostData = {
     config: deepClone(config_data.value),
+    revision: profileRevision,
+    system: isSystemConfig.value,
     conf_id: isSystemConfig.value
       ? 'default'
       : (selectedConfigID.value ?? undefined),
   };
-  return saveAstrbotConfig(postData);
+  profileSaving.value = true;
+  try {
+    return await saveAstrbotConfig(postData);
+  } finally {
+    profileSaving.value = false;
+  }
 }
 
 async function saveAstrbotConfig(
@@ -836,9 +885,21 @@ async function saveAstrbotConfig(
   headers: Record<string, string> = {},
   allow2faPrompt = true,
 ): Promise<SaveResult> {
+  if (
+    !fetched.value ||
+    postData.system !== isSystemConfig.value ||
+    postData.revision !== profileRevision ||
+    (!postData.system && postData.conf_id !== currentConfigId.value)
+  ) {
+    return { success: false };
+  }
   try {
+    const sequence = loadSequence;
     const confId = postData.conf_id || 'default';
-    const requestHeaders = { ...headers };
+    const requestHeaders = {
+      ...headers,
+      ...profileUpdateHeaders(postData.revision),
+    };
     const res = await runConfigMutationWithStepUp(
       (stepUp) => {
         if (stepUp) {
@@ -847,20 +908,27 @@ async function saveAstrbotConfig(
         const requestConfig = {
           headers: requestHeaders,
           validateStatus: (status: number) =>
-            (status >= 200 && status < 300) || status === 401,
+            (status >= 200 && status < 300) || status === 401 || status === 409,
         };
-        return isSystemConfig.value
+        return postData.system
           ? systemConfigApi.update(postData.config, requestConfig)
           : configProfileApi.update(confId, postData.config, requestConfig);
       },
       confId,
       requestStepUp,
     );
-    if (!res) {
+    if (!res || sequence !== loadSequence) {
       return { success: false };
     }
 
     const responseData = asRecord(res.data.data);
+    if (res.status === 409 && responseData?.revision_conflict === true) {
+      configSave2faDialogVisible.value = false;
+      configSavePendingPostData.value = null;
+      configSavePendingHeaders.value = {};
+      revisionConflict.value = true;
+      return { success: false };
+    }
     if (res.status === 401 && responseData?.totp_required === true) {
       if (allow2faPrompt && !headers['X-2FA-Code']) {
         configSavePendingPostData.value = deepClone(postData);
@@ -879,13 +947,19 @@ async function saveAstrbotConfig(
     }
 
     if (res.data.status === 'ok') {
+      const nextRevision = getString(responseData?.revision);
+      if (!nextRevision) {
+        showSnack(messages.value.saveError, 'error');
+        return { success: false };
+      }
+      profileRevision = nextRevision;
       configSavePendingPostData.value = null;
       configSavePendingHeaders.value = {};
       configSave2faDialogVisible.value = false;
       configSave2faError.value = '';
-      lastSavedConfigSnapshot.value = getConfigSnapshot(config_data.value);
+      lastSavedConfigSnapshot.value = getConfigSnapshot(postData.config);
       showSnack(res.data.message || messages.value.saveSuccess, 'success');
-      return { success: true };
+      return { success: !hasUnsavedChanges.value };
     }
 
     showSnack(res.data.message || messages.value.saveError, 'error');
@@ -1211,7 +1285,11 @@ async function resolveUnsavedChangesBeforeToggle() {
     return false;
   }
   if (saveAndSwitch) {
-    await updateConfig();
+    const result = await updateConfig();
+    if (!result?.success) {
+      configType.value = isSystemConfig.value ? 'system' : 'normal';
+      return false;
+    }
     if (isSystemConfig.value) {
       await router.replace('/settings#system-config');
       return false;

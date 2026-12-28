@@ -605,6 +605,7 @@ import type {
   UpdateCommandData,
   UpdateCommandResponses,
   UpdateConfigProfileContentData,
+  UpdateConfigProfileContentErrors,
   UpdateConfigProfileContentResponses,
   UpdateConversationData,
   UpdateConversationResponses,
@@ -642,6 +643,7 @@ import type {
   UpdateSubagentConfigData,
   UpdateSubagentConfigResponses,
   UpdateSystemConfigData,
+  UpdateSystemConfigErrors,
   UpdateSystemConfigResponses,
   UpdateT2iTemplateData,
   UpdateT2iTemplateResponses,
@@ -1512,6 +1514,8 @@ export const getSystemConfigSchema = <ThrowOnError extends boolean = false>(
 
 /**
  * Get the system configuration
+ *
+ * The returned data.revision identifies the read snapshot of the default profile. Send it as X-Config-Revision when saving edits.
  */
 export const getSystemConfig = <ThrowOnError extends boolean = false>(
   options?: Options<GetSystemConfigData, ThrowOnError>,
@@ -1532,10 +1536,14 @@ export const getSystemConfig = <ThrowOnError extends boolean = false>(
  */
 export const updateSystemConfig = <ThrowOnError extends boolean = false>(
   options: Options<UpdateSystemConfigData, ThrowOnError>,
-): RequestResult<UpdateSystemConfigResponses, unknown, ThrowOnError> =>
+): RequestResult<
+  UpdateSystemConfigResponses,
+  UpdateSystemConfigErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).put<
     UpdateSystemConfigResponses,
-    unknown,
+    UpdateSystemConfigErrors,
     ThrowOnError
   >({
     responseType: 'json',
@@ -1639,6 +1647,8 @@ export const deleteConfigProfile = <ThrowOnError extends boolean = false>(
 
 /**
  * Get a configuration profile
+ *
+ * The returned data.revision identifies the read snapshot. Send it as X-Config-Revision when saving edits.
  */
 export const getConfigProfile = <ThrowOnError extends boolean = false>(
   options: Options<GetConfigProfileData, ThrowOnError>,
@@ -1682,10 +1692,14 @@ export const updateConfigProfileContent = <
   ThrowOnError extends boolean = false,
 >(
   options: Options<UpdateConfigProfileContentData, ThrowOnError>,
-): RequestResult<UpdateConfigProfileContentResponses, unknown, ThrowOnError> =>
+): RequestResult<
+  UpdateConfigProfileContentResponses,
+  UpdateConfigProfileContentErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).put<
     UpdateConfigProfileContentResponses,
-    unknown,
+    UpdateConfigProfileContentErrors,
     ThrowOnError
   >({
     responseType: 'json',
@@ -1758,7 +1772,7 @@ export const removeCodingCliGlobalConfig = <
 /**
  * List BTW work sessions and coding-agent delegation progress
  *
- * Requires an authenticated Dashboard session; developer API keys are not accepted for instance-wide run data.
+ * Requires an authenticated Dashboard session to read instance-wide run data.
  */
 export const listBtwWorkSessions = <ThrowOnError extends boolean = false>(
   options?: Options<ListBtwWorkSessionsData, ThrowOnError>,
@@ -1769,7 +1783,18 @@ export const listBtwWorkSessions = <ThrowOnError extends boolean = false>(
     ThrowOnError
   >({
     responseType: 'json',
-    security: [{ name: 'X-API-Key', type: 'apiKey' }],
+    security: [
+      {
+        key: 'DashboardBearerAuth',
+        scheme: 'bearer',
+        type: 'http',
+      },
+      {
+        in: 'cookie',
+        name: 'astrbot_dashboard_jwt',
+        type: 'apiKey',
+      },
+    ],
     url: '/api/v1/btw/work-sessions',
     ...options,
   });

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
-CONFIG_SCHEMA_REVISION = 7
+CONFIG_SCHEMA_REVISION = 10
 
 
 class ConfigMigrationError(RuntimeError):
@@ -221,6 +221,57 @@ def _migrate_removed_qqofficial_use_markdown(conf: dict) -> bool:
     return changed
 
 
+def _migrate_removed_platform_logo_token(conf: dict) -> bool:
+    """Drop the removed UI-only platform logo_token field from saved configs."""
+    platforms = conf.get("platform")
+    if not isinstance(platforms, list):
+        return False
+
+    changed = False
+    for platform_config in platforms:
+        if isinstance(platform_config, dict) and "logo_token" in platform_config:
+            platform_config.pop("logo_token")
+            changed = True
+    return changed
+
+
+def _migrate_removed_runner_compression_options(conf: dict) -> bool:
+    """Drop retired local agent-runner compression options from saved configs."""
+    agent_runner = conf.get("agent_runner")
+    if not isinstance(agent_runner, dict):
+        return False
+    runner_config = agent_runner.get("config")
+    if not isinstance(runner_config, dict):
+        return False
+    compression = runner_config.get("compression")
+    if not isinstance(compression, dict):
+        return False
+
+    changed = False
+    for key in ("max_turns", "trim_turns", "overflow_strategy"):
+        if key in compression:
+            compression.pop(key)
+            changed = True
+    return changed
+
+
+def _migrate_removed_gemini_thinking_budget(conf: dict) -> bool:
+    """Drop the retired Gemini 2.x thinking-budget key from saved providers."""
+    providers = conf.get("provider")
+    if not isinstance(providers, list):
+        return False
+
+    changed = False
+    for provider in providers:
+        if not isinstance(provider, dict):
+            continue
+        thinking = provider.get("gm_thinking_config")
+        if isinstance(thinking, dict) and "budget" in thinking:
+            thinking.pop("budget")
+            changed = True
+    return changed
+
+
 def migrate_config_dict(conf: dict) -> bool:
     """Bring a raw configuration document to the current revision.
 
@@ -267,6 +318,12 @@ def migrate_config_dict(conf: dict) -> bool:
             changed |= _migrate_local_sandbox_policy(conf)
         elif revision == 6:
             changed |= _migrate_removed_qqofficial_use_markdown(conf)
+        elif revision == 7:
+            changed |= _migrate_removed_platform_logo_token(conf)
+        elif revision == 8:
+            changed |= _migrate_removed_runner_compression_options(conf)
+        elif revision == 9:
+            changed |= _migrate_removed_gemini_thinking_budget(conf)
         revision += 1
         changed = True
 

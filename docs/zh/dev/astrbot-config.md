@@ -126,13 +126,15 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 
 | 键                    | 默认值              | 说明                                                    |
 | --------------------- | ------------------- | ------------------------------------------------------- |
-| `overflow_strategy`   | `llm_compress`      | `llm_compress` 或 `truncate_by_turns`。                 |
 | `keep_recent_ratio`   | `0.15`              | 原样保留最近上下文的 token 比例，范围限制为 `0`–`0.3`。 |
 | `provider_id`         | `""`                | 留空时使用当前会话聊天模型。                            |
 | `instruction`         | 内置五点指令        | 摘要提示词。                                            |
-| `max_turns`           | `-1`                | 压缩前最多保留的对话轮数；`-1` 不限制。                 |
-| `trim_turns`          | `1`                 | 按轮截断时一次丢弃的轮数。                              |
 | `fallback_max_tokens` | 运行时默认 `128000` | 模型未配置窗口且内置元数据无法识别时的兜底值。          |
+
+配置 schema revision 9 会从已保存的 `agent_runner.config.compression` 对象中移除
+已废弃的 `max_turns`、`trim_turns` 和 `overflow_strategy`，其余压缩设置保持不变。
+配置 schema revision 10 会从已保存的 Provider 条目中移除已废弃的 Gemini 2.x
+`gm_thinking_config.budget`，同时保留 `gm_thinking_config.level`。
 
 完整行为见 [自动上下文压缩](../use/context-compress)。
 
@@ -144,6 +146,7 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 - `agent_runner.config.misc.tool_call_timeout`：单次工具调用超时秒数，默认 `120`。
 - `agent_runner.config.misc.tool_schema_mode`：`full` 发送完整工具 schema；`skills_like` 使用较轻的两阶段 schema，只藏参数，不改变工具目录。
 - `agent_runner.config.misc.sanitize_context_by_modalities`：按当前模型能力清理历史中的不支持模态和工具结构，会改变模型实际看到的上下文。
+- `agent_runner.config.misc.follow_up_mode`：选择生成中收到消息的处理方式。`steer`（默认）会把新消息并入当前轮；`queue` 会等当前轮结束后再作为新的一轮处理。排队模式每个会话最多允许 32 个等待轮次，超出后的消息会被跳过并记录 debug 日志。
 - `agent_runner.config.proxy_mode` / `proxy_url`：第三方 Runner 的出站代理；`inherit` 跟随全局代理，`direct` 明确直连，`custom` 仅使用 `proxy_url`。
 
 ## `provider_settings`
@@ -153,7 +156,7 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 - `enable`：是否启用 AI Provider 处理，默认 `true`。
 - `provider_pool`：本配置档可用 Provider 范围，`["*"]` 表示全部。
 - `default_image_caption_provider_id` 和 `image_caption_prompt`：主 Agent 当前请求和引用图片的转述，不受群聊历史限流影响。
-- `provider_ltm_settings.image_caption_*`：只作用于[群聊上下文感知](../use/group-chat-context)的历史图片转述。`image_caption_scope` 为 `all` / `allowlist` / `denylist`；`image_caption_groups` 只接受完整 UMO；`image_caption_min_interval` 和 `image_caption_max_concurrency` 限制间隔与全局并发。`image_caption_cache_ttl` 默认 `0`（关闭），缓存按 UMO+内容隔离。`image_caption_lazy` 默认关闭。
+- `provider_ltm_settings.image_caption_*`：只作用于[群聊上下文感知](../use/group-chat-context)的历史图片转述。`image_caption_prompt` 默认为空并回退到 `provider_settings.image_caption_prompt`，清空后恢复回退。`image_caption_scope` 为 `all` / `allowlist` / `denylist`；`image_caption_groups` 只接受完整 UMO；`image_caption_min_interval` 和 `image_caption_max_concurrency` 限制间隔与全局并发。`image_caption_cache_ttl` 默认 `0`（关闭），缓存按 UMO+内容隔离。`image_caption_lazy` 默认关闭。
 - 群聊 JSON 卡片会进入群聊上下文，并在普通 LLM 请求缺少文本 prompt 时作为 `[Shared Card]` 卡片摘要。
 
 API Key 属于敏感配置。不要把真实 `cmd_config.json`、截图、日志或备份提交到 Git；日志和 Trace 也可能包含 Provider ID、请求错误或工具输出。
@@ -199,7 +202,7 @@ API Key 属于敏感配置。不要把真实 `cmd_config.json`、截图、日志
 
 `web_search`、`websearch_route`（有序来源列表）、`websearch_oversample` 及各 Provider Key 控制内置网页搜索；`websearch_searxng_url` 指向自托管 SearXNG；`web_search_link` 控制是否附加链接。密钥应在 WebUI 中填写。
 
-`image_compress_enabled` 和 `image_compress_options.max_size/quality` 控制请求准备卡口 `prepare_provider_request` 中的图片处理，主智能体聊天路径、SDK `llm_generate` 与 `tool_loop_agent` 共用该卡口。送给模型的图片在此处转为 JPEG，最长边只缩小、从不放大；每张 JPEG 在 Base64 编码前严格小于 512 KiB（524,288 字节）。超过 64 MiB 的原图会在解码前跳过。动画 GIF/WebP 会按 dhash 抽帧，最多 8 帧。关闭压缩时仍会转 JPEG，但不按配置的最长边缩放，仍可能为满足 512 KiB 上限而缩小。主智能体只把适配器引用物化为本地路径，不在组装附件时预编码 JPEG。`max_quoted_fallback_images` 与 `quoted_message_parser` 限制引用消息和转发消息展开深度，避免无限抓取。对 `quoted_message_parser` 而言，`0` 是有效边界：深度限制会保留根层并停止子层递归，`max_forward_fetch=0` 会禁止递归调用 `get_forward_msg`。负数或无效值会回退为默认值；该设置不会全局禁止引用消息回退路径中的直接 `get_msg` 调用。
+`image_compress_enabled` 和 `image_compress_options.max_size/quality` 控制请求准备卡口 `prepare_provider_request` 中的图片处理，主智能体聊天路径、SDK `llm_generate` 与 `tool_loop_agent` 共用该卡口。送给模型的图片在此处转为 JPEG，最长边只缩小、从不放大；每张 JPEG 在 Base64 编码前严格小于 512 KiB（524,288 字节）。超过 64 MiB 的原图会在解码前跳过。动画 GIF/WebP 会按 dhash 抽帧，最多 8 帧。关闭压缩时仍会转 JPEG，但不按配置的最长边缩放，仍可能为满足 512 KiB 上限而缩小。缓存的工具返回图片在写入上下文时沿用相同的缩放与质量设置：磁盘上的原图保持不变，同样受 64 MiB 输入上限约束，每张预览 JPEG 仍严格小于 512 KiB，且每批工具结果最多附带 2 MiB 解码后图片字节；被省略的图片会在上下文中保留原路径说明。主智能体只把适配器引用物化为本地路径，不在组装附件时预编码 JPEG。`max_quoted_fallback_images` 与 `quoted_message_parser` 限制引用消息和转发消息展开深度，避免无限抓取。对 `quoted_message_parser` 而言，`0` 是有效边界：深度限制会保留根层并停止子层递归，`max_forward_fetch=0` 会禁止递归调用 `get_forward_msg`。负数或无效值会回退为默认值；该设置不会全局禁止引用消息回退路径中的直接 `get_msg` 调用。
 
 ## BTW 模型选择
 
@@ -215,11 +218,11 @@ API Key 属于敏感配置。不要把真实 `cmd_config.json`、截图、日志
 
 ## BTW 循环会话历史与工作交接
 
-启用 BTW 后，两个循环各写各的会话历史。对话循环沿用会话当前的对话；工作循环在同一会话下拥有独立对话（首次提交任务时创建），会话的对话列表和 Dashboard 中可以看到这两份对话。两份历史相互独立，因此后台工作的延迟回复不会覆盖聊天回合，反之亦然。
+启用 BTW 后，工作循环在首次接到任务时创建独立对话。对话循环继续使用会话当前选中的对话，两份记录都可在 Dashboard 查看。平台接受回复后，工作循环将本轮追加到最新记录。提交前清空过的旧内容不会随请求快照写回。
 
-工作循环不读取自己的历史：每次工作任务都从空历史开始。任务由对话循环显式交接：对话循环的模型调用 `submit_work_task` 工具，把自包含的任务提示词交给工作循环，工具立即返回，任务在后台执行，结果仍从结果装饰和发送阶段回给用户。该工具只在启用了 BTW 与工作循环、并且当前是对话循环时出现，工作循环自身不会获得它。提示词必须完整包含所需信息，因为工作循环看不到聊天内容。
+每次工作推理默认从空历史开始。对话循环调用 `submit_work_task` 时需要提供完整的任务提示词。工具立即返回，后台任务执行完后再经结果装饰和发送阶段回复用户。只有同时开启 BTW 和工作循环的对话循环可调用该工具。
 
-对话循环可以读取工作循环的历史：其请求上下文会附带工作循环最近的完整回合（仅面向模型，不会写入任何一份历史），因此聊天可以引用工作结果。交接过程只还原文本回合，工具调用与其结果不会跨越循环边界。关闭 BTW 后，运行只读取所属对话的历史，不创建工作对话，也不注入任何内容。
+对话循环最多接收最近 4 个有最终回答的完整工作回合。交接保留同一轮内的续接消息，跳过工具调用和工具结果，交接内容只供模型使用。若当前选中的正是工作对话，则仅读取一次。关闭 BTW 后，运行只读取所属对话的历史。
 
 ## JEV 路由实验（R4）
 
@@ -325,6 +328,7 @@ uv run python scripts/evaluate_btw_classifier.py \
 - `provider_stt_settings`：STT 总开关和默认模型。
 - `provider_tts_settings`：TTS 模型、双输出、文件服务和 `0`–`1` 触发概率。
 - `knowledge_base.names`、`knowledge_base.fusion_top_k`、`knowledge_base.final_top_k`：默认知识库和检索数量。
+- `knowledge_base.dense_weight`（`0`–`1`，默认 `0.9`）：稠密与稀疏检索在融合结果中的权重。
 - `knowledge_base.agentic_mode`：将知识库检索作为工具交给模型自主调用。
 
 Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置；不要把 `provider_ltm_settings` 当作长期记忆开关。群聊近期消息注入见 [群聊上下文感知](../use/group-chat-context)。
@@ -333,11 +337,15 @@ Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置
 
 `btw.enabled` 默认为 `false`。开启后，普通且已通过准入的 AI 请求经对话循环进入现有 Agent 执行器，不绕过消息准入、会话 AI 开关或插件请求处理。关闭 BTW 时，流水线直接使用当前 Agent 请求路径，并保留其能力。
 
+创建或更新配置档时，`btw.work_loop.max_concurrent` 和 `btw.work_session.max_age_seconds` 必须是 `1` 至 `2147483647` 的整数。分类阈值 `btw.classifier.confidence_threshold` 必须是 `0` 至 `1` 的数值，含两端。
+
 自动分类器候选将分别评估。开启此入口不会选定自动路由方案。
 
-工作执行器还需要开启 `btw.work_loop.enabled`，默认同样为 `false`。它复用 Agent 执行器并记录排队、运行、完成、失败、取消状态。`btw.work_loop.max_concurrent` 限制正在执行的任务数，默认 `2`，不限制等待队列长度。`btw.work_session.max_age_seconds` 默认保留终态记录 `3600` 秒；活动任务不会过期，终态过期记录在下次会话操作时清除。调度器接入后台服务后，由运行时拥有工作任务的执行和清理。
+工作执行器还需要开启 `btw.work_loop.enabled`，默认值为 `false`。同一来源的任务按提交顺序执行，等待前一项时不占用其他来源的并发名额。`btw.work_loop.max_concurrent` 默认允许同时执行 `2` 项任务，等待队列长度不限。`btw.work_session.max_age_seconds` 默认保留终态记录 `3600` 秒，过期后在下一次会话操作时清理。活动任务始终保留。开启追踪后，后台工作使用独立的追踪记录，关联原请求和工作会话，在任务结束或取消后关闭。
 
 后台工作在执行前确认接收，再通过当前回复装饰与发送阶段回送结果，包括回复内容检查；不重复运行入站阶段。WebChat 持续使用原请求标识，确认消息不会结束请求。事件临时文件保留到工作完成、失败或取消后再释放。配置档替换、删除以及运行时关闭会取消并回收其工作任务。
+
+Dashboard 的 `GET /api/v1/btw/work-sessions` 需要登录会话。使用 `config_id` 筛选配置档，`summary=true` 会保留进度和计数，将 `recent_events` 返回为空列表。展开时按 `config_id` 和 `session_id` 读取完整详情。默认返回近期事件，每次委派最多 50 条。开发者 API 密钥无法读取此接口。
 
 ## BTW 工作循环的只读边界与委派
 
@@ -345,13 +353,19 @@ Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置
 
 `btw.work_loop.coding_agents` 声明可委派的本地 CLI 代理，在 Dashboard 的 **更多功能 → BTW 双循环** 页面配置。每个条目包含 `id`、`type`（`claude_code`、`codex`、`opencode` 或 `custom`）、`command`、`model`、`max_output_chars`、`permission_mode`（Claude Code 权限模式，默认 `acceptEdits`）、`sandbox`（Codex 沙箱，默认 `workspace-write`）、`project_dir`、`extra_args`、`env`、`timeout_seconds` 和 `providers`。`permission_mode` 与 `sandbox` 是交给该 CLI 自己执行的策略，不是操作系统级的隔离：默认值让代理只在任务目录内写入，配置了 `project_dir` 时该目录也会显式加入可写范围；`bypassPermissions` 与 `danger-full-access` 必须显式配置。Claude Code 以 `-p` 非交互方式运行，没有终端可以回答权限询问，而 `acceptEdits` 只自动放行编辑：需要跑 shell 命令（测试、git 等）的任务会一直等到 `timeout_seconds` 超时，这类任务必须显式选择 `bypassPermissions`。OpenCode 没有独立的权限模式或沙箱配置：AstrBot 注入的内联配置会拒绝 `doom_loop`（无头运行无法回答该询问），并通过 `external_directory` 放行配置的 `project_dir`；其余规则沿用操作者自己的 OpenCode 配置。非交互的 `opencode run` 会自动拒绝本应询问的权限请求；只有通过 `extra_args` 显式启用 `--auto`，才会自动批准所有未被显式拒绝的请求。委派会启动本地进程并向文件系统写入，因此 `delegate_coding_task` 按 `tool.local_exec` 与 `tool.file_write` 授权：这项工作循环的 Computer Use 运行时必须是 `local`。`inherit` 在请求构建前等同 `none`，`provider_settings.computer_use_runtime` 默认的 `none` 会同时关闭文件读取和委派；WebChat step-up 等表面提升与逐项循环分配规则照常适用。
 
-工作循环通过 `delegate_coding_task` 交办一次写入任务：任务文本写入 `<btw.work_loop.workspace_root>/<会话 ID>-<代理 ID>-<运行 ID>/TASK.md`，`workspace_root` 留空时使用数据目录下的 `btw/workspaces`。每次委派都会新建一个带运行 ID 的目录，因此同一会话的两次委派不会互相覆盖。代理在该目录中运行，完整输出记录到同目录的 `output.log`。stdout 的 NDJSON 会逐行解析为统一事件，实时追加到 `events.jsonl`，并把运行摘要写入 `run.json`；Trace 页记录 `coding_agent_start`、`coding_agent_event` 与 `coding_agent_end`，`/work status` 显示代理、最新动作、事件数和工具调用数，Dashboard 的 **更多功能 → BTW 委派运行**（`/btw/runs`）显示同一份工作会话与事件时间线。后端 `GET /api/v1/btw/work-sessions` 只接受 Dashboard 会话，开发者 API key 会被拒绝。Claude Code、Codex 与 OpenCode 各自只有一个流适配器；OpenCode 适配器同时兼容 v1 的 `callID` 与 v2 的 `id` 工具字段。新增同类 CLI 时复用这套事件模型，而不是在 runner 里分支解析。任务结束后工作循环读回状态、退出码、产物路径与代理的最终消息；产物是运行前后的差集——git 工作树取 `git status --porcelain` 的变化与运行期间的提交，普通目录取运行开始后写入的文件——在报告里以工作区根目录为基准给出相对路径，不暴露本机数据目录的绝对位置，最多 50 项。代理退出后仍留在其进程组或 Job Object 中的子进程会被一并结束，超时、取消与正常结束都是如此，因此一次委派不会留下还在写盘的遗留进程。
+`delegate_coding_task` 将任务写入 `<btw.work_loop.workspace_root>/<会话 ID>-<代理 ID>-<运行 ID>/TASK.md`。`workspace_root` 留空时使用数据目录下的 `btw/workspaces`。每次运行创建独立目录。代理输出写入 `output.log`，解析出的事件逐条追加到 `events.jsonl`。`run.json` 汇总状态、有效时限和时限来源，运行中每 32 个事件或满 1 秒后的下一条事件更新，结束时写入最终状态。Trace 记录 `coding_agent_start`、`coding_agent_event`、`coding_agent_end`，`/work status` 可查看代理、最新动作、事件数和工具调用数。
 
-每个代理还可以带一份 `providers` 预设列表与 `active_provider`：Dashboard 已不再编辑它们（代理用的 provider 改由 **更多功能 → 第三方agent配置** 页面切换该 CLI 自己的配置），但配置文件里手写的预设仍按下面的规则生效。预设的 `base_url`、`model` 会写进该 CLI 自己的配置层：Claude Code 用 `--settings` 指向数据目录下的 settings 文件，Codex 用 `--profile astrbot-btw-<代理 ID>` 叠加 `$CODEX_HOME/astrbot-btw-<代理 ID>.config.toml`，OpenCode 则通过子进程的 `OPENCODE_CONFIG_CONTENT` 注入内联 provider 配置，不生成持久化文件。每个代理各用一份 Codex 配置层，两个代理同时运行时不会互相覆盖。密钥不落盘，只在拉起子进程时通过环境变量传入——Claude Code 读 `ANTHROPIC_AUTH_TOKEN`，Codex 由配置层的 `env_key` 指向按代理 ID 命名的变量——因此持久化的只有端点与模型。切换 provider 不会改写用户的全局 CLI 配置。预设既无 `base_url` 也无 `api_key` 时视为“官方登录”，不写任何配置层，代理沿用用户自己的登录。
+Claude Code、Codex 和 OpenCode 的流式适配器分别将事件转换为统一格式，并保留最后的回答。OpenCode 兼容工具事件的 `callID` 和 `id` 字段。运行结束后，工作循环读取执行状态、退出码、产物路径和代理的最终回答。
 
-同一个页面还维护 `btw.cli_providers`，那是另一份列表：每个 CLI 一份 provider 列表，由操作者手动切换。点「启用」会把选中的 provider 写进该 CLI 在本机的全局配置——Claude Code 写 `~/.claude/settings.json` 的 `env` 块，Codex 在 `~/.codex/config.toml` 顶部写一段受管区块、密钥存进 `~/.codex/auth.json`。首次写入前原文件会被完整备份一次，「取回」用该备份还原并清掉 AstrBot 写入的密钥。代理没有配置自己的 `providers` 预设时，委派任务读的就是这个文件：在这里切换 provider，任务与你手动启动的会话用的是同一份配置。切换改写了不属于 AstrBot 的文件，因此按 `coding_cli.config.write` 授权并要求 step-up。
+执行时限取代理的 `timeout_seconds`（默认 `1800` 秒）与 `agent_runner.config.misc.tool_call_timeout`（默认 `120` 秒）中的较小值。若要允许执行 10 分钟，两项都需至少设为 `600`。达到时限后，系统回收进程并等待日志写完，这一步可能增加返回前的等待时间。代理退出后仍持有输出管道的进程也受时限约束。
 
-任务完成后，`btw.work_loop.report_via_conversation`（默认 `true`）让工作循环把结果交给对话循环合成一条汇报：代理的回答在前，随后是完成状态与产物路径。流式结果的中间分片不受影响，只有最终结果带上汇报，且同一次运行只追加一次。关闭此项后结果由工作循环直接投递。
+产物路径使用 `<任务目录名>/文件` 与 `project/文件` 区分本次任务目录和外部 `project_dir`，即使文件同名也可分别识别。Git 工作树比较运行前后的状态和本次提交。项目包含工作区根目录时，项目清单会跳过当前任务目录和可识别的同级任务目录。普通目录按修改时间筛选，每个普通目录最多检查 20,000 个条目。总共返回至多 50 个产物，达到扫描或结果上限时提示截断。
+
+手写配置可以为 Claude Code、Codex 和 OpenCode 指定 `providers` 和 `active_provider`。若未指定或指定的预设无效，AstrBot 使用首个可用预设。选中含 `base_url` 或 `api_key` 的预设后，AstrBot 为这次委派附加配置层。Claude Code 通过 `--settings` 读取数据目录中的文件，Codex 通过 `--profile` 读取 `$CODEX_HOME/astrbot-btw-<代理标识>-<预设后缀>.config.toml`，OpenCode 从 `OPENCODE_CONFIG_CONTENT` 读取内联配置。如果代理环境变量中的 `CODEX_HOME` 是相对路径，起点为任务目录。文件名会区分中文、大小写转换及被截断的 ID。预设后缀根据生效的非密钥配置生成，同名代理在不同配置档使用不同预设时不会互相覆盖。重复运行或仅更换密钥会复用原有配置层。代理预设的密钥通过子进程环境传递，不写入生成的配置层。代理模型留空时优先使用当前预设的模型，其次沿用 CLI 默认值。自定义命令使用条目中的 `env` 设置。
+
+手动切换使用独立的 `btw.cli_providers` 列表，具体行为见下方的全局配置说明。
+
+`btw.work_loop.report_via_conversation` 默认开启。最终回答末尾附上一次执行状态和产物列表，流式输出在正文结束后追加。工具调用前的说明不会提前宣布完成。关闭后由工作循环直接回复。若平台只接收部分消息或未确认送达，原本成功的任务会标记为 `unconfirmed`，发送失败时标记为 `failed`。
 
 ## BTW 编码 CLI 的全局配置切换
 
@@ -359,11 +373,11 @@ Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置
 
 点击「启用」并确认后，页面会先将本页所有未保存的 provider 变更保存到运行中的配置档，再按所选条目的 `id` 切换 CLI。保存失败或取消验证时不会切换；如果保存需要 TOTP 验证码，完成验证并保存成功后，再点一次「启用」。CLI 文件写入仍需单独的 step-up 验证。
 
-委派任务不受这里的切换影响：一次运行加载自己那份配置层，不读这些文件。这里切换的是该 CLI 在本机的配置，也就是你手动开会话时用的配置。
+没有可用预设，或生效的预设没有端点也没有密钥时，AstrBot 不附加独立的 provider 配置层。CLI 会按自身规则读取环境变量、登录状态和本机配置。因此手动切换全局配置可能影响这些委派。即使附加了配置层，未指定的选项仍由 CLI 决定。
 
-这是 AstrBot 唯一一处写进自己数据目录之外的地方。目标文件在第一次写入前备份一次（`.astrbot-backup`，由“收回”还原），写入是原子的（`mkstemp` + `fsync` + `os.replace` + 目录 fsync），持有凭据的文件权限为 `0o600`，响应只报告是否存有密钥、从不返回其值。Claude Code 走 `~/.claude/settings.json` 的 `env`（`ANTHROPIC_BASE_URL`、`ANTHROPIC_MODEL`、`ANTHROPIC_AUTH_TOKEN`），逐键合并、其余内容原样保留。Codex 的 TOML 标准库能读不能写，改写一个解析不了的文件会丢掉用户的注释，因此 AstrBot 的键写进文件顶部一段注释分隔的区块（TOML 要求顶层键排在所有表之前），其余部分逐字节保留，凭据写进 `auth.json`。
+首次切换前已有配置文件时，AstrBot 保存一份 `.astrbot-backup`，收回时恢复原件，覆盖首次切换后的手工编辑。如果要保留这些编辑，请先另存一份。若文件原本不存在，系统用 `.astrbot-created` 记录这一点，后续切换不会把上次生成的配置当作原件。收回时移除托管内容并保留其他新增设置。写入通过临时文件和原子替换完成，含凭据的文件权限为 `0o600`。响应只说明是否已保存密钥。
 
-两类文件会被拒绝而不是被覆盖：存在但读不成 JSON 对象的 `settings.json`（例如带注释的 JSONC 或数组），以及有起始标记却没有结束标记的 Codex 区块——后者的边界无从得知，猜错会让文件每切换一次就多出一段。状态路由要求 `platform.read`；切换与收回要求高风险动作 `coding_cli.config.write`，因此需要 step-up。
+Claude Code 的设置写入 `~/.claude/settings.json` 的 `env`，使用 `ANTHROPIC_BASE_URL`、`ANTHROPIC_MODEL`、`ANTHROPIC_AUTH_TOKEN`。Codex 的设置写入 `~/.codex/config.toml` 的标记区块，密钥写入 `~/.codex/auth.json`。切换前会检查 JSON 对象及 TOML 输入和生成结果。无法解析、重复定义或区块未闭合时停止写入。查看状态需要 `platform.read`，切换与收回需要 `coding_cli.config.write` 和额外验证。
 
 ## WebUI 与认证
 

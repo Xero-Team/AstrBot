@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from aiocqhttp import CQHttp, Event
 from aiocqhttp.exceptions import ActionFailed
+from quart import websocket
 
 from astrbot import logger
 from astrbot.core.message.components import *
@@ -59,6 +60,22 @@ def _payload_field(payload: Any, name: str) -> Any:
     return getattr(payload, name, None)
 
 
+class _SafeCQHttp(CQHttp):
+    """CQHttp subclass that removes reverse-WS API clients only by connection identity.
+
+    Upstream aiocqhttp deletes ``self._wsr_api_clients[self_id]`` unconditionally on
+    disconnect. During a half-open reconnect where the new connection registers before
+    the old handler exits, that evicts the active connection and leaves outbound API
+    calls failing with ``ApiNotAvailable`` until restart or another reconnect.
+    """
+
+    def _remove_wsr_api_client(self) -> None:
+        ws = websocket._get_current_object()
+        self_id = websocket.headers["X-Self-ID"]
+        if self._wsr_api_clients.get(self_id) is ws:
+            del self._wsr_api_clients[self_id]
+
+
 @register_platform_adapter(
     "aiocqhttp",
     "适用于 OneBot V11 标准的消息平台适配器，支持反向 WebSockets。",
@@ -95,7 +112,7 @@ class AiocqhttpAdapter(Platform):
         )
         self._inbound_tasks: set[asyncio.Task[None]] = set()
 
-        self.bot = CQHttp(
+        self.bot = _SafeCQHttp(
             use_ws_reverse=True,
             import_name="aiocqhttp",
             api_timeout_sec=180,

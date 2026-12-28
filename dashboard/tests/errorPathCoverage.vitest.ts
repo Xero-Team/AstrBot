@@ -114,7 +114,7 @@ describe('error-path coverage', () => {
 
   it('covers session/conversation 401 and batch-delete failures', async () => {
     api.chatApi.listSessions.mockRejectedValue({ response: { status: 401 } });
-    const sessions = useSessions(true);
+    const sessions = useSessions();
     await sessions.getSessions();
     api.chatApi.createSession.mockRejectedValue(new Error('nope'));
     await expect(sessions.newSession()).rejects.toThrow();

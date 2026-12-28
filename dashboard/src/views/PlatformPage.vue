@@ -256,18 +256,28 @@
           <div class="platform-qr-status">
             {{ tm('platformQr.status') }}:
             {{
-              getPlatformQrLoginStat(currentQrPlatformId)?.qr_status ||
-              tm('platformQr.waiting')
+              (qrStat?.login_status &&
+              !['pending', 'created'].includes(qrStat.login_status)
+                ? tm(
+                    `registrationAction.weixinOc.status.${qrStat.login_status}`,
+                  )
+                : qrStat?.qr_status) || tm('platformQr.waiting')
             }}
           </div>
           <QrCodeViewer
-            :value="
-              getPlatformQrLoginStat(currentQrPlatformId)?.qrcode_img_content ||
-              getPlatformQrLoginStat(currentQrPlatformId)?.qrcode ||
-              ''
-            "
+            :value="qrStat?.qrcode_img_content || qrStat?.qrcode || ''"
             :alt="tm('platformQr.title')"
           />
+          <WeixinVerificationForm
+            v-if="
+              qrStat?.login_status === 'verification_required' &&
+              !submittingCode
+            "
+            :key="qrStat.qr_session_key"
+            :rejected="qrStat.code_rejected"
+            @submit="submitQrCode"
+          />
+          <div v-if="qrStat?.qr_error" class="mt-2">{{ qrStat.qr_error }}</div>
         </v-card-text>
         <v-card-actions class="pa-4 pt-0">
           <v-spacer />
@@ -375,6 +385,7 @@ import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
 import DeletePlatformDialog from '@/components/platform/DeletePlatformDialog.vue';
 import PlatformEditor from '@/components/platform/PlatformEditor.vue';
 import PlatformQuickActionsDialog from '@/components/platform/PlatformQuickActionsDialog.vue';
+import WeixinVerificationForm from '@/components/platform/WeixinVerificationForm.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
 import QrCodeViewer from '@/components/shared/QrCodeViewer.vue';
 import {
@@ -384,7 +395,7 @@ import {
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { mergeDynamicTranslations, useModuleI18n } from '@/i18n/composables';
 import { copyToClipboard } from '@/utils/clipboard';
-import { getPlatformIcon } from '@/utils/platformUtils';
+import { getPlatformIcon, setPlatformLogoTokens } from '@/utils/platformUtils';
 
 const { tm } = useModuleI18n('features/platform');
 const {
@@ -413,6 +424,10 @@ interface PlatformItem {
 
 interface QrLoginStat {
   qr_status?: string;
+  login_status?: string;
+  code_rejected?: boolean;
+  qr_error?: string;
+  qr_session_key?: string;
   qrcode?: string;
   qrcode_img_content?: string;
   [key: string]: unknown;
@@ -430,7 +445,6 @@ interface PlatformStat {
 
 interface PlatformTemplateItem {
   type?: string;
-  logo_token?: string;
   [key: string]: unknown;
 }
 
@@ -439,6 +453,7 @@ interface PlatformMetadataState {
     metadata?: {
       platform?: {
         config_template?: Record<string, PlatformTemplateItem>;
+        logo_tokens?: Record<string, string>;
       };
       [key: string]: unknown;
     };
@@ -470,6 +485,10 @@ const showWebhookDialog = ref(false);
 const currentWebhookUuid = ref('');
 const showQrDialog = ref(false);
 const currentQrPlatformId = ref('');
+const submittingCode = ref(false);
+const qrStat = computed(() =>
+  getPlatformQrLoginStat(currentQrPlatformId.value),
+);
 const showErrorDialog = ref(false);
 const currentErrorPlatform = ref<PlatformStat | null>(null);
 const showQuickActionDialog = ref(false);
@@ -527,6 +546,11 @@ async function getConfig(preferredPlatformId: string | null = null) {
     const runtimeData = response.data.data;
     configData.value = asRecord(runtimeData.config) ?? {};
     metadata.value = asRecord(runtimeData.metadata) ?? {};
+    const platformLogoTokens =
+      metadata.value.platform_group?.metadata?.platform?.logo_tokens;
+    if (platformLogoTokens && typeof platformLogoTokens === 'object') {
+      setPlatformLogoTokens(platformLogoTokens, { replace: true });
+    }
 
     const platformI18n = runtimeData.platform_i18n_translations;
     if (platformI18n && typeof platformI18n === 'object') {
@@ -571,18 +595,19 @@ function handleLocaleChange() {
 function getPlatformIconFor(
   platform?: PlatformItem | null,
 ): string | undefined {
-  const templates =
-    metadata.value.platform_group?.metadata?.platform?.config_template || {};
+  const platformMeta = metadata.value.platform_group?.metadata?.platform;
+  const logoTokens = platformMeta?.logo_tokens || {};
+  const templates = platformMeta?.config_template || {};
   const type = platform?.type;
   const id = platform?.id;
-  const template =
-    (type ? templates[type] : undefined) ||
-    (id ? templates[id] : undefined) ||
-    Object.values(templates).find((item) => item?.type === type);
-  if (template?.logo_token) {
-    return fileApi.tokenUrl(template.logo_token);
+  const platformType = type || (id ? templates[id]?.type : undefined) || id;
+  const logoToken =
+    (platformType ? logoTokens[platformType] : undefined) ||
+    (id ? logoTokens[id] : undefined);
+  if (logoToken) {
+    return fileApi.tokenUrl(logoToken);
   }
-  return getPlatformIcon(type || id || '');
+  return getPlatformIcon(platformType || '');
 }
 
 function getPlatformStat(platformId: string): PlatformStat | null {
@@ -653,6 +678,29 @@ function getPlatformQrLoginStat(platformId: string): QrLoginStat | null {
 function hasQrPayload(platformId: string): boolean {
   const stat = getPlatformQrLoginStat(platformId);
   return Boolean(stat?.qrcode_img_content || stat?.qrcode);
+}
+
+async function submitQrCode(code: string): Promise<void> {
+  if (submittingCode.value || !qrStat.value?.qr_session_key) return;
+  submittingCode.value = true;
+  try {
+    const response = await botApi.registration('weixin_oc', {
+      action: 'verify',
+      platform_config: { id: currentQrPlatformId.value },
+      registration_code: qrStat.value.qr_session_key,
+      verify_code: code,
+    });
+    if (response.data.status !== 'ok') {
+      throw new Error(
+        response.data.message || tm('registrationAction.pollFailed'),
+      );
+    }
+  } catch (error) {
+    showError(error);
+  } finally {
+    await getPlatformStats();
+    submittingCode.value = false;
+  }
 }
 
 function openPlatformQrDialog(platformId: string): void {

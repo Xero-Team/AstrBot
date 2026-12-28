@@ -4,6 +4,7 @@ import logging
 from contextlib import aclosing
 from io import BytesIO
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -16,7 +17,7 @@ from sqlmodel import select
 import astrbot.core.provider.sources.openai_chat_completions_source as openai_chat_completions_module
 import astrbot.core.provider.sources.request_retry as request_retry
 from astrbot.core.agent.history_sanitizer import IMAGE_HISTORY_PLACEHOLDER
-from astrbot.core.agent.llm_types import LLMResponse, ToolCallsResult
+from astrbot.core.agent.llm_types import LLMResponse, ProviderRequest, ToolCallsResult
 from astrbot.core.agent.message import (
     AssistantMessageSegment,
     ProviderMessageState,
@@ -25,7 +26,7 @@ from astrbot.core.agent.message import (
 )
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.db.po import ChatRequestStat
-from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.exceptions import EmptyModelOutputError, ProviderResponseError
 from astrbot.core.provider.sources.groq_source import ProviderGroq
 from astrbot.core.provider.sources.openai_chat_completions_source import (
     ProviderOpenAIChatCompletions,
@@ -327,6 +328,32 @@ async def test_text_chat_passes_request_max_retries_to_query():
     await provider.text_chat(prompt="hello", request_max_retries=2)
 
     assert captured["request_max_retries"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        "This model's maximum context length is 4096 tokens.",
+        "This model supports a maximum context length of 4290 tokens, "
+        "including tool support.",
+    ],
+)
+async def test_context_overflow_never_retries_with_trimmed_history(message):
+    provider = ProviderOpenAIChatCompletions.__new__(ProviderOpenAIChatCompletions)
+    provider.api_keys = ["test-key"]
+    provider.client = SimpleNamespace(api_key=None)
+    provider.pop_record = AsyncMock()
+    provider._prepare_chat_payload = AsyncMock(
+        return_value=({"messages": [], "model": "gpt-4o-mini"}, [])
+    )
+    provider._query = AsyncMock(side_effect=RuntimeError(message))
+
+    with pytest.raises(RuntimeError, match="maximum context length"):
+        await provider.text_chat(prompt="Continue", contexts=[])
+
+    provider._query.assert_awaited_once()
+    provider.pop_record.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -859,6 +886,34 @@ async def test_handle_api_error_invalid_attachment_after_fallback_raises():
                 max_retries=10,
                 image_fallback_used=True,
             )
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_inline_image_history_reuses_only_normalized_data_urls():
+    """Keep one copy of a valid image while correcting MIME and base64 variants."""
+    buffer = BytesIO()
+    PILImage.new("RGB", (2, 2), "red").save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode()
+    url = f"data:image/png;base64,{encoded}"
+    request = ProviderRequest(
+        prompt="look",
+        image_urls=[
+            url,
+            url.replace("image/png", "image/jpeg"),
+            url.rstrip("=") + "\n",
+        ],
+    )
+    message = await request.assemble_context()
+    assert message["content"][1]["image_url"]["url"] is url
+    provider = _make_provider()
+    try:
+        assert await provider.encode_image_bs64(url) is url
+        payload, _ = await provider._prepare_chat_payload(None, contexts=[message])
+        parts = payload["messages"][0]["content"][1:]
+        assert [part["image_url"]["url"] for part in parts] == [url] * 3
+        assert parts[0]["image_url"]["url"] is url
     finally:
         await provider.terminate()
 
@@ -1974,6 +2029,89 @@ async def test_query_stream_extracts_usage_from_empty_choices_chunk(
 
 
 @pytest.mark.asyncio
+async def test_query_stream_ends_with_final_response_when_output_is_cut_off(
+    monkeypatch,
+):
+    """Cut-off streams (including null-delta terminals) emit a final response or raise."""
+    provider = _make_provider()
+
+    async def run(frames, *, tools=None) -> list[LLMResponse]:
+        async def fake_stream():
+            for delta, finish in frames:
+                chunk = ChatCompletionChunk.model_validate(
+                    {
+                        "id": "chatcmpl-stream",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "gpt-4o-mini",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": delta or {},
+                                "finish_reason": finish,
+                            }
+                        ],
+                    }
+                )
+                if delta is None:
+                    chunk.choices[0].delta = None
+                yield chunk
+
+        async def fake_create(**_):
+            return fake_stream()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+        return [
+            r
+            async for r in provider._query_stream(
+                payloads={
+                    "model": "gpt-4o-mini",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+                tools=tools,
+            )
+        ]
+
+    try:
+        # Length cut-off with null-delta terminal keeps text and drops truncated tool call.
+        res = await run(
+            [
+                ({"role": "assistant", "content": "partial answer"}, None),
+                (
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "c1",
+                                "type": "function",
+                                "function": {"name": "fn", "arguments": '{"k":'},
+                            }
+                        ]
+                    },
+                    None,
+                ),
+                (None, "length"),
+            ],
+            tools=ToolSet(),
+        )
+        assert not res[-1].is_chunk and res[-1].completion_text == "partial answer"
+        assert not res[-1].tools_call_name
+
+        with pytest.raises(ProviderResponseError, match="content filtering"):
+            await run(
+                [
+                    ({"role": "assistant", "content": "bad"}, None),
+                    (None, "content_filter"),
+                ]
+            )
+
+        with pytest.raises(EmptyModelOutputError):
+            await run([({"role": "assistant", "content": "   "}, None), ({}, "stop")])
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
 async def test_query_stream_normalizes_tool_call_identity_and_index(monkeypatch):
     """A repeated tool identity with a sparse or omitted index stays one call.
 
@@ -2129,6 +2267,34 @@ def test_sanitize_assistant_messages_renames_reused_ids_across_rounds():
     sanitized = copy.deepcopy(payloads)
     ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
     assert payloads == sanitized
+
+
+def test_sanitize_assistant_messages_does_not_mutate_shallow_copied_context():
+    def call(call_id):
+        return {
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "search", "arguments": "{}"},
+        }
+
+    original_message = {
+        "role": "assistant",
+        "tool_calls": [call("search"), call("lookup")],
+    }
+    payloads = {
+        "messages": [
+            dict(original_message),
+            {"role": "tool", "tool_call_id": "search", "content": "first"},
+            dict(original_message),
+            {"role": "tool", "tool_call_id": "search", "content": "second"},
+        ]
+    }
+
+    ProviderOpenAIChatCompletions._sanitize_assistant_messages(payloads)
+
+    assert original_message["tool_calls"] == [call("search"), call("lookup")]
+    assert payloads["messages"][0]["tool_calls"][0]["id"] == "search"
+    assert payloads["messages"][2]["tool_calls"][0]["id"] != "search"
 
 
 def test_sanitize_assistant_messages_keeps_only_resolved_unambiguous_calls():
@@ -3168,6 +3334,149 @@ async def test_transform_content_part_keeps_jpeg_detail(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_query_unwraps_double_wrapped_extra_body_on_wire(monkeypatch, streaming):
+    captured: list[dict] = []
+
+    async def fake_create(**kwargs):
+        captured.append(copy.deepcopy(kwargs))
+        if streaming:
+
+            async def fake_stream():
+                yield ChatCompletionChunk.model_validate(
+                    {
+                        "id": "chatcmpl-stream",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "gemini-3.8-flash",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"content": "ok"},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                    }
+                )
+
+            return fake_stream()
+        return _completion_ok("gemini-3.8-flash")
+
+    raw_custom = {
+        "temperature": 0.4,
+        "extra_body": {
+            "temperature": 0.9,
+            "google": {"thinking_config": {"thinking_level": "low"}},
+        },
+    }
+    original_custom = copy.deepcopy(raw_custom)
+    provider = _make_provider(
+        {
+            "provider": "google",
+            "model": "gemini-3.8-flash",
+            "custom_extra_body": raw_custom,
+        }
+    )
+    monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+    try:
+        payloads = {
+            "model": "gemini-3.8-flash",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        if streaming:
+            chunks = [c async for c in provider._query_stream(payloads, None)]
+            assert chunks[-1].completion_text == "ok"
+        else:
+            resp = await provider._query(payloads, None)
+            assert resp.completion_text == "ok"
+
+        assert len(captured) == 1
+        extra_body = captured[0]["extra_body"]
+        assert "extra_body" not in extra_body
+        assert extra_body["google"] == {"thinking_config": {"thinking_level": "low"}}
+        assert extra_body["temperature"] == 0.4
+        assert provider.provider_config["custom_extra_body"] == original_custom
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_unwrap_nested_extra_body_handles_multi_level_and_non_dict():
+    provider = _make_provider({"provider": "google"})
+    try:
+        nested = {
+            "extra_body": {
+                "a": 1,
+                "extra_body": {"a": 2, "b": 3},
+            }
+        }
+        provider._apply_provider_specific_request_overrides({}, nested)
+        assert nested == {"a": 1, "b": 3}
+
+        non_dict = {"extra_body": "literal"}
+        provider._apply_provider_specific_request_overrides({}, non_dict)
+        assert non_dict == {"extra_body": "literal"}
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_unwrap_nested_extra_body_never_promotes_protected_fields():
+    provider = _make_provider(
+        {
+            "provider": "google",
+            "custom_extra_body": {
+                "extra_body": {
+                    "model": "other",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                    "tools": [],
+                    "tool_choice": "required",
+                    "google": {"thinking_config": {"thinking_level": "low"}},
+                }
+            },
+        }
+    )
+    try:
+        nested = {
+            "extra_body": {
+                "model": "other",
+                "messages": [],
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "tools": [],
+                "tool_choice": "required",
+                "google": {"thinking_config": {"thinking_level": "low"}},
+            }
+        }
+        provider._apply_provider_specific_request_overrides({}, nested)
+        assert nested == {
+            "google": {"thinking_config": {"thinking_level": "low"}},
+        }
+
+        payloads = {
+            "model": "gemini-3-pro-preview",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        extra_body = provider._normalize_request_payload(payloads)
+        assert extra_body == {
+            "google": {"thinking_config": {"thinking_level": "low"}},
+        }
+        assert payloads == {
+            "model": "gemini-3-pro-preview",
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+    finally:
+        await provider.terminate()
+
+
+def test_normalize_content_keeps_text_when_literal_eval_raises_type_error():
+    raw = '[ {{"topic": "a"}} ]'
+    assert ProviderOpenAIChatCompletions._normalize_content(raw) == raw
+
+
+@pytest.mark.asyncio
 async def test_transform_content_part_failure_log_redacts_url(caplog, monkeypatch):
     provider = _make_provider()
     try:
@@ -3203,3 +3512,34 @@ async def test_transform_content_part_failure_log_redacts_url(caplog, monkeypatc
         assert data_url not in caplog.text
     finally:
         await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_handle_api_error_logs_configured_proxy_route(monkeypatch):
+    provider = _make_provider(
+        {"proxy_mode": "custom", "proxy_url": "http://proxy.test"}
+    )
+    connection_log = []
+
+    monkeypatch.setattr(
+        openai_chat_completions_module, "is_connection_error", lambda e: True
+    )
+    monkeypatch.setattr(
+        openai_chat_completions_module,
+        "log_connection_failure",
+        lambda provider_name, error, proxy: connection_log.append(
+            (provider_name, error, proxy)
+        ),
+    )
+
+    error = OSError("upstream reset")
+    with pytest.raises(OSError) as exc_info:
+        await provider._handle_api_error(
+            error, {}, [], None, "test-key", ["test-key"], 0, 1
+        )
+
+    assert exc_info.value is error
+    assert len(connection_log) == 1
+    assert connection_log[0][0] == "OpenAI"
+    assert connection_log[0][2] == "http://proxy.test"
+    assert isinstance(connection_log[0][1], OSError)

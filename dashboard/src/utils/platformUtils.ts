@@ -1,7 +1,14 @@
+import { reactive } from 'vue';
+import { botApi, fileApi } from '@/api/v1';
+import { useModuleI18n } from '@/i18n/composables';
 // ?no-inline keeps the asset URL matchable by the dark mode CSS rules.
 import matrixIcon from '@/assets/images/platform_logos/matrix.svg?no-inline';
 import mattermostIcon from '@/assets/images/platform_logos/mattermost.svg?no-inline';
 import { docsHref } from '@/utils/docsHref';
+
+// Platform display names live in the extension locale bundle so the plugin card
+// shows the same wording as the platform templates in the "create bot" dialog.
+const { getRaw: getModuleValue } = useModuleI18n('features/extension');
 
 const PLATFORM_ICON_URLS: Record<string, string> = {
   aiocqhttp: new URL(
@@ -85,26 +92,6 @@ const TUTORIAL_PATHS: Record<string, string> = {
   mattermost: 'platform/mattermost.html',
 };
 
-const PLATFORM_DISPLAY_NAMES: Record<string, string> = {
-  aiocqhttp: 'aiocqhttp (OneBot v11)',
-  napcat: 'napcat (NapCat WebSocket)',
-  qq_official: 'qq_official (QQ 官方机器人平台)',
-  weixin_official_account: 'weixin_official_account (微信公众号)',
-  wecom: 'wecom (企业微信应用)',
-  wecom_ai_bot: 'wecom_ai_bot (企业微信智能机器人)',
-  lark: 'lark (飞书)',
-  dingtalk: 'dingtalk (钉钉)',
-  telegram: 'telegram (Telegram)',
-  discord: 'discord (Discord)',
-  misskey: 'misskey (Misskey)',
-  slack: 'slack (Slack)',
-  kook: 'kook (KOOK)',
-  vocechat: 'vocechat (VoceChat)',
-  satori: 'satori (Satori)',
-  line: 'line (LINE)',
-  matrix: 'matrix (Matrix)',
-};
-
 const PLATFORM_COLORS: Record<string, string> = {
   aiocqhttp: 'blue',
   napcat: 'blue',
@@ -118,7 +105,91 @@ interface PlatformTemplate {
   [key: string]: unknown;
 }
 
+const PLATFORM_LOGO_CACHE_TTL_MS = 30 * 60 * 1000;
+export const PLATFORM_LOGO_CHECK_INTERVAL_MS = 60_000;
+const dynamicPlatformLogos = reactive<Record<string, string>>({});
+let platformLogosLoadedAt = 0;
+let platformLogosLoading: Promise<void> | null = null;
+let nextPlatformLogoRetryAt = 0;
+
+export function setPlatformLogoTokens(
+  logoTokens: Record<string, string> | null | undefined,
+  { replace = false }: { replace?: boolean } = {},
+): void {
+  const nextTokens: Record<string, unknown> =
+    logoTokens && typeof logoTokens === 'object' ? logoTokens : {};
+  if (replace) {
+    for (const key of Object.keys(dynamicPlatformLogos)) {
+      if (!nextTokens[key]) {
+        delete dynamicPlatformLogos[key];
+      }
+    }
+  }
+  for (const [name, token] of Object.entries(nextTokens)) {
+    if (name && typeof token === 'string' && token) {
+      dynamicPlatformLogos[name] = fileApi.tokenUrl(token);
+    }
+  }
+  platformLogosLoadedAt = Date.now();
+}
+
+export async function ensurePlatformLogosLoaded(force = false): Promise<void> {
+  if (
+    !force &&
+    platformLogosLoadedAt > 0 &&
+    Date.now() - platformLogosLoadedAt < PLATFORM_LOGO_CACHE_TTL_MS
+  ) {
+    return;
+  }
+  if (platformLogosLoading) {
+    return platformLogosLoading;
+  }
+  platformLogosLoading = (async () => {
+    try {
+      const response = await botApi.types();
+      const botTypes = response.data?.data?.bot_types || [];
+      const tokens: Record<string, string> = {};
+      for (const item of botTypes) {
+        if (
+          item?.type &&
+          typeof item.logo_token === 'string' &&
+          item.logo_token
+        ) {
+          tokens[String(item.type)] = item.logo_token;
+        }
+      }
+      setPlatformLogoTokens(tokens, { replace: true });
+    } catch (error) {
+      console.warn('Failed to load platform logos:', error);
+    } finally {
+      platformLogosLoading = null;
+    }
+  })();
+  return platformLogosLoading;
+}
+
+export function refreshPlatformLogosOnError(event: Event): void {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement)) {
+    return;
+  }
+  const src = image.getAttribute('src');
+  if (!src || !Object.values(dynamicPlatformLogos).includes(src)) {
+    return;
+  }
+
+  platformLogosLoadedAt = 0;
+  const now = Date.now();
+  if (now >= nextPlatformLogoRetryAt) {
+    nextPlatformLogoRetryAt = now + PLATFORM_LOGO_CHECK_INTERVAL_MS;
+    void ensurePlatformLogosLoaded();
+  }
+}
+
 export function getPlatformIcon(name: string): string | undefined {
+  if (name && dynamicPlatformLogos[name]) {
+    return dynamicPlatformLogos[name];
+  }
   return PLATFORM_ICON_URLS[name];
 }
 
@@ -141,7 +212,8 @@ export function getPlatformDescription(
 }
 
 export function getPlatformDisplayName(platformId: string): string {
-  return PLATFORM_DISPLAY_NAMES[platformId] || platformId;
+  const localized = getModuleValue(`platformTypes.${platformId}`);
+  return typeof localized === 'string' && localized ? localized : platformId;
 }
 
 export function getPlatformColor(platformId: string): string {

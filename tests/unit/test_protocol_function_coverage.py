@@ -25,15 +25,15 @@ async def test_plugin_kv_store_mixin_delegates_to_storage():
     calls: list[tuple[str, tuple, dict]] = []
 
     class Storage:
-        async def put(self, *args, **kwargs):
-            calls.append(("put", args, kwargs))
+        async def set(self, *args, **kwargs):
+            calls.append(("set", args, kwargs))
 
         async def get(self, *args, **kwargs):
             calls.append(("get", args, kwargs))
             return "value"
 
-        async def remove(self, *args, **kwargs):
-            calls.append(("remove", args, kwargs))
+        async def delete(self, *args, **kwargs):
+            calls.append(("delete", args, kwargs))
 
     class Plugin(PluginKVStoreMixin):
         plugin_id = "demo"
@@ -43,7 +43,7 @@ async def test_plugin_kv_store_mixin_delegates_to_storage():
     await plugin.put_kv_data("k", "v")
     assert await plugin.get_kv_data("k", None) == "value"
     await plugin.delete_kv_data("k")
-    assert [item[0] for item in calls] == ["put", "get", "remove"]
+    assert [item[0] for item in calls] == ["set", "get", "delete"]
 
 
 @pytest.mark.asyncio

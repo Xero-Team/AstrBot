@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 import os
 import sys
 from pathlib import Path
@@ -18,7 +20,9 @@ from astrbot.core.agent.llm_types import LLMResponse, ProviderRequest, TokenUsag
 from astrbot.core.agent.message import (
     ImageURLPart,
     Message,
+    ProviderMessageState,
     TextPart,
+    ThinkPart,
     dump_messages_with_checkpoints,
 )
 from astrbot.core.agent.run_context import ContextWrapper
@@ -27,8 +31,15 @@ from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
 from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.message.components import Face, Image, Plain
+from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.provider.provider import Provider
 from tests.fixtures.auth import attach_authorized_tool_context
+
+
+async def _drain_events(iterator):
+    """Drain a step so execution, cancellation and hooks all settle."""
+    return [event async for event in iterator]
 
 
 class MockProvider(Provider):
@@ -544,6 +555,159 @@ def runner(tmp_path):
     return ToolLoopAgentRunner(ToolImageCache(tmp_path / "tool_images"))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["prompt", "tool"])
+@pytest.mark.parametrize("added_tokens", [395, 396])
+async def test_compression_counts_only_messages_after_reported_usage(
+    runner, provider_request, mock_hooks, source, added_tokens
+):
+    """A new prompt or tool result can push 15 reported tokens past 82% of 500."""
+    text = "x" * ((added_tokens * 10 + 2) // 3)
+    provider_request.contexts = [
+        {"role": "user", "content": "Earlier task"},
+        {"role": "assistant", "content": "Done"},
+    ]
+    provider_request.conversation = SimpleNamespace(cid="test", token_usage=15)
+    if source == "prompt":
+        provider_request.prompt = text
+        provider_request.func_tool = None
+    chat = SingleToolThenFinalProvider("test_tool")
+    chat.provider_config["max_context_tokens"] = 500
+    summary = MockErrProvider()
+    await runner.reset(
+        provider=chat,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=LargeTextToolExecutor(text),
+        agent_hooks=mock_hooks,
+        llm_compress_provider=summary,
+    )
+
+    if added_tokens == 395:
+        await _drain_events(runner.step_until_done(3))
+        assert summary.call_count == 0
+        assert chat.call_count == (1 if source == "prompt" else 2)
+    else:
+        with pytest.raises(RuntimeError, match="primary provider returned error"):
+            await _drain_events(runner.step_until_done(3))
+        assert summary.call_count == 1
+        assert chat.call_count == (0 if source == "prompt" else 1)
+
+
+@pytest.mark.asyncio
+async def test_summary_error_stops_before_chat_and_preserves_context(
+    runner, mock_provider, mock_tool_executor, mock_hooks
+):
+    """A provider error during compression must not fall through to chat."""
+    summary = MockErrProvider()
+    fallback = MockProvider()
+    mock_provider.provider_config["max_context_tokens"] = 100
+    await runner.reset(
+        provider=mock_provider,
+        request=ProviderRequest(
+            prompt="continue",
+            conversation=SimpleNamespace(cid="test", token_usage=None),
+            contexts=[
+                {"role": "user", "content": "old request" * 100},
+                {"role": "assistant", "content": "old reply"},
+            ],
+        ),
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        llm_compress_provider=summary,
+        fallback_providers=[fallback],
+    )
+    before = list(runner.run_context.messages)
+    with pytest.raises(RuntimeError, match="primary provider returned error"):
+        await _drain_events(runner.step_until_done(3))
+
+    assert summary.call_count == 1
+    assert mock_provider.call_count == fallback.call_count == 0
+    assert runner.run_context.messages == before
+
+
+@pytest.mark.asyncio
+async def test_runner_skips_empty_unsigned_thinking_parts(
+    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
+):
+    """Drop empty unsigned ThinkPart while preserving signed thoughts."""
+    mock_provider.text_chat = AsyncMock(
+        side_effect=[
+            LLMResponse(
+                role="assistant",
+                reasoning_content="",
+                tools_call_name=["test_tool"],
+                tools_call_args=[{"query": "a"}],
+                tools_call_ids=["c1"],
+            ),
+            LLMResponse(
+                role="assistant",
+                reasoning_content="",
+                reasoning_signature="sig",
+                tools_call_name=["test_tool"],
+                tools_call_args=[{"query": "b"}],
+                tools_call_ids=["c2"],
+            ),
+            LLMResponse(
+                role="assistant",
+                completion_text="Answer",
+                reasoning_content="",
+            ),
+        ]
+    )
+    await runner.reset(
+        provider=mock_provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+    async for _ in runner.step_until_done(5):
+        pass
+
+    assert [
+        m.content for m in runner.run_context.messages if m.role == "assistant"
+    ] == [
+        None,
+        [ThinkPart(think="", encrypted="sig")],
+        [TextPart(text="Answer")],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_runner_records_media_markers_in_assistant_history(
+    runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
+):
+    mock_provider.text_chat = AsyncMock(
+        return_value=LLMResponse(
+            role="assistant",
+            result_chain=MessageChain(
+                chain=[
+                    Plain("look"),
+                    Image(file="file:///tmp/reply.png"),
+                    Face(id=1),
+                ]
+            ),
+        )
+    )
+    await runner.reset(
+        provider=mock_provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+    async for _ in runner.step_until_done(5):
+        pass
+
+    assert runner.run_context.messages[-1].content == [
+        TextPart(text="look [Image] [Face]")
+    ]
+
+
 def _make_large_tool_result_text() -> str:
     return "x" * 100000
 
@@ -983,8 +1147,9 @@ async def test_hooks_called_with_max_step(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gemini-3", "gemini-helium"])
 async def test_gemini_tool_responses_own_their_images(
-    runner, provider_request, mock_hooks
+    model, runner, provider_request, mock_hooks
 ):
     from base64 import b64encode
     from io import BytesIO
@@ -997,11 +1162,12 @@ async def test_gemini_tool_responses_own_their_images(
 
     provider = CapturingProvider(modalities=["image"])
     colors = ("red", "blue")
+    sizes = {"red": (8, 8), "blue": (16, 8)}
     images = {}
 
     async def execute(tool, run_context, query):
         output = BytesIO()
-        Image.new("RGB", (1, 1), query).save(output, format="PNG")
+        Image.new("RGB", sizes[query], query).save(output, format="PNG")
         images[query] = output.getvalue()
         image = ImageContent(
             type="image", mimeType="image/png", data=b64encode(images[query]).decode()
@@ -1029,15 +1195,16 @@ async def test_gemini_tool_responses_own_their_images(
         pass
 
     history = gemini._ensure_message_to_dicts(runner.run_context.messages)
-    contents = await gemini._prepare_conversation(
-        {"model": "gemini-3-flash-preview", "messages": history}
-    )
+    contents = await gemini._prepare_conversation({"model": model, "messages": history})
     parts = contents[-1].parts
     responses = [p.function_response for p in parts if p.function_response]
+    attached = []
     for color, response in zip(colors, responses, strict=True):
         (attachment,) = response.parts
-        assert attachment.inline_data.mime_type == "image/png"
-        assert attachment.inline_data.data == images[color]
+        assert attachment.inline_data.mime_type == "image/jpeg"
+        attached.append(attachment.inline_data.data)
+        with Image.open(BytesIO(attachment.inline_data.data)) as preview:
+            assert preview.size == sizes[color]
     assert all(p.inline_data is None for p in parts)
 
     legacy_contents = await gemini._prepare_conversation(
@@ -1049,9 +1216,7 @@ async def test_gemini_tool_responses_own_their_images(
     ]
     assert all(response.parts is None for response in legacy_responses)
     legacy_images = [p.inline_data for p in legacy_parts if p.inline_data is not None]
-    assert [image.data for image in legacy_images] == [
-        images[color] for color in colors
-    ]
+    assert [image.data for image in legacy_images] == attached
 
 
 @pytest.mark.asyncio
@@ -1388,6 +1553,74 @@ async def test_fallback_provider_used_when_primary_raises(
     assert final_resp.completion_text == "这是我的最终回答"
     assert primary_provider.call_count == 1
     assert fallback_provider.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_fallback_skips_oversized_and_preserves_primary_error(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    primary = MockFailingProvider()
+    primary.provider_config.update(
+        {"id": "primary-1m", "max_context_tokens": 1_000_000}
+    )
+    primary.model_name = "gpt-6.3-astra"
+    fb_small = MockProvider()
+    fb_small.provider_config.update({"id": "fb-small"})
+    fb_err = MockErrProvider()
+    fb_err.provider_config.update({"id": "fb-err", "max_context_tokens": 1_000_000})
+    provider_request.conversation = SimpleNamespace(cid="conv-1", token_usage=722_874)
+
+    await runner.reset(
+        provider=primary,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        fallback_providers=[fb_small, fb_err],
+        fallback_context_limits={"fb-small": 163_840},
+    )
+    async for _ in runner.step_until_done(5):
+        pass
+
+    final_resp = runner.get_final_llm_resp()
+    assert final_resp is not None and final_resp.role == "err"
+    assert "primary-1m (gpt-6.3-astra)" in final_resp.completion_text
+    assert "RuntimeError: primary provider failed" in final_resp.completion_text
+    assert "1 fallback(s) skipped due to context limit" in final_resp.completion_text
+    assert fb_small.call_count == 0 and fb_err.call_count == 1
+    assert runner.provider is primary
+
+
+@pytest.mark.asyncio
+async def test_fallback_skips_oversized_and_uses_fitting_provider(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    primary = MockFailingProvider()
+    primary.provider_config.update(
+        {"id": "primary-1m", "max_context_tokens": 1_000_000}
+    )
+    fb_small = MockProvider()
+    fb_small.provider_config.update({"id": "fb-small", "max_context_tokens": 163_840})
+    fb_large = MockProvider()
+    fb_large.provider_config.update({"id": "fb-1m", "max_context_tokens": 1_000_000})
+    fb_small.should_call_tools = fb_large.should_call_tools = False
+    provider_request.conversation = SimpleNamespace(cid="conv-2", token_usage=722_874)
+
+    await runner.reset(
+        provider=primary,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        fallback_providers=[fb_small, fb_large],
+    )
+    async for _ in runner.step_until_done(5):
+        pass
+
+    assert runner.get_final_llm_resp().role == "assistant"
+    assert fb_small.call_count == 0 and fb_large.call_count == 1
 
 
 @pytest.mark.asyncio
@@ -1966,6 +2199,7 @@ async def test_steering_restarts_model_generation_in_the_same_step(
         if len(requests) == 1 and requery:
             return LLMResponse(
                 role="assistant",
+                usage=TokenUsage(input_other=10),
                 tools_call_name=["test_tool"],
                 tools_call_args=[{}],
                 tools_call_ids=["obsolete"],
@@ -1995,7 +2229,6 @@ async def test_steering_restarts_model_generation_in_the_same_step(
         agent_hooks=hooks,
         streaming=phase == "streaming",
         tool_schema_mode="skills_like" if requery else "full",
-        enforce_max_turns=1,
         fallback_providers=[fallback],
     )
 
@@ -2014,6 +2247,8 @@ async def test_steering_restarts_model_generation_in_the_same_step(
 
     assert closed.is_set()
     assert ticket is not None and ticket.consumed and ticket.resolved.is_set()
+    if requery:
+        assert runner._usage_prefix_length is None
     assert len(requests) == (3 if requery else 2)
     assert requests[-1][0].content == runner.run_context.messages[0].content
     original, reminder = requests[-1][-1].content
@@ -2119,7 +2354,6 @@ async def test_streaming_steering_emits_segment_break_for_run_agent(
         tool_executor=mock_tool_executor,
         agent_hooks=mock_hooks,
         streaming=True,
-        enforce_max_turns=1,
     )
 
     segments = [""]
@@ -2190,7 +2424,6 @@ async def test_streaming_steering_during_skills_like_requery_emits_break(
         agent_hooks=mock_hooks,
         streaming=True,
         tool_schema_mode="skills_like",
-        enforce_max_turns=1,
     )
 
     async def collect_events():
@@ -2269,7 +2502,6 @@ async def test_steering_restores_primary_provider_after_fallback_attempt(
         tool_executor=mock_tool_executor,
         agent_hooks=mock_hooks,
         streaming=False,
-        enforce_max_turns=1,
         fallback_providers=[fallback],
     )
 
@@ -2345,7 +2577,6 @@ async def test_running_tool_returns_its_real_result_before_steering(
         tool_executor=SlowExecutor,
         agent_hooks=mock_hooks,
         streaming=False,
-        enforce_max_turns=1,
     )
 
     async def collect_events(stream):
@@ -2470,6 +2701,348 @@ async def test_skills_like_requery_passes_extra_user_content_parts(tmp_path: Pat
     parts = captured_kwargs["extra_user_content_parts"]
     assert len(parts) == 1
     assert parts[0].text == "<image_caption>一张猫的照片</image_caption>"
+
+
+_SELECT_SIGNATURE = base64.b64encode(b"select-call").decode()
+_ACTUAL_SIGNATURE = base64.b64encode(b"actual-call").decode()
+
+
+class RequeryMetadataProvider(MockProvider):
+    """Reply with a tool selection, then the re-query result, then plain text."""
+
+    def __init__(self, first: LLMResponse, second: LLMResponse):
+        super().__init__()
+        self.responses = [first, second]
+
+    async def text_chat(self, **kwargs) -> LLMResponse:
+        self.call_count += 1
+        if self.responses:
+            return self.responses.pop(0)
+        return LLMResponse(
+            role="assistant",
+            completion_text="最终回复",
+            usage=TokenUsage(input_other=10, output=5),
+        )
+
+
+async def _run_skills_like_requery_step(
+    provider: MockProvider,
+    tool_names: list[str],
+    tmp_path: Path,
+) -> ToolLoopAgentRunner:
+    """Run one skills_like step so the re-query result is recorded as history.
+
+    Args:
+        provider: Provider that answers the selection and re-query calls.
+        tool_names: Names of the tools to expose through the light schema.
+        tmp_path: Temporary directory for the runner tool image cache.
+
+    Returns:
+        The runner after one step, with the tool-call turn in its messages.
+    """
+    tool_set = ToolSet(
+        tools=[
+            FunctionTool(
+                name=name,
+                description="测试",
+                parameters={
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+                handler=AsyncMock(),
+            )
+            for name in tool_names
+        ]
+    )
+    req = ProviderRequest(prompt="请帮我查询信息", func_tool=tool_set, contexts=[])
+    event = MockEvent(umo="test_umo", sender_id="test_sender")
+    run_context = ContextWrapper(context=MockAgentContext(event))
+    runner = ToolLoopAgentRunner(ToolImageCache(tmp_path / "tool_images"))
+    await runner.reset(
+        provider=provider,
+        request=req,
+        run_context=run_context,
+        tool_executor=cast(Any, MockToolExecutor()),
+        agent_hooks=MockHooks(),
+        tool_schema_mode="skills_like",
+    )
+    async for _ in runner.step():
+        pass
+    return runner
+
+
+def _recorded_tool_turn(runner: ToolLoopAgentRunner):
+    """Return the assistant message that records the executed tool calls."""
+    return next(
+        msg
+        for msg in runner.run_context.messages
+        if msg.role == "assistant" and getattr(msg, "tool_calls", None)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_ids", [False, True])
+async def test_skills_like_requery_keeps_tool_call_extra_content(
+    same_ids, tmp_path: Path
+):
+    """The recorded tool call must carry the re-query's provider metadata.
+
+    Gemini falls back to the tool name as the call ID, so both replies often
+    share one ID; the stale selection signature must still be replaced. The
+    reasoning/signature pair travels with the call, the narration does not.
+    """
+    first_id = "test_tool"
+    second_id = "test_tool" if same_ids else "call_actual"
+    select_signature = {"google": {"thought_signature": _SELECT_SIGNATURE}}
+    actual_signature = {"google": {"thought_signature": _ACTUAL_SIGNATURE}}
+    provider = RequeryMetadataProvider(
+        LLMResponse(
+            role="assistant",
+            completion_text="选择工具",
+            reasoning_content="pick a tool",
+            reasoning_signature=_SELECT_SIGNATURE,
+            usage=TokenUsage(input_other=10),
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "select"}],
+            tools_call_ids=[first_id],
+            tools_call_extra_content={first_id: select_signature},
+        ),
+        LLMResponse(
+            role="assistant",
+            completion_text="调用工具",
+            reasoning_content="fill the arguments",
+            reasoning_signature=_ACTUAL_SIGNATURE,
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "actual"}],
+            tools_call_ids=[second_id],
+            tools_call_extra_content={second_id: actual_signature},
+        ),
+    )
+
+    runner = await _run_skills_like_requery_step(provider, ["test_tool"], tmp_path)
+
+    assert provider.call_count == 2
+    assert runner._usage_prefix_length is None
+    turn = _recorded_tool_turn(runner)
+    assert [call.id for call in turn.tool_calls] == [second_id]
+    assert turn.tool_calls[0].function.arguments == json.dumps({"query": "actual"})
+    assert turn.tool_calls[0].extra_content == actual_signature
+    parts = {part.type: part for part in turn.content}
+    assert parts["think"].think == "fill the arguments"
+    assert parts["think"].encrypted == _ACTUAL_SIGNATURE
+    assert parts["text"].text == "选择工具"
+
+
+@pytest.mark.asyncio
+async def test_skills_like_requery_keeps_extra_content_per_tool_call(tmp_path: Path):
+    """Each re-queried call keeps its own metadata; nothing is broadcast."""
+    signatures = {
+        "call_a": {"google": {"thought_signature": _ACTUAL_SIGNATURE}},
+        "call_b": {"google": {"thought_signature": _SELECT_SIGNATURE}},
+    }
+    provider = RequeryMetadataProvider(
+        LLMResponse(
+            role="assistant",
+            completion_text="选择工具",
+            tools_call_name=["test_tool", "other_tool"],
+            tools_call_args=[{}, {}],
+            tools_call_ids=["test_tool", "other_tool"],
+            tools_call_extra_content={
+                "test_tool": {"google": {"thought_signature": "c3RhbGU="}},
+            },
+        ),
+        LLMResponse(
+            role="assistant",
+            completion_text="调用工具",
+            tools_call_name=["test_tool", "other_tool"],
+            tools_call_args=[{"query": "a"}, {"query": "b"}],
+            tools_call_ids=["call_a", "call_b"],
+            tools_call_extra_content=signatures,
+        ),
+    )
+
+    runner = await _run_skills_like_requery_step(
+        provider, ["test_tool", "other_tool"], tmp_path
+    )
+
+    tool_calls = _recorded_tool_turn(runner).tool_calls
+    assert {call.id: call.extra_content for call in tool_calls} == signatures
+
+
+@pytest.mark.asyncio
+async def test_skills_like_requery_signature_round_trips_to_gemini(tmp_path: Path):
+    """Replay the re-query's signature on its Gemini function call."""
+    from astrbot.core.provider.sources.gemini_source import ProviderGoogleGenAI
+
+    provider = RequeryMetadataProvider(
+        LLMResponse(
+            role="assistant",
+            completion_text="选择工具",
+            reasoning_signature=_SELECT_SIGNATURE,
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "select"}],
+            tools_call_ids=["call_selection"],
+            tools_call_extra_content={
+                "call_selection": {"google": {"thought_signature": _SELECT_SIGNATURE}},
+            },
+        ),
+        LLMResponse(
+            role="assistant",
+            completion_text="调用工具",
+            reasoning_signature=_ACTUAL_SIGNATURE,
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "actual"}],
+            tools_call_ids=["call_actual"],
+            tools_call_extra_content={
+                "call_actual": {"google": {"thought_signature": _ACTUAL_SIGNATURE}},
+            },
+        ),
+    )
+    runner = await _run_skills_like_requery_step(provider, ["test_tool"], tmp_path)
+
+    gemini = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    contents = await gemini._prepare_conversation(
+        {"messages": [msg.model_dump() for msg in runner.run_context.messages]}
+    )
+
+    model_turn = next(
+        content
+        for content in contents
+        if any(part.function_call is not None for part in (content.parts or []))
+    )
+    assert model_turn.parts is not None
+    assert [part.text for part in model_turn.parts] == ["选择工具", None]
+    narration, call = model_turn.parts
+    assert narration.thought_signature is None
+    assert call.function_call is not None
+    assert call.function_call.id == "call_actual"
+    assert call.function_call.args == {"query": "actual"}
+    assert call.thought_signature == b"actual-call"
+
+
+@pytest.mark.asyncio
+async def test_skills_like_requery_drops_selection_provider_state(tmp_path: Path):
+    """Replay metadata from the discarded selection response must not survive."""
+    from astrbot.core.provider.sources.openai_responses_source import (
+        ProviderOpenAIResponses,
+    )
+
+    selection_state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={"response_id": "resp_selection"},
+    )
+    requery_state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={"response_id": "resp_requery"},
+    )
+    provider = RequeryMetadataProvider(
+        LLMResponse(
+            role="assistant",
+            completion_text="选择工具",
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "select"}],
+            tools_call_ids=["call_selection"],
+            provider_state=selection_state,
+        ),
+        LLMResponse(
+            role="assistant",
+            completion_text="调用工具",
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "actual"}],
+            tools_call_ids=["call_actual"],
+            provider_state=requery_state,
+        ),
+    )
+    runner = await _run_skills_like_requery_step(provider, ["test_tool"], tmp_path)
+
+    turn = _recorded_tool_turn(runner)
+    assert [call.id for call in turn.tool_calls] == ["call_actual"]
+    assert all(
+        msg.provider_state is None
+        for msg in runner.run_context.messages
+        if msg.role == "assistant"
+    )
+
+    responses_provider = ProviderOpenAIResponses.__new__(ProviderOpenAIResponses)
+    responses_provider.provider_config = {
+        "id": "responses",
+        "responses_state_mode": "previous_response_id",
+        "store": True,
+    }
+    options: dict[str, Any] = {}
+    await responses_provider._prepare_state_continuation(
+        SimpleNamespace(),
+        [msg.model_dump() for msg in runner.run_context.messages],
+        "gpt-test",
+        options,
+    )
+
+    assert "previous_response_id" not in options
+    assert "conversation" not in options
+    assert "store" not in options
+
+
+@pytest.mark.asyncio
+async def test_skills_like_no_requery_keeps_selection_provider_state(tmp_path: Path):
+    """An unknown selection tool skips the re-query and keeps its provider state."""
+    from astrbot.core.provider.sources.openai_responses_source import (
+        ProviderOpenAIResponses,
+    )
+
+    selection_state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={"response_id": "resp_selection"},
+    )
+    provider = RequeryMetadataProvider(
+        LLMResponse(
+            role="assistant",
+            completion_text="选择未知工具",
+            tools_call_name=["unknown_tool"],
+            tools_call_args=[{"query": "select"}],
+            tools_call_ids=["call_selection"],
+            provider_state=selection_state,
+        ),
+        LLMResponse(role="assistant", completion_text="不应调用 re-query"),
+    )
+    runner = await _run_skills_like_requery_step(provider, ["test_tool"], tmp_path)
+
+    assert provider.call_count == 1
+    turn = _recorded_tool_turn(runner)
+    assert [call.id for call in turn.tool_calls] == ["call_selection"]
+    assert turn.provider_state == selection_state
+
+    responses_provider = ProviderOpenAIResponses.__new__(ProviderOpenAIResponses)
+    responses_provider.provider_config = {
+        "id": "responses",
+        "responses_state_mode": "previous_response_id",
+        "store": True,
+    }
+    history = [msg.model_dump() for msg in runner.run_context.messages]
+    matching_index = next(
+        index
+        for index, message in enumerate(history)
+        if message.get("role") == "assistant" and message.get("tool_calls")
+    )
+    turn.provider_state.data["context_fingerprint"] = responses_provider._fingerprint(
+        history[:matching_index]
+    )
+    history = [msg.model_dump() for msg in runner.run_context.messages]
+    options: dict[str, Any] = {}
+    await responses_provider._prepare_state_continuation(
+        SimpleNamespace(),
+        history,
+        "gpt-test",
+        options,
+    )
+
+    assert options["previous_response_id"] == "resp_selection"
+    assert options["store"] is True
 
 
 def test_skills_like_requery_preserves_existing_context_prefix(tmp_path: Path):
@@ -2872,3 +3445,392 @@ async def test_llm_response_error_localizes_to_english(
         responses[-1].data["chain"].get_plain_text()
         == "LLM response error: No messages remain for the LLM request."
     )
+
+
+def _configure_tool_image_context(runner, provider, max_size: int = 128) -> None:
+    provider.provider_config["modalities"] = ["image"]
+    runner.provider = provider
+    runner.run_context = ContextWrapper(
+        context=SimpleNamespace(
+            context=SimpleNamespace(
+                get_config=lambda umo=None: {
+                    "provider_settings": {
+                        "image_compress_options": {"max_size": max_size}
+                    }
+                }
+            ),
+            event=SimpleNamespace(unified_msg_origin="umo"),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_result_images_are_bounded_and_keep_original(runner, mock_provider):
+    from base64 import b64decode, b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    _configure_tool_image_context(runner, mock_provider)
+    buf = BytesIO()
+    Image.new("RGB", (2000, 400), "red").save(buf, format="PNG")
+    big = runner.tool_image_cache.save_image(
+        b64encode(buf.getvalue()).decode(), "c1", "t", 0
+    )
+    bad = runner.tool_image_cache.save_image(b64encode(b"bad").decode(), "c2", "t", 1)
+
+    parts, used_bytes = await runner._build_tool_result_image_parts([big, bad])
+
+    assert used_bytes > 0
+    with Image.open(big.file_path) as original:
+        assert original.size == (2000, 400)
+    (image_part,) = [part for part in parts if isinstance(part, ImageURLPart)]
+    assert image_part.image_url.url.startswith("data:image/jpeg;base64,")
+    with Image.open(
+        BytesIO(b64decode(image_part.image_url.url.split(",", 1)[1]))
+    ) as preview:
+        assert max(preview.size) <= 128
+    texts = [part.text for part in parts if isinstance(part, TextPart)]
+    assert any(
+        "preview resized to" in text
+        and "original 2000x400" in text
+        and "multiply coordinates by" in text
+        for text in texts
+    )
+    assert any(
+        bad.file_path in text
+        and "(omitted: could not be prepared within limits)" in text
+        for text in texts
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_result_image_batch_budget_omits_later_images(runner, mock_provider):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    _configure_tool_image_context(runner, mock_provider)
+    buf = BytesIO()
+    Image.new("RGB", (64, 64), "green").save(buf, format="PNG")
+    cached = runner.tool_image_cache.save_image(
+        b64encode(buf.getvalue()).decode(), "batch", "t", 0
+    )
+    single_parts, single_bytes = await runner._build_tool_result_image_parts([cached])
+
+    parts, used_bytes = await runner._build_tool_result_image_parts(
+        [cached, cached],
+        tool_result_index=7,
+        max_bytes=single_bytes,
+    )
+
+    assert used_bytes == single_bytes
+    images = [part for part in parts if isinstance(part, ImageURLPart)]
+    assert len(images) == 1
+    assert images[0].image_url.tool_result_index == 7
+    texts = [part.text for part in parts if isinstance(part, TextPart)]
+    assert any("batch size limit reached" in text for text in texts)
+    assert len(single_parts) == 2
+
+
+@pytest.mark.asyncio
+async def test_tool_result_image_preparation_cleans_up_temporary_files(
+    runner, mock_provider, tmp_path, monkeypatch
+):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    import astrbot.core.utils.media_utils as media_utils
+
+    _configure_tool_image_context(runner, mock_provider)
+    source_buf = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(source_buf, format="PNG")
+    cached = runner.tool_image_cache.save_image(
+        b64encode(source_buf.getvalue()).decode(), "cleanup", "t", 0
+    )
+    prepared_path = tmp_path / "prepared.jpg"
+    preview_buf = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(preview_buf, format="JPEG")
+    prepared_path.write_bytes(preview_buf.getvalue())
+
+    async def fake_prepare(*args, **kwargs):
+        return [str(prepared_path)]
+
+    monkeypatch.setattr(media_utils, "prepare_images_for_provider", fake_prepare)
+
+    parts, used_bytes = await runner._build_tool_result_image_parts([cached])
+
+    assert used_bytes == len(preview_buf.getvalue())
+    assert any(isinstance(part, ImageURLPart) for part in parts)
+    assert not prepared_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_tool_result_images_over_input_limit_are_omitted(
+    runner, mock_provider, monkeypatch
+):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from PIL import Image
+
+    import astrbot.core.utils.media_utils as media_utils
+
+    _configure_tool_image_context(runner, mock_provider)
+    buf = BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(buf, format="PNG")
+    cached = runner.tool_image_cache.save_image(
+        b64encode(buf.getvalue()).decode(), "oversized", "t", 0
+    )
+    monkeypatch.setattr(media_utils, "MODEL_IMAGE_MAX_INPUT_BYTES", 1)
+
+    parts, used_bytes = await runner._build_tool_result_image_parts([cached])
+
+    assert used_bytes == 0
+    assert not any(isinstance(part, ImageURLPart) for part in parts)
+    texts = [part.text for part in parts if isinstance(part, TextPart)]
+    assert any("exceeds input size limit" in text for text in texts)
+
+
+async def _strict_demo_handler(event, target: str):
+    return target
+
+
+async def _dynamic_demo_handler(event, target: str, **kwargs):
+    return target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "wrapped_handler", "schema_extra", "expected_args"),
+    [
+        (_strict_demo_handler, None, {"additionalProperties": True}, {"target": "x"}),
+        (
+            _dynamic_demo_handler,
+            None,
+            {"additionalProperties": {}},
+            {"target": "x", "_": True},
+        ),
+        (
+            _dynamic_demo_handler,
+            None,
+            {"additionalProperties": False},
+            {"target": "x"},
+        ),
+        (None, None, {}, {"target": "x", "_": True}),
+        (None, _strict_demo_handler, {"additionalProperties": True}, {"target": "x"}),
+        (None, _dynamic_demo_handler, {}, {"target": "x", "_": True}),
+    ],
+    ids=[
+        "strict_filtered",
+        "kwargs_open",
+        "kwargs_closed",
+        "mcp_passthrough",
+        "wrapped_strict_filtered",
+        "wrapped_kwargs_open",
+    ],
+)
+async def test_tool_args_filtered_by_handler_signature(
+    runner, mock_hooks, handler, wrapped_handler, schema_extra, expected_args
+):
+    parameters = {
+        "type": "object",
+        "properties": {"target": {"type": "string"}},
+        **schema_extra,
+    }
+    tool = FunctionTool(
+        name="demo_tool",
+        description="demo",
+        parameters=parameters,
+        handler=handler,
+    )
+    if wrapped_handler is not None:
+        wrapped = FunctionTool(
+            name="demo_tool",
+            description="demo",
+            parameters=parameters,
+            handler=wrapped_handler,
+        )
+        object.__setattr__(tool, "_wrapped", wrapped)
+
+    captured: list[dict[str, Any]] = []
+
+    class CapturingExecutor:
+        def execute(self, tool, run_context, **tool_args):
+            captured.append(dict(tool_args))
+
+            async def generator():
+                from mcp.types import CallToolResult, TextContent
+
+                yield CallToolResult(
+                    content=[TextContent(type="text", text="工具执行结果")]
+                )
+
+            return generator()
+
+    provider = MockToolCallProvider("demo_tool", {"target": "x", "_": True})
+    request = ProviderRequest(
+        prompt="hi",
+        func_tool=ToolSet(tools=[tool]),
+        contexts=[],
+    )
+    await runner.reset(
+        provider=provider,
+        request=request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=CapturingExecutor(),
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    events = [event async for event in runner.step()]
+
+    assert any(event.type == "tool_call" for event in events)
+    assert captured == [expected_args]
+
+
+async def _custom_event_name_demo_handler(evt, target: str, **kwargs):
+    return target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "tool_args", "expected_args"),
+    [
+        (
+            _dynamic_demo_handler,
+            {
+                "target": "x",
+                "tool": "override",
+                "run_context": "override",
+                "event": "override",
+                "task_id": "override",
+                "tool_call_timeout": 1,
+                "_": True,
+            },
+            {"target": "x", "_": True},
+        ),
+        (
+            _custom_event_name_demo_handler,
+            {"target": "x", "evt": "override", "_": True},
+            {"target": "x", "_": True},
+        ),
+    ],
+    ids=["reserved_dispatch_names", "handler_positional_name"],
+)
+async def test_kwargs_tool_args_exclude_reserved_dispatch_names(
+    runner, mock_hooks, handler, tool_args, expected_args
+):
+    parameters = {
+        "type": "object",
+        "properties": {"target": {"type": "string"}},
+        "additionalProperties": True,
+    }
+    tool = FunctionTool(
+        name="demo_tool",
+        description="demo",
+        parameters=parameters,
+        handler=handler,
+    )
+
+    captured: list[dict[str, Any]] = []
+
+    class CapturingExecutor:
+        def execute(self, tool, run_context, **tool_args):
+            captured.append(dict(tool_args))
+
+            async def generator():
+                from mcp.types import CallToolResult, TextContent
+
+                yield CallToolResult(
+                    content=[TextContent(type="text", text="工具执行结果")]
+                )
+
+            return generator()
+
+    provider = MockToolCallProvider("demo_tool", tool_args)
+    request = ProviderRequest(
+        prompt="hi",
+        func_tool=ToolSet(tools=[tool]),
+        contexts=[],
+    )
+    await runner.reset(
+        provider=provider,
+        request=request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=CapturingExecutor(),
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    events = [event async for event in runner.step()]
+
+    assert any(event.type == "tool_call" for event in events)
+    assert captured == [expected_args]
+
+
+@pytest.mark.asyncio
+async def test_closed_schema_tool_args_exclude_reserved_dispatch_names(
+    runner, mock_hooks
+):
+    parameters = {
+        "type": "object",
+        "properties": {
+            "target": {"type": "string"},
+            "event": {"type": "string"},
+            "tool": {"type": "string"},
+        },
+        "additionalProperties": False,
+    }
+    tool = FunctionTool(
+        name="demo_tool",
+        description="demo",
+        parameters=parameters,
+        handler=_dynamic_demo_handler,
+    )
+
+    captured: list[dict[str, Any]] = []
+
+    class CapturingExecutor:
+        def execute(self, tool, run_context, **tool_args):
+            captured.append(dict(tool_args))
+
+            async def generator():
+                from mcp.types import CallToolResult, TextContent
+
+                yield CallToolResult(
+                    content=[TextContent(type="text", text="工具执行结果")]
+                )
+
+            return generator()
+
+    provider = MockToolCallProvider(
+        "demo_tool",
+        {
+            "target": "x",
+            "event": "override",
+            "tool": "override",
+            "_": True,
+        },
+    )
+    request = ProviderRequest(
+        prompt="hi",
+        func_tool=ToolSet(tools=[tool]),
+        contexts=[],
+    )
+    await runner.reset(
+        provider=provider,
+        request=request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=CapturingExecutor(),
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    events = [event async for event in runner.step()]
+
+    assert any(event.type == "tool_call" for event in events)
+    assert captured == [{"target": "x"}]

@@ -446,16 +446,22 @@ class StatService:
                 grouped_platform = []
                 grouped_counts: dict[str, int] = defaultdict(int)
                 grouped_timestamps: dict[str, int] = {}
+                grouped_platform_types: dict[str, str] = {}
                 for item, timestamp in platform_stats:
                     grouped_counts[item.platform_id] += item.count
                     grouped_timestamps[item.platform_id] = max(
                         grouped_timestamps.get(item.platform_id, 0),
                         timestamp,
                     )
+                    # The last row for an instance supplies its most recent type.
+                    grouped_platform_types[item.platform_id] = (
+                        getattr(item, "platform_type", "") or ""
+                    )
                 for platform_id, count in grouped_counts.items():
                     grouped_platform.append(
                         {
                             "name": platform_id,
+                            "platform_type": grouped_platform_types[platform_id],
                             "count": count,
                             "timestamp": grouped_timestamps[platform_id],
                         }

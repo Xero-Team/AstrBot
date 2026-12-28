@@ -663,6 +663,16 @@ class PreferenceStore(Protocol):
         key: str | None = None,
     ) -> list[Preference]: ...
 
+    async def get_preference_keys(self, scope: str, scope_id: str) -> list[str]: ...
+
+    async def count_preferences(
+        self,
+        scope: str,
+        scope_id: str,
+        *,
+        key: str | None = None,
+    ) -> int: ...
+
     async def remove_preference(self, scope: str, scope_id: str, key: str) -> None: ...
 
     async def clear_preferences(self, scope: str, scope_id: str) -> None: ...
@@ -739,6 +749,8 @@ class CronStore(Protocol):
         job_type: str,
         cron_expression: str | None,
         *,
+        interval_seconds: int | None = None,
+        interval_anchor_at: datetime.datetime | None = None,
         timezone: str | None = None,
         payload: dict | None = None,
         description: str | None = None,
@@ -755,6 +767,8 @@ class CronStore(Protocol):
         *,
         name: str | None = None,
         cron_expression: str | None = None,
+        interval_seconds: int | None = None,
+        interval_anchor_at: datetime.datetime | None = None,
         timezone: str | None = None,
         payload: dict | None = None,
         description: str | None = None,

@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 
 from astrbot.core.agent.handoff import FunctionTool
 from astrbot.core.command import CommandEngine, CommandResolutionKind
+from astrbot.core.db.po import CommandConfig
 from astrbot.core.log import _RecordEnricherFilter
 from astrbot.core.platform.catalog import PlatformAdapterDescriptor
 from astrbot.core.provider.catalog import ProviderAdapterDescriptor
@@ -52,7 +53,7 @@ from astrbot.core.star.star_handler import (
 )
 from astrbot.core.star.star_manager import PluginManager
 from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
-from astrbot.core.utils.pip_installer import PipInstallError
+from astrbot.core.utils.pip_installer import PipInstaller, PipInstallError
 from astrbot.core.utils.requirements_utils import MissingRequirementsPlan
 from astrbot.core.utils.task_utils import cancel_tracked_tasks
 
@@ -220,6 +221,50 @@ def test_load_plugin_i18n_reads_supported_locale_files(tmp_path: Path):
     }
 
 
+def test_plugin_config_loads_config_schema(
+    plugin_manager_pm: PluginManager,
+    tmp_path: Path,
+):
+    plugin_path = tmp_path / "plugin"
+    plugin_path.mkdir()
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    (plugin_path / "config.schema.json").write_text(
+        json.dumps({"field": {"type": "string", "default": "hello"}}),
+        encoding="utf-8",
+    )
+    (plugin_path / "_conf_schema.json").write_text(
+        json.dumps({"legacy": {"type": "string", "default": "ignored"}}),
+        encoding="utf-8",
+    )
+
+    plugin_manager_pm.loader._plugin_config_path = str(config_path)
+    config = plugin_manager_pm.loader._load_plugin_config(str(plugin_path), "plugin")
+
+    assert config is not None
+    assert config == {"field": "hello"}
+
+
+def test_plugin_config_ignores_legacy_schema(
+    plugin_manager_pm: PluginManager,
+    tmp_path: Path,
+):
+    plugin_path = tmp_path / "plugin"
+    plugin_path.mkdir()
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    (plugin_path / "_conf_schema.json").write_text(
+        json.dumps({"legacy": {"type": "string", "default": "hello"}}),
+        encoding="utf-8",
+    )
+
+    plugin_manager_pm.loader._plugin_config_path = str(config_path)
+    config = plugin_manager_pm.loader._load_plugin_config(str(plugin_path), "plugin")
+
+    assert config is None
+    assert not (config_path / "plugin_config.json").exists()
+
+
 @pytest.mark.asyncio
 async def test_load_plugin_schema_accepts_utf8_bom(
     plugin_manager_pm: PluginManager, tmp_path: Path, monkeypatch
@@ -229,7 +274,7 @@ async def test_load_plugin_schema_accepts_utf8_bom(
     module_path = f"data.plugins.{plugin_name}.main"
     plugin_path = Path(plugin_manager_pm.packages.store_path) / plugin_name
     plugin_path.mkdir()
-    (plugin_path / "_conf_schema.json").write_text(
+    (plugin_path / "config.schema.json").write_text(
         json.dumps({"enabled": {"type": "bool", "default": True}}),
         encoding="utf-8-sig",
     )
@@ -1683,6 +1728,7 @@ async def test_turn_plugin_toggles_llm_tools_from_plugin_child_module(
 
     async def mock_reload(plugin_name):
         assert plugin_name == plugin.root_dir_name
+        plugin.activated = True
         return True, None
 
     monkeypatch.setattr(
@@ -2003,6 +2049,60 @@ async def test_import_plugin_prefers_installed_dependencies_before_first_import(
         ("prefer", str(requirements_path)),
         ("import", "data.plugins.helloworld.main", ("main",)),
     ]
+
+
+@pytest.mark.asyncio
+async def test_import_plugin_logs_error_when_missing_requirements_are_skipped_on_import(
+    plugin_manager_pm: PluginManager, local_updator: Path, monkeypatch
+):
+    requirements_path = local_updator / "requirements.txt"
+    requirements_path.write_text("melon-lua>=5.3.0\n", encoding="utf-8")
+    events = []
+    errors = []
+    sentinel_module = object()
+
+    monkeypatch.setattr(
+        plugin_manager_pm.packages,
+        "prefer_installed_dependencies",
+        lambda requirements_path: events.append(("prefer", requirements_path)),
+    )
+    monkeypatch.setattr(
+        loader_module,
+        "plan_missing_requirements_install",
+        lambda requirements_path: MissingRequirementsPlan(
+            missing_names=frozenset({"melon-lua"}),
+            install_lines=("melon-lua>=5.3.0",),
+            version_mismatch_names=frozenset(),
+        ),
+    )
+    monkeypatch.setattr(
+        loader_module.logger,
+        "error",
+        lambda msg, *args, **kwargs: errors.append(msg % args if args else msg),
+    )
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        del globals, locals, level
+        events.append(("import", name, tuple(fromlist)))
+        return sentinel_module
+
+    monkeypatch.setattr(loader_module, "import_module", fake_import)
+
+    imported_module = await plugin_manager_pm.loader.import_with_dependency_recovery(
+        path="data.plugins.helloworld.main",
+        module_str="main",
+        root_dir_name=TEST_PLUGIN_DIR,
+        requirements_path=str(requirements_path),
+    )
+
+    assert imported_module is sentinel_module
+    assert events == [
+        ("prefer", str(requirements_path)),
+        ("import", "data.plugins.helloworld.main", ("main",)),
+    ]
+    assert len(errors) == 1
+    assert TEST_PLUGIN_DIR in errors[0]
+    assert "melon-lua" in errors[0]
 
 
 @pytest.mark.asyncio
@@ -3601,6 +3701,7 @@ async def test_turn_on_plugin_after_deactivated_reload_reactivates_tools(
 
     async def mock_reload(plugin_name_arg):
         assert plugin_name_arg == plugin_name
+        plugin.activated = True
         return True, None
 
     monkeypatch.setattr(
@@ -3778,3 +3879,570 @@ async def test_install_plugin_staging_root_does_not_shadow_the_marker_file(
 
     assert marker.is_file()
     assert events[-1] == ("load", TEST_PLUGIN_DIR)
+
+
+@pytest.mark.asyncio
+async def test_import_plugin_uses_install_import_guard_without_deadlocking_on_install(
+    plugin_manager_pm: PluginManager, local_updator: Path, monkeypatch
+):
+    requirements_path = local_updator / "requirements.txt"
+    requirements_path.write_text("networkx\n", encoding="utf-8")
+    sentinel_module = object()
+    attempts = {"count": 0}
+    events = []
+    pip_installer = PipInstaller("")
+    monkeypatch.setattr(plugin_manager_pm.packages, "_pip_installer", pip_installer)
+    install_lock = pip_installer._install_lock
+
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(
+        loader_module,
+        "plan_missing_requirements_install",
+        lambda requirements_path: MissingRequirementsPlan(
+            missing_names=frozenset({"networkx"}),
+            install_lines=("networkx>=3",),
+            version_mismatch_names=frozenset({"networkx"}),
+        ),
+    )
+
+    async def mock_ensure_requirements(plugin_dir_path, plugin_label):
+        del plugin_dir_path, plugin_label
+        assert not install_lock.locked()
+        async with install_lock:
+            events.append("install")
+
+    monkeypatch.setattr(
+        plugin_manager_pm.packages,
+        "ensure_requirements",
+        mock_ensure_requirements,
+    )
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        del name, globals, locals, fromlist, level
+        assert install_lock.locked()
+        attempts["count"] += 1
+        events.append(f"import-{attempts['count']}")
+        if attempts["count"] == 1:
+            raise ModuleNotFoundError("networkx")
+        return sentinel_module
+
+    monkeypatch.setattr(loader_module, "import_module", fake_import)
+
+    module = await plugin_manager_pm.loader.import_with_dependency_recovery(
+        path="data.plugins.helloworld.main",
+        module_str="main",
+        root_dir_name=TEST_PLUGIN_DIR,
+        requirements_path=str(requirements_path),
+    )
+
+    assert module is sentinel_module
+    assert events == ["import-1", "install", "import-2"]
+
+
+@pytest.mark.asyncio
+async def test_reload_loads_named_installed_plugin_from_matching_directory(
+    plugin_manager_pm: PluginManager, monkeypatch
+):
+    store = Path(plugin_manager_pm.loader._plugin_store_path)
+    plugin_name = "reload_new_plugin"
+    plugin_dir = store / plugin_name
+    plugin_dir.mkdir()
+    (plugin_dir / "main.py").write_text(
+        "from astrbot.api.star import Star\n\nclass NewPlugin(Star):\n    pass\n",
+        encoding="utf-8",
+    )
+    (plugin_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": plugin_name,
+                "author": "tester",
+                "desc": "first load test",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def fake_load(**kwargs: Any) -> tuple[bool, str | None]:
+        calls.append(kwargs)
+        plugin_manager_pm.catalog.runtime_catalogs.plugins.publish(
+            StarMetadata(
+                name=plugin_name,
+                root_dir_name=plugin_name,
+                module_path=f"data.plugins.{plugin_name}.main",
+            )
+        )
+        return True, None
+
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
+    try:
+        assert await plugin_manager_pm.lifecycle.reload(
+            plugin_name,
+            load_if_missing=True,
+        ) == (True, None)
+        assert calls == [{"specified_dir_name": plugin_name}]
+        assert (
+            plugin_manager_pm.catalog.runtime_catalogs.plugins.get_by_name(plugin_name)
+            is not None
+        )
+    finally:
+        _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
+async def test_reload_first_load_rejects_unknown_mismatched_and_invalid_plugins(
+    plugin_manager_pm: PluginManager, monkeypatch
+):
+    store = Path(plugin_manager_pm.loader._plugin_store_path)
+    loaded: list[dict[str, Any]] = []
+
+    async def fake_load(**kwargs: Any) -> tuple[bool, str | None]:
+        loaded.append(kwargs)
+        return True, None
+
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
+
+    assert (await plugin_manager_pm.lifecycle.reload("missing", load_if_missing=True))[
+        0
+    ] is False
+
+    mismatch_dir = store / "mismatch_plugin"
+    mismatch_dir.mkdir()
+    (mismatch_dir / "main.py").write_text("", encoding="utf-8")
+    (mismatch_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "other_plugin",
+                "author": "tester",
+                "desc": "mismatch",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        await plugin_manager_pm.lifecycle.reload(
+            "mismatch_plugin",
+            load_if_missing=True,
+        )
+    )[0] is False
+
+    no_entry_dir = store / "no_entry_plugin"
+    no_entry_dir.mkdir()
+    (no_entry_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "no_entry_plugin",
+                "author": "tester",
+                "desc": "missing entry",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        await plugin_manager_pm.lifecycle.reload(
+            "no_entry_plugin",
+            load_if_missing=True,
+        )
+    )[0] is False
+
+    assert (
+        await plugin_manager_pm.lifecycle.reload("../escape", load_if_missing=True)
+    )[0] is False
+    assert loaded == []
+
+
+@pytest.mark.asyncio
+async def test_reload_first_load_reports_missing_star_registration(
+    plugin_manager_pm: PluginManager, monkeypatch
+):
+    store = Path(plugin_manager_pm.loader._plugin_store_path)
+    plugin_name = "unregistered_plugin"
+    plugin_dir = store / plugin_name
+    plugin_dir.mkdir()
+    (plugin_dir / "main.py").write_text("", encoding="utf-8")
+    (plugin_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": plugin_name,
+                "author": "tester",
+                "desc": "no registration",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    async def fake_load(**_kwargs: Any) -> tuple[bool, str | None]:
+        return True, None
+
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
+
+    success, error = await plugin_manager_pm.lifecycle.reload(
+        plugin_name,
+        load_if_missing=True,
+    )
+    assert success is False
+    assert error == f"插件 {plugin_name} 未能注册 Star。"
+
+
+@pytest.mark.asyncio
+async def test_reload_unknown_name_without_load_if_missing_reports_not_found(
+    plugin_manager_pm: PluginManager, monkeypatch
+):
+    calls: list[dict[str, Any]] = []
+
+    async def fake_load(**kwargs: Any) -> tuple[bool, str | None]:
+        calls.append(kwargs)
+        return True, None
+
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", fake_load)
+
+    assert await plugin_manager_pm.lifecycle.reload("missing") == (
+        False,
+        "Plugin missing was not found.",
+    )
+    assert calls == []
+
+
+class _MemoryCommandStore:
+    def __init__(self, configs: list[CommandConfig] | None = None) -> None:
+        self.configs = {cfg.handler_full_name: cfg for cfg in configs or []}
+        self.deleted: list[str] = []
+
+    async def get_command_configs(self) -> list[CommandConfig]:
+        return list(self.configs.values())
+
+    async def get_command_config(self, handler_full_name: str):
+        return self.configs.get(handler_full_name)
+
+    async def delete_command_configs(self, handler_full_names: list[str]) -> None:
+        self.deleted.extend(handler_full_names)
+        for name in handler_full_names:
+            self.configs.pop(name, None)
+
+
+def _use_memory_preferences(
+    plugin_manager_pm: PluginManager,
+    monkeypatch: pytest.MonkeyPatch,
+    values: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    preferences: dict[str, Any] = {
+        "inactivated_plugins": [],
+        "inactivated_llm_tools": [],
+        "alter_cmd": {},
+    }
+    if values:
+        preferences.update(values)
+
+    async def global_get(key: str, default=None):
+        return preferences.get(key, default)
+
+    async def global_put(key: str, value) -> None:
+        preferences[key] = value
+
+    preferences_port = SimpleNamespace(global_get=global_get, global_put=global_put)
+    monkeypatch.setattr(plugin_manager_pm.loader, "_preferences", preferences_port)
+    monkeypatch.setattr(
+        plugin_manager_pm.lifecycle,
+        "_preferences",
+        preferences_port,
+    )
+    monkeypatch.setattr(
+        plugin_manager_pm.loader._execution_context,
+        "database",
+        _MemoryCommandStore(),
+    )
+    return preferences
+
+
+def _write_deferred_test_plugin(plugin_dir: Path, version: str = "1.0.0") -> None:
+    _write_local_test_plugin(plugin_dir, TEST_PLUGIN_REPO, version=version)
+    (plugin_dir / "main.py").write_text(
+        """import os
+
+from astrbot.api.event import filter
+from astrbot.api.star import Star
+
+
+class HelloWorld(Star):
+    async def initialize(self):
+        if os.environ.get("ASTRBOT_TEST_FAIL_INIT") == "1":
+            raise RuntimeError("init failed")
+
+    @filter.command("hidden")
+    async def hidden(self, event):
+        pass
+
+    @filter.llm_tool(name="lookup")
+    async def lookup(self, event):
+        return "ok"
+""",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.asyncio
+async def test_disabled_plugin_defers_import_and_restores_settings_on_enable(
+    plugin_manager_pm: PluginManager,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """First activation must honor saved command and tool settings."""
+    _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+    pm = plugin_manager_pm
+    module_path = f"data.plugins.{TEST_PLUGIN_DIR}.main"
+    handler_name = f"{module_path}_hidden"
+    plugin_dir = Path(pm.packages.store_path) / TEST_PLUGIN_DIR
+    _write_deferred_test_plugin(plugin_dir)
+    monkeypatch.syspath_prepend(str(plugin_dir.parents[2]))
+    preferences = _use_memory_preferences(
+        pm,
+        monkeypatch,
+        {
+            "inactivated_plugins": [module_path],
+            "inactivated_llm_tools": ["lookup", "other"],
+        },
+    )
+    store = _MemoryCommandStore(
+        [
+            CommandConfig(
+                handler_full_name=handler_name,
+                command_id=f"{TEST_PLUGIN_NAME}:hidden",
+                plugin_name=TEST_PLUGIN_NAME,
+                module_path=module_path,
+                original_command="hidden",
+                enabled=False,
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        pm.loader._execution_context,
+        "database",
+        store,
+    )
+    try:
+        assert await pm.lifecycle.load() == (True, None)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.import_deferred is True
+        assert plugin.activated is False
+        assert plugin.star_cls is None
+        assert module_path not in sys.modules
+
+        metadata = yaml.safe_load((plugin_dir / "metadata.yaml").read_text())
+        metadata["version"] = "2.0.0"
+        (plugin_dir / "metadata.yaml").write_text(
+            yaml.safe_dump(metadata),
+            encoding="utf-8",
+        )
+        assert await pm.lifecycle.reload(TEST_PLUGIN_NAME) == (True, None)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.version == "2.0.0"
+        assert plugin.import_deferred is True
+        assert plugin.activated is False
+        assert module_path not in sys.modules
+
+        monkeypatch.setenv("ASTRBOT_TEST_FAIL_INIT", "1")
+        with pytest.raises(Exception, match="init failed"):
+            await pm.lifecycle.turn_on_plugin(TEST_PLUGIN_NAME)
+        assert preferences["inactivated_plugins"] == [module_path]
+        assert preferences["inactivated_llm_tools"] == ["lookup", "other"]
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.import_deferred is True
+        assert plugin.activated is False
+        assert module_path not in sys.modules
+
+        monkeypatch.setenv("ASTRBOT_TEST_FAIL_INIT", "0")
+        await pm.lifecycle.turn_on_plugin(TEST_PLUGIN_NAME)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.activated is True
+        assert plugin.import_deferred is False
+        assert plugin.star_cls is not None
+        handler = pm.catalog.runtime_catalogs.handlers.get_handler_by_full_name(
+            handler_name
+        )
+        assert handler is not None
+        assert handler.enabled is False
+        tools = pm.catalog.runtime_catalogs.tools.func_list
+        assert len(tools) == 1
+        assert tools[0].name == "lookup"
+        assert tools[0].active is True
+        assert preferences["inactivated_llm_tools"] == ["other"]
+    finally:
+        _clear_module_cache()
+        _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
+async def test_disabled_imported_plugin_reload_keeps_declarations(
+    plugin_manager_pm: PluginManager,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Reloading a runtime-disabled plugin keeps its imported declarations."""
+    _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+    pm = plugin_manager_pm
+    module_path = f"data.plugins.{TEST_PLUGIN_DIR}.main"
+    handler_name = f"{module_path}_hidden"
+    plugin_dir = Path(pm.packages.store_path) / TEST_PLUGIN_DIR
+    _write_deferred_test_plugin(plugin_dir)
+    monkeypatch.syspath_prepend(str(plugin_dir.parents[2]))
+    preferences = _use_memory_preferences(pm, monkeypatch)
+    try:
+        assert await pm.lifecycle.load() == (True, None)
+        await pm.lifecycle.turn_off_plugin(TEST_PLUGIN_NAME)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.activated is False
+        assert plugin.import_deferred is False
+
+        assert await pm.lifecycle.reload(TEST_PLUGIN_NAME) == (True, None)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.activated is False
+        assert plugin.import_deferred is False
+        assert plugin.star_cls is None
+        assert module_path in sys.modules
+        assert (
+            pm.catalog.runtime_catalogs.handlers.get_handler_by_full_name(handler_name)
+            is not None
+        )
+        tools = pm.catalog.runtime_catalogs.tools.func_list
+        assert [tool.name for tool in tools] == ["lookup"]
+        assert tools[0].active is False
+        assert preferences["inactivated_plugins"] == [module_path]
+    finally:
+        _clear_module_cache()
+        _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
+async def test_disabled_imported_plugin_update_keeps_declarations(
+    plugin_manager_pm: PluginManager,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Updating a runtime-disabled plugin keeps its imported declarations."""
+    _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+    pm = plugin_manager_pm
+    module_path = f"data.plugins.{TEST_PLUGIN_DIR}.main"
+    handler_name = f"{module_path}_hidden"
+    plugin_dir = Path(pm.packages.store_path) / TEST_PLUGIN_DIR
+    _write_deferred_test_plugin(plugin_dir)
+    staged_source = tmp_path / "staged_source"
+    shutil.copytree(plugin_dir, staged_source)
+    metadata = yaml.safe_load((staged_source / "metadata.yaml").read_text())
+    metadata["version"] = "2.0.0"
+    (staged_source / "metadata.yaml").write_text(
+        yaml.safe_dump(metadata),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(plugin_dir.parents[2]))
+    preferences = _use_memory_preferences(pm, monkeypatch)
+
+    async def mock_update(
+        plugin, proxy="", download_url="", repo_url="", *, target_dir=None
+    ):
+        del plugin, proxy, download_url, repo_url
+        shutil.copytree(staged_source, target_dir)
+
+    monkeypatch.setattr(pm.packages._updator, "update", mock_update)
+    try:
+        assert await pm.lifecycle.load() == (True, None)
+        await pm.lifecycle.turn_off_plugin(TEST_PLUGIN_NAME)
+
+        await pm.lifecycle.update_plugin(TEST_PLUGIN_NAME)
+        plugin = pm.catalog.plugins.get_by_name(TEST_PLUGIN_NAME)
+        assert plugin is not None
+        assert plugin.version == "2.0.0"
+        assert plugin.activated is False
+        assert plugin.import_deferred is False
+        assert plugin.star_cls is None
+        assert module_path in sys.modules
+        assert (
+            pm.catalog.runtime_catalogs.handlers.get_handler_by_full_name(handler_name)
+            is not None
+        )
+        tools = pm.catalog.runtime_catalogs.tools.func_list
+        assert [tool.name for tool in tools] == ["lookup"]
+        assert tools[0].active is False
+        assert preferences["inactivated_plugins"] == [module_path]
+    finally:
+        _clear_module_cache()
+        _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize(
+    ("delete_config", "delete_data"),
+    [(False, False), (False, True), (True, False)],
+)
+async def test_uninstall_only_deletes_requested_command_configs(
+    plugin_manager_pm: PluginManager,
+    monkeypatch: pytest.MonkeyPatch,
+    failed: bool,
+    delete_config: bool,
+    delete_data: bool,
+):
+    """Missing handlers must survive sync and unrelated plugin removals."""
+    _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+    pm = plugin_manager_pm
+    module_path = f"data.plugins.{TEST_PLUGIN_DIR}.main"
+    plugin_dir = Path(pm.packages.store_path) / TEST_PLUGIN_DIR
+    _write_local_test_plugin(plugin_dir, TEST_PLUGIN_REPO)
+    monkeypatch.syspath_prepend(str(plugin_dir.parents[2]))
+    _use_memory_preferences(
+        pm,
+        monkeypatch,
+        {"inactivated_plugins": [module_path]} if not failed else {},
+    )
+    root = f"data.plugins.{TEST_PLUGIN_DIR}"
+    owned = {f"{root}.main", f"{root}.commands"}
+    other = f"{root}_extra.main"
+    configs = [
+        CommandConfig(
+            handler_full_name=f"{path}_run",
+            command_id=f"{path}:run",
+            plugin_name=TEST_PLUGIN_NAME,
+            module_path=path,
+            original_command="run",
+        )
+        for path in sorted(owned | {other})
+    ]
+    store = _MemoryCommandStore(configs)
+    monkeypatch.setattr(pm.loader._execution_context, "database", store)
+    if failed:
+        (plugin_dir / "main.py").write_text(
+            "raise RuntimeError('broken')\n",
+            encoding="utf-8",
+        )
+
+    try:
+        success, _ = await pm.lifecycle.load()
+        assert success is not failed
+        assert {c.module_path for c in await store.get_command_configs()} == (
+            owned | {other}
+        )
+        if failed:
+            await pm.lifecycle.uninstall_failed_plugin(
+                TEST_PLUGIN_DIR,
+                delete_config=delete_config,
+                delete_data=delete_data,
+            )
+        else:
+            await pm.lifecycle.uninstall_plugin(
+                TEST_PLUGIN_DIR,
+                delete_config=delete_config,
+                delete_data=delete_data,
+            )
+        assert {c.module_path for c in await store.get_command_configs()} == (
+            {other} if delete_config else owned | {other}
+        )
+    finally:
+        _clear_module_cache()
+        _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)

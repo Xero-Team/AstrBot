@@ -70,6 +70,17 @@ Lagrange API 文档：<https://lagrange-onebot.apifox.cn/>
 plugins = self.context.runtime_info.plugins()  # 返回只读 PluginInfo
 ```
 
+## 重载插件
+
+```py
+success, error = await self.context.runtime_info.reload_plugin(plugin_name)
+```
+
+`plugin_name` 必须与插件元数据中的名称完全一致。调用返回插件是否加载成功，
+失败时还会返回错误信息。尚未发布的插件会从 `data/plugins/<plugin_name>/`
+首次加载，要求存在 `main.py` 且 `metadata.yaml` 中的 `name` 与目录名一致；
+其他未知名称返回 `(False, "Plugin <plugin_name> was not found.")`。
+
 ## 获取加载的所有平台
 
 插件侧不再提供“枚举所有平台实例”的接口。

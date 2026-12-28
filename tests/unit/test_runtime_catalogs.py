@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import sys
 from types import ModuleType
+from unittest.mock import AsyncMock
 
 import pytest
 
 from astrbot.core.platform.register import register_platform_adapter
 from astrbot.core.provider.register import register_provider_adapter
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
-from astrbot.core.star.star import StarMetadata
-from astrbot.core.star.star_handler import EventType, StarHandlerMetadata
+from astrbot.core.star.star import PluginRegistry, StarMetadata
+from astrbot.core.star.star_handler import (
+    EventType,
+    HandlerRegistry,
+    StarHandlerMetadata,
+)
 
 
 async def _catalog_handler(*_args: object) -> None:
@@ -154,6 +159,36 @@ def test_platform_catalog_scans_imported_module_and_unregisters_exact_source(
     assert catalog.unregister_module(parent.__name__) == ("catalog-parent-platform",)
     assert catalog.get("catalog-parent-platform") is None
     assert catalog.get("catalog-child-platform") is not None
+
+
+def test_handler_registry_preserves_order_for_equal_priorities() -> None:
+    plugins = PluginRegistry()
+    registry = HandlerRegistry(plugins)
+    for name, priority in zip("abcde", (0, 4, -1, 4, 0), strict=True):
+        plugins.publish(StarMetadata(name=name, module_path=name))
+        registry.append(
+            StarHandlerMetadata(
+                event_type=EventType.OnAgentDoneEvent,
+                handler_full_name=name,
+                handler_name="cleanup",
+                handler_module_path=name,
+                handler=AsyncMock(),
+                event_filters=[],
+                extras_configs={"priority": priority} if priority else {},
+            )
+        )
+
+    assert [handler.handler_full_name for handler in registry] == [
+        "b",
+        "d",
+        "a",
+        "e",
+        "c",
+    ]
+    hooks = registry.get_handlers_by_event_type(
+        EventType.OnAgentDoneEvent, plugins_name=["e", "d", "b"]
+    )
+    assert [handler.handler_full_name for handler in hooks] == ["b", "d", "e"]
 
 
 def test_builtin_pipeline_stage_order_is_a_fixed_tuple() -> None:

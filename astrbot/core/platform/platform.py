@@ -239,9 +239,13 @@ class Platform(abc.ABC):
         metrics = getattr(self, "_metrics", None)
         if metrics is None:
             return
+        metadata = self.meta()
         create_tracked_task(
             self._background_tasks,
-            metrics.record_platform_event(platform_id=self.meta().name),
+            metrics.record_platform_event(
+                platform_id=metadata.id or metadata.name,
+                platform_type=metadata.name,
+            ),
             name=name,
         )
 

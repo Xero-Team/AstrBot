@@ -6,11 +6,13 @@ decides what that report says, so the status a report shows and the status the
 work loop records come from the same reading of the same run.
 """
 
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
+from dataclasses import replace
 
+from astrbot.core.agent.run_state import WORK_INTERMEDIATE_EXTRA, stop_requested
 from astrbot.core.message.message_event_result import (
     MessageChain,
-    MessageEventResult,
     ResultContentType,
 )
 
@@ -21,6 +23,8 @@ from .types import (
     WorkSessionStatus,
     resolve_run_status,
 )
+
+_STREAM_REPORT_COMPOSED_EXTRA = "btw_work_report_stream_composed"
 
 
 def report_text(
@@ -45,6 +49,32 @@ def report_text(
     return "\n".join(lines)
 
 
+def _report_marker(event, session: WorkSession | None, locale: str) -> MessageChain:
+    """Read status and files when execution reaches the final output."""
+    status = resolve_run_status(event, produced=True)
+    artifacts = session.artifacts if session is not None else []
+    event.set_extra(WORK_REPORT_EXTRA, True)
+    return MessageChain().message(f"\n\n{report_text(locale, status, artifacts)}")
+
+
+async def _stream_with_report(
+    stream: AsyncGenerator, event, session: WorkSession | None, locale: str
+) -> AsyncGenerator:
+    """Append a final chunk only after normal exhaustion of the original stream."""
+    structured_error = False
+    async with aclosing(stream):
+        async for chunk in stream:
+            if getattr(chunk, "type", None) == "chatui_error":
+                structured_error = True
+            yield chunk
+    if (
+        not structured_error
+        and not stop_requested(event)
+        and not event.get_extra(WORK_REPORT_EXTRA)
+    ):
+        yield _report_marker(event, session, locale)
+
+
 def compose_work_report(
     event,
     session: WorkSession | None,
@@ -52,8 +82,8 @@ def compose_work_report(
 ) -> bool:
     """Append this run's completion report to its final result.
 
-    A streamed result is left alone: its chunks are already on their way out.
-    A result delivered more than once carries the report exactly once.
+    Tool preambles and structured WebChat errors keep their original protocol.
+    Streams resolve their report after the last chunk, before transport completion.
 
     Args:
         event: The work event whose result is about to be delivered.
@@ -63,24 +93,26 @@ def compose_work_report(
     Returns:
         Whether the report was added to the event's result.
     """
-    if event.get_extra(WORK_REPORT_EXTRA):
+    if event.get_extra(WORK_REPORT_EXTRA) or event.get_extra(WORK_INTERMEDIATE_EXTRA):
         return False
     result = event.get_result()
-    if result is None:
+    if result is None or result.type == "chatui_error" or stop_requested(event):
         return False
     if result.result_content_type is ResultContentType.STREAMING_RESULT:
-        return False
-    # The run is still marked running here: the work loop records the terminal
-    # status after its last delivery.  Reading the run's own markers answers
-    # the same question the record will answer a moment later.
-    status = resolve_run_status(event, produced=True)
-    artifacts = list(session.artifacts) if session is not None else []
-    marker = MessageChain().message(f"\n\n{report_text(locale, status, artifacts)}")
-    event.set_extra(WORK_REPORT_EXTRA, True)
-    event.set_result(
-        MessageEventResult(
-            chain=[*(result.chain or []), *(marker.chain or [])],
-            result_content_type=result.result_content_type,
+        if result.async_stream is None or event.get_extra(
+            _STREAM_REPORT_COMPOSED_EXTRA
+        ):
+            return False
+        event.set_extra(_STREAM_REPORT_COMPOSED_EXTRA, True)
+        event.set_result(
+            replace(
+                result,
+                async_stream=_stream_with_report(
+                    result.async_stream, event, session, locale
+                ),
+            )
         )
-    )
+        return True
+    marker = _report_marker(event, session, locale)
+    event.set_result(replace(result, chain=[*(result.chain or []), *marker.chain]))
     return True

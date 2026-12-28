@@ -12,11 +12,19 @@ import aiohttp
 # PyCryptodome is required by the upstream AES protocol implementation here.
 from Crypto.Cipher import AES  # noqa: S413  # nosec B413
 
-from astrbot import __version__, logger
+from astrbot import logger
 
-from .weixin_oc_quote import build_ilink_client_version
-
-ILINK_APP_ID = "bot"
+# Tencent's stable openclaw-weixin protocol version, encoded as 0x00MMNNPP.
+ILINK_VERSION = (2, 4, 10)
+ILINK_APP_HEADERS = {
+    "iLink-App-Id": "bot",
+    "iLink-App-ClientVersion": str(int.from_bytes(bytes(ILINK_VERSION), "big")),
+}
+ILINK_BASE_INFO = {
+    "channel_version": ".".join(map(str, ILINK_VERSION)),
+    "bot_agent": "AstrBot",
+}
+ILINK_APP_ID = ILINK_APP_HEADERS["iLink-App-Id"]
 ILINK_FIXED_BASE_URL = "https://ilinkai.weixin.qq.com"
 CDN_UPLOAD_MAX_RETRIES = 3
 CDN_UPLOAD_RETRY_DELAY_S = 0.2
@@ -63,12 +71,8 @@ def resolve_weixin_https_base_url(host_or_url: str) -> str | None:
     return candidate.rstrip("/")
 
 
-def build_base_info() -> dict[str, str]:
-    """Return the `base_info` object attached to authenticated bot POSTs."""
-    return {
-        "channel_version": __version__,
-        "bot_agent": f"AstrBot/{__version__}",
-    }
+class WeixinOCUnavailable(RuntimeError):
+    """The iLink service temporarily cannot process a login request."""
 
 
 class WeixinOCClient:
@@ -86,7 +90,6 @@ class WeixinOCClient:
         self.cdn_base_url = cdn_base_url
         self.api_timeout_ms = api_timeout_ms
         self.token = token
-        self.client_version = build_ilink_client_version(__version__)
         self._http_session: aiohttp.ClientSession | None = None
 
     async def ensure_http_session(self) -> None:
@@ -100,10 +103,7 @@ class WeixinOCClient:
             self._http_session = None
 
     def _build_app_headers(self) -> dict[str, str]:
-        return {
-            "iLink-App-Id": ILINK_APP_ID,
-            "iLink-App-ClientVersion": self.client_version,
-        }
+        return ILINK_APP_HEADERS.copy()
 
     def _build_base_headers(
         self,
@@ -357,8 +357,12 @@ class WeixinOCClient:
         request_payload = payload
         if attach_base_info:
             request_payload = dict(payload or {})
-            request_payload["base_info"] = build_base_info()
+            request_payload["base_info"] = ILINK_BASE_INFO.copy()
 
+        is_login = endpoint in {
+            "ilink/bot/get_qrcode_status",
+            "ilink/bot/get_bot_qrcode",
+        }
         async with self._http_session.request(
             method,
             self._resolve_url(endpoint, base_url=base_url),
@@ -369,6 +373,12 @@ class WeixinOCClient:
             allow_redirects=False,
         ) as resp:
             text = await resp.text()
+            if is_login and resp.status >= 300:
+                # Only follow the protocol's validated redirect_host. Never echo login data.
+                message = f"{method} {endpoint} failed: HTTP {resp.status}"
+                if resp.status in {408, 429} or resp.status >= 500:
+                    raise WeixinOCUnavailable(message)
+                raise RuntimeError(message)
             if resp.status >= 400:
                 raise RuntimeError(f"{method} {endpoint} failed: {resp.status} {text}")
             if not text:

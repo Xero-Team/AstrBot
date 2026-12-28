@@ -3,6 +3,9 @@
 此文件定义了导出器和导入器共享的常量，确保两端配置一致。
 """
 
+import re
+from pathlib import Path
+
 from sqlmodel import SQLModel
 
 from astrbot.core.db.po import (
@@ -35,6 +38,7 @@ from astrbot.core.knowledge_base.models import (
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_config_path,
     get_astrbot_dashboard_path,
+    get_astrbot_knowledge_base_path,
     get_astrbot_plugin_data_path,
     get_astrbot_plugin_path,
     get_astrbot_skills_path,
@@ -108,3 +112,47 @@ def get_backup_directories() -> dict[str, str]:
 
 # 备份清单版本号
 BACKUP_MANIFEST_VERSION = "1.1"
+
+_KB_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_KB_RESERVED_NAMES = frozenset(
+    {".", "..", "kb.db", "kb.db-wal", "kb.db-shm", "kb.db-journal"}
+)
+
+
+def normalize_kb_id(value: object) -> str | None:
+    """Return a trimmed, path-safe knowledge-base id or ``None``."""
+    if not isinstance(value, str):
+        return None
+    kb_id = value.strip()
+    if not kb_id or kb_id in _KB_RESERVED_NAMES or not _KB_ID_RE.fullmatch(kb_id):
+        return None
+    return kb_id
+
+
+def resolve_kb_root(kb_root_dir: str | Path | None, kb_db: object) -> Path:
+    """Resolve the knowledge-base storage root from an override or ``kb_db``."""
+    if kb_root_dir is not None:
+        return Path(kb_root_dir)
+    kb_db_path = getattr(kb_db, "db_path", None)
+    if isinstance(kb_db_path, (str, Path)):
+        return Path(kb_db_path).parent
+    return Path(get_astrbot_knowledge_base_path())
+
+
+def resolve_safe_kb_dir(kb_root: Path, kb_id: object) -> Path | None:
+    """Resolve a direct, non-symlink child directory for ``kb_id`` under ``kb_root``."""
+    normalized = normalize_kb_id(kb_id)
+    if normalized is None:
+        return None
+    try:
+        candidate = kb_root / normalized
+        if candidate.is_symlink():
+            return None
+        resolved = candidate.resolve(strict=False)
+        if resolved.parent != kb_root.resolve(strict=False):
+            return None
+        if resolved.exists() and not resolved.is_dir():
+            return None
+        return resolved
+    except OSError, ValueError:
+        return None

@@ -688,6 +688,19 @@ def test_local_mode_prompt_ignores_windows_shell_on_non_windows():
     assert "PowerShell" not in prompt
 
 
+def test_local_mode_prompt_lists_shell_session_actions():
+    with patch(
+        "astrbot.core.astr_agent_runtime.main_agent.computer_use.platform.system",
+        return_value="Linux",
+    ):
+        prompt = ma_computer_use._build_local_mode_prompt()
+
+    assert "`astrbot_shell_session`" in prompt
+    for action in ("list", "poll", "write", "write_line", "interrupt", "terminate"):
+        assert f"`{action}`" in prompt
+    assert "write raw text" not in prompt
+
+
 class TestMainAgentBuildConfig:
     """Tests for MainAgentBuildConfig dataclass."""
 
@@ -1226,6 +1239,67 @@ class TestPrepareLoopContexts:
             ContextTruncator().truncate_by_turns(messages, keep_most_recent_turns=1)
             == messages[2:]
         )
+
+    @pytest.mark.asyncio
+    async def test_handoff_skips_the_selected_work_conversation(
+        self, mock_event, mock_context
+    ):
+        history = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": "answer"},
+        ]
+        selected = _loop_conversation(cid="work", history=history)
+        manager = _loop_context_manager(dialogue=selected, work=selected)
+        mock_context.conversation_manager = manager
+        assert (
+            await ma_request._prepare_loop_contexts(
+                mock_event,
+                mock_context,
+                selected,
+                is_work_run=False,
+                dual_loop_enabled=True,
+            )
+            == history
+        )
+        manager.get_conversation.assert_not_awaited()
+        assert mock_event.get_extra("_history_merge_base") == history
+
+    def test_handoff_keeps_whole_rounds_and_skips_incomplete_fragments(self):
+        history = [
+            {"role": "assistant", "content": "orphan"},
+            {"role": "user", "content": "unanswered"},
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": "in progress"},
+            {"role": "user", "content": "notice", "_turn_continuation": True},
+            {"role": "assistant", "content": "finished"},
+        ]
+        for n in range(3):
+            history.extend(
+                [
+                    {"role": "user", "content": f"task{n}"},
+                    {"role": "assistant", "content": f"reply{n}"},
+                ]
+            )
+        assert ma_request._provider_only_turns(history) == [
+            {**item, "_no_save": True} for item in history[2:]
+        ]
+        assert ma_request._provider_only_turns(history[:2]) == []
+
+    def test_handoff_requires_an_answer_after_tool_output(self):
+        history = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": "calling", "tool_calls": [{"id": "t"}]},
+            {"role": "tool", "content": "result", "tool_call_id": "t"},
+        ]
+        assert ma_request._provider_only_turns(history[:2]) == []
+        assert ma_request._provider_only_turns(history) == []
+        history.extend(
+            [
+                {"role": "assistant", "content": "done"},
+                {"role": "_checkpoint", "content": {"id": "checkpoint"}},
+            ]
+        )
+        assert ma_request._provider_only_turns(history)[-1]["content"] == "done"
 
     @pytest.mark.asyncio
     async def test_handoff_is_bounded_to_recent_turns(self, mock_event, mock_context):
@@ -2308,10 +2382,8 @@ class TestEnsurePromptAndSkills:
             tool_names = result.provider_request.func_tool.names()
             assert "astrbot_execute_shell" not in tool_names
             assert "astrbot_execute_python" not in tool_names
-            assert result.provider_request.system_prompt.count(
-                LOCAL_NETWORK_POLICY_NOTICE
-            ) == int(
-                allow_execution and not allow_network and isolation_status == "detected"
+            assert (
+                LOCAL_NETWORK_POLICY_NOTICE not in result.provider_request.system_prompt
             )
         finally:
             if result.reset_coro:
@@ -2821,7 +2893,7 @@ class TestBuildMainAgent:
                 result.reset_coro.close()
 
     @pytest.mark.asyncio
-    async def test_build_main_agent_passes_max_context_length_to_runner(
+    async def test_build_main_agent_defaults_to_chat_model_for_compression(
         self, mock_event, mock_context, mock_provider
     ):
         mock_context.get_provider_by_id.return_value = None
@@ -2844,15 +2916,85 @@ class TestBuildMainAgent:
             result = await ma_builder.build_main_agent(
                 event=mock_event,
                 plugin_context=mock_context,
-                config=ma_config.MainAgentBuildConfig(
-                    tool_call_timeout=60,
-                    max_context_length=7,
-                ),
+                config=ma_config.MainAgentBuildConfig(tool_call_timeout=60),
             )
 
         assert result is not None
         mock_runner.reset.assert_awaited_once()
-        assert mock_runner.reset.await_args.kwargs["enforce_max_turns"] == 7
+        kwargs = mock_runner.reset.await_args.kwargs
+        assert kwargs["llm_compress_provider"] is mock_provider
+
+    @pytest.mark.asyncio
+    async def test_missing_compression_provider_does_not_use_chat_model(
+        self, mock_event, mock_context, mock_provider
+    ):
+        mock_context.get_provider_by_id.return_value = None
+        mock_context.get_using_provider.return_value = mock_provider
+        mock_context.get_config.return_value = {}
+        _setup_conversation_for_build(mock_context.conversation_manager)
+
+        with pytest.raises(ValueError, match="missing-summary"):
+            await ma_builder.build_main_agent(
+                event=mock_event,
+                plugin_context=mock_context,
+                config=ma_config.MainAgentBuildConfig(
+                    tool_call_timeout=60,
+                    llm_compress_provider_id="missing-summary",
+                ),
+                provider=mock_provider,
+            )
+
+    @pytest.mark.asyncio
+    async def test_build_main_agent_resolves_fallback_context_limits(
+        self, mock_event, mock_context
+    ):
+        text_provider = MagicMock(spec=Provider)
+        text_provider.provider_config = {
+            "id": "text-provider",
+            "modalities": ["text", "tool_use"],
+            "max_context_tokens": 128000,
+        }
+        text_provider.get_model.return_value = "text-model"
+
+        fb_meta = MagicMock(spec=Provider)
+        fb_meta.provider_config = {"id": "fb-meta", "max_context_tokens": 0}
+        fb_meta.get_model.return_value = "meta-model"
+
+        mock_context.get_provider_by_id.side_effect = {
+            "fb-meta": fb_meta,
+        }.get
+        mock_context.llm_metadata_catalog.get.side_effect = {
+            "meta-model": {"limit": {"context": 163840}},
+        }.get
+        mock_context.get_using_provider.return_value = text_provider
+        mock_context.get_config.return_value = {}
+        _setup_conversation_for_build(mock_context.conversation_manager)
+
+        with (
+            patch(
+                "astrbot.core.astr_agent_runtime.main_agent.builder.AgentRunner"
+            ) as mock_runner_cls,
+            patch("astrbot.core.astr_agent_runtime.context.AstrAgentContext"),
+        ):
+            mock_runner = MagicMock()
+            mock_runner.reset = AsyncMock()
+            mock_runner_cls.return_value = mock_runner
+
+            result = await ma_builder.build_main_agent(
+                event=mock_event,
+                plugin_context=mock_context,
+                config=ma_config.MainAgentBuildConfig(
+                    tool_call_timeout=60,
+                    fallback_provider_ids=["fb-meta"],
+                    provider_settings={},
+                ),
+                provider=text_provider,
+            )
+
+        assert result is not None
+        assert mock_runner.reset.call_args.kwargs["fallback_context_limits"] == {
+            "fb-meta": 163840
+        }
 
     @pytest.mark.asyncio
     async def test_build_main_agent_falls_back_from_unloaded_loop_model(

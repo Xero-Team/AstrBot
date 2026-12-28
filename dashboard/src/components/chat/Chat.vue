@@ -351,13 +351,9 @@ import { truncate } from '@/utils/text';
 import { readChatDraft, writeChatDraft } from '@/utils/chatDraftStorage';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 
-const props = withDefaults(
-  defineProps<{ chatboxMode?: boolean; active?: boolean }>(),
-  {
-    chatboxMode: false,
-    active: true,
-  },
-);
+const props = withDefaults(defineProps<{ active?: boolean }>(), {
+  active: true,
+});
 
 const route = useRoute();
 const router = useRouter();
@@ -380,7 +376,7 @@ const {
   newChat,
   deleteSession,
   updateSessionTitle,
-} = useSessions(props.chatboxMode);
+} = useSessions();
 
 function handleSessionSearch(value: string) {
   void setSessionSearch(value);
@@ -497,9 +493,7 @@ const {
 const isSidebarCollapsed = computed(() =>
   lgAndUp.value ? sidebarCollapsed.value : !customizer.chatSidebarOpen,
 );
-const sidebarNavigation = computed(
-  () => customizer.chatNavigationInSidebar && !props.chatboxMode,
-);
+const sidebarNavigation = computed(() => customizer.chatNavigationInSidebar);
 const pairedNavigation = computed(
   () => sidebarNavigation.value && lgAndUp.value,
 );
@@ -987,10 +981,6 @@ function getRouteSessionId() {
   return Array.isArray(raw) ? raw[0] : raw || '';
 }
 
-function basePath() {
-  return props.chatboxMode ? '/chatbox' : '/chat';
-}
-
 function closeMobileSidebar() {
   if (!lgAndUp.value) {
     customizer.SET_CHAT_SIDEBAR(false);
@@ -1020,8 +1010,7 @@ function showChatWorkspace() {
 async function openProviderWorkspace(type = 'chat_completion') {
   closeSecondaryPanels();
   activeWorkspace.value = 'providers';
-  const targetPath = `${basePath()}/models`;
-  await router.push({ path: targetPath, query: { type } });
+  await router.push({ path: '/chat/models', query: { type } });
   closeMobileSidebar();
 }
 
@@ -1054,7 +1043,7 @@ async function selectProject(projectId: string) {
   selectedProjectId.value = projectId;
   currSessionId.value = '';
   replyTarget.value = null;
-  await router.push(basePath());
+  await router.push('/chat');
   await loadProjectSessions(projectId);
   closeMobileSidebar();
   await focusChatInput();
@@ -1135,7 +1124,7 @@ async function deleteSidebarSession(session: Session) {
   writeChatDraft(draftOwner, session.session_id, '');
   if (wasCurrent && !currSessionId.value) {
     selectedProjectId.value = null;
-    await router.push(basePath());
+    await router.push('/chat');
   }
 }
 
@@ -1193,8 +1182,8 @@ async function selectSession(sessionId: string, pushRoute = true) {
   const messagesReady = loadedSessions.get(sessionId)
     ? Promise.resolve()
     : loadSessionMessages(sessionId);
-  if (pushRoute && route.path !== `${basePath()}/${sessionId}`) {
-    await router.push(`${basePath()}/${sessionId}`);
+  if (pushRoute && route.path !== `/chat/${sessionId}`) {
+    await router.push(`/chat/${sessionId}`);
     if (currSessionId.value !== sessionId) return;
   }
   await messagesReady;

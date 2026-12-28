@@ -21,6 +21,7 @@ from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
 from astrbot.core.astr_agent_runtime.main_agent.config import (
     MainAgentBuildConfig,
 )
+from astrbot.core.astr_agent_runtime.runner import build_agent_error_chain
 from astrbot.core.message.json_card import coalesce_prompt_with_json_cards
 from astrbot.core.message.message_event_result import (
     MessageChain,
@@ -61,6 +62,13 @@ RUNNER_NO_FINAL_RESPONSE_LOG = (
     "Agent Runner returned no final response, fallback to streamed error/result chain."
 )
 RUNNER_NO_RESULT_LOG = "Agent Runner did not return final result."
+
+
+def _is_webchat_work(event: AstrMessageEvent) -> bool:
+    return (
+        bool(event.get_extra("btw_detached_work"))
+        and event.get_platform_name() == "webchat"
+    )
 
 
 async def run_third_party_agent(
@@ -247,6 +255,16 @@ class ThirdPartyAgentSubStage:
     ) -> AsyncGenerator[None]:
         aggregator = _RunnerResultAggregator(custom_error_message)
         max_step = getattr(self, "max_step", 128)
+        webchat_work = _is_webchat_work(event)
+        final_chain = None
+
+        def finalize_if_done() -> None:
+            nonlocal final_chain
+            if final_chain is None and runner.done():
+                final_chain, is_runner_error = aggregator.finalize(
+                    runner.get_final_llm_resp()
+                )
+                event.set_extra(THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY, is_runner_error)
 
         async def _stream_runner_chain() -> AsyncGenerator[MessageChain]:
             mark_stream_consumed()
@@ -261,7 +279,23 @@ class ThirdPartyAgentSubStage:
                     aggregator.add_chunk(chain, is_error)
                     if is_error:
                         event.set_extra(THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY, True)
+                        # Emit one typed error at the end, including runners
+                        # that only signal failure through the final response.
+                        if webchat_work:
+                            continue
                     yield chain
+                # A stream consumer can append a completion report before the
+                # outer stage resumes. Publish the terminal outcome first.
+                if event.get_extra("btw_loop") == "work" and not stop_requested(event):
+                    finalize_if_done()
+                    if final_chain is None:
+                        event.set_extra(THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY, True)
+                    if webchat_work and event.get_extra(
+                        THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY
+                    ):
+                        yield build_agent_error_chain(
+                            event, aggregator.error_message, code="provider_error"
+                        )
             finally:
                 # Streaming runner cleanup must happen after consumer
                 # finishes iterating to avoid tearing down active streams.
@@ -279,11 +313,9 @@ class ThirdPartyAgentSubStage:
             # fallback error an unfinished runner would otherwise produce.
             return
 
-        if runner.done():
-            final_chain, is_runner_error = aggregator.finalize(
-                runner.get_final_llm_resp()
-            )
-            event.set_extra(THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY, is_runner_error)
+        # Some adapters consume the stream only after this stage returns.
+        finalize_if_done()
+        if final_chain is not None:
             event.set_result(
                 MessageEventResult(
                     chain=final_chain,
@@ -320,6 +352,12 @@ class ThirdPartyAgentSubStage:
 
         final_chain, is_runner_error = aggregator.finalize(runner.get_final_llm_resp())
         event.set_extra(THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY, is_runner_error)
+        chain_type = None
+        if is_runner_error and _is_webchat_work(event):
+            error = build_agent_error_chain(
+                event, aggregator.error_message, code="provider_error"
+            )
+            final_chain, chain_type = error.chain, error.type
         result_content_type = (
             ResultContentType.AGENT_RUNNER_ERROR
             if is_runner_error
@@ -328,6 +366,7 @@ class ThirdPartyAgentSubStage:
         event.set_result(
             MessageEventResult(
                 chain=final_chain,
+                type=chain_type,
                 result_content_type=result_content_type,
             ),
         )

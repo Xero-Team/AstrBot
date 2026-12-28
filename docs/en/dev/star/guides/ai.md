@@ -171,7 +171,7 @@ A SubAgent is not a security container. Whether created in code or the WebUI, gi
 - `get(provider_id)`;
 - `using_chat(umo)`;
 - `chat()`;
-- corresponding TTS, STT, and embedding query methods.
+- corresponding TTS, STT, embedding, rerank, and classifier query methods.
 
 These return current Provider abstractions. A plugin can call abstract capabilities but must not import `provider/sources/*` or depend on private fields of one adapter. Put service-specific values in plugin configuration and pass them only through supported public calls.
 

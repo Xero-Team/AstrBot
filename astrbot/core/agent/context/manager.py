@@ -1,168 +1,45 @@
-from astrbot import logger
-
 from ..message import Message
-from .compressor import LLMSummaryCompressor, TruncateByTurnsCompressor
+from .compressor import LLMSummaryCompressor
 from .config import ContextConfig
-from .round_utils import split_into_rounds
 from .token_counter import EstimateTokenCounter
-from .truncator import ContextTruncator
 
 
 class ContextManager:
-    """Context compression manager."""
+    """Compress conversation history when the token budget is reached."""
 
-    def __init__(
-        self,
-        config: ContextConfig,
-    ) -> None:
-        """Initialize the context manager.
-
-        There are two strategies to handle context limit reached:
-        1. Truncate by turns: remove older messages by turns.
-        2. LLM-based compression: use LLM to summarize old messages.
-
-        Args:
-            config: The context configuration.
-        """
+    def __init__(self, config: ContextConfig) -> None:
         self.config = config
-
         self.token_counter = EstimateTokenCounter()
-        self.truncator = ContextTruncator()
-
-        if config.llm_compress_provider:
+        self.compressor = None
+        if config.llm_compress_provider is not None:
             self.compressor = LLMSummaryCompressor(
                 provider=config.llm_compress_provider,
                 keep_recent_ratio=config.llm_compress_keep_recent_ratio,
                 instruction_text=config.llm_compress_instruction,
                 token_counter=self.token_counter,
             )
-        else:
-            self.compressor = TruncateByTurnsCompressor(
-                truncate_turns=config.truncate_turns
-            )
 
     async def process(
         self, messages: list[Message], trusted_token_usage: int = 0
     ) -> list[Message]:
-        """Process the messages.
+        """Summarize history without discarding turns on overflow or failure.
 
         Args:
-            messages: The original message list.
+            messages: Original conversation including the current request.
+            trusted_token_usage: Token count reported by the model, if available.
 
         Returns:
-            The processed message list.
+            Compressed history or the original messages if no summary is needed.
+
+        Raises:
+            RuntimeError: If the summary model fails.
         """
-        result = messages
-        try:
-            # 1. 基于轮次的截断 (Enforce max turns)
-            if self.config.enforce_max_turns != -1:
-                result = self.truncator.truncate_by_turns(
-                    result,
-                    keep_most_recent_turns=self.config.enforce_max_turns,
-                    drop_turns=self.config.truncate_turns,
-                )
-
-            # 2. 基于 token 的压缩
-            if self.config.max_context_tokens > 0:
-                total_tokens = self.token_counter.count_tokens(
-                    result, trusted_token_usage
-                )
-
-                if self.compressor.should_compress(
-                    result, total_tokens, self.config.max_context_tokens
-                ):
-                    result = await self._run_compression(result, total_tokens)
-
-            return result
-        except Exception as e:
-            logger.error(f"Error during context processing: {e}", exc_info=True)
-            return result
-
-    async def _run_compression(
-        self, messages: list[Message], prev_tokens: int
-    ) -> list[Message]:
-        """Compress or truncate messages to fit the context limit.
-
-        If compression leaves the context too large, drop whole oldest rounds
-        until it fits. Preserve the latest round even when it alone exceeds the
-        limit so the active request is never discarded.
-
-        Args:
-            messages: The original message list.
-            prev_tokens: The token count before compression.
-
-        Returns:
-            The compressed/truncated message list.
-        """
-        logger.debug("Compress triggered, starting compression...")
-
-        messages = await self.compressor(messages)
-
-        # double check
-        tokens_after_summary = self.token_counter.count_tokens(messages)
-
-        # calculate compress rate
-        compress_rate = (tokens_after_summary / self.config.max_context_tokens) * 100
-        logger.info(
-            f"Compress completed."
-            f" {prev_tokens} -> {tokens_after_summary} tokens,"
-            f" compression rate: {compress_rate:.2f}%.",
-        )
-
-        if not self.compressor.should_compress(
-            messages, tokens_after_summary, self.config.max_context_tokens
-        ):
+        limit = self.config.max_context_tokens
+        if limit <= 0 or self.compressor is None:
             return messages
 
-        logger.info(
-            "Context still exceeds max tokens after compression, dropping the oldest rounds..."
-        )
-        # Drop whole rounds, oldest first, so that tool calls stay with their
-        # results. Always keep the latest round, which is the current request.
-        first_non_system = next(
-            (
-                index
-                for index, message in enumerate(messages)
-                if message.role != "system"
-            ),
-            len(messages),
-        )
-        system_messages = messages[:first_non_system]
-        rounds = [
-            [segment for segment in round_ if isinstance(segment, Message)]
-            for round_ in split_into_rounds(messages[first_non_system:])
-        ]
-        tokens = tokens_after_summary
-        dropped_rounds = 0
-        # Built-in estimates are additive and compression checks only use tokens.
-        # Custom implementations need updated messages and a full recount.
-        incremental_tokens = type(self.token_counter) is EstimateTokenCounter and type(
-            self.compressor
-        ) in (TruncateByTurnsCompressor, LLMSummaryCompressor)
-        while len(rounds) - dropped_rounds > 1 and self.compressor.should_compress(
-            messages, tokens, self.config.max_context_tokens
-        ):
-            dropped_round = rounds[dropped_rounds]
-            dropped_rounds += 1
-            if incremental_tokens:
-                tokens -= self.token_counter.count_tokens(dropped_round)
-            else:
-                messages = system_messages + [
-                    message for round_ in rounds[dropped_rounds:] for message in round_
-                ]
-                tokens = self.token_counter.count_tokens(messages)
-        if incremental_tokens and dropped_rounds:
-            messages = system_messages + [
-                message for round_ in rounds[dropped_rounds:] for message in round_
-            ]
+        tokens = self.token_counter.count_tokens(messages, trusted_token_usage)
+        if not self.compressor.should_compress(messages, tokens, limit):
+            return messages
 
-        logger.info("Dropped %s oldest round(s).", dropped_rounds)
-        if self.compressor.should_compress(
-            messages, tokens, self.config.max_context_tokens
-        ):
-            logger.warning(
-                "Context still exceeds max tokens with only the latest round left; "
-                "sending it as is."
-            )
-
-        return messages
+        return await self.compressor(list(messages))

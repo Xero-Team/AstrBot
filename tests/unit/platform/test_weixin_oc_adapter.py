@@ -1,4 +1,5 @@
 import asyncio
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -826,3 +827,182 @@ def test_weixin_oc_create_event_does_not_promote_roles():
     event = adapter.create_event(message)
     assert event.platform_member_role == "member"
     assert event.platform_role_source == "none"
+
+
+def _login_session(**overrides):
+    values = {
+        "session_key": "session-1",
+        "qrcode": "qr-1",
+        "qrcode_img_content": "img",
+        "started_at": time.time(),
+        "login_status": "verification_required",
+    }
+    values.update(overrides)
+    return weixin_oc_adapter.OpenClawLoginSession(**values)
+
+
+def test_submit_login_code_validates_active_session_and_digits():
+    adapter = _make_adapter()
+    assert adapter.submit_login_code("session-1", "1234") is False
+
+    session = _login_session(error="old error", code_rejected=True)
+    adapter._login_session = session
+
+    assert adapter.submit_login_code("other-session", "1234") is False
+    assert adapter.submit_login_code("session-1", "12a") is False
+    assert adapter.submit_login_code("session-1", "１２") is False
+    assert adapter.submit_login_code("session-1", "0123") is True
+    assert session.login_status == "verifying"
+    assert session.verify_code == "0123"
+    assert session.error is None
+    assert session.code_rejected is False
+
+    session.login_status = "pending"
+    assert adapter.submit_login_code("session-1", "1234") is False
+
+
+def test_submit_login_code_rejects_expired_session():
+    adapter = _make_adapter()
+    adapter._login_session = _login_session(started_at=time.time() - 301)
+
+    assert adapter.submit_login_code("session-1", "1234") is False
+
+
+def test_get_stats_reports_login_state():
+    adapter = _make_adapter()
+    assert adapter.get_stats()["weixin_oc"]["login_status"] is None
+    assert adapter.get_stats()["weixin_oc"]["code_rejected"] is False
+
+    adapter._login_session = _login_session(
+        login_status="verification_required",
+        code_rejected=True,
+    )
+
+    stats = adapter.get_stats()["weixin_oc"]
+    assert stats["login_status"] == "verification_required"
+    assert stats["code_rejected"] is True
+    assert stats["qr_session_key"] == "session-1"
+    assert stats["qr_status"] == "wait"
+
+
+@pytest.mark.asyncio
+async def test_poll_qr_status_handles_retry_and_verification(monkeypatch):
+    adapter = _make_adapter()
+    session = _login_session(
+        login_status="verifying",
+        verify_code="1234",
+    )
+    adapter._login_session = session
+    poll = AsyncMock(
+        return_value={"status": "retry", "qr_status": "wait"},
+    )
+    monkeypatch.setattr(weixin_oc_adapter, "poll_weixin_oc_login_once", poll)
+
+    await adapter._poll_qr_status(session)
+
+    assert session.login_status == "verification_required"
+    assert session.verify_code == ""
+    assert session.code_rejected is False
+    assert session.error == "WeChat login temporarily unavailable. Please try again."
+    assert poll.await_args.kwargs == {
+        "platform_config": adapter.config,
+        "qrcode": "qr-1",
+        "redirect_host": "",
+        "verify_code": "1234",
+    }
+
+    session.login_status = "verifying"
+    session.verify_code = "1234"
+    poll.return_value = {
+        "status": "verification_required",
+        "qr_status": "need_verifycode",
+    }
+
+    await adapter._poll_qr_status(session)
+
+    assert session.login_status == "verification_required"
+    assert session.code_rejected is True
+    assert session.verify_code == ""
+
+    session.login_status = "verification_required"
+    await adapter._poll_qr_status(session)
+    assert poll.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_poll_qr_status_tracks_redirect_and_confirmed_login(monkeypatch):
+    adapter = _make_adapter({"id": "weixin-oc-test"})
+    adapter.runtime_config = RuntimeConfig(adapter.config, committed=True)
+    adapter._save_account_state = AsyncMock()
+    session = _login_session(login_status="pending")
+    adapter._login_session = session
+    poll = AsyncMock(
+        return_value={
+            "status": "pending",
+            "qr_status": "scaned_but_redirect",
+            "redirect_host": "ilink-b.weixin.qq.com",
+        }
+    )
+    monkeypatch.setattr(weixin_oc_adapter, "poll_weixin_oc_login_once", poll)
+
+    await adapter._poll_qr_status(session)
+
+    assert session.redirect_host == "ilink-b.weixin.qq.com"
+    assert session.status == "scaned_but_redirect"
+    assert session.login_status == "pending"
+
+    poll.return_value = {
+        "status": "created",
+        "qr_status": "confirmed",
+        "weixin_oc_token": "token-1",
+        "weixin_oc_account_id": "bot-id",
+        "weixin_oc_base_url": "https://ilink-b.weixin.qq.com",
+        "weixin_oc_user_id": "user-id",
+    }
+
+    await adapter._poll_qr_status(session)
+
+    assert session.bot_token == "token-1"
+    assert session.account_id == "bot-id"
+    assert session.base_url == "https://ilink-b.weixin.qq.com"
+    assert session.user_id == "user-id"
+    assert adapter.token == "token-1"
+    assert adapter.account_id == "bot-id"
+    assert adapter.base_url == "https://ilink-b.weixin.qq.com"
+    adapter._save_account_state.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_status", ["expired", "verification_blocked"])
+async def test_poll_qr_status_refreshes_terminal_qr_until_limit(
+    monkeypatch,
+    terminal_status,
+):
+    adapter = _make_adapter()
+    session = _login_session(login_status="pending")
+    adapter._login_session = session
+    adapter._start_login_session = AsyncMock(
+        return_value=_login_session(session_key="session-2", login_status="pending")
+    )
+    poll = AsyncMock(
+        return_value={
+            "status": terminal_status,
+            "qr_status": terminal_status,
+            "message": "message",
+        }
+    )
+    monkeypatch.setattr(weixin_oc_adapter, "poll_weixin_oc_login_once", poll)
+
+    for count in range(1, 4):
+        adapter._qr_expired_count = count - 1
+        await adapter._poll_qr_status(session)
+        assert adapter._start_login_session.await_count == count
+
+    adapter._qr_expired_count = 3
+    await adapter._poll_qr_status(session)
+
+    assert session.login_status == "error"
+    assert (
+        session.error
+        == "QR login retry limit reached. Restart the adapter to try again."
+    )

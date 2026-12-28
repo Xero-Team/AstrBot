@@ -32,14 +32,41 @@
                 :model-value="policy(role, false).allow_execution"
                 :disabled="permissionLocks[role].execution"
                 :aria-label="`${tm(`roles.${role}`)} · ${tm('execution')}`"
-                color="primary"
+                :color="
+                  executionBlockedRoles.includes(role) ? 'warning' : 'primary'
+                "
                 density="compact"
                 @update:model-value="
                   updatePermission(role, { allow_execution: Boolean($event) })
                 "
               />
+              <v-tooltip
+                v-if="
+                  permissionLocks[role].execution &&
+                  isolationUnavailable &&
+                  policy(role, false).filesystem_scope === 'workspace'
+                "
+                location="top"
+                open-on-click
+                :max-width="360"
+                :text="executionUnavailableHint"
+              >
+                <template #activator="{ props: helpProps }">
+                  <button
+                    v-bind="helpProps"
+                    type="button"
+                    class="permission-note"
+                    :aria-label="`${tm(`roles.${role}`)} · ${tm('execution')} · ${tm('requiresIsolation')}`"
+                  >
+                    <v-icon size="14" aria-hidden="true"
+                      >mdi-lock-outline</v-icon
+                    >
+                    <span>{{ tm('requiresIsolation') }}</span>
+                  </button>
+                </template>
+              </v-tooltip>
               <span
-                v-if="executionBlockedRoles.includes(role)"
+                v-else-if="executionBlockedRoles.includes(role)"
                 class="execution-status text-warning text-caption"
               >
                 {{ tm('executionInactive') }}
@@ -73,15 +100,11 @@
           <td>
             <div class="network-cell">
               <v-select
-                :model-value="policy(role, false).network.mode"
+                :model-value="policy(role).network.mode"
                 :items="networkModeItems"
-                :disabled="
-                  !runtime ||
-                  !policy(role, false).allow_execution ||
-                  networkLocked(role)
-                "
+                :disabled="permissionLocks[role].network"
                 :aria-label="
-                  networkLocked(role)
+                  networkAlwaysOn(role)
                     ? `${tm(`roles.${role}`)} · ${tm('network')} · ${tm('networkAlwaysOn')}`
                     : `${tm(`roles.${role}`)} · ${tm('network')}`
                 "
@@ -95,18 +118,14 @@
                 "
               />
               <span
-                v-if="networkLocked(role)"
+                v-if="networkAlwaysOn(role)"
                 class="text-caption text-medium-emphasis"
-                >{{ tm('windowsHostNetworkHint') }}</span
+                >{{ networkAlwaysOnHint }}</span
               >
               <v-btn
                 variant="text"
                 size="small"
-                :disabled="
-                  !runtime ||
-                  !policy(role, false).allow_execution ||
-                  policy(role, false).network.mode === 'off'
-                "
+                :disabled="!canEditNetworkRules(role)"
                 @click="openNetworkDialog(role)"
               >
                 {{ tm('networkRules') }}
@@ -150,13 +169,14 @@
     </v-table>
 
     <v-alert
-      v-if="windowsSandbox && sandboxUnavailable"
+      v-if="isolationUnavailable"
       type="warning"
       variant="tonal"
       density="compact"
+      class="isolation-alert"
     >
-      <div>{{ tm('runtime.windowsSetupHint') }}</div>
-      <details v-if="runtime?.sandbox?.error" class="mt-2">
+      <div>{{ isolationUnavailableAlert }}</div>
+      <details v-if="runtime?.sandbox?.error" class="sandbox-diagnostics mt-2">
         <summary>{{ tm('runtime.errorDetails') }}</summary>
         <pre class="mt-2">{{ runtime.sandbox.error }}</pre>
       </details>
@@ -166,6 +186,7 @@
       type="warning"
       variant="tonal"
       density="compact"
+      class="isolation-alert"
     >
       {{ tm('memberWarning') }}
     </v-alert>
@@ -237,7 +258,9 @@
           </v-btn>
           <v-btn
             color="primary"
-            :disabled="dialogErrors.length > 0"
+            :disabled="
+              dialogErrors.length > 0 || !canEditNetworkRules(dialogRole)
+            "
             @click="saveNetworkDialog"
           >
             {{ tm('dialog.save') }}
@@ -497,6 +520,17 @@ const sandboxDependencyLabel = computed(() => {
   const backend = runtime.value?.sandbox?.backend;
   return backend ? (sandboxDependencyLabels[backend] ?? backend) : '';
 });
+const executionUnavailableHint = computed(() => {
+  const current = runtime.value;
+  if (!isolationUnavailable.value || !current) return '';
+  if (windowsSandbox.value && sandboxUnavailable.value) {
+    return tm('runtime.windowsSetupHint');
+  }
+  return tm(`runtime.executionUnavailable.${current.sandbox.status}`, {
+    backend: sandboxBackendLabel.value,
+    dependency: sandboxDependencyLabel.value,
+  });
+});
 const isolationFailureReason = computed(() => {
   const current = runtime.value;
   if (!isolationUnavailable.value || !current) return '';
@@ -506,14 +540,34 @@ const isolationFailureReason = computed(() => {
   });
   return current.sandbox.error ? `${reason} ${current.sandbox.error}` : reason;
 });
+const isolationUnavailableAlert = computed(() => {
+  const current = runtime.value;
+  if (!isolationUnavailable.value || !current) return '';
+  if (windowsSandbox.value && sandboxUnavailable.value) {
+    return tm('runtime.windowsSetupHint');
+  }
+  const reason = tm(`runtime.isolationFailure.${current.sandbox.status}`, {
+    backend: sandboxBackendLabel.value,
+    dependency: sandboxDependencyLabel.value,
+  });
+  return tm('runtime.isolationUnavailableNotice', { reason });
+});
+const networkAlwaysOnHint = computed(() =>
+  isolationUnavailable.value
+    ? tm('isolationUnavailableNetworkHint')
+    : tm('windowsHostNetworkHint'),
+);
 // Windows AppContainer isolation only supports workspace scope; host scope
 // keeps networking on because a host-access, network-off policy is invalid.
-function networkLocked(role: PermissionRole): boolean {
-  const current = policy(role, false);
+// While local isolation is unavailable, network control is locked too.
+function networkAlwaysOn(role: PermissionRole): boolean {
+  const effective = policy(role);
+  if (!effective.allow_execution || effective.network.mode === 'off') {
+    return false;
+  }
   return (
-    isWindows.value &&
-    current.filesystem_scope === 'host' &&
-    current.allow_execution
+    isolationUnavailable.value ||
+    (isWindows.value && effective.filesystem_scope === 'host')
   );
 }
 const networkModeItems = computed(() => [
@@ -584,6 +638,24 @@ function updatePermission(
     defaults.value[role],
   );
   if (
+    isolationUnavailable.value &&
+    changes.allow_execution === true &&
+    updated.filesystem_scope === 'host'
+  ) {
+    // Enabling execution on a host-scoped policy while isolation is
+    // unavailable selects the complete native execution tuple.
+    updated.network = {
+      ...updated.network,
+      mode: 'unrestricted',
+      allowed_domains: [],
+      denied_domains: [],
+      allow_private_network: true,
+      allow_loopback: true,
+    };
+    updated.filesystem = { deny_read: [], deny_write: [] };
+    updated.unix_sockets = { mode: 'allow_all', allowed_paths: [] };
+  }
+  if (
     isWindows.value &&
     updated.filesystem_scope === 'host' &&
     updated.allow_execution &&
@@ -638,7 +710,17 @@ function socketPathFieldRules(value: string): true | string {
   return result.errors[0] ?? true;
 }
 
+function canEditNetworkRules(role: PermissionRole): boolean {
+  return (
+    !permissionLocks.value[role].network &&
+    Boolean(runtime.value) &&
+    policy(role, false).allow_execution &&
+    policy(role, false).network.mode !== 'off'
+  );
+}
+
 function openNetworkDialog(role: PermissionRole): void {
+  if (!canEditNetworkRules(role)) return;
   dialogRole.value = role;
   fillDraft(role);
   validateNetworkDraft();
@@ -704,6 +786,7 @@ function validateSocketDraft(): void {
 }
 
 function saveNetworkDialog(): void {
+  if (permissionLocks.value[dialogRole.value].network) return;
   validateNetworkDraft();
   if (dialogErrors.value.length > 0) return;
   updatePermission(dialogRole.value, {
@@ -768,8 +851,17 @@ const permissionLocks = computed(() =>
       return [
         role,
         {
-          execution: !runtime.value || current.filesystem_scope === 'none',
-          network: !runtime.value || !current.allow_execution,
+          execution:
+            !runtime.value ||
+            current.filesystem_scope === 'none' ||
+            (isolationUnavailable.value &&
+              current.filesystem_scope === 'workspace' &&
+              !current.allow_execution),
+          network:
+            !runtime.value ||
+            !current.allow_execution ||
+            isolationUnavailable.value ||
+            (isWindows.value && current.filesystem_scope === 'host'),
         },
       ];
     }),
@@ -816,5 +908,57 @@ const memberHasElevatedAccess = computed(() => {
   height: 28px;
   color: inherit;
   cursor: help;
+}
+.permission-note {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.16);
+  border-radius: 6px;
+  color: rgba(var(--v-theme-on-surface), 0.7);
+  background: rgba(var(--v-theme-on-surface), 0.035);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: help;
+}
+.permission-note:hover {
+  color: rgb(var(--v-theme-primary));
+  background: rgba(var(--v-theme-primary), 0.1);
+}
+.permission-note:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
+}
+.isolation-alert :deep(.v-alert__content) {
+  color: color-mix(
+    in srgb,
+    rgb(var(--v-theme-warning)) 45%,
+    rgb(var(--v-theme-on-surface))
+  );
+}
+.sandbox-diagnostics {
+  font-size: 0.8125rem;
+}
+.sandbox-diagnostics summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+}
+.sandbox-diagnostics pre {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(var(--v-theme-on-surface), 0.12);
+  border-radius: 6px;
+  background: rgba(var(--v-theme-on-surface), 0.04);
+  color: rgba(var(--v-theme-on-surface), 0.87);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 </style>

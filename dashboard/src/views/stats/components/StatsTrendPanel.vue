@@ -82,7 +82,6 @@ type ChartSeries = ChartSeriesEntry[];
 interface PlatformRankingItem {
   name: string;
   count: number;
-  timestamp: number;
   icon?: string;
 }
 

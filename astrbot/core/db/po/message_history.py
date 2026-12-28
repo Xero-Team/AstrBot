@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import DateTime
 from sqlmodel import JSON, Field, Index, SQLModel
@@ -24,7 +25,9 @@ class PlatformMessageHistory(SQLModel, table=True):
     sender_name: str | None = Field(
         default=None,
     )  # Name of the sender in the platform
-    content: dict = Field(sa_type=JSON, nullable=False)  # a message chain list
+    content: list[dict[str, Any]] | dict[str, Any] = Field(
+        sa_type=JSON, nullable=False
+    )  # a message chain list
     role: str = Field(default="user", nullable=False)
     """Normalized message role: ``user``, ``assistant`` or ``system``."""
     is_group: bool = Field(default=False, nullable=False, index=True)

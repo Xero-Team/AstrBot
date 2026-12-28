@@ -28,7 +28,7 @@ async def require_provider_scope(request: Request) -> AuthContext:
     return await require_scope(request, "provider", authorize_action=False)
 
 
-def get_service(request: Request) -> ProviderConfigService:
+async def get_service(request: Request) -> ProviderConfigService:
     return request.app.state.services.providers
 
 

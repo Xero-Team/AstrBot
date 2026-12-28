@@ -485,7 +485,7 @@ async def test_sync_keeps_declared_builtin_names_and_manual_renames():
 
 
 @pytest.mark.asyncio
-async def test_sync_relinks_by_command_id_and_drops_unmatched_fossils():
+async def test_sync_relinks_by_command_id_and_keeps_unmatched_settings():
     catalogs = RuntimeCatalogs()
     module_path, list_filter, list_md, _, _ = _publish_builtin_plugin_commands(catalogs)
 
@@ -544,11 +544,11 @@ async def test_sync_relinks_by_command_id_and_drops_unmatched_fossils():
     assert upserts[0]["enabled"] is False
     assert list_filter.command_name == "list"
     assert list_filter.alias == set()
-    assert deleted == [f"{module_path}_plugin_help"]
+    assert deleted == []
 
 
 @pytest.mark.asyncio
-async def test_sync_drops_unmatched_legacy_command_ids():
+async def test_sync_keeps_unmatched_legacy_command_ids():
     catalogs = RuntimeCatalogs()
     module_path, list_filter, list_md, _, _ = _publish_builtin_plugin_commands(catalogs)
     fossil_name = f"{module_path}_plugin_ls"
@@ -577,10 +577,73 @@ async def test_sync_drops_unmatched_legacy_command_ids():
 
     await sync_command_configs(db, catalogs.handlers)
 
-    assert deleted == [fossil_name]
+    assert deleted == []
     assert list_filter.command_name == "list"
     assert list_md.enabled is True
     assert list_filter.alias == set()
+
+
+@pytest.mark.asyncio
+async def test_sync_with_module_path_only_restores_matching_plugin_commands():
+    catalogs = RuntimeCatalogs()
+    module_path, list_filter, list_md, _, _ = _publish_builtin_plugin_commands(catalogs)
+    other_module = "data.plugins.other.main"
+    catalogs.plugins.publish(
+        StarMetadata(name="other", module_path=other_module, activated=True)
+    )
+
+    async def other_run(self, event) -> None: ...
+
+    other_filter = CommandFilter("run")
+    other_md = StarHandlerMetadata(
+        EventType.AdapterMessageEvent,
+        f"{other_module}_run",
+        "run",
+        other_module,
+        other_run,
+        [],
+    )
+    other_filter.init_handler_md(other_md)
+    other_md.event_filters.append(other_filter)
+    catalogs.handlers.append(other_md)
+
+    async def get_command_configs():
+        return [
+            CommandConfig(
+                handler_full_name=list_md.handler_full_name,
+                command_id="builtin_commands:plugin.list",
+                plugin_name="builtin_commands",
+                module_path=module_path,
+                original_command="plugin list",
+                resolved_command="ls",
+                enabled=False,
+                resolution_strategy="manual_rename",
+            ),
+            CommandConfig(
+                handler_full_name=other_md.handler_full_name,
+                command_id="other:run",
+                plugin_name="other",
+                module_path=other_module,
+                original_command="run",
+                resolved_command="go",
+                enabled=False,
+            ),
+        ]
+
+    db = SimpleNamespace(
+        get_command_configs=get_command_configs,
+        upsert_command_config=AsyncMock(),
+        delete_command_configs=AsyncMock(),
+    )
+
+    await sync_command_configs(db, catalogs.handlers, module_path=module_path)
+
+    assert list_filter.command_name == "ls"
+    assert list_md.enabled is False
+    assert other_filter.command_name == "run"
+    assert other_md.enabled is True
+    db.upsert_command_config.assert_not_awaited()
+    db.delete_command_configs.assert_not_awaited()
 
 
 @pytest.mark.asyncio

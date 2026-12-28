@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from astrbot.core.platform.provisioning import PlatformProvisioningValidationError
+from astrbot.core.platform.provisioning import (
+    PlatformProvisioningValidationError,
+    PlatformRuntimeLookup,
+)
 
 from .login_registration import (
     poll_qqofficial_login_once,
@@ -17,6 +20,7 @@ async def provision_qqofficial_registration(
     action: str,
     payload: dict[str, Any],
     platform_config: dict[str, Any],
+    platform_manager: PlatformRuntimeLookup | None = None,  # noqa: ARG001
 ) -> dict[str, Any]:
     """Start or poll the QQ Official Bot QR binding flow."""
 

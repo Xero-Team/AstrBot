@@ -213,6 +213,21 @@ class ProcessTreeBindingError(RuntimeError):
     """A child could not be bound to its Windows job."""
 
 
+async def _settle(task: asyncio.Task[Any]) -> None:
+    """Wait for a cleanup task even when cancellation arrives again.
+
+    Args:
+        task: The background cleanup task to join.
+    """
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:  # noqa: BLE001 - cleanup outcome is read by the caller
+            break
+
+
 class ProcessTree:
     """The group or job that owns one child process and everything it starts.
 
@@ -348,18 +363,64 @@ class ProcessTree:
         kwargs.update(self.spawn_kwargs())
         process = await asyncio.create_subprocess_exec(*argv, **kwargs)
         assigner = self._assigner
-        if assigner is not None:
-            bound = await assigner.assign(
-                process.pid,
-                resume_on_failure=not require_binding,
+        bind_task: asyncio.Task[bool] | None = None
+        try:
+            if assigner is not None:
+                bound = await assigner.assign(
+                    process.pid,
+                    resume_on_failure=not require_binding,
+                )
+            elif self._job is not None and _KERNEL32 is not None:
+                # Unarmed Windows: the child is already running, so the best that
+                # is left is binding it from a thread that can wait on it.
+                bind_task = asyncio.create_task(
+                    asyncio.to_thread(self._bind_blocking, process.pid)
+                )
+                bound = await asyncio.shield(bind_task)
+            else:
+                # POSIX uses a session and has no job to bind.
+                bound = True
+        except BaseException:
+            # Cancellation after the child was created must still reap it, in
+            # case it was never assigned to a job or its own session.
+            unarmed_windows = (
+                _KERNEL32 is not None and assigner is None and self._job is not None
             )
-        elif self._job is not None and _KERNEL32 is not None:
-            # Unarmed Windows: the child is already running, so the best that
-            # is left is binding it from a thread that can wait on it.
-            bound = await asyncio.to_thread(self._bind_blocking, process.pid)
-        else:
-            # POSIX uses a session and has no job to bind.
-            bound = True
+            unbound_stop: asyncio.Task[Any] | None = None
+            if unarmed_windows:
+                # The child was already running before its job binding
+                # finished, so descendants it started may sit outside the job.
+                # Start the parent/child tree snapshot while the launcher is
+                # still alive; terminating the job alone cannot reach them.
+                unbound_stop = asyncio.create_task(
+                    asyncio.to_thread(self._stop_unbound_windows, process)
+                )
+            bound_before_cancel = False
+            if bind_task is not None:
+                await _settle(bind_task)
+                if not bind_task.cancelled():
+                    try:
+                        bound_before_cancel = bool(bind_task.result())
+                    except Exception:  # noqa: BLE001 - cleanup continues regardless
+                        bound_before_cancel = False
+            if unbound_stop is not None:
+                await _settle(unbound_stop)
+            if unarmed_windows and bound_before_cancel:
+                job_stop = asyncio.create_task(
+                    asyncio.to_thread(self._stop_windows, process)
+                )
+                await _settle(job_stop)
+            try:
+                process.kill()
+            except ProcessLookupError:
+                logger.debug("The child exited before cancellation cleanup.")
+            try:
+                await asyncio.wait_for(process.wait(), 5)
+            except TimeoutError:
+                logger.warning("The cancelled child did not exit after being killed.")
+            except asyncio.CancelledError:
+                pass
+            raise
         if bound or not require_binding:
             return process
         try:
@@ -420,8 +481,30 @@ class ProcessTree:
         if self._job is not None:
             logger.debug("Could not terminate the job object; falling back.")
         pid = getattr(process, "pid", None)
-        if not isinstance(pid, int):
-            return
+        if isinstance(pid, int):
+            self._taskkill_tree(pid)
+
+    def _stop_unbound_windows(self, process: object) -> None:
+        """Stop a Windows child and its descendants before its job owns them.
+
+        An unarmed tree can be cancelled while the child is still running and
+        before the job binding completes. Descendants it already started are
+        outside the job, so the parent/child snapshot is the only way left to
+        reach the whole tree.
+
+        Args:
+            process: The running child whose tree should be stopped.
+        """
+        pid = getattr(process, "pid", None)
+        if isinstance(pid, int):
+            self._taskkill_tree(pid)
+
+    def _taskkill_tree(self, pid: int) -> None:
+        """Ask Windows to terminate one process and its descendants.
+
+        Args:
+            pid: The process identifier whose tree should be killed.
+        """
         try:
             subprocess.run(  # noqa: S603
                 ["taskkill", "/F", "/T", "/PID", str(pid)],  # noqa: S607  # fixed system utility invocation

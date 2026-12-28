@@ -388,10 +388,14 @@ export type BotActionRequest = {
 };
 
 export type BotRegistrationRequest = {
-  action: 'start' | 'poll';
+  action: 'start' | 'poll' | 'verify';
   platform_config?: DynamicConfig;
   registration_code?: string;
   device_code?: string;
+  /**
+   * Digits shown by WeChat for the current QR challenge.
+   */
+  verify_code?: string;
   qrcode?: string;
   [key: string]: unknown;
 };
@@ -1150,7 +1154,14 @@ export type ConversationExportRequest = {
 
 export type CronJobRequest = {
   name?: string;
+  /**
+   * Five-field Cron expression. Empty for interval or one-shot jobs.
+   */
   cron_expression?: string;
+  /**
+   * Fixed elapsed interval in whole minutes, expressed in seconds. Mutually exclusive with cron_expression and run_once=true/run_at. The server persists a UTC interval_anchor_at and first runs one interval after it. Restart and enable/disable preserve this anchor; changing the interval resets it. Send null to clear an interval when switching to Cron or a one-shot schedule. Omitting this field in a patch preserves the existing interval.
+   */
+  interval_seconds?: number | null;
   timezone?: string;
   session?: string;
   note?: string;
@@ -1383,6 +1394,11 @@ export type ChunkId = string;
 export type CommandId = string;
 
 export type CodingCli = 'claude_code' | 'codex';
+
+/**
+ * Opaque revision from the read. A stale revision rejects the update before the profile is replaced.
+ */
+export type ConfigRevision = string;
 
 export type ConfigId = string;
 
@@ -2106,14 +2122,30 @@ export type GetSystemConfigResponse =
 
 export type UpdateSystemConfigData = {
   body: DynamicConfig;
+  headers?: {
+    /**
+     * Opaque revision from the read. A stale revision rejects the update before the profile is replaced.
+     */
+    'X-Config-Revision'?: string;
+  };
   path?: never;
   query?: never;
   url: '/api/v1/system-config';
 };
 
+export type UpdateSystemConfigErrors = {
+  /**
+   * A stale profile returns data.revision_conflict set to true. Re-read and reconcile the edits before retrying.
+   */
+  409: ErrorEnvelope;
+};
+
+export type UpdateSystemConfigError =
+  UpdateSystemConfigErrors[keyof UpdateSystemConfigErrors];
+
 export type UpdateSystemConfigResponses = {
   /**
-   * Standard AstrBot success response
+   * A successful conditional save returns the new revision in data.revision.
    */
   200: SuccessEnvelope;
 };
@@ -2248,6 +2280,12 @@ export type RenameConfigProfileResponse =
 
 export type UpdateConfigProfileContentData = {
   body: DynamicConfig;
+  headers?: {
+    /**
+     * Opaque revision from the read. A stale revision rejects the update before the profile is replaced.
+     */
+    'X-Config-Revision'?: string;
+  };
   path: {
     config_id: string;
   };
@@ -2255,9 +2293,19 @@ export type UpdateConfigProfileContentData = {
   url: '/api/v1/config-profiles/{config_id}';
 };
 
+export type UpdateConfigProfileContentErrors = {
+  /**
+   * A stale profile returns data.revision_conflict set to true. Re-read and reconcile the edits before retrying.
+   */
+  409: ErrorEnvelope;
+};
+
+export type UpdateConfigProfileContentError =
+  UpdateConfigProfileContentErrors[keyof UpdateConfigProfileContentErrors];
+
 export type UpdateConfigProfileContentResponses = {
   /**
-   * Standard AstrBot success response
+   * A successful conditional save returns the new revision in data.revision.
    */
   200: SuccessEnvelope;
 };
@@ -2326,6 +2374,14 @@ export type ListBtwWorkSessionsData = {
      * Return sessions only for this configuration profile id.
      */
     config_id?: string;
+    /**
+     * Return only the selected session within the requested profile scope.
+     */
+    session_id?: string;
+    /**
+     * Keep progress counts and latest action, returning an empty recent_events list until details are requested.
+     */
+    summary?: boolean;
   };
   url: '/api/v1/btw/work-sessions';
 };

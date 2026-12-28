@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import col, delete, select
+from sqlmodel import col, delete, func, select
 
 from astrbot.core.db.po import Preference
 from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
@@ -71,6 +71,42 @@ class PreferenceStoreMixin(DatabaseStoreMixin):
                 query = query.where(Preference.key == key)
             result = await session.execute(query)
             return list(result.scalars().all())
+
+    async def get_preference_keys(self, scope: str, scope_id: str) -> list[str]:
+        """List preference keys without loading their stored values."""
+        async with store_session(self) as session:
+            session: AsyncSession
+            query = (
+                select(col(Preference.key))
+                .where(
+                    col(Preference.scope) == scope,
+                    col(Preference.scope_id) == scope_id,
+                )
+                .order_by(col(Preference.key))
+            )
+            return list(await session.scalars(query))
+
+    async def count_preferences(
+        self,
+        scope: str,
+        scope_id: str,
+        *,
+        key: str | None = None,
+    ) -> int:
+        """Count preferences without loading their stored values."""
+        async with store_session(self) as session:
+            session: AsyncSession
+            query = (
+                select(func.count())
+                .select_from(Preference)
+                .where(
+                    col(Preference.scope) == scope,
+                    col(Preference.scope_id) == scope_id,
+                )
+            )
+            if key is not None:
+                query = query.where(col(Preference.key) == key)
+            return (await session.execute(query)).scalar_one()
 
     async def remove_preference(self, scope: str, scope_id: str, key: str) -> None:
         """Remove a preference by scope ID and key."""

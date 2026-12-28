@@ -3,6 +3,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from astrbot.core.agent.message import (
+    AssistantMessageSegment,
+    TextPart,
+    UserMessageSegment,
+)
 from astrbot.core.conversation_mgr import (
     WORK_LOOP_SCOPE,
     ConversationManager,
@@ -257,5 +262,64 @@ async def test_conversation_deletion_listeners_are_independent_and_isolated(
         assert ("platform-a", "aiocqhttp") not in calls
         assert ("platform-b", "aiocqhttp") in calls
         unregister_second()
+    finally:
+        await preferences.terminate()
+
+
+@pytest.mark.asyncio
+async def test_add_message_pair_keeps_temp_parts_out_of_restored_history(
+    temp_db, tmp_path
+):
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db, tmp_path / "preferences.json")
+    await preferences.initialize()
+    manager = ConversationManager(temp_db, preferences)
+    try:
+        umo = "webchat:FriendMessage:alice"
+        cid = await manager.new_conversation(umo, title="Alice chat")
+        user = UserMessageSegment(
+            content=[TextPart(text="task"), TextPart(text="worksheet").mark_as_temp()]
+        )
+        await manager.add_message_pair(
+            cid, user, AssistantMessageSegment(content="answer")
+        )
+
+        restored = await manager.get_conversation(umo, cid)
+        assert restored is not None
+        assert json.loads(restored.history) == [
+            {"role": "user", "content": [{"type": "text", "text": "task"}]},
+            {"role": "assistant", "content": "answer"},
+        ]
+    finally:
+        await preferences.terminate()
+
+
+@pytest.mark.asyncio
+async def test_conversation_history_keeps_unicode_unencoded(temp_db, tmp_path):
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db, tmp_path / "preferences.json")
+    await preferences.initialize()
+    manager = ConversationManager(temp_db, preferences)
+    try:
+        content = [{"role": "assistant", "content": "中文正文 😀"}]
+        conversation = await temp_db.create_conversation(
+            user_id="webchat:FriendMessage:alice",
+            platform_id="webchat",
+            title="中文标题",
+            content=content,
+            cid="unicode-conversation",
+        )
+
+        conversations, total = await manager.get_filtered_conversations(page_size=10)
+        assert total == 1
+        assert conversations[0].history == json.dumps(content, ensure_ascii=False)
+        assert "中文正文 😀" in conversations[0].history
+        assert json.loads(conversations[0].history) == conversation.content
+
+        legacy = await manager.get_conversation(
+            "webchat:FriendMessage:alice", "unicode-conversation"
+        )
+        assert legacy is not None
+        assert legacy.history == json.dumps(content, ensure_ascii=False)
     finally:
         await preferences.terminate()

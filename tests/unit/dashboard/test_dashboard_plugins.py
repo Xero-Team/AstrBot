@@ -253,6 +253,113 @@ async def test_generated_dashboard_password_is_hidden_without_operator_terminal(
     assert "ASTRBOT_DASHBOARD_INITIAL_PASSWORD" in output
 
 
+def test_dashboard_credentials_display_hints_reset_when_initial_password_is_gone():
+    class Config(dict):
+        pass
+
+    server = object.__new__(AstrBotDashboard)
+    server.config = Config(
+        dashboard={
+            "username": "astrbot",
+            "password_change_required": True,
+        }
+    )
+
+    summary, generated = server._build_dashboard_credentials_display()
+
+    assert generated is None
+    assert "Username: astrbot" in summary
+    assert "--reset-password" in summary
+    assert "uv run astrbot run --reset-password" in summary
+
+    server.config = Config(dashboard={"username": "astrbot"})
+    fresh_summary, fresh_generated = server._build_dashboard_credentials_display()
+
+    assert fresh_generated is None
+    assert "--reset-password" not in fresh_summary
+    assert "Username: astrbot" in fresh_summary
+
+
+@pytest.mark.asyncio
+async def test_dashboard_run_wires_hypercorn_error_and_target_free_access_logger(
+    monkeypatch,
+):
+    class Config(dict):
+        pass
+
+    config = Config(
+        dashboard={
+            "username": "astrbot",
+            "port": 6185,
+            "host": "127.0.0.1",
+            "enable": True,
+            "disable_access_log": False,
+            "trust_proxy_headers": True,
+        }
+    )
+    server = object.__new__(AstrBotDashboard)
+    server.runtime = SimpleNamespace(astrbot_config=config)
+    server.config = config
+    server.data_path = None
+    server.asgi_app = object()
+    server.shutdown_event = asyncio.Event()
+    captured = {}
+
+    async def fake_serve(app, config, shutdown_trigger):
+        captured["config"] = config
+        return config
+
+    monkeypatch.setattr(server, "check_port_in_use", lambda port: False)
+    monkeypatch.setattr("astrbot.dashboard.server.serve", fake_serve)
+    monkeypatch.setattr("astrbot.dashboard.server.logger.info", lambda *args: None)
+
+    await server.run()
+
+    served = captured["config"]
+    assert served.errorlog.name == "hypercorn.error"
+    assert served.accesslog.name == "hypercorn.access"
+    assert served.logger_class is _ProxyAwareHypercornLogger
+    assert served.access_log_format == "%(h)s %(m)s %(s)s %(b)s %(D)s"
+
+
+@pytest.mark.asyncio
+async def test_dashboard_run_disables_access_log_without_dropping_error_logger(
+    monkeypatch,
+):
+    class Config(dict):
+        pass
+
+    config = Config(
+        dashboard={
+            "username": "astrbot",
+            "port": 6185,
+            "host": "127.0.0.1",
+            "enable": True,
+        }
+    )
+    server = object.__new__(AstrBotDashboard)
+    server.runtime = SimpleNamespace(astrbot_config=config)
+    server.config = config
+    server.data_path = None
+    server.asgi_app = object()
+    server.shutdown_event = asyncio.Event()
+    captured = {}
+
+    async def fake_serve(app, config, shutdown_trigger):
+        captured["config"] = config
+        return config
+
+    monkeypatch.setattr(server, "check_port_in_use", lambda port: False)
+    monkeypatch.setattr("astrbot.dashboard.server.serve", fake_serve)
+    monkeypatch.setattr("astrbot.dashboard.server.logger.info", lambda *args: None)
+
+    await server.run()
+
+    served = captured["config"]
+    assert served.errorlog.name == "hypercorn.error"
+    assert served.accesslog is None
+
+
 @pytest.mark.asyncio
 async def test_subagent_config_accepts_default_prompt(
     app: FastAPI,

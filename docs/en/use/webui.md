@@ -11,6 +11,7 @@ These entries match the default WebUI sidebar. If you customized the sidebar, ch
 | Previous entry point                            | Current entry point                                                                 |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Welcome / Welcome page                          | Overview (the `/welcome` URL remains available)                                     |
+| Embedded ChatBox (`/#/chatbox`)                 | Open ChatUI in the WebUI (`/#/chat`)                                                |
 | Providers → Add Provider → Agent Runner         | Config → Select a profile → AI → `…` next to the AI heading → Change execution mode |
 | Data / Dashboard                                | More Features → Data and Logs → Statistics                                          |
 | Conversation Management / Conversations         | More Features → Data and Logs → Conversations                                       |
@@ -27,11 +28,13 @@ These entries match the default WebUI sidebar. If you customized the sidebar, ch
 
 Legacy log, trace, conversation, and statistics URLs still redirect to the matching tabs. Agent runners are now saved with each profile instead of being created as a provider; see [Agent Runner](./agent-runner.md).
 
-The BTW dual-loop settings moved out of the AI panel on the configuration page to **More Features → BTW Dual Loop** (`/btw`). The page loads and saves whichever profile it is pointed at, and holds what it held before: both loops and their models, the work loop's read-only boundary, the Computer Use runtime, the task folder root and result reporting, and the coding-agent list. The separate delegated-runs page shows current and retained work sessions, coding agents, latest actions, normalized event timelines, usage, and artifacts; active tasks refresh automatically.
+In **More Features → BTW Dual Loop** (`/btw`), choose a profile to edit the two models, read-only policy, Computer Use runtime, task folder, result reporting and coding agents. Save or discard edits before switching profiles. Changes made during a save remain in the current profile as unsaved edits. Save them before switching. If another page has saved the same profile, the editor keeps the draft and shows a conflict. Copy any edits you want to keep before reloading and reconciling the changes. For task status and recent activity, see **More Features → BTW Delegated Runs** (`/btw/runs`).
 
-**More Features → CLI Global Config** (`/cli-config`) is a new entry: it keeps the provider list for Claude Code and Codex and switches one of them to be that CLI's own default on this host. A switch rewrites the CLI's own configuration file (backed up once, and "take back" restores it), so it asks for a step-up; a delegated task loads a layer of its own and is not affected.
+Use **More Features → CLI Global Config** (`/cli-config`) to manage Claude Code and Codex providers. Switching requires step-up verification and changes the local CLI defaults. Delegations without an active provider layer may also pick up those defaults. **Take back** restores the original configuration file. If none existed, it removes managed entries and preserves unrelated settings added later.
 
 If enabling a provider, restoring the configuration, or reading its status opens a reauthentication dialog, verify your current Dashboard account as prompted. After verification, the page automatically retries that operation. The credential is bound to this operation on the running default profile and can be used only once.
+
+In **More Features → BTW Delegated Runs** (`/btw/runs`), filter tasks by profile and review recent actions, usage and artifacts. Expand a delegation to load its recent events. Open timelines refresh as the session changes. The page refreshes every three seconds during active work. When idle or after errors, the interval increases to at most 30 seconds. Refreshes pause while the page is hidden and resume immediately on return.
 
 ## Accessing the Admin Panel
 
@@ -152,7 +155,7 @@ The same page includes a local text-to-image section. It shows the in-process Ch
 The Conversations tab searches and manages saved conversation history:
 
 - Filter by keyword, bot ID, private/group type, and UMO, and sort by created or updated time.
-- The list shows 30 records per page by default. With **Group by session** enabled, each group counts as one entry. Matching WebChat conversations share a single group, and other platforms group by UMO. Expand a group to see its conversations, then select one to load its full message history in the preview on the right.
+- The list shows 30 records per page by default. With **Group by session** enabled, each group counts as one entry. Matching WebChat conversations share a single group, and other platforms group by UMO. Expand a group to see its conversations, then select one to load its message history in the preview on the right. The preview shows the latest 30 messages by default; select **Show N earlier messages** at the top to load earlier pages.
 - You can edit titles and bulk-export or bulk-delete. Export requires step-up reauthentication.
 - The `{}` control in the preview opens a read-only Monaco editor for the wrapped raw `history` JSON.
 
@@ -360,7 +363,7 @@ Filter by plugin, type (command / command group / subcommand), permission, and s
 
 You can enable/disable, rename, and edit aliases for each command. Commands from a deactivated plugin appear as Plugin off: enable/disable and rename stay blocked until the plugin is enabled, but details remain available, and those commands are excluded from conflict detection. Saving immediately rebuilds the immutable command catalog owned by the plugin lifecycle. Telegram and Discord adapters with native command registration enabled also refresh their menus or slash commands immediately instead of waiting for the next message.
 
-Commands are identified by a stable `command_id` of the form `plugin-name:original-command-path` with spaces replaced by dots, for example `builtin_commands:plugin.list`. Permission overrides are read and written only under that key; Python method names and historical short-name keys are ignored. Built-in commands without an explicit Dashboard rename keep their current declared names. Unmatched `command_configs` rows that cannot be claimed by `handler_full_name` or `command_id` are deleted during sync.
+Commands are identified by a stable `command_id` of the form `plugin-name:original-command-path` with spaces replaced by dots, for example `builtin_commands:plugin.list`. Permission overrides are read and written only under that key; Python method names and historical short-name keys are ignored. Built-in commands without an explicit Dashboard rename keep their current declared names. Saved command settings are preserved across sync, disable, and reload even when no live handler currently claims them; unmatched `command_configs` rows are removed only when an uninstall or failed-plugin cleanup requests configuration deletion.
 
 ## Data files
 

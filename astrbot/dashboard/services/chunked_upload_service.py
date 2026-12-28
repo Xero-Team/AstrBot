@@ -372,6 +372,15 @@ class ChunkedUploadService:
             return
         self._cleanup_task = asyncio.create_task(self._cleanup_expired_sessions())
 
+    async def shutdown(self) -> None:
+        """Cancel the owned cleanup loop and wait for it to finish."""
+        task = self._cleanup_task
+        self._cleanup_task = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
     async def _cleanup_expired_sessions(self) -> None:
         while True:
             try:

@@ -351,6 +351,7 @@ const selectedChunk = ref<KnowledgeChunk | null>(null);
 const page = ref(1);
 const pageSize = ref(10);
 const totalChunks = ref(0);
+let chunksRequestId = 0;
 
 const { toast } = useToast();
 
@@ -424,6 +425,7 @@ const loadDocument = async () => {
 
 // 加载分块列表
 const loadChunks = async () => {
+  const requestId = ++chunksRequestId;
   loadingChunks.value = true;
   chunksLoadError.value = false;
   try {
@@ -432,6 +434,7 @@ const loadChunks = async () => {
       page: page.value,
       page_size: pageSize.value,
     });
+    if (requestId !== chunksRequestId) return;
     if (response.data.status === 'ok') {
       chunks.value = response.data.data.items || [];
       totalChunks.value = response.data.data.total || 0;
@@ -443,11 +446,14 @@ const loadChunks = async () => {
       );
     }
   } catch (error) {
+    if (requestId !== chunksRequestId) return;
     console.error('Failed to load chunks:', error);
     chunksLoadError.value = true;
     showSnackbar(t('states.chunksLoadError'), 'error');
   } finally {
-    loadingChunks.value = false;
+    if (requestId === chunksRequestId) {
+      loadingChunks.value = false;
+    }
   }
 };
 

@@ -6,23 +6,6 @@ import hashlib
 from typing import Any
 
 
-def build_ilink_client_version(version: str) -> str:
-    """Encode `major.minor.patch` as the iLink uint32 client version string.
-
-    Args:
-        version: Dotted version string such as ``4.28.0``.
-
-    Returns:
-        Decimal string of ``0x00MMNNPP``.
-    """
-    parts = version.split(".")
-    major = _non_negative_int(parts[0] if parts else "0")
-    minor = _non_negative_int(parts[1] if len(parts) > 1 else "0")
-    patch = _non_negative_int(parts[2] if len(parts) > 2 else "0")
-    encoded = ((major & 0xFF) << 16) | ((minor & 0xFF) << 8) | (patch & 0xFF)
-    return str(encoded)
-
-
 def ref_message_id(ref_msg: dict[str, Any] | None) -> str:
     """Return the server message id carried by a quote payload."""
     if not isinstance(ref_msg, dict):

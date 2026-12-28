@@ -12,6 +12,7 @@ from astrbot.core.star.star import PluginRegistry
 from astrbot.core.star.star_handler import EventType, HandlerRegistry
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.metrics import MetricsSink
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.shared_preferences import SharedPreferences
 from astrbot.core.utils.webhook_utils import (
     configure_webhook_utils,
@@ -75,6 +76,10 @@ class PlatformManager:
         self._platform_limit_settings: dict[str, int] = {}
         # Serialize all replacement and shutdown transitions.
         self._platform_lifecycle_lock = asyncio.Lock()
+        # Track adapter cleanups so reloads and shutdown share one attempt.
+        self._terminating: dict[int, asyncio.Task[None]] = {}
+        self._shutting_down = False
+        self._shutdown_lock = asyncio.Lock()
         self._envelope_observers: set[Callable[[MessageEnvelope], Awaitable[None]]] = (
             set()
         )
@@ -185,7 +190,36 @@ class PlatformManager:
                 task.cancel()
         await asyncio.gather(tasks.run, tasks.wrapper, return_exceptions=True)
 
+    def _claim_platform_instance(self, inst: Platform) -> bool:
+        """Remove an adapter from the loaded registry when cleanup starts."""
+        for index, candidate in enumerate(self._platform_insts):
+            if candidate is inst:
+                del self._platform_insts[index]
+                return True
+        return False
+
+    def _start_termination(self, inst: Platform) -> asyncio.Task[None]:
+        """Start or reuse adapter cleanup as shared, tracked work."""
+        existing = self._terminating.get(id(inst))
+        if existing is not None and not existing.done() and not existing.cancelling():
+            return existing
+        task = asyncio.create_task(self._terminate_inst_and_tasks(inst))
+        self._terminating[id(inst)] = task
+
+        def discard(done: asyncio.Task[None], key: int = id(inst)) -> None:
+            if self._terminating.get(key) is done:
+                del self._terminating[key]
+
+        task.add_done_callback(discard)
+        return task
+
     async def _terminate_inst_and_tasks(self, inst: Platform) -> None:
+        # Leave the adapter available for retry until cleanup actually starts.
+        if not self._claim_platform_instance(inst):
+            return
+        for platform_id, info in list(self._inst_map.items()):
+            if info.get("inst") is inst:
+                del self._inst_map[platform_id]
         client_id = inst.client_self_id
         try:
             if getattr(inst, "terminate", None):
@@ -262,6 +296,8 @@ class PlatformManager:
                 )
 
         # 网页聊天 is built-in but follows the same lazy discovery boundary.
+        if self._shutting_down:
+            return
         webchat_cls = discover_platform_adapter("webchat", self.catalog)
         if webchat_cls is None:
             raise RuntimeError("Built-in webchat platform adapter was not registered")
@@ -272,7 +308,11 @@ class PlatformManager:
 
     async def load_platform(self, platform_config: dict) -> None:
         """实例化一个平台"""
+        if self._shutting_down:
+            return
         async with self._platform_lifecycle_lock:
+            if self._shutting_down:
+                return
             await self._load_platform_unlocked(platform_config)
 
     async def _prepare_platform_id_for_loading(self, platform_config: dict) -> bool:
@@ -321,12 +361,17 @@ class PlatformManager:
         return True
 
     async def _load_platform_unlocked(self, platform_config: dict) -> None:
+        # A reload may have been awaiting the old adapter when shutdown began.
+        if self._shutting_down:
+            return
         # 动态导入
         cls_type: type | None = None
         try:
             if not platform_config["enable"]:
                 return
             if not await self._prepare_platform_id_for_loading(platform_config):
+                return
+            if self._shutting_down:
                 return
 
             logger.info(
@@ -384,7 +429,8 @@ class PlatformManager:
                     plugin.name if plugin is not None else handler.handler_module_path,
                     handler.handler_name,
                 )
-                await handler.handler()
+                with plugin_scope(plugin.plugin_id if plugin is not None else None):
+                    await handler.handler()
             except Exception:
                 logger.error(redact_sensitive_text(traceback.format_exc()))
 
@@ -425,7 +471,11 @@ class PlatformManager:
                     platform.status = PlatformStatus.STOPPED
 
     async def reload(self, platform_config: dict) -> None:
+        if self._shutting_down:
+            return
         async with self._platform_lifecycle_lock:
+            if self._shutting_down:
+                return
             original_platform_id = platform_config["id"]
             if platform_config[
                 "enable"
@@ -448,40 +498,59 @@ class PlatformManager:
     async def _terminate_platform_unlocked(self, platform_id: str) -> None:
         self._platform_limiters.pop(platform_id, None)
         self._platform_limit_settings.pop(platform_id, None)
-        if platform_id in self._inst_map:
-            logger.info(f"正在尝试终止 {platform_id} 平台适配器 ...")
+        info = self._inst_map.get(platform_id)
+        if info is None:
+            return
+        logger.info(f"正在尝试终止 {platform_id} 平台适配器 ...")
+        await self._start_termination(info["inst"])
 
-            # client_id = self._inst_map.pop(platform_id, None)
-            info = self._inst_map.pop(platform_id)
-            inst: Platform = info["inst"]
-            if not any(candidate is inst for candidate in self._platform_insts):
-                logger.warning(f"可能未完全移除 {platform_id} 平台适配器")
-            else:
-                self._platform_insts = [
-                    candidate
-                    for candidate in self._platform_insts
-                    if candidate is not inst
-                ]
+    async def terminate(self, *, concurrent: bool = False) -> None:
+        """Shut down all adapters, including the built-in web chat adapter.
 
-            await self._terminate_inst_and_tasks(inst)
-
-    async def terminate(self) -> None:
-        async with self._platform_lifecycle_lock:
-            terminated_instances: set[int] = set()
-            for platform_id in list(self._inst_map.keys()):
-                info = self._inst_map.get(platform_id)
-                if info:
-                    terminated_instances.add(id(info["inst"]))
-                await self._terminate_platform_unlocked(platform_id)
-
-            for inst in list(self._platform_insts):
-                if id(inst) in terminated_instances:
-                    continue
-                await self._terminate_inst_and_tasks(inst)
-
-            self._platform_insts.clear()
+        Args:
+            concurrent: Start all cleanups together so they share one
+                shutdown deadline.
+        """
+        self._shutting_down = True
+        async with self._shutdown_lock:
             self._inst_map.clear()
-            self._platform_tasks.clear()
+            adapters = list(self._platform_insts)
+            if concurrent:
+                scheduled = [self._start_termination(inst) for inst in adapters]
+                # A cancelled reload must not interrupt the other adapters.
+                await asyncio.gather(
+                    *dict.fromkeys((*scheduled, *self._terminating.values())),
+                    return_exceptions=True,
+                )
+                # A cleanup task cancelled before it claimed its adapter leaves
+                # the adapter registered, so give those instances a new attempt.
+                unclaimed = [
+                    inst
+                    for inst in adapters
+                    if any(candidate is inst for candidate in self._platform_insts)
+                ]
+                if unclaimed:
+                    await asyncio.gather(
+                        *(self._start_termination(inst) for inst in unclaimed),
+                        return_exceptions=True,
+                    )
+            else:
+                for inst in adapters:
+                    await asyncio.gather(
+                        self._start_termination(inst),
+                        return_exceptions=True,
+                    )
+                    # Retry a cleanup cancelled before it claimed the adapter,
+                    # then move on so the next cleanup starts sequentially.
+                    if any(candidate is inst for candidate in self._platform_insts):
+                        await asyncio.gather(
+                            self._start_termination(inst),
+                            return_exceptions=True,
+                        )
+                await asyncio.gather(
+                    *self._terminating.values(),
+                    return_exceptions=True,
+                )
             self._platform_limiters.clear()
             self._platform_limit_settings.clear()
 

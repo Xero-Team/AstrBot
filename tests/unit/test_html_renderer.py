@@ -316,6 +316,49 @@ def test_render_markdown_escapes_raw_html():
     assert "&lt;script&gt;" in rendered
 
 
+def test_render_markdown_renders_bold_labels_directly_followed_by_text():
+    assert render_markdown("**Note:**text") == "<p><strong>Note:</strong>text</p>\n"
+    assert render_markdown("**标签：**正文") == "<p><strong>标签：</strong>正文</p>\n"
+    assert (
+        render_markdown("**A:**<script>")
+        == "<p><strong>A:</strong>&lt;script&gt;</p>\n"
+    )
+    assert render_markdown("**A<**text") == "<p><strong>A&lt;</strong>text</p>\n"
+    assert render_markdown("**A_**text") == "<p><strong>A_</strong>text</p>\n"
+    assert (
+        render_markdown("**Note:**\u0301text")
+        == "<p><strong>Note:</strong>\u0301text</p>\n"
+    )
+
+
+def test_render_markdown_preserves_escapes_entities_and_math_in_bold_labels():
+    assert render_markdown("**A\\:**text") == "<p><strong>A:</strong>text</p>\n"
+    assert render_markdown("**A&amp;**text") == "<p><strong>A&amp;</strong>text</p>\n"
+    assert render_markdown("`**A:**text`") == "<p><code>**A:**text</code></p>\n"
+    assert render_markdown("\\*\\*Note:\\*\\*text") == "<p>**Note:**text</p>\n"
+    assert render_markdown("&#42;&#42;Note:&#42;&#42;text") == "<p>**Note:**text</p>\n"
+
+    math = render_markdown("$**A:**text$")
+    assert '<span class="katex">' in math
+    assert "**A:**text" in math
+    assert "\ue000" not in math
+
+    entity = render_markdown("&#xE000; **A:**text")
+    assert entity == "<p>\ue000 <strong>A:</strong>text</p>\n"
+
+
+def test_render_markdown_keeps_link_destinations_and_isolates_bold_labels():
+    assert (
+        render_markdown("[link](https://e.com/**A:**text) **B!**more")
+        == '<p><a href="https://e.com/**A:**text">link</a> '
+        "<strong>B!</strong>more</p>\n"
+    )
+    assert (
+        render_markdown("[^1]: **B!**x\n\n**C?**more")
+        == "<p><strong>C?</strong>more</p>\n"
+    )
+
+
 def test_render_markdown_renders_math_locally():
     rendered = render_markdown("Inline $a+b$ and block:\n\n$$\\frac{1}{2}$$")
 

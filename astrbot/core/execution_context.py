@@ -443,11 +443,6 @@ class CoreExecutionContext:
             MainAgentBuildConfig,
         )
         from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
-        from astrbot.core.astr_agent_runtime.tools.computer_tools import (
-            get_local_permission_policy,
-            is_local_runtime,
-            resolve_local_permission_role,
-        )
 
         prov = await self.provider_manager.get_provider_by_id(chat_provider_id)
         if not prov or not isinstance(prov, Provider):
@@ -502,25 +497,6 @@ class CoreExecutionContext:
             context=agent_context,
             tool_call_timeout=tool_call_timeout,
         )
-        if (
-            tools
-            and any(
-                (tool := tools.get_tool(name)) is not None and tool.active
-                for name in (
-                    "astrbot_execute_shell",
-                    "astrbot_shell_session",
-                    "astrbot_execute_python",
-                )
-            )
-            and is_local_runtime(run_context)
-        ):
-            await resolve_local_permission_role(run_context)
-            local_policy = get_local_permission_policy(run_context)
-            notice = local_policy.network_notice
-            if local_policy.allow_execution and notice not in (
-                request.system_prompt or ""
-            ):
-                request.system_prompt = f"{request.system_prompt or ''}\n{notice}\n"
         agent_runner = ToolLoopAgentRunner(self.tool_image_cache)
         tool_executor = FunctionToolExecutor()
 
@@ -654,6 +630,10 @@ class CoreExecutionContext:
     def get_all_embedding_providers(self) -> list[EmbeddingProvider]:
         """获取所有用于 Embedding 任务的 Provider。"""
         return self.provider_manager.embedding_provider_insts
+
+    def get_all_rerank_providers(self) -> list[RerankProvider]:
+        """Return all configured rerank providers."""
+        return self.provider_manager.rerank_provider_insts
 
     def get_all_classifier_providers(self) -> list[ClassifierProvider]:
         """Return all providers that expose typed classifier decisions."""

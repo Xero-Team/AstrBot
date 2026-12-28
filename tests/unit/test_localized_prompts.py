@@ -99,6 +99,7 @@ async def test_agent_kb_tool_passes_session_locale(monkeypatch):
                     "names": ["KB"],
                     "fusion_top_k": 20,
                     "final_top_k": 5,
+                    "dense_weight": 0.7,
                 }
             }
         ),
@@ -115,6 +116,7 @@ async def test_agent_kb_tool_passes_session_locale(monkeypatch):
         top_k_fusion=20,
         top_m_final=5,
         locale="en-US",
+        dense_weight=0.7,
     )
 
 

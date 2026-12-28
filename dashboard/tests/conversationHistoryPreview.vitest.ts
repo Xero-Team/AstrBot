@@ -30,4 +30,39 @@ describe('ConversationHistoryPreview', () => {
       '<strong>ok</strong>',
     );
   });
+
+  it('shows the latest 30 messages and loads earlier pages on demand', async () => {
+    const messages = Array.from({ length: 45 }, (_, index) => ({
+      role: 'user',
+      content: `message ${index + 1}`,
+    }));
+    const wrapper = mountWithVuetify(ConversationHistoryPreview, {
+      props: { messages },
+    });
+
+    expect(wrapper.findAll('.history-record')).toHaveLength(30);
+    expect(wrapper.findAll('.history-record')[0].text()).toContain('16');
+    expect(wrapper.findAll('.history-record')[29].text()).toContain('45');
+    await wrapper.get('.show-earlier').trigger('click');
+    expect(wrapper.findAll('.history-record')).toHaveLength(45);
+    expect(wrapper.findAll('.history-record')[0].text()).toContain('01');
+    expect(wrapper.find('.show-earlier').exists()).toBe(false);
+  });
+
+  it('excludes internal checkpoints from preview pagination', () => {
+    const messages = [
+      { role: '_checkpoint', content: 'internal' },
+      ...Array.from({ length: 35 }, (_, index) => ({
+        role: 'user',
+        content: `message ${index + 1}`,
+      })),
+    ];
+    const wrapper = mountWithVuetify(ConversationHistoryPreview, {
+      props: { messages },
+    });
+
+    expect(wrapper.findAll('.history-record')).toHaveLength(30);
+    expect(wrapper.findAll('.history-record')[0].text()).toContain('06');
+    expect(wrapper.find('.show-earlier').exists()).toBe(true);
+  });
 });

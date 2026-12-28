@@ -114,7 +114,7 @@ async def test_internal_process_uses_sender_lock_when_enabled(monkeypatch):
     keys: list[str] = []
     streaming: list[bool] = []
 
-    def capture_lock(key: str):
+    def capture_lock(key: str, **_kwargs):
         keys.append(key)
         return _AsyncLockContext()
 
@@ -157,7 +157,7 @@ async def test_internal_process_keeps_umo_lock_when_disabled(monkeypatch):
     monkeypatch.setattr(
         ctx.session_lock_manager,
         "acquire_lock",
-        lambda key: keys.append(key) or _AsyncLockContext(),
+        lambda key, **_kwargs: keys.append(key) or _AsyncLockContext(),
     )
     monkeypatch.setattr(internal, "call_event_hook", AsyncMock(return_value=False))
     monkeypatch.setattr(internal, "build_main_agent", AsyncMock(return_value=None))

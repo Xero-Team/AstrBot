@@ -8,6 +8,7 @@ from .llm_types import TokenUsage
 
 class AgentResponseData(T.TypedDict):
     chain: MessageChain
+    has_tool_calls: T.NotRequired[bool]
 
 
 type AgentResponseType = T.Literal[

@@ -178,12 +178,12 @@ def main() -> int:
         if path != main_path:
             check_python_file(path, errors, plugin_names=names)
 
-    schema_path = plugin / "_conf_schema.json"
+    schema_path = plugin / "config.schema.json"
     if schema_path.is_file():
         try:
             json.loads(schema_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            errors.append(f"_conf_schema.json: invalid strict JSON: {exc}")
+            errors.append(f"{schema_path.name}: invalid strict JSON: {exc}")
 
     try:
         root = locate_root(args.astrbot_root)

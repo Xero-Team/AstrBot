@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from astrbot.core.pipeline.process_stage.method.agent_request import (
         AgentRequestSubStage,
     )
+    from astrbot.core.utils.active_event_registry import ActiveEventControl
 
 
 class ConversationLoop:
@@ -69,6 +70,7 @@ class ConversationLoop:
         background_tasks: set[asyncio.Task],
         result_dispatcher: Callable[[AstrMessageEvent], Awaitable[None]],
         event_finalizer: Callable[[AstrMessageEvent], Awaitable[None]],
+        active_event_registry: ActiveEventControl | None = None,
     ) -> None:
         """Attach the owning scheduler's delivery and cleanup services."""
         if self.work_loop is None:
@@ -78,6 +80,7 @@ class ConversationLoop:
             background_tasks=background_tasks,
             result_dispatcher=result_dispatcher,
             event_finalizer=event_finalizer,
+            active_event_registry=active_event_registry,
             result_reporter=(
                 self.report_work_result if self._report_via_conversation else None
             ),

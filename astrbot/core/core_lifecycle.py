@@ -47,6 +47,7 @@ from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.event_loop_diagnostics import (
     create_event_loop_diagnostic_jobs,
 )
+from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.task_utils import (
     await_first_terminal_task,
     cancel_tracked_tasks,
@@ -58,6 +59,7 @@ from astrbot.core.utils.trace import configure_trace
 from .event_bus import EventBus
 
 EVENT_QUEUE_MAXSIZE = 1024
+PLATFORM_SHUTDOWN_TIMEOUT = 10
 _PROXY_ENVIRONMENT_KEYS = ("https_proxy", "http_proxy", "no_proxy")
 
 
@@ -202,6 +204,40 @@ class AstrBotCoreLifecycle:
                 )
 
         self._cleanup_stack.push_async_callback(cleanup)
+
+    async def _terminate_platform_manager(self) -> None:
+        """Close adapters concurrently with one shared shutdown deadline.
+
+        An adapter can block in ``server.wait_closed()`` even after
+        cancellation. Continuing shutdown after the deadline lets process
+        replacement proceed without waiting for cancellation to finish.
+        """
+        platform_manager = self.platform_manager
+        if platform_manager is None:
+            return
+        shutdown = asyncio.create_task(
+            platform_manager.terminate(concurrent=True),
+            name="platform-shutdown",
+        )
+        try:
+            done, _ = await asyncio.wait(
+                {shutdown},
+                timeout=PLATFORM_SHUTDOWN_TIMEOUT,
+            )
+            if done:
+                shutdown.result()
+            else:
+                logger.warning(
+                    "Platform shutdown timed out after %s seconds. Continuing shutdown.",
+                    PLATFORM_SHUTDOWN_TIMEOUT,
+                )
+        finally:
+            if not shutdown.done():
+                shutdown.cancel()
+                # Observe late failures without waiting for cancellation to finish.
+                shutdown.add_done_callback(
+                    lambda task: None if task.cancelled() else task.exception()
+                )
 
     async def _terminate_plugins(self) -> None:
         """Terminate every plugin that was published before shutdown began."""
@@ -581,7 +617,10 @@ class AstrBotCoreLifecycle:
             "computer runtime",
             self.services.computer_runtime.terminate,
         )
-        self._register_cleanup("platform manager", self.platform_manager.terminate)
+        self._register_cleanup(
+            "platform manager",
+            self._terminate_platform_manager,
+        )
         # Observe normalized ingress before pipeline processing so runtime-owned
         # bridges can project an immutable snapshot from the first event. Bridge
         # delivery is decided here, so pipeline stages (admission, session
@@ -720,7 +759,8 @@ class AstrBotCoreLifecycle:
                     plugin.name if plugin else handler.handler_module_path,
                     handler.handler_name,
                 )
-                await handler.handler()
+                with plugin_scope(plugin.plugin_id if plugin else None):
+                    await handler.handler()
             except asyncio.CancelledError:
                 raise
             except KeyboardInterrupt, SystemExit:

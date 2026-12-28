@@ -298,6 +298,7 @@ DEFAULT_CONFIG = {
         "group_message_history_max_cnt": 700,
         "image_caption": False,
         "image_caption_provider_id": "",
+        "image_caption_prompt": "",
         "image_caption_scope": "all",
         "image_caption_groups": [],
         "image_caption_min_interval": 0,
@@ -421,6 +422,7 @@ DEFAULT_CONFIG = {
     "knowledge_base": {
         "names": [],  # 默认知识库名称列表
         "fusion_top_k": 20,  # 知识库检索融合阶段返回结果数量
+        "dense_weight": 0.9,  # 知识库检索稠密权重, 稀疏权重为 1 - 该值
         "final_top_k": 5,  # 知识库检索最终返回结果数量
         "agentic_mode": False,
         "extraction": {
@@ -450,7 +452,7 @@ CONFIG_METADATA_2 = {
                 "description": "消息平台适配器",
                 "type": "list",
                 "config_template": {
-                    "QQ 官方机器人(Websocket, 推荐)": {
+                    "QQ 官方机器人（Websocket, 推荐）": {
                         "id": "default",
                         "type": "qq_official",
                         "enable": True,
@@ -459,7 +461,7 @@ CONFIG_METADATA_2 = {
                         "enable_group_c2c": True,
                         "enable_guild_direct_message": True,
                     },
-                    "QQ 官方机器人(Webhook)": {
+                    "QQ 官方机器人（Webhook）": {
                         "id": "default",
                         "type": "qq_official_webhook",
                         "enable": True,
@@ -481,7 +483,7 @@ CONFIG_METADATA_2 = {
                         "forward_message_max_retries": 3,
                         "forward_message_fallback_enabled": True,
                     },
-                    "飞书(Lark)": {
+                    "飞书（Lark）": {
                         "id": "lark",
                         "type": "lark",
                         "enable": True,
@@ -525,7 +527,7 @@ CONFIG_METADATA_2 = {
                         "callback_server_host": "127.0.0.1",
                         "port": 6198,
                     },
-                    "企业微信(含微信客服)": {
+                    "企业微信（含微信客服）": {
                         "id": "wecom",
                         "type": "wecom",
                         "enable": True,
@@ -555,7 +557,7 @@ CONFIG_METADATA_2 = {
                         "port": 6194,
                         "active_send_mode": False,
                     },
-                    "钉钉(DingTalk)": {
+                    "钉钉（DingTalk）": {
                         "id": "dingtalk",
                         "type": "dingtalk",
                         "enable": True,
@@ -1472,7 +1474,7 @@ CONFIG_METADATA_2 = {
                             "sexually_explicit": "BLOCK_MEDIUM_AND_ABOVE",
                             "dangerous_content": "BLOCK_MEDIUM_AND_ABOVE",
                         },
-                        "gm_thinking_config": {"budget": None, "level": "AUTO"},
+                        "gm_thinking_config": {"level": "AUTO"},
                         "proxy_mode": "inherit",
                         "proxy_url": "",
                     },
@@ -1511,7 +1513,7 @@ CONFIG_METADATA_2 = {
                         "provider_type": "chat_completion",
                         "enable": True,
                         "key": [],
-                        "api_base": "https://opencode.ai/zen/go/v1",
+                        "api_base": "https://opencode.ai/inference/go/openai/v1",
                         "timeout": 120,
                         "proxy_mode": "inherit",
                         "proxy_url": "",
@@ -2108,7 +2110,7 @@ CONFIG_METADATA_2 = {
                         "enable": False,
                         "api_key": "",
                         "api_base": "https://api.fish.audio/v1",
-                        "model": "s2-pro",
+                        "model": "s3-pro",
                         "fishaudio-tts-character": "可莉",
                         "fishaudio-tts-reference-id": "",
                         "fishaudio-tts-format": "wav",
@@ -2125,8 +2127,8 @@ CONFIG_METADATA_2 = {
                         "provider_type": "text_to_speech",
                         "enable": False,
                         "api_key": "",
-                        "model": "cosyvoice-v1",
-                        "dashscope_tts_voice": "",
+                        "model": "cosyvoice-v3-flash",
+                        "dashscope_tts_voice": "longanyang",
                         "dashscope_tts_websocket_url": "",
                         "timeout": "20",
                     },
@@ -2232,6 +2234,22 @@ CONFIG_METADATA_2 = {
                         "embedding_api_base": "",
                         "embedding_model": "",
                         "embedding_dimensions": 1024,
+                        "embedding_dimensions_mode": "auto",
+                        "timeout": 20,
+                        "proxy_mode": "inherit",
+                        "proxy_url": "",
+                    },
+                    "OpenCode Go Embedding": {
+                        "id": "opencode_go_embedding",
+                        "type": "openai_embedding",
+                        "provider": "opencode-go",
+                        "provider_type": "embedding",
+                        "hint": "provider_group.provider.openai_embedding.hint",
+                        "enable": True,
+                        "embedding_api_key": "",
+                        "embedding_api_base": "https://opencode.ai/inference/go/openai/v1",
+                        "embedding_model": "text-embedding-3-small",
+                        "embedding_dimensions": 1536,
                         "embedding_dimensions_mode": "auto",
                         "timeout": 20,
                         "proxy_mode": "inherit",
@@ -2470,7 +2488,7 @@ CONFIG_METADATA_2 = {
                         "description": "自定义请求体参数",
                         "type": "dict",
                         "items": {},
-                        "hint": "用于在请求时添加额外的参数，如 temperature, top_p, max_tokens, reasoning_effort 等。",
+                        "hint": "用于在请求时添加额外的参数，如 temperature, top_p, max_tokens, reasoning_effort 等。填写的键会直接作为顶层请求体参数（即 SDK 的 extra_body 内容）发送，请勿再套一层 extra_body。注意：OpenAI 兼容接口（含 Google Gemini OpenAI）不支持 Gemini 原生安全过滤配置，如需完整的思考与安全过滤控制请使用 Google Gemini 原生提供商。",
                         "template_schema": {
                             "temperature": {
                                 "name": "Temperature",
@@ -2897,12 +2915,6 @@ CONFIG_METADATA_2 = {
                         "description": "Thinking Config",
                         "type": "object",
                         "items": {
-                            "budget": {
-                                "description": "Thinking Budget",
-                                "type": "int",
-                                "nullable": True,
-                                "hint": "Thinking token budget for Gemini 2.5. Leave blank to use the model default. See https://ai.google.dev/gemini-api/docs/thinking#set-budget",
-                            },
                             "level": {
                                 "description": "Thinking Level",
                                 "type": "string",
@@ -3583,6 +3595,7 @@ CONFIG_METADATA_2 = {
                 "items": {
                     "names": {"type": "list", "items": {"type": "string"}},
                     "fusion_top_k": {"type": "int", "default": 20},
+                    "dense_weight": {"type": "float", "default": 0.9},
                     "final_top_k": {"type": "int", "default": 5},
                     "agentic_mode": {"type": "bool"},
                 },
@@ -4030,6 +4043,12 @@ CONFIG_METADATA_3 = {
                         "type": "int",
                         "hint": "多个知识库检索结果融合后的返回结果数量",
                     },
+                    "knowledge_base.dense_weight": {
+                        "description": "稠密检索权重",
+                        "type": "float",
+                        "slider": {"min": 0, "max": 1, "step": 0.05},
+                        "hint": "稠密与稀疏检索结果的融合权重，取值 0~1，默认 0.9。知识库以精确专名（人名、技能名、型号）为主时，可调低至 0.4~0.5 以提升关键词精确命中率。",
+                    },
                     "knowledge_base.final_top_k": {
                         "description": "最终返回结果数",
                         "type": "int",
@@ -4293,41 +4312,12 @@ CONFIG_METADATA_3 = {
                 "description": "上下文管理策略",
                 "type": "object",
                 "items": {
-                    "agent_runner.config.compression.max_turns": {
-                        "description": "压缩前最多保留对话轮数",
-                        "type": "int",
-                        "collapsed": True,
-                        "hint": "普通会话历史超过该轮数后，才会按下方策略进行持久化截断或 LLM 压缩；请求发送前也会先按该值约束上下文。-1 表示不按轮数限制。",
-                        "condition": {
-                            "agent_runner.runner_type": "local",
-                        },
-                    },
-                    "agent_runner.config.compression.trim_turns": {
-                        "description": "轮次超限时一次丢弃轮数",
-                        "type": "int",
-                        "collapsed": True,
-                        "hint": "当超过“压缩前最多保留对话轮数”且无法使用 LLM 压缩时，一次丢弃多少轮旧对话；请求期截断也会复用该值。",
-                        "condition": {
-                            "agent_runner.runner_type": "local",
-                        },
-                    },
-                    "agent_runner.config.compression.overflow_strategy": {
-                        "description": "压缩策略",
-                        "type": "string",
-                        "options": ["truncate_by_turns", "llm_compress"],
-                        "labels": ["按对话轮数截断", "由 LLM 压缩上下文"],
-                        "condition": {
-                            "agent_runner.runner_type": "local",
-                        },
-                        "hint": "模型上下文超限时的处理策略。",
-                    },
                     "agent_runner.config.compression.instruction": {
                         "description": "上下文压缩提示词",
                         "type": "text",
                         "collapsed": True,
                         "hint": "如果为空则使用默认提示词。",
                         "condition": {
-                            "agent_runner.config.compression.overflow_strategy": "llm_compress",
                             "agent_runner.runner_type": "local",
                         },
                     },
@@ -4338,7 +4328,6 @@ CONFIG_METADATA_3 = {
                         "slider": {"min": 0, "max": 0.3, "step": 0.01},
                         "hint": "按当前上下文 token 数保留最近内容，范围 0-0.3。0.15 表示保留 15%；比例大于 0 时至少保留最后一轮。",
                         "condition": {
-                            "agent_runner.config.compression.overflow_strategy": "llm_compress",
                             "agent_runner.runner_type": "local",
                         },
                     },
@@ -4348,7 +4337,6 @@ CONFIG_METADATA_3 = {
                         "_special": "select_provider",
                         "hint": "用于上下文压缩的模型。默认选择当前的对话模型。",
                         "condition": {
-                            "agent_runner.config.compression.overflow_strategy": "llm_compress",
                             "agent_runner.runner_type": "local",
                         },
                     },
@@ -4466,6 +4454,16 @@ CONFIG_METADATA_3 = {
                         "options": ["skills_like", "full"],
                         "labels": ["Skills-like（两阶段）", "Full（完整参数）"],
                         "hint": "skills-like 先下发工具名称与描述，再下发参数；full 一次性下发完整参数。",
+                        "condition": {
+                            "agent_runner.runner_type": "local",
+                        },
+                    },
+                    "agent_runner.config.misc.follow_up_mode": {
+                        "description": "生成中收到消息的处理方式",
+                        "type": "string",
+                        "options": ["steer", "queue"],
+                        "labels": ["插话（Steer）", "排队（Queue）"],
+                        "hint": "steer 会取消当前请求并将新消息并入当前轮；queue 会等待当前轮结束后再作为新的一轮处理。",
                         "condition": {
                             "agent_runner.runner_type": "local",
                         },
@@ -4995,6 +4993,15 @@ CONFIG_METADATA_3 = {
                             "provider_ltm_settings.image_caption": True,
                         },
                     },
+                    "provider_ltm_settings.image_caption_prompt": {
+                        "description": "群聊图片转述提示词",
+                        "type": "text",
+                        "hint": "仅用于自动描述群聊记录中的图片。默认跟随通用图片转述提示词，清空后恢复跟随。",
+                        "condition": {
+                            "provider_ltm_settings.group_icl_enable": True,
+                            "provider_ltm_settings.image_caption": True,
+                        },
+                    },
                     "provider_ltm_settings.image_caption_scope": {
                         "description": "群聊图片转述范围",
                         "type": "string",
@@ -5129,7 +5136,7 @@ CONFIG_METADATA_3["ai_group"]["metadata"]["btw"] = {
         "btw.work_loop.read_only": {
             "description": "工作循环只读",
             "type": "bool",
-            "hint": "默认开启。开启后工作循环只保留读取与搜索能力，Shell、Python、写文件、浏览器和 MCP 写入工具都会被移除，写操作改由第三方编码代理在任务目录中执行。此设置只收紧能力，不授予任何权限。",
+            "hint": "默认开启。移除 Shell、Python、直接文件写入、浏览器和 MCP 写入工具。满足授权条件时仍可委派写入。此设置不会额外授予权限。",
             "condition": {"btw.work_loop.enabled": True},
         },
         "btw.work_loop.report_via_conversation": {
@@ -5147,7 +5154,7 @@ CONFIG_METADATA_3["ai_group"]["metadata"]["btw"] = {
         "btw.work_loop.coding_agents": {
             "description": "第三方编码代理",
             "type": "list",
-            "hint": "可委派写入任务的本地 CLI 代理（如 Claude Code、Codex、OpenCode）。每项包含 id、type、command、模型、输出上限、权限模式与可写目录；委派会启动本地进程并写入文件，因此还要求工作循环的 Computer Use 运行时为 local，并通过 tool.local_exec 与 tool.file_write 的授权。Claude Code 以非交互方式（-p）运行，没有终端可以回答权限询问：acceptEdits 只自动放行编辑，需要跑 shell 命令的任务会一直等到超时，这类任务要显式选择 bypassPermissions。代理使用的 provider 由「第三方agent配置」页面统一管理，切换的是该 CLI 自己的全局配置。",
+            "hint": "可将写入任务委派给本地 CLI 代理，如 Claude Code、Codex 或 OpenCode。请设置代理 ID、命令、模型、输出上限、权限模式和可写目录。工作循环的 Computer Use 运行时须为 local，并获得 tool.local_exec 和 tool.file_write 授权。Claude Code 以非交互模式运行，遇到需要确认的命令可能超时。全局切换只修改本机 CLI 配置，代理已有的独立预设仍会保留。",
             "_special": "select_coding_agents",
             # The editor is a list of cards, one per agent; half of a row is
             # not enough to lay one out.

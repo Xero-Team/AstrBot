@@ -13,6 +13,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.utils.plugin_scope import current_plugin_id, plugin_scope
 from astrbot.core.utils.session_waiter import (
     SessionController,
     SessionWaiterRegistry,
@@ -31,6 +32,27 @@ def _event(text: str = "next", *, private: bool = True) -> AstrMessageEvent:
         PlatformMetadata(id="test", name="test", description="Test"),
         "session",
     )
+
+
+@pytest.mark.asyncio
+async def test_session_waiter_restores_registering_plugin_scope():
+    registry = SessionWaiterRegistry()
+    owners = []
+
+    async def reply(controller, event):
+        owners.append(current_plugin_id.get())
+        controller.stop()
+
+    with plugin_scope("alice/first"):
+        wait = registry.start_wait(_event(), reply, timeout_seconds=30)
+    try:
+        with plugin_scope("bob/second"):
+            assert await registry.dispatch(_event()) is True
+            assert current_plugin_id.get() == "bob/second"
+        assert owners == ["alice/first"]
+    finally:
+        wait.close()
+        await registry.terminate()
 
 
 @pytest.mark.asyncio
@@ -226,3 +248,54 @@ async def test_waking_stage_does_not_stop_admitted_waiter(monkeypatch):
 
     assert event.is_wake is True
     assert event.is_stopped() is False
+
+
+@pytest.mark.asyncio
+async def test_start_wait_registers_before_handler_and_close_releases():
+    registry = SessionWaiterRegistry()
+    event = _event("next")
+    handler = AsyncMock()
+    wait = registry.start_wait(event, handler, timeout_seconds=30)
+    assert registry.has_active_waiter(event)
+    assert wait.future.done() is False
+    handler.assert_not_awaited()
+
+    wait.close()
+    assert registry.has_active_waiter(event) is False
+    assert registry._sessions == {} and registry._filters == []
+    assert await wait.future is None
+
+    wait.close()
+    assert registry._sessions == {} and registry._filters == []
+    await registry.terminate()
+
+
+@pytest.mark.asyncio
+async def test_closing_superseded_wait_keeps_newer_wait_active():
+    registry = SessionWaiterRegistry()
+    event = _event("next")
+    first = registry.start_wait(event, AsyncMock(), timeout_seconds=30)
+    second_handler = AsyncMock()
+    second = registry.start_wait(event, second_handler, timeout_seconds=30)
+
+    first.close()
+    assert registry.has_active_waiter(event)
+    assert await registry.dispatch(event) is True
+    second_handler.assert_awaited_once()
+
+    second.close()
+    assert registry.has_active_waiter(event) is False
+    await registry.terminate()
+
+
+@pytest.mark.asyncio
+async def test_start_wait_timeout_completes_future_and_close_cleans_up():
+    registry = SessionWaiterRegistry()
+    event = _event("next")
+    wait = registry.start_wait(event, AsyncMock(), timeout_seconds=0.01)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(wait.future, timeout=1)
+    wait.close()
+    assert registry.has_active_waiter(event) is False
+    await registry.terminate()

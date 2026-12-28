@@ -40,12 +40,15 @@ from astrbot.core.message.components import (
     Reply,
     Shake,
     Share,
+    Unknown,
     Video,
     Xml,
 )
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
 from astrbot.core.message.qq_face import format_qq_face
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.utils.active_event_registry import ActiveEventRegistry
+from astrbot.core.utils.media_utils import EventMediaStore
 from astrbot.core.utils.metrics import MetricsSink
 from astrbot.core.utils.task_utils import create_tracked_task
 from astrbot.core.utils.trace import TraceSpan
@@ -73,13 +76,18 @@ class _LazyExtraValue:
 streaming_response_event: ContextVar[AstrMessageEvent | None] = ContextVar(
     "streaming_response_event", default=None
 )
+# Interrupted streaming submissions stay readable by the response stage.
+STREAMING_DELIVERY_ATTEMPTS_EXTRA = "streaming_delivery_attempts"
 current_message_event: ContextVar[AstrMessageEvent | None] = ContextVar(
     "current_message_event", default=None
 )
 
 
 @contextmanager
-def event_context(event: AstrMessageEvent) -> Iterator[None]:
+def event_context(
+    event: AstrMessageEvent,
+    active_event_registry: ActiveEventRegistry | None = None,
+) -> Iterator[None]:
     """Bind the current event for event-scoped context lookups.
 
     The event keeps ownership of registration and background tasks, while this
@@ -88,6 +96,8 @@ def event_context(event: AstrMessageEvent) -> Iterator[None]:
 
     Args:
         event: Event to expose through ``current_message_event``.
+        active_event_registry: Runtime registry that can defer temp cleanup while
+            the event still owns background tasks.
 
     Yields:
         Control while the event is the current message event.
@@ -104,7 +114,10 @@ def event_context(event: AstrMessageEvent) -> Iterator[None]:
             if not event.get_extra("btw_detached_work"):
                 cleanup = getattr(event, "cleanup_temporary_local_files", None)
                 if cleanup is not None:
-                    cleanup()
+                    if active_event_registry is not None:
+                        active_event_registry.cleanup_or_defer_temp_files(event)
+                    else:
+                        cleanup()
         finally:
             event._execution_active = False
             current_message_event.reset(event_token)
@@ -218,6 +231,7 @@ class AstrMessageEvent(abc.ABC):
         """是否在此消息事件中禁止默认的 LLM 请求"""
         self._temporary_local_files: list[str] = []
         """Temporary local files created during this event and safe to delete when it finishes."""
+        self._media = EventMediaStore()
         self._background_tasks: set[asyncio.Task] = set()
         """Tasks retained by this event until its owning platform binds them."""
         self._metrics: MetricsSink | None = None
@@ -252,7 +266,10 @@ class AstrMessageEvent(abc.ABC):
             return
         create_tracked_task(
             self._background_tasks,
-            metrics.record_platform_event(platform_id=self.platform_meta.name),
+            metrics.record_platform_event(
+                platform_id=self.platform_meta.id or self.platform_meta.name,
+                platform_type=self.platform_meta.name,
+            ),
             name=name,
         )
 
@@ -476,6 +493,8 @@ class AstrMessageEvent(abc.ABC):
             self._temporary_local_files.remove(path)
 
     def cleanup_temporary_local_files(self) -> None:
+        if media := getattr(self, "_media", None):
+            media.clear()
         for path in getattr(self.message_obj, "temporary_file_paths", []):
             self.track_temporary_local_file(path)
         paths = list(self._temporary_local_files)
@@ -594,11 +613,17 @@ class AstrMessageEvent(abc.ABC):
         for component in chain.chain:
             if isinstance(component, (Mention, MentionAll, Reply)):
                 continue
-            if isinstance(component, Plain) and component.text:
-                text_parts.append(component.text)
-            elif isinstance(component, Markdown) and component.content:
-                text_parts.append(component.content)
-        return "".join(text_parts)
+            if isinstance(component, (Plain, Unknown)):
+                if component.text:
+                    text_parts.append(component.text)
+            elif isinstance(component, Markdown):
+                if component.content:
+                    text_parts.append(component.content)
+            elif isinstance(component, Json):
+                text_parts.append(f"{component.data}")
+            else:
+                text_parts.append(f"[{component.__class__.__name__}]")
+        return " ".join(text_parts)
 
     async def _send_streaming_fragment(
         self,

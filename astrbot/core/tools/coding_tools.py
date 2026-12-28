@@ -9,7 +9,6 @@ and the work loop gets back a report it can turn into an answer.
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import Field
@@ -38,43 +37,25 @@ NO_AGENT_REPLY = (
 )
 
 
-def _relative_artifacts(workspace: Path, root: Path, artifacts: list[str]) -> list[str]:
-    """Return the run's artifacts relative to the configured workspace root.
-
-    The report this list ends up in is delivered to the user, so it must not
-    spell out where AstrBot keeps its data on this host.  The task folder's own
-    place inside the root is kept, because that is the part the user needs to
-    find the files.
-    """
-    relative: list[str] = []
-    for artifact in artifacts:
-        path = workspace / artifact
-        try:
-            relative.append(path.relative_to(root).as_posix())
-        except ValueError:
-            # A ``project_dir`` outside the workspace root has no relative name
-            # inside it; the file's own name is still worth reporting.
-            relative.append(Path(artifact).as_posix())
-    return relative
-
-
-def _format_report(result: CodingTaskResult, agent, root: Path) -> str:
+def _format_report(result: CodingTaskResult, agent) -> str:
     """Return the report the work loop reads back as the tool's result."""
     lines = [
         f"status: {result.status}",
         f"agent: {agent.get('name')} ({agent.get('id')})",
         f"folder: {result.workspace.name}",
     ]
+    if result.summary.get("timeout_seconds"):
+        lines.append(
+            f"timeout: {result.summary['timeout_seconds']}s "
+            f"({result.summary['timeout_source']})"
+        )
     if result.exit_code is not None:
         lines.append(f"exit_code: {result.exit_code}")
     if result.detail:
         lines.append(f"detail: {result.detail}")
     if result.artifacts:
         lines.append(f"artifacts ({len(result.artifacts)}):")
-        lines.extend(
-            f"- {path}"
-            for path in _relative_artifacts(result.workspace, root, result.artifacts)
-        )
+        lines.extend(f"- {path}" for path in result.artifacts)
     else:
         lines.append("artifacts: none reported")
     if result.output:
@@ -139,6 +120,7 @@ class DelegateCodingTaskTool(FunctionTool[AstrAgentContext]):
         from astrbot.core.agent.btw.coding_agents import select_coding_agent
         from astrbot.core.agent.btw.types import WorkDelegation
 
+        started_at = asyncio.get_running_loop().time()
         event = context.context.event
         execution_context = context.context.context
         profile = execution_context.get_config(umo=event.unified_msg_origin)
@@ -174,6 +156,8 @@ class DelegateCodingTaskTool(FunctionTool[AstrAgentContext]):
                 agent,
                 workspace=workspace,
                 task=task_text,
+                tool_timeout_seconds=getattr(context, "tool_call_timeout", None),
+                started_at=started_at,
                 stop_requested=lambda: stop_requested(event),
                 on_event=record_event,
                 trace=getattr(event, "trace", None),
@@ -204,16 +188,15 @@ class DelegateCodingTaskTool(FunctionTool[AstrAgentContext]):
                 f"error: the coding agent could not be run in {workspace.name}. "
                 "Report the task as failed and say so."
             )
-        relative_artifacts = _relative_artifacts(workspace, root, result.artifacts)
         await runtime_registry.finish_work_delegation(
             event,
             result.run_id or workspace.name,
             status=result.status,
             exit_code=result.exit_code,
-            artifacts=relative_artifacts,
+            artifacts=result.artifacts,
             detail=result.detail,
             latest_action=str(result.summary.get("latest_action", "")),
             usage=result.usage,
         )
-        await runtime_registry.record_work_artifacts(event, relative_artifacts)
-        return _format_report(result, agent, root)
+        await runtime_registry.record_work_artifacts(event, result.artifacts)
+        return _format_report(result, agent)

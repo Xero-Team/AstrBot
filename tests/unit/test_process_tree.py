@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -169,6 +170,74 @@ async def test_assigner_keeps_the_child_suspended_for_required_binding(
 
     assert await assigner.assign(77, resume_on_failure=False) is False
     assert resumed == []
+
+
+@pytest.mark.asyncio
+async def test_cancelling_unarmed_binding_stops_the_whole_unbound_tree(
+    monkeypatch,
+) -> None:
+    bind_entered = threading.Event()
+    release_bind = threading.Event()
+    taskkill_calls: list[list[str]] = []
+
+    class FakeProcess:
+        pid = 4321
+
+        def __init__(self) -> None:
+            self.killed = False
+            self.waited = False
+
+        def kill(self) -> None:
+            self.killed = True
+
+        async def wait(self) -> int:
+            self.waited = True
+            return 0
+
+    process = FakeProcess()
+
+    async def fake_exec(*_argv, **_kwargs):
+        return process
+
+    def blocking_bind(_self, _pid: int) -> bool:
+        bind_entered.set()
+        assert release_bind.wait(2)
+        return False
+
+    def fake_run(argv, **_kwargs):
+        taskkill_calls.append(list(argv))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(pt, "_KERNEL32", object())
+    monkeypatch.setattr(pt.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(pt.ProcessTree, "_bind_blocking", blocking_bind)
+    monkeypatch.setattr(pt.subprocess, "run", fake_run)
+    tree = pt.ProcessTree(1)
+    spawn_task = asyncio.create_task(tree.spawn("cmd"))
+    try:
+        assert await asyncio.to_thread(bind_entered.wait, 2)
+        spawn_task.cancel()
+        # The tree stop starts while the bind thread is still blocked, so a
+        # descendant cannot escape by outrunning cancellation cleanup.
+        for _ in range(50):
+            if taskkill_calls:
+                break
+            await asyncio.sleep(0.01)
+        assert taskkill_calls
+    finally:
+        release_bind.set()
+    with pytest.raises(asyncio.CancelledError):
+        await spawn_task
+
+    assert taskkill_calls[0] == [
+        "taskkill",
+        "/F",
+        "/T",
+        "/PID",
+        "4321",
+    ]
+    assert process.killed
+    assert process.waited
 
 
 @pytest.mark.asyncio

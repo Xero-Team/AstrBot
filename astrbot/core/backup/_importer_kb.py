@@ -1,59 +1,102 @@
 import asyncio
-import re
 import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from astrbot import logger
-from astrbot.core.knowledge_base.models import KBDocument
+from astrbot.core.knowledge_base.models import KBDocument, KnowledgeBase
 from astrbot.core.utils.error_redaction import safe_error
 
-from .constants import KB_METADATA_MODELS
+from .constants import (
+    KB_METADATA_MODELS,
+    KB_VECTOR_INDEX_FILENAMES,
+    normalize_kb_id,
+    resolve_kb_root,
+    resolve_safe_kb_dir,
+)
 
 if TYPE_CHECKING:
     from astrbot.core.knowledge_base.kb_mgr import KnowledgeBaseManager
 
 
-_KB_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-
-
 def _validate_kb_id(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    kb_id = value.strip()
-    if not kb_id or kb_id in {".", ".."} or not _KB_ID_RE.fullmatch(kb_id):
-        return None
-    return kb_id
+    return normalize_kb_id(value)
 
 
-async def clear_kb_data(kb_manager: KnowledgeBaseManager | None) -> None:
-    """Clear knowledge base metadata and on-disk KB content.
+async def clear_kb_data(
+    kb_manager: KnowledgeBaseManager | None,
+    kb_root_dir: str | Path | None = None,
+) -> None:
+    """Clear KB metadata and remove active and stale KB storage directories.
+
+    Preserves ``kb.db`` (and SQLite sidecars) as well as unrelated directories
+    under the knowledge-base root that are neither registered in ``kb.db`` nor
+    recognizable KB storage directories.
 
     Args:
         kb_manager: Knowledge base manager instance.
+        kb_root_dir: Optional knowledge-base storage root override.
     """
 
     if kb_manager is None:
         return
 
+    kb_root = resolve_kb_root(kb_root_dir, getattr(kb_manager, "kb_db", None))
+    known_kb_ids: set[str] = set()
+
     async with kb_manager.kb_db.get_db() as session:
         async with session.begin():
+            result = await session.execute(select(KnowledgeBase))
+            for kb_row in result.scalars().all():
+                normalized = normalize_kb_id(kb_row.kb_id)
+                if normalized is not None:
+                    known_kb_ids.add(normalized)
             for table_name, model_class in KB_METADATA_MODELS.items():
                 await session.execute(delete(model_class))
                 logger.debug("已清空知识库表 %s", table_name)
 
-    for _kb_id, kb_helper in list(kb_manager.kb_insts.items()):
+    # Terminate and delete loaded KB instances first so file handles close.
+    for kb_id, kb_helper in list(kb_manager.kb_insts.items()):
+        normalized = normalize_kb_id(kb_id)
+        if normalized is not None:
+            known_kb_ids.add(normalized)
         try:
             await kb_helper.terminate()
-            if kb_helper.kb_dir.exists():
-                shutil.rmtree(kb_helper.kb_dir)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("清理知识库失败: %s", safe_error("", exc))
+            logger.warning("终止知识库失败: %s", safe_error("", exc))
+        target_dir = resolve_safe_kb_dir(kb_root, kb_id)
+        if target_dir is None:
+            target_dir = resolve_safe_kb_dir(kb_root, normalized)
+        if target_dir is not None and target_dir.exists():
+            try:
+                shutil.rmtree(target_dir)
+            except OSError as exc:
+                logger.warning("清理知识库目录失败: %s", safe_error("", exc))
 
     kb_manager.kb_insts.clear()
+
+    # Remove remaining stale/unloaded KB directories without touching kb.db
+    # sidecars or unrelated folders under the knowledge-base root.
+    if kb_root.is_dir():
+        for entry in kb_root.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if normalize_kb_id(entry.name) is None:
+                continue
+            is_known_kb = entry.name in known_kb_ids
+            has_kb_markers = (entry / "doc.db").is_file() or any(
+                (entry / filename).is_file() for filename in KB_VECTOR_INDEX_FILENAMES
+            )
+            if not (is_known_kb or has_kb_markers):
+                continue
+            try:
+                shutil.rmtree(entry)
+            except OSError as exc:
+                logger.warning("清理知识库目录失败: %s", safe_error("", exc))
 
 
 def _normalize_kb_document_row(row: dict[str, Any]) -> dict[str, Any]:

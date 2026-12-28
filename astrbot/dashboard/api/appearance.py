@@ -49,7 +49,7 @@ _THUMBNAIL_RESPONSE: dict[int | str, dict[str, Any]] = {
 }
 
 
-def get_service(request: Request) -> AppearanceService:
+async def get_service(request: Request) -> AppearanceService:
     return request.app.state.services.appearance
 
 

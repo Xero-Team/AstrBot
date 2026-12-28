@@ -5,12 +5,17 @@ from collections.abc import AsyncGenerator
 from astrbot import logger
 from astrbot.core.agent.llm_types import LLMResponse
 from astrbot.core.agent.message import Message
-from astrbot.core.agent.run_state import mark_work_run_failed
+from astrbot.core.agent.run_state import WORK_INTERMEDIATE_EXTRA, mark_work_run_failed
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.i18n import translate
 from astrbot.core.llm_error_messages import LLM_ERROR_CODE_EXTRA_KEY
-from astrbot.core.message.components import Json
+from astrbot.core.message.components import (
+    Json,
+    Markdown,
+    Plain,
+    Unknown,
+)
 from astrbot.core.message.message_event_result import (
     MessageChain,
     MessageEventResult,
@@ -294,7 +299,9 @@ async def _emit_agent_response(
         return
 
     if resp.type == "err" and can_buffer_llm_result and buffered_llm_chains:
-        async for chain in _emit_buffered_llm_result(buffered_llm_chains, astr_event):
+        async for chain in _emit_buffered_llm_result(
+            buffered_llm_chains, astr_event, intermediate=True
+        ):
             yield chain
 
     if stream_to_general or not agent_runner.streaming:
@@ -311,6 +318,11 @@ async def _emit_agent_response(
             if resp.type == "llm_result"
             else ResultContentType.GENERAL_RESULT
         )
+        if astr_event.get_extra("btw_loop") == "work":
+            astr_event.set_extra(
+                WORK_INTERMEDIATE_EXTRA,
+                resp.type == "llm_result" and bool(resp.data.get("has_tool_calls")),
+            )
         astr_event.set_result(
             MessageEventResult(
                 chain=response_chain.chain,
@@ -326,15 +338,32 @@ async def _emit_agent_response(
         chain = resp.data["chain"]
         if chain.type != "reasoning" or show_reasoning:
             yield chain
+        return
+
+    if resp.type == "llm_result":
+        final_chain = resp.data.get("chain")
+        if isinstance(final_chain, MessageChain):
+            # Text deltas already reached the stream; only structured
+            # components such as media are still missing from the delivery.
+            unstreamed = [
+                component
+                for component in final_chain.chain
+                if not isinstance(component, (Plain, Unknown, Markdown))
+            ]
+            if unstreamed:
+                yield MessageChain(chain=unstreamed, type=final_chain.type)
 
 
 async def _emit_buffered_llm_result(
-    buffered_llm_chains: list[MessageChain], astr_event
+    buffered_llm_chains: list[MessageChain], astr_event, *, intermediate: bool = False
 ) -> AsyncGenerator[MessageChain]:
     """Emit buffered ordinary LLM output as a single durable result."""
     merged_chain = _merge_buffered_llm_chains(buffered_llm_chains)
     if merged_chain is None:
         return
+    if astr_event.get_extra("btw_loop") == "work":
+        # A flush before an error still belongs to the tool preamble.
+        astr_event.set_extra(WORK_INTERMEDIATE_EXTRA, intermediate)
     astr_event.set_result(
         MessageEventResult(
             chain=merged_chain.chain,
@@ -387,6 +416,7 @@ async def run_agent(
     agent_runner._step_budget_max = max_step
     agent_runner._step_budget_used = 0
     agent_runner._step_budget_notified = set()
+    agent_runner._stream_to_general = stream_to_general
     astr_event = agent_runner.run_context.context.event
     tool_name_by_call_id: dict[str, str] = {}
     buffered_llm_chains: list[MessageChain] = []
@@ -478,6 +508,12 @@ async def run_agent(
 
         # The step limit can end the loop while the runner never reaches DONE.
         # Emit whatever was buffered; an aborted run returns before this point.
+        if (
+            astr_event.get_extra("btw_loop") == "work"
+            and not agent_runner.done()
+            and not _should_stop_agent(astr_event)
+        ):
+            mark_work_run_failed(astr_event)
         if can_buffer_llm_result:
             async for chain in _emit_buffered_llm_result(
                 buffered_llm_chains, astr_event
@@ -493,7 +529,7 @@ async def run_agent(
         mark_work_run_failed(astr_event)
         if can_buffer_llm_result and buffered_llm_chains:
             async for chain in _emit_buffered_llm_result(
-                buffered_llm_chains, astr_event
+                buffered_llm_chains, astr_event, intermediate=True
             ):
                 yield chain
         error_chain = build_agent_error_chain(astr_event)
@@ -513,7 +549,8 @@ async def run_agent(
                 safe_error("", hook_error),
             )
 
-        if agent_runner.streaming:
+        detached = astr_event.get_extra("btw_detached_work")
+        if agent_runner.streaming and not (stream_to_general and detached):
             yield error_chain
         else:
             astr_event.set_result(
@@ -522,6 +559,10 @@ async def run_agent(
                     type=error_chain.type,
                 )
             )
+            if detached:
+                # Detached requests replay delivery only when the executor yields.
+                astr_event.set_extra(WORK_INTERMEDIATE_EXTRA, False)
+                yield error_chain
     finally:
         stats = getattr(agent_runner, "stats", None)
         if stats is not None:

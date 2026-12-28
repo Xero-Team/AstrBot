@@ -617,6 +617,7 @@ export interface BaseStatsData {
   platform_count: number;
   platform: Array<{
     name: string;
+    platform_type: string;
     count: number;
     timestamp: number;
   }>;

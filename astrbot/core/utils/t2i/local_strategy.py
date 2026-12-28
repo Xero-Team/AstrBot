@@ -14,12 +14,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
 from .runtime_stats import RenderResult, T2iRuntimeStats
 from .template_manager import TemplateManager, public_template_name
-from .template_runtime import (
-    SHIKI_RUNTIME_TEMPLATE_PATTERN,
-    get_shiki_runtime,
-    inject_shiki_runtime,
-    render_markdown,
-)
+from .template_runtime import prepare_shiki_runtime, render_markdown
 
 try:
     from playwright._impl._errors import TargetClosedError
@@ -152,8 +147,8 @@ class HtmlRenderer:
 
     @staticmethod
     def _prepare_template_sync(tmpl_str: str, tmpl_data: dict) -> tuple[str, dict]:
-        if SHIKI_RUNTIME_TEMPLATE_PATTERN.search(tmpl_str):
-            tmpl_data = {"shiki_runtime": get_shiki_runtime()} | tmpl_data
+        """Keep the runtime in template data so Jinja can cache the template."""
+        tmpl_str, tmpl_data = prepare_shiki_runtime(tmpl_str, tmpl_data)
         if (
             "text" in tmpl_data
             and "rendered_html" not in tmpl_data
@@ -162,7 +157,6 @@ class HtmlRenderer:
             tmpl_data = {
                 "rendered_html": render_markdown(str(tmpl_data["text"])),
             } | tmpl_data
-        tmpl_str = inject_shiki_runtime(tmpl_str)
         return tmpl_str, tmpl_data
 
     @staticmethod

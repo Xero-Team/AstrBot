@@ -21,7 +21,10 @@ import {
   askForConfirmation as askForConfirmationDialog,
   useConfirmDialog,
 } from '@/utils/confirmDialog';
-import { getPlatformIcon } from '@/utils/platformUtils';
+import {
+  ensurePlatformLogosLoaded,
+  getPlatformIcon,
+} from '@/utils/platformUtils';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 
 type UmoInfo = {
@@ -264,6 +267,7 @@ watch([selectedBotIds, selectedTypes, sortValue, groupBySession], () => {
 });
 
 onMounted(async () => {
+  void ensurePlatformLogosLoaded();
   document.addEventListener('keydown', handleWorkspaceKeydown);
   await Promise.all([fetchFilterOptions(), fetchConversations()]);
 });
@@ -1375,6 +1379,7 @@ function changePage(nextPage: number) {
 <style scoped>
 .conversation-workspace {
   --workspace-card: #f5f6f7;
+  --workspace-sheet: #f5f6f7;
   --workspace-surface: rgb(var(--v-theme-surface));
   --workspace-muted: rgba(var(--v-theme-on-surface), 0.58);
   --workspace-subtle: rgba(var(--v-theme-on-surface), 0.08);
@@ -1385,6 +1390,8 @@ function changePage(nextPage: number) {
 
 .conversation-workspace.is-dark {
   --workspace-card: rgba(var(--v-theme-on-surface), 0.06);
+  /* Mobile sheets are fixed overlays over the list, so they need an opaque surface. */
+  --workspace-sheet: rgb(var(--v-theme-surface));
   --workspace-surface: rgba(var(--v-theme-on-surface), 0.035);
   --workspace-subtle: rgba(var(--v-theme-on-surface), 0.1);
 }
@@ -2029,6 +2036,7 @@ function changePage(nextPage: number) {
   }
 
   .workspace-grid--preview .preview-panel {
+    background: var(--workspace-sheet);
     border-radius: 20px;
     bottom: max(8px, env(safe-area-inset-bottom));
     box-shadow: 0 18px 52px rgba(0, 0, 0, 0.24);
@@ -2055,6 +2063,7 @@ function changePage(nextPage: number) {
   }
 
   .filter-panel {
+    background: var(--workspace-sheet);
     border-radius: 20px 20px 0 0;
     bottom: 0;
     box-shadow: 0 -14px 40px rgba(0, 0, 0, 0.18);
@@ -2084,7 +2093,7 @@ function changePage(nextPage: number) {
   }
 
   .mobile-filter-footer {
-    background: var(--workspace-card);
+    background: var(--workspace-sheet);
     bottom: calc(-16px - env(safe-area-inset-bottom));
     display: block;
     margin: 18px -18px 0;

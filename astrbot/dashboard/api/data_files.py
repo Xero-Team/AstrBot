@@ -42,7 +42,7 @@ _BINARY_FILE_RESPONSE: dict[int | str, dict[str, Any]] = {
 }
 
 
-def get_service(request: Request) -> DataFileService:
+async def get_service(request: Request) -> DataFileService:
     return request.app.state.services.data_files
 
 

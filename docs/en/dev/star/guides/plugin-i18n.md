@@ -19,7 +19,7 @@ yield event.plain_result(text)
 ```text
 your_plugin/
   metadata.yaml
-  _conf_schema.json
+  config.schema.json
   .astrbot-plugin/
     i18n/
       zh-CN.json
@@ -31,7 +31,7 @@ AstrBot supports only `zh-CN.json` and `en-US.json`. Each file must contain a JS
 When the current locale has no translation, a field is missing, or the locale file does not exist, AstrBot falls back to the default text:
 
 - Plugin names, card short descriptions, and descriptions fall back to `display_name`, `short_desc`, and `desc` in `metadata.yaml`.
-- Configuration text falls back to `description` and `hint` in `_conf_schema.json`.
+- Configuration text falls back to `description` and `hint` in `config.schema.json`.
 
 ## Metadata
 
@@ -49,9 +49,9 @@ When the current locale has no translation, a field is missing, or the locale fi
 
 ## Configuration
 
-`config` overrides text from `_conf_schema.json`. The structure is nested by configuration item name.
+`config` overrides text from `config.schema.json`. The structure is nested by configuration item name.
 
-Example `_conf_schema.json`:
+Example `config.schema.json`:
 
 ```json
 {
@@ -124,7 +124,7 @@ Titles and descriptions for plugin Dashboard Pages (custom WebUI pages a plugin 
 
 ## Nested Configuration
 
-For `object` items in `_conf_schema.json`, translations use the same nested field structure.
+For `object` items in `config.schema.json`, translations use the same nested field structure.
 
 ```json
 {

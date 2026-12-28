@@ -956,6 +956,71 @@ async def test_background_wakeup_honors_explicit_runtime_and_safety_mode(
 
 
 @pytest.mark.asyncio
+async def test_background_wakeup_inherits_targetless_delivery_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured: dict = {}
+
+    async def _fake_get_session_conv(**_kwargs):
+        return SimpleNamespace(history="[]")
+
+    async def _fake_build_main_agent(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(agent_runner=_DoneRunner())
+
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.main_agent.request._get_session_conv",
+        _fake_get_session_conv,
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.main_agent.builder.build_main_agent",
+        _fake_build_main_agent,
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tool_executor.persist_agent_history",
+        AsyncMock(),
+    )
+
+    context = SimpleNamespace(
+        active_event_registry=ActiveEventRegistry(),
+        get_config=lambda **_kwargs: {
+            "provider_settings": {},
+            "agent_runner": {"runner_type": "local", "config": {}},
+        },
+        get_llm_tool_manager=lambda: SimpleNamespace(
+            get_builtin_tool=lambda _tool_cls: FunctionTool(
+                name="send_message_to_user",
+                description="send",
+                parameters={"type": "object", "properties": {}},
+            )
+        ),
+        conversation_manager=SimpleNamespace(),
+        preferences=None,
+    )
+    event = _DummyEvent([])
+    event.targetless = True
+    event.subject = None
+    event.resource = None
+    event.auth_context = None
+    run_context = ContextWrapper(
+        context=SimpleNamespace(event=event, context=context),
+        tool_call_timeout=60,
+    )
+
+    await FunctionToolExecutor._wake_main_agent_for_background_result(
+        run_context,
+        task_id="task-id",
+        tool_name="long_tool",
+        result_text="ok",
+        tool_args={},
+        note="task finished",
+        summary_name="BackgroundTask",
+    )
+
+    assert captured["event"].targetless is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("misc_config", "expected_max_step"),
     [
@@ -1257,6 +1322,78 @@ async def test_execute_background_redacts_failure_text(
     assert "internal.example.test" not in result_text
     assert "user:pass" not in result_text
     assert "token=secret" not in result_text
+
+
+@pytest.mark.asyncio
+async def test_background_tool_denied_by_authorization_is_not_scheduled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    started = asyncio.Event()
+
+    async def fake_execute_background(cls, tool, run_context, task_id, **tool_args):
+        started.set()
+
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_execute_background",
+        classmethod(fake_execute_background),
+    )
+    handler = AsyncMock(return_value="done")
+    tool = FunctionTool(
+        name="background-tool",
+        description="run in the background",
+        parameters={"type": "object", "properties": {}},
+        handler=handler,
+        is_background_task=True,
+        required_actions=("session.read",),
+    )
+    run_context = _build_run_context()
+    run_context.context.context.authorization = SimpleNamespace(
+        authorize=AsyncMock(return_value=SimpleNamespace(allowed=False))
+    )
+
+    results = [
+        result async for result in FunctionToolExecutor.execute(tool, run_context)
+    ]
+
+    assert "Permission denied" in results[0].content[0].text
+    assert not run_context.context.context.active_event_registry._background_tasks
+    assert not started.is_set()
+    handler.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_background_tool_copies_run_context_before_spawning(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured: dict = {}
+    finished = asyncio.Event()
+
+    async def fake_execute_background(cls, tool, run_context, task_id, **tool_args):
+        captured["run_context"] = run_context
+        finished.set()
+
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_execute_background",
+        classmethod(fake_execute_background),
+    )
+    tool = FunctionTool(
+        name="background-tool",
+        description="run in the background",
+        parameters={"type": "object", "properties": {}},
+        handler=AsyncMock(return_value="done"),
+        is_background_task=True,
+        required_actions=("session.read",),
+    )
+    run_context = _build_run_context()
+    run_context.context.context.background_tasks = set()
+
+    async for _ in FunctionToolExecutor.execute(tool, run_context):
+        pass
+
+    await asyncio.wait_for(finished.wait(), timeout=1)
+    assert captured["run_context"] is not run_context
 
 
 @pytest.mark.asyncio

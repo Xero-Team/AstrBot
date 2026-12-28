@@ -38,7 +38,10 @@ async def test_readyz_reports_ready_after_startup(
     assert response.json() == {"status": "ready"}
 
 
-def test_health_probes_stay_out_of_the_versioned_schema(asgi_app: FastAPI) -> None:
+@pytest.mark.asyncio
+async def test_health_probes_stay_out_of_the_versioned_schema(
+    asgi_app: FastAPI,
+) -> None:
     paths = asgi_app.openapi().get("paths", {})
 
     assert "/healthz" not in paths

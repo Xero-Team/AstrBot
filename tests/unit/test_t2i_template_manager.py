@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from astrbot.core.utils.t2i import template_manager
+from astrbot.core.utils.t2i.local_strategy import HtmlRenderer
 from astrbot.core.utils.t2i.template_manager import TemplateManager
 
 
@@ -54,6 +55,61 @@ def test_reset_default_template_removes_core_overrides_only(template_paths):
 
     assert manager.get_template("base") == "builtin base.html"
     assert manager.get_template("custom") == "custom"
+
+
+def test_shiki_runtime_is_supplied_only_when_needed_and_outside_template() -> None:
+    """Keep plain replies small and code templates cacheable."""
+    prepare = HtmlRenderer._prepare_template_sync
+    base = (Path(template_manager.__file__).parent / "template/base.html").read_text(
+        encoding="utf-8"
+    )
+    plain = {"text": "Some **Markdown** with `inline code`"}
+    code = {"text": "```python\nprint(42)\n```", "version": "v1"}
+    assert prepare("{{ text }}", code) == ("{{ text }}", code)
+
+    plain_template, plain_data = prepare(base, plain)
+    assert plain_template == base
+    assert "shiki_runtime" not in plain_data
+    assert "rendered_html" in plain_data
+
+    template, data = prepare(base, code)
+    placeholder = (
+        '<script id="astrbot-t2i-shiki-runtime">{{ shiki_runtime | safe }}</script>'
+    )
+    assert template == base.replace("</head>", f"{placeholder}</head>")
+    runtime = data["shiki_runtime"]
+    assert "AstrBotT2IShiki" in runtime
+    assert data["text"] == code["text"]
+    assert "rendered_html" in data
+
+    explicit = "<script>{{- shiki_runtime | safe -}}</script>"
+    assert prepare(explicit, plain) == (explicit, {**plain, "shiki_runtime": runtime})
+
+    # Caller-provided shiki_runtime must not override the trusted bundle,
+    # and insertion inside a Jinja raw block must close/reopen the raw block.
+    raw_tmpl = "{% raw %}<head></head>{% endraw %}AstrBotT2IShiki"
+    raw_prepared, raw_data = prepare(
+        raw_tmpl, {"text": "```py\n1\n```", "shiki_runtime": "alert(1)"}
+    )
+    assert f"{{% endraw %}}{placeholder}{{% raw %}}</head>" in raw_prepared
+    assert raw_data["shiki_runtime"] == runtime
+
+    nested_blockquote = {"text": "> >     indented code"}
+    assert prepare(base, nested_blockquote)[0] != base
+
+    for markdown in (
+        "intro\n>     x = 1",
+        "\n>     x = 1",
+        "# heading\n>     x = 1",
+        "- item\n>     x = 1",
+        "-     code = 1",
+        "1.     code = 1",
+        "> -     code = 1",
+        "- >     code = 1",
+    ):
+        assert prepare(base, {"text": markdown})[0] != base
+
+    assert prepare(base, {"text": "just     spaces"})[0] == base
 
 
 def test_builtin_base_template_stays_offline():

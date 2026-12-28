@@ -107,19 +107,19 @@ def test_platform_templates_prioritize_current_adapters_without_public_defaults(
     ]
 
     assert list(templates)[:9] == [
-        "QQ 官方机器人(Websocket, 推荐)",
-        "QQ 官方机器人(Webhook)",
+        "QQ 官方机器人（Websocket, 推荐）",
+        "QQ 官方机器人（Webhook）",
         "OneBot v11",
-        "飞书(Lark)",
+        "飞书（Lark）",
         "个人微信",
         "企业微信智能机器人",
-        "企业微信(含微信客服)",
+        "企业微信（含微信客服）",
         "微信公众平台",
-        "钉钉(DingTalk)",
+        "钉钉（DingTalk）",
     ]
     assert templates["OneBot v11"]["ws_reverse_host"] == "127.0.0.1"
     assert templates["企业微信智能机器人"]["callback_server_host"] == "127.0.0.1"
-    assert templates["企业微信(含微信客服)"]["callback_server_host"] == "127.0.0.1"
+    assert templates["企业微信（含微信客服）"]["callback_server_host"] == "127.0.0.1"
     assert templates["微信公众平台"]["callback_server_host"] == "127.0.0.1"
 
 

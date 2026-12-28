@@ -127,6 +127,28 @@ describe('CodingAgentsEditor', () => {
     wrapper.unmount();
   });
 
+  it('shows the effective delegation timeout when either limit is shorter', async () => {
+    const wrapper = mountEditor([claudeAgent]);
+    expect(wrapper.get('.coding-agents-editor__timeout').text()).toContain(
+      '120 seconds',
+    );
+    await wrapper.setProps({
+      configRoot: {
+        agent_runner: { config: { misc: { tool_call_timeout: 45 } } },
+      },
+    });
+    expect(wrapper.get('.coding-agents-editor__timeout').text()).toContain(
+      '45 seconds',
+    );
+    await wrapper.setProps({
+      modelValue: [{ ...claudeAgent, timeout_seconds: 20 }],
+    });
+    expect(wrapper.get('.coding-agents-editor__timeout').text()).toContain(
+      '20 seconds',
+    );
+    wrapper.unmount();
+  });
+
   it('emits the whole normalized list once, and only after an edit', async () => {
     const wrapper = mountEditor([claudeAgent]);
     expect(wrapper.emitted('update:modelValue')).toBeFalsy();
@@ -261,6 +283,64 @@ describe('CodingAgentsEditor', () => {
     wrapper.unmount();
   });
 
+  it('keeps the focused ID field through edits, duplicate IDs and a move', async () => {
+    const wrapper = mountEditor([claudeAgent, { ...claudeAgent, id: 'other' }]);
+    const selector = '.coding-agents-editor__id input';
+    const input = wrapper.get(selector);
+    const element = input.element as HTMLInputElement;
+    element.focus();
+    for (const value of ['x', 'xy', '', 'other', 'renamed']) {
+      await input.setValue(value);
+      await wrapper.setProps({ modelValue: lastEmitted(wrapper) });
+      expect(document.activeElement).toBe(element);
+      expect(element.value).toBe(value);
+    }
+    await wrapper.get('.coding-agents-editor__move-down').trigger('click');
+    const moved = lastEmitted(wrapper);
+    await wrapper.setProps({ modelValue: moved });
+    expect(wrapper.findAll(selector)[1].element).toBe(element);
+    expect(document.activeElement).toBe(element);
+    expect(Reflect.ownKeys(moved[1])).toEqual(Reflect.ownKeys(claudeAgent));
+    await wrapper.findAll('.coding-agents-editor__move-up')[1].trigger('click');
+    await wrapper.setProps({ modelValue: lastEmitted(wrapper) });
+    expect(wrapper.findAll(selector)[0].element).toBe(element);
+    expect(document.activeElement).toBe(element);
+    wrapper.unmount();
+  });
+
+  it('preserves file presets until confirmed for an individual agent', async () => {
+    const confirm = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const presets = {
+      active_provider: 'p',
+      providers: [{ id: 'p', model: 'model' }],
+    };
+    const second = { ...claudeAgent, id: 'other', ...presets };
+    const wrapper = mountWithVuetify(CodingAgentsEditor, {
+      props: { modelValue: [{ ...claudeAgent, ...presets }, second] },
+      global: { provide: { $confirm: confirm } },
+    });
+    await wrapper.get('.coding-agents-editor__name input').setValue('First');
+    await wrapper.setProps({ modelValue: lastEmitted(wrapper) });
+    expect(lastEmitted(wrapper)[0]).toMatchObject(presets);
+    expect(lastEmitted(wrapper)[1]).toEqual(second);
+    const clear = wrapper.get('.coding-agents-editor__clear-presets');
+    await clear.trigger('click');
+    expect(wrapper.emitted('update:modelValue')).toHaveLength(1);
+    await clear.trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(confirm).toHaveBeenCalledWith({
+      message: expect.stringContaining('First'),
+    });
+    expect(lastEmitted(wrapper)).toEqual([
+      { ...claudeAgent, name: 'First' },
+      second,
+    ]);
+    wrapper.unmount();
+  });
+
   it('projects a malformed entry the way the backend would read it', async () => {
     const wrapper = mountEditor([
       {
@@ -273,10 +353,6 @@ describe('CodingAgentsEditor', () => {
         env: ['oops'],
         timeout_seconds: 'x',
         max_output_chars: 5,
-        // Fields this editor stopped owning: a save has to drop them, or a
-        // profile would keep an invisible preset alive.
-        active_provider: 'p',
-        providers: [{ id: 'p', base_url: 'https://gw.example' }],
       },
     ]);
 

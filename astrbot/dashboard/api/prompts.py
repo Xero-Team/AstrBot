@@ -19,7 +19,7 @@ from .auth import AuthContext, require_scope
 router = APIRouter(tags=["Prompts"])
 
 
-def get_service(request: Request) -> PromptService:
+async def get_service(request: Request) -> PromptService:
     return request.app.state.services.prompts
 
 

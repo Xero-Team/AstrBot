@@ -56,11 +56,12 @@ OpenCode Go 提供 Chat Completions、Messages 和 Responses 三条协议。WebU
 | OpenCode Go Messages         | `/v1/messages`         | MiniMax、Qwen                                |
 | OpenCode Go Responses        | `/v1/responses`        | Grok、GPT 5.6 Luna、Muse Spark               |
 
-| 字段 / 行为          | 默认值                              | 说明                                                                                                                         |
-| -------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `api_base`           | `https://opencode.ai/zen/go/v1`     | 三条类型共用。Messages 适配器会去掉末尾 `/v1`，SDK 仍请求 `/v1/messages`。                                                   |
-| `User-Agent`         | `AstrBot/<version>`                 | 运行时在空值时填入当前版本；操作员填写了非空自定义 User-Agent 时保留。                                                       |
-| `x-opencode-session` | `astrbot-<32 hex>` 或 `astrbot-aux` | 对话请求对 `session_id` 做 SHA-256 后取前 32 位十六进制。缺失、空白、`get_models()` 以及对话外的辅助调用使用 `astrbot-aux`。 |
+| 字段 / 行为          | 默认值                                                                                                      | 说明                                                                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api_base`           | Chat 为 `https://opencode.ai/inference/go/openai/v1`；Messages/Responses 为 `https://opencode.ai/zen/go/v1` | Chat 的模型发现推导为 `/inference/go/v1/models`。Messages 适配器会去掉末尾 `/v1`，SDK 仍请求 `/v1/messages`。已保存的 `/zen/go/v1` Chat 覆盖值不会自动改写，并继续使用 `/models` 推导。 |
+| `User-Agent`         | `AstrBot/<version>`                                                                                         | 运行时在空值时填入当前版本；操作员填写了非空自定义 User-Agent 时保留。                                                                                                                  |
+| `x-opencode-session` | `astrbot-<32 hex>` 或 `astrbot-aux`                                                                         | 对话请求对 `session_id` 做 SHA-256 后取前 32 位十六进制。缺失、空白、`get_models()` 以及对话外的辅助调用使用 `astrbot-aux`。                                                            |
+| Embedding 预设       | `https://opencode.ai/inference/go/openai/v1`                                                                | OpenCode Go Embedding 通过 `openai_embedding` 适配器使用 `text-embedding-3-small` 和 1536 维向量。                                                                                      |
 
 Dashboard 不展示 Go Responses 的远端会话 / 后台字段（这些表单项的 `condition` 仍只匹配官方 `openai_responses`）。默认保持无状态。若在配置 JSON 中打开 `conversation` 或 `responses_background`，适配器仍会把当前会话头带到 `conversations.create`、`responses.retrieve` 和 `responses.cancel`。
 

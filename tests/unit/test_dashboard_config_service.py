@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from astrbot.core.config.astrbot_config import AstrBotConfig
+from astrbot.core.config.astrbot_config import AstrBotConfig, ConfigRevisionConflict
 from astrbot.core.platform.catalog import PlatformAdapterDescriptor, PlatformCatalog
 from astrbot.core.platform.sources.napcat.napcat_platform_adapter import (
     NAPCAT_CONFIG_METADATA,
@@ -215,6 +215,50 @@ def test_restore_never_hands_one_stored_key_to_two_entries() -> None:
     assert [item["api_key"] for item in restored["providers"]] == ["key-b", ""]
 
 
+def test_restore_never_hands_one_stored_key_to_a_duplicate_id() -> None:
+    current = {
+        "providers": [
+            {"id": "a", "api_key": "key-a"},
+            {"id": "b", "api_key": "key-b"},
+        ]
+    }
+    posted = {
+        "providers": [
+            {"id": "b", "api_key": config_service.REDACTED_SECRET_PLACEHOLDER},
+            {"id": "b", "api_key": config_service.REDACTED_SECRET_PLACEHOLDER},
+        ]
+    }
+
+    restored = config_service._restore_redacted_sensitive_config(posted, current)
+
+    assert [item["api_key"] for item in restored["providers"]] == ["key-b", ""]
+
+
+def test_restore_never_pairs_a_duplicate_id_with_the_next_stored_entry() -> None:
+    current = {
+        "providers": [
+            {"id": "a", "api_key": "key-a"},
+            {"id": "b", "api_key": "key-b"},
+            {"id": "c", "api_key": "key-c"},
+        ]
+    }
+    posted = {
+        "providers": [
+            {"id": "a", "api_key": config_service.REDACTED_SECRET_PLACEHOLDER},
+            {"id": "b", "api_key": config_service.REDACTED_SECRET_PLACEHOLDER},
+            {"id": "b", "api_key": config_service.REDACTED_SECRET_PLACEHOLDER},
+        ]
+    }
+
+    restored = config_service._restore_redacted_sensitive_config(posted, current)
+
+    assert [item["api_key"] for item in restored["providers"]] == [
+        "key-a",
+        "key-b",
+        "",
+    ]
+
+
 def test_restore_keeps_position_when_ids_do_not_name_the_entries() -> None:
     current = {"items": [{"name": "x", "api_key": "key-a"}]}
     posted = {
@@ -247,13 +291,16 @@ def test_restore_keeps_position_when_ids_do_not_name_the_entries() -> None:
     ]
 
 
-def test_profile_and_system_config_responses_redact_secrets() -> None:
-    current = {
-        "dashboard": {"jwt_secret": "jwt-secret"},
-        "provider": [{"id": "demo", "api_key": "provider-secret"}],
-        "provider_sources": [],
-        "platform": [],
-    }
+def test_profile_and_system_config_responses_redact_secrets(tmp_path) -> None:
+    current = AstrBotConfig(str(tmp_path / "profile.json"))
+    current.update(
+        {
+            "dashboard": {"jwt_secret": "jwt-secret"},
+            "provider": [{"id": "demo", "api_key": "provider-secret"}],
+            "provider_sources": [],
+            "platform": [],
+        }
+    )
     service = config_service.ConfigProfileService(
         SimpleNamespace(confs={"default": current}),
         SimpleNamespace(),
@@ -268,6 +315,323 @@ def test_profile_and_system_config_responses_redact_secrets() -> None:
     assert (
         service.get_system_config()["config"]["dashboard"]["jwt_secret"]
         == config_service.REDACTED_SECRET_PLACEHOLDER
+    )
+    before = service.get_profile("default")
+    current["dashboard"]["jwt_secret"] = "changed"
+    after = service.get_profile("default")
+    assert before["config"] == after["config"]
+    assert before["revision"] != after["revision"]
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("classifier", "confidence_threshold", -0.1),
+        ("classifier", "confidence_threshold", 2),
+        ("classifier", "confidence_threshold", False),
+        ("classifier", "confidence_threshold", float("nan")),
+        ("work_loop", "max_concurrent", 1.5),
+        ("work_loop", "max_concurrent", True),
+        ("work_loop", "max_concurrent", 0),
+        ("work_session", "max_age_seconds", 0),
+        ("work_session", "max_age_seconds", 10**12),
+        ("work_session", "max_age_seconds", "60"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_bad_btw_settings_cannot_be_persisted(tmp_path, section, key, value):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    before = path.read_bytes()
+    candidate, _ = current.edit_snapshot()
+    candidate["btw"][section][key] = value
+    with pytest.raises(DashboardValidationError, match=rf"btw\.{section}\.{key}"):
+        await config_service.save_config_async(candidate, current, is_core=True)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_failed_save_does_not_publish_settings_or_revision(tmp_path, monkeypatch):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    before = path.read_bytes()
+    initial, revision = current.edit_snapshot()
+
+    def failing_dump(*args, **kwargs):
+        raise OSError("disk unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("astrbot.core.config.astrbot_config.json.dump", failing_dump)
+        with pytest.raises(OSError, match="disk unavailable"):
+            await current.save_config_async({"btw": {"enabled": True}})
+
+    assert path.read_bytes() == before
+    assert current["btw"]["enabled"] is False
+    assert current.edit_snapshot() == (initial, revision)
+
+    # A later background save must not persist the failed settings.
+    assert await current.save_config_async()
+    stored = AstrBotConfig._load_config_dict(str(path))
+    assert stored["btw"]["enabled"] is False
+    assert current.edit_snapshot()[1] == revision
+
+
+@pytest.mark.asyncio
+async def test_failed_conditional_save_keeps_draft_revision_and_allows_retry(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    before = path.read_bytes()
+    initial, revision = current.edit_snapshot()
+
+    def failing_dump(*args, **kwargs):
+        raise OSError("disk unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("astrbot.core.config.astrbot_config.json.dump", failing_dump)
+        with pytest.raises(OSError, match="disk unavailable"):
+            await current.save_config_revision(
+                {"btw": {"enabled": True}},
+                expected_revision=revision,
+            )
+
+    assert path.read_bytes() == before
+    assert current["btw"]["enabled"] is False
+    assert current.edit_snapshot() == (initial, revision)
+
+    retried = await current.save_config_revision(
+        {"btw": {"enabled": True}},
+        expected_revision=revision,
+    )
+    assert retried is not None
+    assert retried != revision
+    assert current["btw"]["enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_reverted_edit_does_not_revive_stale_revision(tmp_path):
+    current = AstrBotConfig(str(tmp_path / "profile.json"))
+    original, stale_revision = current.edit_snapshot()
+    assert original["btw"]["enabled"] is False
+
+    changed = copy.deepcopy(original)
+    changed["btw"]["enabled"] = True
+    after_change = await current.save_config_revision(
+        changed,
+        expected_revision=stale_revision,
+    )
+    assert after_change is not None
+    assert after_change != stale_revision
+
+    reverted = copy.deepcopy(original)
+    after_revert = await current.save_config_revision(
+        reverted,
+        expected_revision=after_change,
+    )
+    assert after_revert is not None
+    assert current["btw"]["enabled"] is False
+    assert after_revert != stale_revision
+
+    stale_edit = copy.deepcopy(original)
+    stale_edit["timezone"] = "UTC"
+    with pytest.raises(ConfigRevisionConflict):
+        await current.save_config_revision(
+            stale_edit,
+            expected_revision=stale_revision,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("section", "key", "legacy_value", "corrected_value"),
+    [
+        ("classifier", "confidence_threshold", 1.5, 0.5),
+        ("work_loop", "max_concurrent", 0, 2),
+        ("work_session", "max_age_seconds", 0, 60),
+    ],
+)
+async def test_legacy_invalid_btw_values_save_unrelated_and_can_be_corrected(
+    tmp_path, section, key, legacy_value, corrected_value
+):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    current["btw"][section][key] = legacy_value
+    assert await current.save_config_async()
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+
+    profile = service.get_profile("default")
+    profile["config"]["timezone"] = "UTC"
+    await service.update_profile(
+        "default",
+        profile["config"],
+        subject="test",
+        expected_revision=profile["revision"],
+    )
+    stored = AstrBotConfig._load_config_dict(str(path))
+    assert stored["timezone"] == "UTC"
+    assert stored["btw"][section][key] == legacy_value
+
+    reloaded = service.get_profile("default")
+    corrected = copy.deepcopy(reloaded["config"])
+    corrected["btw"][section][key] = corrected_value
+    await service.update_profile(
+        "default",
+        corrected,
+        subject="test",
+        expected_revision=reloaded["revision"],
+    )
+    stored = AstrBotConfig._load_config_dict(str(path))
+    assert stored["btw"][section][key] == corrected_value
+
+    invalid = service.get_profile("default")
+    invalid["config"]["btw"][section][key] = legacy_value
+    with pytest.raises(
+        DashboardValidationError,
+        match=rf"btw\.{section}\.{key}",
+    ):
+        await service.update_profile(
+            "default",
+            invalid["config"],
+            subject="test",
+            expected_revision=invalid["revision"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_profile_revision_is_bound_to_one_snapshot_and_config_object(tmp_path):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    first, revision = current.edit_snapshot()
+    first["btw"]["enabled"] = True
+    same_read = await asyncio.gather(
+        current.save_config_revision(first, expected_revision=revision),
+        current.save_config_revision(first, expected_revision=revision),
+        return_exceptions=True,
+    )
+    saved = [value for value in same_read if isinstance(value, str)]
+    assert len(saved) == 1
+    assert sum(isinstance(value, ConfigRevisionConflict) for value in same_read) == 1
+    assert current.edit_snapshot()[1] == saved[0]
+    reloaded = AstrBotConfig(str(path))
+    with pytest.raises(ConfigRevisionConflict):
+        await reloaded.save_config_revision(first, expected_revision=saved[0])
+    await current.save_config_async()
+    assert current.edit_snapshot()[1] == saved[0]
+    await current.save_config_async({"timezone": "Europe/Paris"})
+    with pytest.raises(ConfigRevisionConflict):
+        await current.save_config_revision(first, expected_revision=saved[0])
+
+
+@pytest.fixture
+def default_profile(tmp_path):
+    current = AstrBotConfig(str(tmp_path / "profile.json"))
+    current["platform"] = [{"id": "demo", "weixin_oc_sync_buf": "first"}]
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+    return current, service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", ["first", "next"])
+async def test_background_platform_saves_leave_default_profile_editable(
+    default_profile, cursor
+):
+    current, service = default_profile
+    draft = service.get_profile("default")
+    draft["config"]["btw"]["work_session"]["max_age_seconds"] = 90
+    current["platform"][0]["weixin_oc_sync_buf"] = cursor
+    await current.save_config_async()
+    assert service.get_system_config()["revision"] == draft["revision"]
+    revision = await service.update_profile(
+        "default", draft["config"], subject="test", expected_revision=draft["revision"]
+    )
+    assert revision == service.get_profile("default")["revision"]
+    stored = AstrBotConfig._load_config_dict(current.config_path)
+    assert stored["platform"][0]["weixin_oc_sync_buf"] == cursor
+    assert stored["btw"]["work_session"]["max_age_seconds"] == 90
+    service.core_control.reload_pipeline_scheduler.assert_awaited_once_with("default")
+
+
+@pytest.mark.asyncio
+async def test_conditional_edit_keeps_managed_fields_changed_during_validation(
+    default_profile,
+):
+    current, _ = default_profile
+    managed = frozenset({"provider_sources", "provider", "platform"})
+    draft, revision = current.edit_snapshot(managed_fields=managed)
+    draft["btw"]["enabled"] = True
+    # The service may have copied these fields before awaiting a step-up.
+    for field in managed:
+        current[field] = [{"id": "new"}]
+    await current.save_config_async()
+    await current.save_config_revision(
+        draft, expected_revision=revision, managed_fields=managed
+    )
+    stored = AstrBotConfig._load_config_dict(current.config_path)
+    for field in managed:
+        assert stored[field] == [{"id": "new"}]
+    assert stored["btw"]["enabled"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("competing_edit", [False, True])
+async def test_overtaken_save_reloads_only_if_the_edit_was_persisted(
+    default_profile, monkeypatch, competing_edit
+):
+    current, service = default_profile
+    draft = service.get_profile("default")
+    draft["config"]["btw"]["work_session"]["max_age_seconds"] = 90
+    started = threading.Event()
+    release = threading.Event()
+    write = AstrBotConfig._write_config_snapshot
+
+    def block_first_write(self, snapshot, revision, indent):
+        if not started.is_set():
+            started.set()
+            assert release.wait(timeout=5)
+        return write(self, snapshot, revision, indent)
+
+    monkeypatch.setattr(AstrBotConfig, "_write_config_snapshot", block_first_write)
+    pending = asyncio.create_task(
+        service.update_profile(
+            "default",
+            draft["config"],
+            subject="test",
+            expected_revision=draft["revision"],
+        )
+    )
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        current["platform"][0]["weixin_oc_sync_buf"] = "next"
+        if competing_edit:
+            current["btw"]["work_session"]["max_age_seconds"] = 120
+        assert await current.save_config_async()
+    finally:
+        release.set()
+    reload = service.core_control.reload_pipeline_scheduler
+    if competing_edit:
+        with pytest.raises(ApiError) as conflict:
+            await pending
+        assert conflict.value.status_code == 409
+        assert conflict.value.data == {"revision_conflict": True}
+        reload.assert_not_awaited()
+    else:
+        assert await pending == service.get_system_config()["revision"]
+        reload.assert_awaited_once_with("default")
+    stored = AstrBotConfig._load_config_dict(current.config_path)
+    assert stored["platform"][0]["weixin_oc_sync_buf"] == "next"
+    assert stored["btw"]["work_session"]["max_age_seconds"] == (
+        120 if competing_edit else 90
     )
 
 
@@ -324,6 +688,10 @@ async def test_get_astrbot_config_loads_dashboard_platform_metadata(
     assert called == [True]
     assert "metadata" in result
     assert "config" in result
+    assert (
+        result["metadata"]["platform_group"]["metadata"]["platform"]["logo_tokens"]
+        == {}
+    )
 
 
 @pytest.mark.asyncio
@@ -334,27 +702,28 @@ async def test_platform_logo_refreshes_expired_cached_snapshot(
     logo = tmp_path / "logo.svg"
     logo.write_text("<svg/>", encoding="utf-8")
     token_service = SimpleNamespace(
-        check_token_expired=AsyncMock(side_effect=[True, False]),
+        check_token_expired=AsyncMock(side_effect=[True, False, False]),
         register_snapshot=AsyncMock(return_value="new-token"),
     )
     registration = SimpleNamespace(cls_type=object)
+    platform = SimpleNamespace(name="demo", logo_path=logo.name)
+    catalog = SimpleNamespace(
+        get=lambda _name: registration,
+        metadata=lambda: [platform, SimpleNamespace(name="no-logo", logo_path=None)],
+    )
     service = config_service.ConfigDisplayService(
         SimpleNamespace(),
-        SimpleNamespace(get=lambda _name: registration),
+        catalog,
         SimpleNamespace(),
         SimpleNamespace(),
         token_service,
     )
-    platform = SimpleNamespace(name="demo", logo_path=logo.name)
     service._logo_token_cache[f"{platform.name}:{platform.logo_path}"] = "old-token"
     monkeypatch.setattr(
         config_service.inspect, "getfile", lambda _cls: str(tmp_path / "adapter.py")
     )
-    templates = {platform.name: {}}
 
-    await service.register_platform_logo(platform, templates)
-
-    assert templates[platform.name]["logo_token"] == "new-token"
+    assert await service.resolve_platform_logo_token(platform) == "new-token"
     token_service.register_snapshot.assert_awaited_once_with(
         str(logo),
         ttl_seconds=3600,
@@ -362,11 +731,72 @@ async def test_platform_logo_refreshes_expired_cached_snapshot(
     cache_key = f"{platform.name}:{platform.logo_path}"
     assert service._logo_token_cache[cache_key] == "new-token"
 
-    next_templates = {platform.name: {}}
-    await service.register_platform_logo(platform, next_templates)
-
-    assert next_templates[platform.name]["logo_token"] == "new-token"
+    assert await service.resolve_platform_logo_token(platform) == "new-token"
     token_service.register_snapshot.assert_awaited_once()
+    assert (
+        await service.resolve_platform_logo_token(
+            SimpleNamespace(name="no-logo", logo_path=None)
+        )
+        is None
+    )
+    assert await service.get_platform_logo_tokens() == {"demo": "new-token"}
+
+    empty_catalog_service = config_service.ConfigDisplayService(
+        SimpleNamespace(),
+        SimpleNamespace(metadata=lambda: []),
+        SimpleNamespace(),
+        SimpleNamespace(),
+        token_service,
+    )
+    assert await empty_catalog_service.get_platform_logo_tokens() == {}
+
+
+@pytest.mark.asyncio
+async def test_get_astrbot_config_places_logo_tokens_in_platform_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    logo = tmp_path / "logo.svg"
+    logo.write_text("<svg/>", encoding="utf-8")
+    catalog = PlatformCatalog()
+    catalog.register(
+        PlatformAdapterDescriptor.create(
+            name="demo",
+            description="Demo adapter",
+            default_config_tmpl={"type": "demo"},
+            adapter_display_name="Demo",
+            logo_path=logo.name,
+            support_streaming_message=False,
+            i18n_resources=None,
+            config_metadata=None,
+        ),
+        object,
+    )
+    token_service = SimpleNamespace(
+        check_token_expired=AsyncMock(return_value=False),
+        register_snapshot=AsyncMock(return_value="logo-token"),
+    )
+    monkeypatch.setattr(
+        config_service,
+        "_ensure_dashboard_platform_metadata_loaded",
+        lambda _catalog: None,
+    )
+    monkeypatch.setattr(
+        config_service.inspect, "getfile", lambda _cls: str(tmp_path / "adapter.py")
+    )
+    service = config_service.ConfigDisplayService(
+        {},
+        catalog,
+        ProviderCatalog(),
+        SimpleNamespace(),
+        token_service,
+    )
+
+    result = await service.get_astrbot_config()
+
+    platform_metadata = result["metadata"]["platform_group"]["metadata"]["platform"]
+    assert platform_metadata["logo_tokens"] == {"demo": "logo-token"}
+    assert "logo_token" not in platform_metadata["config_template"]["demo"]
 
 
 @pytest.mark.asyncio
@@ -550,6 +980,11 @@ def test_list_bot_types_includes_supported_actions(
     result = service.list_bot_types()
 
     assert result["bot_types"][0]["supported_actions"] == ["send_poke", "send_like"]
+    assert "logo_token" not in result["bot_types"][0]
+
+    with_logo = service.list_bot_types(logo_tokens={"napcat": "logo-token"})
+
+    assert with_logo["bot_types"][0]["logo_token"] == "logo-token"
 
 
 def test_napcat_config_metadata_uses_supported_numeric_types() -> None:
@@ -1179,6 +1614,47 @@ async def test_bot_update_restores_redacted_placeholders(
     reloaded = platform_manager.reload.await_args.args[0]
     assert reloaded["token"] == "secret-token"
     assert reloaded["bot_token"] == "secret-bot-token"
+
+
+@pytest.mark.asyncio
+async def test_bot_save_drops_ui_logo_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved: list[dict] = []
+
+    async def fake_save(post_config, _current_config, is_core=False):
+        _ = is_core
+        saved.append(copy.deepcopy(post_config))
+        return True
+
+    monkeypatch.setattr(config_service, "save_config_async", fake_save)
+    platform_manager = SimpleNamespace(
+        load_platform=AsyncMock(),
+        reload=AsyncMock(),
+        terminate_platform=AsyncMock(),
+    )
+    service = config_service.BotConfigService(
+        {
+            "platform": [
+                {"id": "bot-1", "type": "webchat", "enable": True},
+            ],
+        },
+        PlatformCatalog(),
+        platform_manager,
+    )
+
+    await service.create_bot(
+        {"id": "bot-2", "type": "webchat", "enable": True, "logo_token": "tok"}
+    )
+    await service.update_bot(
+        "bot-1",
+        {"id": "bot-1", "type": "webchat", "enable": False, "logo_token": "tok"},
+    )
+
+    assert "logo_token" not in saved[0]["platform"][1]
+    assert "logo_token" not in saved[1]["platform"][0]
+    assert "logo_token" not in platform_manager.load_platform.await_args.args[0]
+    assert "logo_token" not in platform_manager.reload.await_args.args[0]
 
 
 def test_get_plugin_config_redacts_and_copies() -> None:

@@ -1,5 +1,7 @@
 """Tests for the completion report a finished work task ends with."""
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
 from astrbot.core.agent.btw import runtime_registry
@@ -17,11 +19,21 @@ from astrbot.core.agent.btw.types import (
 from astrbot.core.agent.btw.work_loop import WorkLoop
 from astrbot.core.agent.btw.work_sessions import WorkSessionManager
 from astrbot.core.agent.conversation_loop import ConversationLoop
+from astrbot.core.agent.llm_types import LLMResponse
+from astrbot.core.agent.response import AgentResponse
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.astr_agent_runtime.runner import run_agent
 from astrbot.core.message.message_event_result import (
     MessageChain,
     MessageEventResult,
     ResultContentType,
 )
+from astrbot.core.pipeline.process_stage.method.agent_sub_stages.third_party import (
+    ThirdPartyAgentSubStage,
+)
+from tests.unit.agent_sub_stage_support import FakeThirdPartyRunner
+from tests.unit.test_astr_agent_run_util import FakeEvent as RunnerEvent
+from tests.unit.test_astr_agent_run_util import FakeRunner
 
 
 class FakeEvent:
@@ -118,6 +130,176 @@ def test_a_streamed_chunk_is_left_alone():
 
 def test_a_run_without_a_result_reports_nothing():
     assert compose_work_report(FakeEvent(), None, "en-US") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failed", "buffered"), [(False, False), (True, False), (True, True)]
+)
+async def test_tool_preamble_does_not_consume_the_final_report(failed, buffered):
+    event = RunnerEvent(platform_name="webchat")
+    event.get_result = lambda: event.result_history[-1]
+    event.set_extra("btw_loop", "work")
+    session = WorkSession(origin="umo-1", request="task")
+    runner = ToolLoopAgentRunner(MagicMock())
+    responses = runner._final_response_events(
+        LLMResponse(
+            role="assistant", completion_text="checking", tools_call_name=["test"]
+        )
+    )
+    if failed:
+        responses.append(AgentResponse(type="err", data={"chain": MessageChain()}))
+    else:
+        responses.extend(
+            runner._final_response_events(
+                LLMResponse(
+                    role="assistant", result_chain=MessageChain().message("answer")
+                )
+            )
+        )
+    results = []
+    async for _ in run_agent(
+        FakeRunner(responses, event=event), buffer_intermediate_messages=buffered
+    ):
+        compose_work_report(event, session, "en-US")
+        results.append(event.get_result())
+        session.artifacts.append("output.txt")
+    preamble, final = results
+    assert preamble.get_plain_text() == "checking"
+    if failed:
+        assert final.type == "chatui_error"
+        assert len(final.chain) == 1
+        assert final.chain[0].data["code"] == "provider_error"
+        assert resolve_run_status(event, produced=True) is WorkSessionStatus.FAILED
+    else:
+        assert final.get_plain_text().startswith("answer")
+        assert final.get_plain_text().count("Work task completed.") == 1
+        assert "- output.txt" in final.get_plain_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream_to_general", [False, True])
+async def test_detached_provider_exception_yields_one_structured_error(
+    stream_to_general,
+):
+    event = RunnerEvent(platform_name="webchat")
+    event.get_result = lambda: event.result_history[-1]
+    event.set_extra("btw_loop", "work")
+    event.set_extra("btw_detached_work", True)
+    runner = FakeRunner(RuntimeError("boom"), event=event, streaming=stream_to_general)
+    [chain] = [
+        chunk async for chunk in run_agent(runner, stream_to_general=stream_to_general)
+    ]
+    assert not compose_work_report(event, None, "en-US")
+    assert event.get_result().type == chain.type == "chatui_error"
+    assert event.get_result().chain[0].data["code"] == "agent_error"
+    assert resolve_run_status(event, produced=True) is WorkSessionStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_stream_appends_report_after_the_last_chunk_and_discovers_late_files():
+    session = WorkSession(origin="umo-1", request="task")
+    body = MessageChain().message("answer")
+
+    async def stream():
+        yield body
+        session.artifacts.append("output.txt")
+
+    event = FakeEvent(result=_result("", ResultContentType.STREAMING_RESULT))
+    event.result.set_async_stream(stream())
+    assert compose_work_report(event, session, "en-US")
+    output = event.result.async_stream
+    assert await anext(output) is body
+    assert not event.get_extra(WORK_REPORT_EXTRA)
+    [report] = [chunk async for chunk in output]
+    assert "Work task completed." in report.get_plain_text()
+    assert "- output.txt" in report.get_plain_text()
+    event.set_result(_result("answer", ResultContentType.STREAMING_FINISH))
+    assert not compose_work_report(event, session, "en-US")
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_result_is_reported_once_when_composed_twice():
+    session = WorkSession(origin="umo-1", request="task")
+    body = MessageChain().message("answer")
+
+    async def stream():
+        yield body
+
+    event = FakeEvent(result=_result("", ResultContentType.STREAMING_RESULT))
+    event.result.set_async_stream(stream())
+    assert compose_work_report(event, session, "en-US") is True
+    assert compose_work_report(event, session, "en-US") is False
+    chunks = [chunk async for chunk in event.result.async_stream]
+    assert [chunk.get_plain_text() for chunk in chunks[:1]] == ["answer"]
+    report = [chunk.get_plain_text() for chunk in chunks[1:]]
+    assert len(report) == 1
+    assert "Work task completed." in report[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["stop", "close", "error"])
+async def test_stopped_or_failed_stream_has_no_completion_message(end):
+    event = FakeEvent(result=_result("", ResultContentType.STREAMING_RESULT))
+    closed = False
+
+    async def stream():
+        nonlocal closed
+        try:
+            yield MessageChain().message("partial")
+            if end == "stop":
+                event.set_extra("agent_stop_requested", True)
+            if end == "error":
+                yield MessageChain(type="chatui_error")
+        finally:
+            closed = True
+
+    event.result.set_async_stream(stream())
+    compose_work_report(event, None, "en-US")
+    output = event.result.async_stream
+    assert (await anext(output)).get_plain_text() == "partial"
+    if end == "close":
+        await output.aclose()
+    else:
+        remaining = [chunk.type async for chunk in output]
+        assert remaining == (["chatui_error"] if end == "error" else [])
+    assert closed
+    assert not event.get_extra(WORK_REPORT_EXTRA)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("role", "done"), [("assistant", True), ("err", True), ("assistant", False)]
+)
+async def test_third_party_stream_reports_the_terminal_runner_outcome(role, done):
+    event = FakeEvent()
+    event.set_extra("btw_loop", "work")
+    runner = FakeThirdPartyRunner(
+        [
+            AgentResponse(
+                type="streaming_delta", data={"chain": MessageChain().message("chunk")}
+            )
+        ],
+        final_resp=LLMResponse(role=role, result_chain=MessageChain().message("final")),
+        done=done,
+    )
+    stage = ThirdPartyAgentSubStage()
+    close = AsyncMock()
+    execution = stage._handle_streaming_response(
+        runner=runner,
+        event=event,
+        custom_error_message=None,
+        close_runner_once=close,
+        mark_stream_consumed=MagicMock(),
+    )
+    await anext(execution)
+    compose_work_report(event, None, "en-US")
+    body, report = [chunk.get_plain_text() async for chunk in event.result.async_stream]
+    assert body == "chunk"
+    failed = role == "err" or not done
+    assert ("Work task failed." if failed else "Work task completed.") in report
+    assert [step async for step in execution] == []
+    close.assert_awaited_once()
 
 
 def test_a_streamed_finish_still_carries_the_report():

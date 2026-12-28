@@ -440,13 +440,18 @@ class TelegramPlatformAdapter(Platform):
         message_chain: MessageChain,
     ):
         from_username = session.session_id
-        return await TelegramPlatformEvent.send_with_client(
+        result = await TelegramPlatformEvent.send_with_client(
             self.client,
             message_chain,
             from_username,
             getattr(self, "_delivery_limiter", None),
             platform_id=self.meta().id,
         )
+        if result.success:
+            self._schedule_metric(
+                name=f"metric:send-by-session:{self.meta().name}",
+            )
+        return result
 
     @override
     async def invoke_capability(

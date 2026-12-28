@@ -10,7 +10,7 @@ legacy example.
 - The plugin is a Python package-like directory loaded from `data/plugins/` as `data.plugins.<root_dir_name>.<module>` (entry `main.py`).
 - Import sibling modules with relative imports (`from .foo import bar`). A top-level `import <plugin_name>` may work in the plugin checkout but fails after `plug install`.
 - `metadata.yaml` requires `name`, `desc`, `version`, and `author`. `name` must be a legal Python identifier and a single directory name. Prefer `astrbot_plugin_<name>`.
-- `main.py` contains the `Star` subclass and handler registrations. `requirements.txt`, `_conf_schema.json`, `.astrbot-plugin/i18n/`, `skills/`, and Dashboard files are opt-in.
+- `main.py` contains the `Star` subclass and handler registrations. `requirements.txt`, `config.schema.json`, `.astrbot-plugin/i18n/`, `skills/`, and Dashboard files are opt-in.
 - Develop an independent repository outside the AstrBot checkout and connect it with `uv run astrbot plug install --editable <plugin-dir>`.
 
 Source: [AstrBot plugin development guide](../../../../docs/zh/dev/star/plugin-new.md) (in-app: `/help/dev/star/plugin-new.html`).
@@ -40,7 +40,7 @@ Source: [minimal plugin](../../../../docs/zh/dev/star/guides/simple.md) and the 
 
 ## Configuration and persistence
 
-`_conf_schema.json` must be strict JSON. Supported schema types include
+`config.schema.json` must be strict JSON. Supported schema types include
 `string`, `text`, `int`, `float`, `bool`, `list`, `file`, `object`, `dict`, and
 `template_list`. Inject `AstrBotConfig` into the plugin constructor only when
 configuration is required. Keep secrets out of logs and error details.

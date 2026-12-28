@@ -12,6 +12,7 @@ import aiofiles
 from starlette.datastructures import UploadFile
 
 from astrbot import logger
+from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db.protocols import KnowledgeBaseTaskStore
 from astrbot.core.exceptions import KnowledgeBaseUploadError
 from astrbot.core.knowledge_base.kb_db_sqlite import (
@@ -81,9 +82,11 @@ class KnowledgeBaseService:
         self,
         knowledge_base_manager: KnowledgeBaseManager,
         task_store: KnowledgeBaseTaskStore,
+        config: AstrBotConfig,
     ) -> None:
         self.knowledge_base_manager = knowledge_base_manager
         self.task_store = task_store
+        self.config = config
         self._background_tasks: set[asyncio.Task] = set()
         self._initialized = False
         self._initialization_lock = asyncio.Lock()
@@ -1244,10 +1247,13 @@ class KnowledgeBaseService:
             raise KnowledgeBaseServiceError("知识库名称无效")
         kb_names = [kb_name]
 
+        kb_config = self.config.get("knowledge_base") or {}
         results = await kb_manager.retrieve(
             query=query,
             kb_names=kb_names,
+            top_k_fusion=kb_config.get("fusion_top_k", 20),
             top_m_final=top_k,
+            dense_weight=kb_config.get("dense_weight", 0.9),
         )
         result_list = results["results"] if results else []
         response_data = {

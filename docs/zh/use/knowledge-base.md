@@ -80,12 +80,13 @@ OCR 是可选项，需要自行安装 `pytesseract` 与 Tesseract 二进制。�
 
 **配置文件 → AI 配置 → 知识库**：
 
-| 字段                          | 默认 | 说明                                   |
-| ----------------------------- | ---- | -------------------------------------- |
-| `knowledge_base.names`        | 空   | 本配置文件默认使用的知识库名称，可多选 |
-| `knowledge_base.fusion_top_k` | `20` | 多库融合阶段保留的条数                 |
-| `knowledge_base.final_top_k`  | `5`  | 最终注入或返回的条数                   |
-| `knowledge_base.agentic_mode` | 关闭 | 见下一节                               |
+| 字段                          | 默认  | 说明                                                    |
+| ----------------------------- | ----- | ------------------------------------------------------- |
+| `knowledge_base.names`        | 空    | 本配置文件默认使用的知识库名称，可多选                  |
+| `knowledge_base.fusion_top_k` | `20`  | 多库融合阶段保留的条数                                  |
+| `knowledge_base.final_top_k`  | `5`   | 最终注入或返回的条数                                    |
+| `knowledge_base.dense_weight` | `0.9` | 稠密与稀疏检索在融合时的权重（`0`–`1`，越大越偏向稠密） |
+| `knowledge_base.agentic_mode` | 关闭  | 见下一节                                                |
 
 空的 `knowledge_base.names` 表示这个配置文件不检索知识库。不同配置文件可以绑定不同名单，见 [配置文件](./config-profiles)。
 

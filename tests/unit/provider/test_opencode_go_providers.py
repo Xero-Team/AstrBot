@@ -20,9 +20,11 @@ from astrbot.core.provider.sources.opencode_go_chat_source import ProviderOpenCo
 from astrbot.core.provider.sources.opencode_go_common import (
     OPENCODE_GO_API_BASE,
     OPENCODE_GO_AUX_SESSION,
+    OPENCODE_GO_CHAT_API_BASE,
     OPENCODE_GO_USER_AGENT,
     apply_default_user_agent,
     opencode_go_session_value,
+    resolve_opencode_go_models_url,
 )
 from astrbot.core.provider.sources.opencode_go_messages_source import (
     ProviderOpenCodeGoMessages,
@@ -127,9 +129,49 @@ def _make_go_chat(overrides: dict | None = None) -> ProviderOpenCodeGoChat:
 
 def test_opencode_go_chat_defaults_api_base_and_user_agent():
     provider = _make_go_chat()
-    assert provider.provider_config["api_base"] == OPENCODE_GO_API_BASE
+    assert provider.provider_config["api_base"] == OPENCODE_GO_CHAT_API_BASE
     assert provider.custom_headers == {"User-Agent": OPENCODE_GO_USER_AGENT}
     assert issubclass(ProviderOpenCodeGoChat, ProviderOpenAIChatCompletions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api_base", [None, "", "   "])
+async def test_opencode_go_chat_blank_api_base_uses_go_gateway(api_base):
+    provider = _make_go_chat({"api_base": api_base})
+    captured = {}
+
+    async def fake_get(url, **kwargs):
+        captured["url"] = url
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": []})
+
+    async def fake_aclose():
+        return None
+
+    provider.client._client = SimpleNamespace(get=fake_get, aclose=fake_aclose)
+    try:
+        assert provider.provider_config["api_base"] == OPENCODE_GO_CHAT_API_BASE
+        assert str(provider.client.base_url).rstrip("/") == OPENCODE_GO_CHAT_API_BASE
+        await provider.get_models()
+        assert captured["url"] == "https://opencode.ai/inference/go/v1/models"
+    finally:
+        await provider.terminate()
+
+
+def test_opencode_go_models_url_derivation():
+    assert (
+        resolve_opencode_go_models_url(
+            "https://opencode.ai/inference/go/openai/v1",
+        )
+        == "https://opencode.ai/inference/go/v1/models"
+    )
+    assert (
+        resolve_opencode_go_models_url("https://proxy.example/prefix/openai/v1")
+        == "https://proxy.example/prefix/v1/models"
+    )
+    assert (
+        resolve_opencode_go_models_url("https://opencode.ai/zen/go/v1")
+        == "https://opencode.ai/zen/go/v1/models"
+    )
 
 
 def test_opencode_go_chat_user_agent_preserved_on_client():
@@ -226,21 +268,49 @@ async def test_opencode_go_chat_concurrent_sessions_do_not_race():
 
 
 @pytest.mark.asyncio
-async def test_opencode_go_chat_get_models_extra_headers():
+async def test_opencode_go_chat_get_models_uses_gateway_url_and_filters():
     provider = _make_go_chat()
     captured = {}
 
-    async def fake_list(**kwargs):
+    async def fake_get(url, **kwargs):
+        captured["url"] = url
         captured.update(kwargs)
-        return SimpleNamespace(data=[SimpleNamespace(id="go-model")])
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "data": [
+                    {"id": "kimi-k3", "type": "chat"},
+                    {"id": "claude-haiku-5-5", "type": "chat"},
+                    {"id": "glm-5", "type": None},
+                    {"id": "text-embedding-3-small", "type": "embedding"},
+                    {"id": "jev-1.14", "type": "decision"},
+                    {"id": "   "},
+                ]
+            },
+        )
 
-    provider.client.models.list = fake_list
+    async def fake_aclose():
+        return None
+
+    provider.client._client = SimpleNamespace(get=fake_get, aclose=fake_aclose)
     try:
         models = await provider.get_models()
-        assert models == ["go-model"]
-        assert captured["extra_headers"] == {
-            "x-opencode-session": OPENCODE_GO_AUX_SESSION,
-        }
+        assert models == ["claude-haiku-5-5", "glm-5", "kimi-k3"]
+        assert captured["url"] == "https://opencode.ai/inference/go/v1/models"
+        headers = captured["headers"]
+        assert headers["x-opencode-session"] == OPENCODE_GO_AUX_SESSION
+        assert headers["Authorization"] == "Bearer test-key"
+        assert headers["User-Agent"] == OPENCODE_GO_USER_AGENT
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_opencode_go_chat_keys_are_trimmed():
+    provider = _make_go_chat({"key": ["", " key-one "]})
+    try:
+        assert provider.api_keys == ["key-one"]
+        assert provider.chosen_api_key == "key-one"
     finally:
         await provider.terminate()
 

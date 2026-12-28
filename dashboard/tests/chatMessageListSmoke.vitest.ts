@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
 import ChatMessageList from '@/components/chat/ChatMessageList.vue';
+import { messageBlocks } from '@/composables/messageContent';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const testState = vi.hoisted(() => ({
@@ -374,6 +375,88 @@ describe('ChatMessageList smoke', () => {
       ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await flushPromises();
     expect(preview?.getAttribute('src')).toBe('/attachments/img-1');
+  });
+
+  it('keeps bot images visible in order outside thinking and tool calls across history reload', async () => {
+    const content = {
+      type: 'bot',
+      message: [
+        { type: 'image', attachment_id: 'img-1', filename: 'first.png' },
+        { type: 'think', think: 'Planning the answer' },
+        {
+          type: 'tool_call',
+          tool_calls: [{ id: 'tool-1', name: 'search_web', arguments: {} }],
+        },
+        { type: 'image', attachment_id: 'img-2', filename: 'second.png' },
+        { type: 'plain', text: 'Final answer' },
+      ],
+    };
+    const record = {
+      id: 'bot-images-order',
+      created_at: '2026-06-29T12:30:00Z',
+      threads: [
+        {
+          thread_id: 'thread-images',
+          parent_session_id: 'session-1',
+          parent_message_id: 1,
+          base_checkpoint_id: 'cp-1',
+          selected_text: 'Question',
+        },
+      ],
+      content,
+    };
+
+    const assertSequence = async (message, shouldMount: boolean) => {
+      const blocks = messageBlocks(message.content);
+      expect(blocks.map((block) => block.kind)).toEqual([
+        'content',
+        'thinking',
+        'content',
+      ]);
+      expect(
+        blocks
+          .filter((block) => block.kind === 'thinking')
+          .flatMap((block) =>
+            block.parts.some((part) => part.type === 'image'),
+          ),
+      ).toEqual([false]);
+      expect(
+        blocks
+          .filter((block) => block.kind === 'content')
+          .flatMap((block) =>
+            block.parts.map((part) =>
+              part.type === 'image' ? part.attachment_id : part.text,
+            ),
+          ),
+      ).toEqual(['img-1', 'img-2', 'Final answer']);
+
+      if (!shouldMount) return;
+      const wrapper = mountWithVuetify(ChatMessageList, {
+        props: { messages: [message] },
+      });
+      await flushPromises();
+      const orderedNodes = Array.from(
+        wrapper.element.querySelectorAll(
+          '.message-bubble .image-part, .message-bubble .threaded-markdown-stub',
+        ),
+      ).map((node) =>
+        node.classList.contains('image-part')
+          ? node.querySelector('img')?.getAttribute('src')
+          : node.textContent?.trim(),
+      );
+      expect(orderedNodes).toEqual([
+        '/attachments/img-1',
+        '/attachments/img-2',
+        'Final answer',
+      ]);
+      expect(wrapper.findAll('.reasoning-block-stub')).toHaveLength(1);
+      expect(wrapper.find('.reasoning-block-stub').findAll('img')).toHaveLength(
+        0,
+      );
+    };
+
+    await assertSequence(record, true);
+    await assertSequence(JSON.parse(JSON.stringify(record)), true);
   });
 
   it('copies user and bot messages with a toast', async () => {

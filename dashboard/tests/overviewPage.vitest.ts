@@ -94,7 +94,9 @@ describe('overview page', () => {
     });
     testState.configProfileGetMock.mockResolvedValue({
       data: {
+        status: 'ok',
         data: {
+          revision: 'r1',
           config: {
             provider_settings: { computer_use_runtime: 'none' },
           },
@@ -133,6 +135,33 @@ describe('overview page', () => {
     expect(messagesComparison.classes()).toContain('text-error');
     expect(messagesComparison.classes()).not.toContain('text-success');
 
+    wrapper.unmount();
+  });
+
+  it('uses the revision read immediately before saving the computer access choice', async () => {
+    const wrapper = mountWithVuetify(WelcomePage);
+    await flushPromises();
+    testState.configProfileGetMock.mockResolvedValueOnce({
+      data: { status: 'ok', data: { config: {}, revision: 'new' } },
+    });
+    testState.configProfileUpdateMock.mockResolvedValueOnce({
+      status: 409,
+      data: { status: 'error', data: { revision_conflict: true } },
+    });
+    await wrapper.findAll('.onboarding-step')[2].get('button').trigger('click');
+    await flushPromises();
+    wrapper
+      .getComponent({ name: 'VSelect' })
+      .vm.$emit('update:modelValue', 'local');
+    await flushPromises();
+    expect(testState.configProfileUpdateMock).toHaveBeenCalledWith(
+      'default',
+      { provider_settings: { computer_use_runtime: 'local' } },
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'new' } }),
+    );
+    expect(testState.toastErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining('This profile changed elsewhere'),
+    );
     wrapper.unmount();
   });
 

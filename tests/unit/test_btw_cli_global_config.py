@@ -147,6 +147,37 @@ def test_codex_keeps_the_users_comments_and_keys(homes):
     assert "sk-secret" not in text
 
 
+def test_codex_unicode_values_round_trip_in_current_state(homes):
+    provider = {
+        **PROVIDER,
+        "model": '模型-🚀 "A"',
+        "base_url": "https://gw.example/地址",
+    }
+    state = cg.apply_provider("codex", provider)
+    parsed = tomllib.loads(state.path.read_text(encoding="utf-8"))
+    assert state.model == parsed["model"] == provider["model"]
+    assert state.base_url == provider["base_url"]
+    assert state.has_credential
+
+
+def test_existing_codex_unicode_escapes_are_decoded(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    model = '模型-"A"'
+    endpoint = "https://gw.example/地址"
+    path.write_text(
+        f"{cg.CODEX_MANAGED_BEGIN}\n"
+        f"model = {json.dumps(model)} # legacy preset\n"
+        f"[model_providers.{cg.CODEX_PROVIDER_ID}]\n"
+        f"base_url = {json.dumps(endpoint)}\n"
+        f"{cg.CODEX_MANAGED_END}\n",
+        encoding="utf-8",
+    )
+    state = cg.read_state("codex")
+    assert state.model == model
+    assert state.base_url == endpoint
+
+
 def test_a_second_switch_keeps_the_users_top_level_keys_and_tables(homes):
     path = cg.target_path("codex")
     path.parent.mkdir(parents=True)
@@ -328,10 +359,8 @@ def test_removing_a_codex_preset_drops_the_section_and_the_credential(homes):
     text = path.read_text(encoding="utf-8")
     assert cg.CODEX_MANAGED_BEGIN not in text
     assert "# mine" in text
-    auth = json.loads(
-        (cg.codex_home() / cg.CODEX_AUTH_FILE).read_text(encoding="utf-8")
-    )
-    assert cg.credential_env_name(PROVIDER["id"]) not in auth
+    auth = cg.codex_home() / cg.CODEX_AUTH_FILE
+    assert not auth.exists()
 
 
 def test_a_missing_file_reports_absent_rather_than_raising(homes):
@@ -362,3 +391,396 @@ def test_codex_managed_block_keeps_user_toml_parseable(homes):
     )
     assert parsed["mcp_servers"]["mine"]["command"] == "npx"
     assert text.count("model_provider =") == 1
+
+
+@pytest.mark.parametrize("cli", cg.CODING_GLOBAL_AGENT_TYPES)
+@pytest.mark.parametrize("switches", [0, 1, 2])
+@pytest.mark.parametrize("exists", [False, True])
+def test_remove_recovers_the_original_after_any_number_of_switches(
+    homes, cli, switches, exists
+):
+    path = cg.target_path(cli)
+    original = b'{"lang":"en"}\r\n' if cli == "claude_code" else b'lang = "en"\r\n'
+    if exists:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(original)
+    for n in range(switches):
+        state = cg.apply_provider(cli, {**PROVIDER, "id": f"p{n}", "model": f"m{n}"})
+        assert state.backed_up is exists
+    state = cg.remove_provider(cli)
+    assert not state.managed
+    assert not state.backed_up
+    assert path.exists() is exists
+    if exists:
+        assert path.read_bytes() == original
+    assert not list(path.parent.glob(f"*{cg.CREATED_SUFFIX}"))
+    if cli == "codex" and switches:
+        auth = path.with_name(cg.CODEX_AUTH_FILE)
+        assert not auth.exists()
+        assert not auth.with_name(auth.name + cg.BACKUP_SUFFIX).exists()
+
+
+@pytest.mark.parametrize("cli", cg.CODING_GLOBAL_AGENT_TYPES)
+def test_switching_a_created_file_preserves_later_unrelated_edits(homes, cli):
+    path = cg.target_path(cli)
+    cg.apply_provider(cli, PROVIDER)
+    if cli == "claude_code":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["env"]["KEEP"] = "1"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    else:
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write('[user]\nkeep = "1"\n')
+    cg.apply_provider(cli, {**PROVIDER, "model": "other"})
+    assert not cg.remove_provider(cli).managed
+    text = path.read_text(encoding="utf-8")
+    if cli == "claude_code":
+        assert json.loads(text) == {"env": {"KEEP": "1"}}
+    else:
+        assert tomllib.loads(text) == {"user": {"keep": "1"}}
+
+
+def test_an_independent_claude_model_choice_is_not_a_managed_preset(homes):
+    path = cg.target_path("claude_code")
+    path.parent.mkdir(parents=True)
+    original = b'{"env":{"ANTHROPIC_MODEL":"manual"}}'
+    path.write_bytes(original)
+    assert not cg.read_state("claude_code").managed
+    assert not cg.remove_provider("claude_code").managed
+    assert path.read_bytes() == original
+
+
+def test_codex_preserves_quoted_keys_in_other_scopes_and_multiline_text(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    original = (
+        '"model" = "old"\n'
+        "'model_provider' = 'other'\n"
+        'instructions = """\nmodel = "leave alone"\n"""\n'
+        '[other]\n"model" = "nested"\n'
+    )
+    path.write_text(original, encoding="utf-8")
+    cg.apply_provider("codex", PROVIDER)
+    parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert parsed["model"] == PROVIDER["model"]
+    assert parsed["model_provider"] == cg.CODEX_PROVIDER_ID
+    assert parsed["other"]["model"] == "nested"
+    assert parsed["instructions"] == tomllib.loads(original)["instructions"]
+    cg.remove_provider("codex")
+    assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(
+    "original",
+    ['model = "unterminated\n', '[model_providers.astrbot_btw]\nname = "mine"\n'],
+)
+def test_invalid_input_or_conflicting_output_does_not_touch_either_file(
+    homes, original
+):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    path.write_text(original, encoding="utf-8")
+    with pytest.raises(ValueError):
+        cg.apply_provider("codex", PROVIDER)
+    assert path.read_text(encoding="utf-8") == original
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_a_legacy_codex_file_is_taken_back_whole(homes):
+    """A Codex file an earlier version created carries its managed markers."""
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    layer = cg.codex_provider_toml(
+        "https://old.example", "old", cg.credential_env_name("old")
+    )
+    path.write_text(
+        f"{cg.CODEX_MANAGED_BEGIN}\n{layer}\n{cg.CODEX_MANAGED_END}\n",
+        encoding="utf-8",
+    )
+
+    cg.apply_provider("codex", PROVIDER)
+    assert not path.with_name(path.name + cg.BACKUP_SUFFIX).exists()
+
+    state = cg.remove_provider("codex")
+    assert not state.managed
+    assert not path.exists()
+    assert not list(path.parent.glob(f"*{cg.CREATED_SUFFIX}"))
+
+
+def test_claude_managed_keys_without_evidence_are_backed_up_and_restored(homes):
+    """A user's file holding only managed keys is not inferred to be generated."""
+    path = cg.target_path("claude_code")
+    path.parent.mkdir(parents=True)
+    original = json.dumps(
+        {
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://old.example",
+                "ANTHROPIC_MODEL": "old",
+                "ANTHROPIC_AUTH_TOKEN": "old-key",
+            }
+        }
+    )
+    path.write_text(original, encoding="utf-8")
+
+    cg.apply_provider("claude_code", PROVIDER)
+    assert (
+        path.with_name(path.name + cg.BACKUP_SUFFIX).read_text(encoding="utf-8")
+        == original
+    )
+    assert not path.with_name(path.name + cg.CREATED_SUFFIX).exists()
+
+    state = cg.remove_provider("claude_code")
+    assert not state.backed_up
+    assert path.read_text(encoding="utf-8") == original
+    assert not path.with_name(path.name + cg.BACKUP_SUFFIX).exists()
+    assert not path.with_name(path.name + cg.CREATED_SUFFIX).exists()
+
+
+def test_a_claude_created_file_keeps_take_back_after_the_base_url_is_removed(homes):
+    path = cg.target_path("claude_code")
+    cg.apply_provider("claude_code", PROVIDER)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["env"].pop("ANTHROPIC_BASE_URL")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert cg.read_state("claude_code").managed is True
+
+    state = cg.remove_provider("claude_code")
+    assert not state.managed
+    assert not path.exists()
+
+
+def test_a_claude_managed_file_stays_take_backable_without_the_base_url(homes):
+    path = cg.target_path("claude_code")
+    path.parent.mkdir(parents=True)
+    original = json.dumps({"env": {"KEEP": "1"}, "permissions": {"allow": ["Bash"]}})
+    path.write_text(original, encoding="utf-8")
+    cg.apply_provider("claude_code", PROVIDER)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["env"].pop("ANTHROPIC_BASE_URL")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert cg.read_state("claude_code").managed is True
+
+    cg.remove_provider("claude_code")
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_a_created_marker_survives_a_failure_after_the_target_is_replaced(
+    homes, monkeypatch
+):
+    path = cg.target_path("claude_code")
+    original_fsync = cg._fsync_directory
+    calls = 0
+
+    def fail_after_replacement(directory):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("directory fsync failed")
+        original_fsync(directory)
+
+    monkeypatch.setattr(cg, "_fsync_directory", fail_after_replacement)
+    with pytest.raises(OSError):
+        cg._write_managed_file(path, '{"env": {}}\n', private=False)
+
+    assert path.is_file()
+    assert cg._created_path(path).is_file()
+
+
+def test_a_failed_codex_switch_restores_both_files_and_markers(homes, monkeypatch):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    original_config = b'# mine\nmodel = "gpt-5"\n'
+    path.write_bytes(original_config)
+    auth_path = cg.codex_home() / cg.CODEX_AUTH_FILE
+    original_auth = b'{"OPENAI_API_KEY": "user-key"}\n'
+    auth_path.write_bytes(original_auth)
+
+    def fail_credentials(env_key, api_key):
+        raise OSError("auth file failed")
+
+    monkeypatch.setattr(cg, "_apply_codex_credential", fail_credentials)
+    with pytest.raises(OSError):
+        cg.apply_provider("codex", PROVIDER)
+
+    assert path.read_bytes() == original_config
+    assert auth_path.read_bytes() == original_auth
+    assert not cg._backup_path(path).exists()
+    assert not cg._created_path(path).exists()
+    assert not cg._created_path(auth_path).exists()
+
+
+def test_a_failed_codex_switch_removes_a_new_config_and_marker(homes, monkeypatch):
+    path = cg.target_path("codex")
+    auth_path = cg.codex_home() / cg.CODEX_AUTH_FILE
+
+    def fail_credentials(env_key, api_key):
+        raise OSError("auth file failed")
+
+    monkeypatch.setattr(cg, "_apply_codex_credential", fail_credentials)
+    with pytest.raises(OSError):
+        cg.apply_provider("codex", PROVIDER)
+
+    assert not path.exists()
+    assert not auth_path.exists()
+    assert not cg._created_path(path).exists()
+    assert not cg._created_path(auth_path).exists()
+    assert not cg._backup_path(path).exists()
+
+
+def test_a_failed_codex_take_back_keeps_the_managed_config_and_credential(
+    homes, monkeypatch
+):
+    path = cg.target_path("codex")
+    cg.apply_provider("codex", PROVIDER)
+    managed = path.read_bytes()
+    auth_path = cg.codex_home() / cg.CODEX_AUTH_FILE
+    managed_auth = auth_path.read_bytes()
+
+    def fail_drop():
+        raise OSError("auth file failed")
+
+    monkeypatch.setattr(cg, "_drop_stored_credentials", fail_drop)
+    with pytest.raises(OSError):
+        cg.remove_provider("codex")
+
+    assert path.read_bytes() == managed
+    assert auth_path.read_bytes() == managed_auth
+    assert cg._created_path(path).is_file()
+    assert cg.read_state("codex").managed is True
+    assert cg.read_state("codex").has_credential is True
+
+
+def test_a_failed_codex_take_back_restores_the_backup_and_credentials(
+    homes, monkeypatch
+):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    original = b'# mine\nmodel = "gpt-5"\n'
+    path.write_bytes(original)
+    cg.apply_provider("codex", PROVIDER)
+    managed = path.read_bytes()
+    auth_path = cg.codex_home() / cg.CODEX_AUTH_FILE
+    managed_auth = auth_path.read_bytes()
+
+    def fail_drop():
+        raise OSError("auth file failed")
+
+    monkeypatch.setattr(cg, "_drop_stored_credentials", fail_drop)
+    with pytest.raises(OSError):
+        cg.remove_provider("codex")
+
+    assert path.read_bytes() == managed
+    assert auth_path.read_bytes() == managed_auth
+    assert cg._backup_path(path).is_file()
+    assert cg.read_state("codex").managed is True
+
+
+def test_switches_for_one_target_wait_for_the_process_lock(homes, monkeypatch):
+    import threading
+    import time
+
+    path = cg.target_path("codex")
+    lock_path = cg._lock_path(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    from filelock import FileLock
+
+    started = threading.Event()
+    finished = threading.Event()
+
+    def switch():
+        started.set()
+        cg.apply_provider("codex", PROVIDER)
+        finished.set()
+
+    with FileLock(lock_path, fallback_to_soft=False, preserve_lock_file=True):
+        worker = threading.Thread(target=switch)
+        worker.start()
+        assert started.wait(1)
+        time.sleep(0.1)
+        assert not finished.is_set()
+    worker.join(timeout=5)
+    assert finished.is_set()
+    assert cg.read_state("codex").managed is True
+
+
+def test_first_time_codex_switch_in_threads_keeps_the_backup_original(homes):
+    import threading
+
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    original = b'# mine\nmodel = "gpt-5"\n'
+    path.write_bytes(original)
+    errors: list[BaseException] = []
+
+    def switch(index: int):
+        try:
+            cg.apply_provider("codex", {**PROVIDER, "id": f"p{index}"})
+        except BaseException as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=switch, args=(index,)) for index in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert not errors
+    assert cg._backup_path(path).read_bytes() == original
+    assert cg.remove_provider("codex").managed is False
+    assert path.read_bytes() == original
+
+
+def test_a_legacy_codex_file_keeps_user_content_without_astrbot_section(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    layer = cg.codex_provider_toml(
+        "https://old.example", "old", cg.credential_env_name("old")
+    )
+    user_table = '[mcp_servers.mine]\ncommand = "npx"\n'
+    path.write_text(
+        f"{cg.CODEX_MANAGED_BEGIN}\n{layer}\n{cg.CODEX_MANAGED_END}\n\n{user_table}",
+        encoding="utf-8",
+    )
+
+    cg.apply_provider("codex", PROVIDER)
+    cg.remove_provider("codex")
+
+    assert path.read_text(encoding="utf-8") == user_table
+
+
+def test_an_existing_auth_file_is_left_in_place_without_a_backup(homes):
+    auth_path = cg.codex_home() / cg.CODEX_AUTH_FILE
+    auth_path.parent.mkdir(parents=True)
+    auth_path.write_text(json.dumps({"OPENAI_API_KEY": "user-key"}), encoding="utf-8")
+
+    cg.apply_provider("codex", PROVIDER)
+    assert not auth_path.with_name(auth_path.name + cg.BACKUP_SUFFIX).exists()
+
+    cg.remove_provider("codex")
+    assert json.loads(auth_path.read_text(encoding="utf-8")) == {
+        "OPENAI_API_KEY": "user-key"
+    }
+
+
+def test_a_dotted_model_table_is_refused_not_dropped(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    original = 'model.name = "nested"\n'
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        cg.apply_provider("codex", PROVIDER)
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_a_dotted_model_table_is_kept_when_astrbot_sets_no_model(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    path.write_text('model.name = "nested"\n', encoding="utf-8")
+
+    cg.apply_provider("codex", {**PROVIDER, "model": ""})
+
+    parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert parsed["model"]["name"] == "nested"

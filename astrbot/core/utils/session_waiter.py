@@ -11,6 +11,7 @@ from typing import Any
 
 import astrbot.core.message.components as Comp
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.utils.plugin_scope import current_plugin_id, plugin_scope
 from astrbot.core.utils.task_utils import cancel_tracked_tasks, create_tracked_task
 
 
@@ -90,6 +91,24 @@ class DefaultSessionFilter(SessionFilter):
         return event.unified_msg_origin
 
 
+class SessionWait:
+    """A registered interactive wait that may be awaited after setup."""
+
+    __slots__ = ("_waiter",)
+
+    def __init__(self, waiter: _SessionWaiter) -> None:
+        self._waiter = waiter
+
+    @property
+    def future(self) -> asyncio.Future[None]:
+        """Completion future for this wait."""
+        return self._waiter.session_controller.future
+
+    def close(self) -> None:
+        """Release this wait registration and finish its timeout task."""
+        self._waiter.close()
+
+
 class _SessionWaiter:
     """One registered wait, private to a SessionWaiterRegistry instance."""
 
@@ -108,30 +127,40 @@ class _SessionWaiter:
         ) = None
         self.session_controller = SessionController(registry._background_tasks)
         self.record_history_chains = record_history_chains
+        self._plugin_id: str | None = None
         self._lock = asyncio.Lock()
+        self._registered = False
 
-    async def wait(
+    def start_wait(
         self,
         handler: Callable[[SessionController, AstrMessageEvent], Awaitable[Any]],
         timeout_seconds: int,
-    ) -> None:
+    ) -> asyncio.Future[None]:
         self.handler = handler
+        # The next message may arrive in an unrelated task.
+        self._plugin_id = current_plugin_id.get()
         self.registry._sessions[self.session_id] = self
         self.registry._filters.append(self.session_filter)
+        self._registered = True
         self.session_controller.keep(timeout_seconds, reset_timeout=True)
-        try:
-            await self.session_controller.future
-        finally:
-            self.cleanup()
+        return self.session_controller.future
 
-    def cleanup(self, error: Exception | None = None) -> None:
+    def close(self) -> None:
+        if not self._registered:
+            return
+        self._registered = False
         if self.registry._sessions.get(self.session_id) is self:
             self.registry._sessions.pop(self.session_id, None)
         try:
             self.registry._filters.remove(self.session_filter)
         except ValueError:
             pass
-        self.session_controller.stop(error)
+        self.session_controller.stop()
+        # A timeout or callback error can complete the future before the
+        # caller awaits it.
+        future = self.session_controller.future
+        if not future.cancelled():
+            future.exception()
 
 
 class SessionWaiterRegistry:
@@ -141,6 +170,27 @@ class SessionWaiterRegistry:
         self._sessions: dict[str, _SessionWaiter] = {}
         self._filters: list[SessionFilter] = []
         self._background_tasks: set[asyncio.Task] = set()
+
+    def start_wait(
+        self,
+        event: AstrMessageEvent,
+        handler: Callable[[SessionController, AstrMessageEvent], Awaitable[Any]],
+        *,
+        timeout_seconds: int = 30,
+        record_history_chains: bool = False,
+        session_filter: SessionFilter | None = None,
+    ) -> SessionWait:
+        """Register a wait immediately and return its completion handle."""
+        filter_ = session_filter or DefaultSessionFilter()
+        session_id = filter_.filter(event)
+        waiter = _SessionWaiter(
+            self,
+            filter_,
+            session_id,
+            record_history_chains,
+        )
+        waiter.start_wait(handler, timeout_seconds)
+        return SessionWait(waiter)
 
     async def wait_for(
         self,
@@ -152,15 +202,17 @@ class SessionWaiterRegistry:
         session_filter: SessionFilter | None = None,
     ) -> None:
         """Wait for a later event matching the supplied session filter."""
-        filter_ = session_filter or DefaultSessionFilter()
-        session_id = filter_.filter(event)
-        waiter = _SessionWaiter(
-            self,
-            filter_,
-            session_id,
-            record_history_chains,
+        wait = self.start_wait(
+            event,
+            handler,
+            timeout_seconds=timeout_seconds,
+            record_history_chains=record_history_chains,
+            session_filter=session_filter,
         )
-        await waiter.wait(handler, timeout_seconds)
+        try:
+            await wait.future
+        finally:
+            wait.close()
 
     def has_active_waiter(self, event: AstrMessageEvent) -> bool:
         """Return whether an event matches a wait that can still consume it."""
@@ -188,7 +240,8 @@ class SessionWaiterRegistry:
                     )
                 try:
                     assert waiter.handler is not None
-                    await waiter.handler(waiter.session_controller, event)
+                    with plugin_scope(waiter._plugin_id):
+                        await waiter.handler(waiter.session_controller, event)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -198,7 +251,7 @@ class SessionWaiterRegistry:
     async def terminate(self) -> None:
         """Stop all pending waits and cancel their timeout tasks."""
         for waiter in tuple(self._sessions.values()):
-            waiter.cleanup()
+            waiter.close()
         self._sessions.clear()
         self._filters.clear()
         await cancel_tracked_tasks(self._background_tasks)

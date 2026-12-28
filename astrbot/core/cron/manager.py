@@ -2,20 +2,21 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from astrbot import logger
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.runners.base import AgentState
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.conversation_mgr import load_sanitized_history
-from astrbot.core.cron.events import CronMessageEvent
+from astrbot.core.cron.events import CronMessageEvent, attach_cron_authorization
 from astrbot.core.db.po import CronJob
 from astrbot.core.db.protocols import CronStore
 from astrbot.core.log import log_context
@@ -30,6 +31,27 @@ from astrbot.core.utils.trace import trace_execution
 
 _CRONTAB_WEEKDAY_NAMES = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 _CRONTAB_WEEKDAY_PATTERN = re.compile(r"^(?:(\*)|(\d+)(?:-(\d+))?)(?:/(\d+))?$")
+
+
+def _cron_config_id(ctx: Any, umo: str) -> str:
+    """Resolve the configuration profile id bound to a cron session."""
+    get_conf_info = getattr(
+        getattr(ctx, "astrbot_config_mgr", None), "get_conf_info", None
+    )
+    if callable(get_conf_info):
+        try:
+            conf_info = get_conf_info(umo)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to resolve config id for cron session %s: %s",
+                umo,
+                safe_error("", exc),
+            )
+        else:
+            config_id = conf_info.get("id") if isinstance(conf_info, dict) else None
+            if isinstance(config_id, str) and config_id:
+                return config_id
+    return "default"
 
 
 def _normalize_crontab_day_of_week(day_of_week: str) -> str:
@@ -191,10 +213,25 @@ class CronJobManager:
         persistent: bool = True,
         run_once: bool = False,
         run_at: datetime | None = None,
+        interval_seconds: int | None = None,
     ) -> CronJob:
         # If run_once with run_at, store run_at in payload for later reference.
         if run_once and run_at:
             payload = {**payload, "run_at": run_at.isoformat()}
+        interval_anchor_at = None
+        if interval_seconds is not None:
+            interval_anchor_at = datetime.now(UTC)
+            self._build_trigger(
+                CronJob(
+                    name=name,
+                    job_type="active_agent",
+                    cron_expression=cron_expression,
+                    run_once=run_once,
+                    payload=payload,
+                    interval_seconds=interval_seconds,
+                    interval_anchor_at=interval_anchor_at,
+                )
+            )
         job = await self.db.create_cron_job(
             name=name,
             job_type="active_agent",
@@ -205,25 +242,91 @@ class CronJobManager:
             enabled=enabled,
             persistent=persistent,
             run_once=run_once,
+            interval_seconds=interval_seconds,
+            interval_anchor_at=interval_anchor_at,
         )
         if enabled:
             self._schedule_job(job)
         return job
 
-    async def update_job(self, job_id: str, **kwargs) -> CronJob | None:
-        current_job = await self.db.get_cron_job(job_id)
-        if not current_job:
-            return None
-        candidate = current_job.model_copy(update=kwargs)
-        if candidate.enabled:
-            self._build_trigger(candidate)
-        job = await self.db.update_cron_job(job_id, **kwargs)
-        if not job:
-            return None
-        self._remove_scheduled(job_id)
-        if job.enabled:
-            self._schedule_job(job)
-        return job
+    async def update_job(
+        self, job_id: str, *, payload_patch: dict | None = None, **kwargs
+    ) -> CronJob | None:
+        """Apply a partial edit to the latest job and its live schedule together.
+
+        Args:
+            job_id: Job to edit.
+            payload_patch: Individual payload fields to merge. A null session
+                or run_at clears that field.
+            **kwargs: Explicit job fields, including any schedule changes.
+
+        Returns:
+            The updated job, or None if it no longer exists.
+
+        Raises:
+            CronJobSchedulingError: If the resulting schedule is invalid.
+        """
+        async with self._lock:
+            current_job = await self.db.get_cron_job(job_id)
+            if not current_job:
+                return None
+
+            patch = dict(payload_patch or {})
+            interval = kwargs.get("interval_seconds", current_job.interval_seconds)
+            schedule_changed = "run_at" in patch or not {
+                "run_once",
+                "cron_expression",
+                "interval_seconds",
+            }.isdisjoint(kwargs)
+            reschedule = schedule_changed or not {
+                "payload",
+                "enabled",
+                "timezone",
+            }.isdisjoint(kwargs)
+
+            # Clear the other mode's fields only on a schedule edit. An
+            # interval must be explicitly cleared before switching modes.
+            if (
+                schedule_changed
+                and current_job.job_type == "active_agent"
+                and interval is None
+            ):
+                if kwargs.get("run_once", current_job.run_once):
+                    kwargs["cron_expression"] = None
+                elif current_job.run_once or "run_at" in patch:
+                    patch["run_at"] = None
+
+            if patch:
+                payload = dict(kwargs.get("payload", current_job.payload) or {})
+                for key, value in patch.items():
+                    if key in ("session", "run_at") and value is None:
+                        payload.pop(key, None)
+                    else:
+                        payload[key] = value
+                kwargs["payload"] = payload
+            if not kwargs:
+                return current_job
+
+            if interval != current_job.interval_seconds:
+                kwargs["interval_anchor_at"] = (
+                    datetime.now(UTC) if interval is not None else None
+                )
+            candidate = current_job.model_copy(update=kwargs)
+            if (
+                candidate.enabled
+                or candidate.interval_seconds is not None
+                or schedule_changed
+            ):
+                # Validate before touching the durable job or its working schedule.
+                self._build_trigger(candidate)
+            job = await self.db.update_cron_job(job_id, **kwargs)
+            if not job:
+                return None
+            if reschedule:
+                self._remove_scheduled(job_id)
+                if job.enabled:
+                    self._schedule_job(job)
+            return job
 
     async def delete_job(self, job_id: str) -> None:
         """Remove a schedule and drain its active runs before deleting its row.
@@ -261,7 +364,9 @@ class CronJobManager:
         if self.scheduler.get_job(job_id):
             self.scheduler.remove_job(job_id)
 
-    def _build_trigger(self, job: CronJob) -> CronTrigger | DateTrigger:
+    def _build_trigger(
+        self, job: CronJob
+    ) -> CronTrigger | DateTrigger | IntervalTrigger:
         """Validate a job's timing without modifying stored or scheduled jobs.
 
         Args:
@@ -284,6 +389,36 @@ class CronJobManager:
                         job.timezone,
                         job.job_id,
                     )
+            if job.interval_seconds is not None:
+                seconds = job.interval_seconds
+                if (
+                    type(seconds) is not int
+                    or not 60 <= seconds <= 2_147_483_647
+                    or seconds % 60
+                ):
+                    raise ValueError(
+                        "interval_seconds must be an integer multiple of 60 "
+                        "between 60 and 2147483647"
+                    )
+                if (
+                    job.run_once
+                    or job.cron_expression
+                    or (isinstance(job.payload, dict) and job.payload.get("run_at"))
+                ):
+                    raise ValueError("interval cannot be combined with cron or run_at")
+                anchor = job.interval_anchor_at
+                if anchor is None:
+                    raise ValueError("interval job missing interval_anchor_at")
+                # SQLite returns naive UTC timestamps. Keep elapsed durations
+                # independent of the display timezone and daylight saving time.
+                if anchor.tzinfo is None:
+                    anchor = anchor.replace(tzinfo=UTC)
+                anchor = anchor.astimezone(UTC)
+                return IntervalTrigger(
+                    seconds=seconds,
+                    start_date=anchor + timedelta(seconds=seconds),
+                    timezone=UTC,
+                )
             if job.run_once:
                 run_at_str = None
                 if isinstance(job.payload, dict):
@@ -429,8 +564,17 @@ class CronJobManager:
                     next_run_time=next_run,
                 )
                 if job.run_once and delete_run_once and status != "cancelled":
-                    # One-shot runs remove themselves, excluding their own task.
-                    await self.delete_job(job_id)
+                    # Only auto-delete if the job was not converted to another
+                    # schedule while this run was in flight.
+                    async with self._lock:
+                        latest = await self.db.get_cron_job(job_id)
+                        if (
+                            latest
+                            and latest.run_once
+                            and (latest.payload or {}).get("run_at")
+                            == (job.payload or {}).get("run_at")
+                        ):
+                            await self.delete_job(job_id)
         finally:
             running = self._running_tasks.get(job_id)
             if running is not None:
@@ -481,6 +625,7 @@ class CronJobManager:
             session_str=session_str,
             extras=extras,
             delivery_session_str=delivery_session_str,
+            targetless=not delivery_session_str,
         )
 
     async def _woke_main_agent(
@@ -490,6 +635,7 @@ class CronJobManager:
         session_str: str,
         extras: dict,
         delivery_session_str: str = "",
+        targetless: bool = False,
     ) -> None:
         """Woke the main agent to handle the cron job message."""
         from astrbot.core.astr_agent_runtime.main_agent.builder import (
@@ -523,14 +669,19 @@ class CronJobManager:
             message=message,
             extras=extras or {},
             message_type=session.message_type,
+            targetless=targetless,
         )
 
         with (
             log_context(cron_event.get_platform_id(), cron_event.get_platform_name()),
-            event_context(cron_event),
+            event_context(cron_event, self.ctx.active_event_registry),
             trace_execution(cron_event.trace),
         ):
             umo = cron_event.unified_msg_origin
+            attach_cron_authorization(
+                cron_event,
+                config_id=_cron_config_id(self.ctx, umo),
+            )
             cfg = self.ctx.get_config(umo=umo)
             enabled_plugins_name = cfg.get("plugin_set", ["*"])
             cron_event.plugins_name = (

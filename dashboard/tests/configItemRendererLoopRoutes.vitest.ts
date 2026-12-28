@@ -22,7 +22,8 @@ function mountRenderer(special: string) {
         ProviderSelector: {
           props: ['providerType', 'modelValue'],
           emits: ['update:modelValue'],
-          template: '<button class="provider-stub" @click="$emit(\'update:modelValue\', \'jev\')">{{ providerType }}</button>',
+          template:
+            '<button class="provider-stub" @click="$emit(\'update:modelValue\', \'jev\')">{{ providerType }}</button>',
         },
         PluginLoopSelector: {
           template: '<div class="plugin-loop-stub"></div>',
@@ -50,6 +51,35 @@ describe('ConfigItemRenderer loop-route specials', () => {
     expect(wrapper.emitted('update:modelValue')).toEqual([['jev']]);
     wrapper.unmount();
   });
+
+  it('maps single provider specials to their provider type', () => {
+    const cases: Array<[string, string]> = [
+      ['select_provider', 'chat_completion'],
+      ['select_provider_stt', 'speech_to_text'],
+      ['select_provider_tts', 'text_to_speech'],
+      ['select_provider_embedding', 'embedding'],
+      ['select_provider_rerank', 'rerank'],
+    ];
+    for (const [special, expected] of cases) {
+      const wrapper = mountRenderer(special);
+      expect(wrapper.find('.provider-stub').text()).toBe(expected);
+      wrapper.unmount();
+    }
+  });
+  it('falls back to the generic editor for unknown or prototype-named specials', () => {
+    for (const special of [
+      'select_provider_unknown',
+      'constructor',
+      'toString',
+      '__proto__',
+    ]) {
+      const wrapper = mountRenderer(special);
+      expect(wrapper.find('.provider-stub').exists()).toBe(false);
+      expect(wrapper.find('.list-config-stub').exists()).toBe(true);
+      wrapper.unmount();
+    }
+  });
+
   it('renders PluginLoopSelector for plugin loop assignments', () => {
     const wrapper = mountRenderer('select_plugin_loop_routes');
     expect(wrapper.find('.plugin-loop-stub').exists()).toBe(true);

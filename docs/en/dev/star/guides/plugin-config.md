@@ -1,6 +1,8 @@
 # Plugin Configuration
 
-A Star can provide `_conf_schema.json` at its plugin root. AstrBot uses the schema to create a plugin configuration file, render a WebUI form, and inject `AstrBotConfig` when instantiating the plugin.
+A Star can provide `config.schema.json` at its plugin root. AstrBot uses the schema to create a plugin configuration file, render a WebUI form, and inject `AstrBotConfig` when instantiating the plugin.
+
+Only `config.schema.json` is read. Rename an existing `_conf_schema.json` to `config.schema.json`; the saved configuration location stays unchanged.
 
 The schema must be **strict JSON**: no comments, trailing commas, or Python `True` / `False` values.
 
@@ -111,7 +113,7 @@ Groups without `collapsed` are still collapsible, they just start expanded. Note
 
 Common stable `_special` values for plugins include:
 
-- `select_provider`, `select_provider_tts`, and `select_provider_stt`, returning a Provider ID string;
+- `select_provider` (chat), `select_provider_stt`, `select_provider_tts`, `select_provider_classifier`, `select_provider_embedding`, and `select_provider_rerank`, returning a Provider ID string;
 - `select_prompt`, returning a Prompt ID string;
 - `select_knowledgebase`, returning a list of knowledge-base IDs, so the field should be `list`;
 - `sender_id`, opening a searchable user picker and returning user IDs; use `type: list` with `default: []`;
@@ -272,6 +274,6 @@ On a new version, AstrBot inserts missing schema defaults, adjusts the structure
 
 1. keep a key's type stable or perform an explicit migration during initialization;
 2. do not rely on removed hidden fields as persistent storage;
-3. parse `_conf_schema.json` as real JSON in tests;
+3. parse `config.schema.json` as real JSON in tests;
 4. test empty configuration, old configuration, and WebUI save/reload paths;
 5. never include secret values in logs, examples, or error details.

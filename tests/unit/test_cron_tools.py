@@ -40,11 +40,13 @@ def _context(
     message_type: MessageType = MessageType.GROUP_MESSAGE,
     authorization=None,
     manages: bool = False,
+    targetless: bool = False,
 ):
     event = SimpleNamespace(
         unified_msg_origin=umo,
         get_sender_id=lambda: sender_id,
         get_message_type=lambda: message_type,
+        targetless=targetless,
     )
     if authorization is not None:
         event.subject = object()
@@ -253,12 +255,9 @@ async def test_future_task_edit_updates_existing_job():
         name="new name",
         description="new note",
         run_once=True,
-        cron_expression=None,
-        payload={
-            "session": "test:private:session",
-            "sender_id": "user-1",
+        interval_seconds=None,
+        payload_patch={
             "note": "new note",
-            "origin": "tool",
             "run_at": "2026-02-02T08:00:00+08:00",
         },
     )
@@ -316,9 +315,7 @@ async def test_future_task_edit_allows_admin_and_preserves_creator(creator):
     cron_mgr.update_job.assert_awaited_once_with(
         "job-1",
         description="admin note",
-        run_once=False,
-        cron_expression="0 8 * * *",
-        payload={"session": "test:group:shared", **creator, "note": "admin note"},
+        payload_patch={"note": "admin note"},
     )
 
 
@@ -554,6 +551,34 @@ async def test_future_task_create_uses_live_scheduler_next_run():
     assert call_kwargs["timezone"] == "Asia/Shanghai"
     cron_mgr.get_next_run_time.assert_called_once_with("job-1")
     assert "2026-01-01 08:00:00+08:00" in result
+
+
+@pytest.mark.asyncio
+async def test_future_task_create_from_targetless_cron_keeps_child_targetless():
+    """A nested task created by a targetless cron run must stay targetless."""
+    tool = FutureTaskTool()
+    created_job = SimpleNamespace(
+        job_id="job-1", name="active_agent_task", next_run_time=None
+    )
+    cron_mgr = SimpleNamespace(
+        add_active_job=AsyncMock(return_value=created_job),
+        get_next_run_time=MagicMock(return_value=None),
+    )
+
+    await tool.call(
+        _context(
+            cron_mgr,
+            umo="cron:OtherMessage:parent-job",
+            targetless=True,
+            authorization=_allowing_authorization(),
+        ),
+        action="create",
+        cron_expression="0 8 * * *",
+        note="daily reminder",
+    )
+
+    _, call_kwargs = cron_mgr.add_active_job.call_args
+    assert call_kwargs["payload"]["session"] == ""
 
 
 @pytest.mark.asyncio

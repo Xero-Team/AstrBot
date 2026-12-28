@@ -79,7 +79,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useTheme } from 'vuetify';
 import { statsApi, type T2iRuntimeStatsData } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
-import { getPlatformIcon } from '@/utils/platformUtils';
+import {
+  ensurePlatformLogosLoaded,
+  getPlatformIcon,
+} from '@/utils/platformUtils';
 import StatsModelCallsPanel from './components/StatsModelCallsPanel.vue';
 import StatsOverviewSection from './components/StatsOverviewSection.vue';
 import StatsSessionRankingPanel from './components/StatsSessionRankingPanel.vue';
@@ -103,6 +106,7 @@ interface BaseStatsResponse {
   platform_count: number;
   platform: Array<{
     name: string;
+    platform_type?: string;
     count: number;
     timestamp: number;
   }>;
@@ -484,15 +488,22 @@ const rangeCacheHitRateLabel = computed(() => {
     : `${(rate * 100).toFixed(1)}%`;
 });
 
-const platformRanking = computed(() =>
-  [...(baseStats.value?.platform ?? [])]
-    .sort((left, right) => right.count - left.count)
+const platformRanking = computed(() => {
+  const countsByType = new Map<string, number>();
+  for (const platform of baseStats.value?.platform ?? []) {
+    // Legacy rows store the adapter type in name.
+    const type =
+      platform.platform_type && platform.platform_type !== 'unknown'
+        ? platform.platform_type
+        : platform.name;
+    countsByType.set(type, (countsByType.get(type) ?? 0) + platform.count);
+  }
+
+  return [...countsByType]
+    .sort(([, leftCount], [, rightCount]) => rightCount - leftCount)
     .slice(0, 6)
-    .map((platform) => ({
-      ...platform,
-      icon: getPlatformIcon(platform.name),
-    })),
-);
+    .map(([name, count]) => ({ name, count, icon: getPlatformIcon(name) }));
+});
 
 const startTimeLabel = computed(() =>
   formatDateTime(baseStats.value?.start_time ?? 0),
@@ -647,6 +658,7 @@ watch(selectedRange, async () => {
 });
 
 onMounted(async () => {
+  void ensurePlatformLogosLoaded();
   await refreshStats();
   // The initial request may settle after this component has unmounted.
   if (isUnmounted) return;

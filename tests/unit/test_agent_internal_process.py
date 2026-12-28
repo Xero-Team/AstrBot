@@ -124,7 +124,7 @@ async def test_internal_process_accepts_non_text_messages_with_reply_or_media(
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal,
@@ -144,6 +144,105 @@ async def test_internal_process_accepts_non_text_messages_with_reply_or_media(
     build_main_agent.assert_awaited_once()
     event.send_typing.assert_awaited_once()
     save_to_history.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_internal_process_selects_follow_up_mode_from_event_profile(monkeypatch):
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.streaming_response = False
+    stage.show_tool_use = True
+    stage.show_tool_call_result = False
+    stage.show_reasoning = False
+    stage.buffer_intermediate_messages = False
+    stage.max_step = 5
+    stage.unsupported_streaming_strategy = "turn_off"
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(_internal_plugin_context())
+    queue_umo = "webchat:FriendMessage:queue-session"
+    steer_umo = "webchat:FriendMessage:steer-session"
+    configs = {
+        queue_umo: {
+            "agent_runner": {
+                "runner_type": "local",
+                "config": {"misc": {"follow_up_mode": "queue"}},
+            }
+        },
+        steer_umo: {
+            "agent_runner": {
+                "runner_type": "local",
+                "config": {"misc": {"follow_up_mode": "steer"}},
+            }
+        },
+    }
+    stage.ctx.execution_context.get_config = lambda umo=None: configs[umo]
+    try_capture = MagicMock(return_value=None)
+    stage.ctx.execution_context.follow_up_coordinator.try_capture = try_capture
+    monkeypatch.setattr(internal, "call_event_hook", AsyncMock(return_value=True))
+
+    queue_event = FakeInternalProcessEvent(message_str="queued")
+    queue_event.unified_msg_origin = queue_umo
+    yielded = [item async for item in stage.process(queue_event)]
+
+    assert yielded == []
+    try_capture.assert_not_called()
+    queue_event.send_typing.assert_awaited_once()
+    queue_event.stop_typing.assert_awaited_once()
+
+    steer_event = FakeInternalProcessEvent(message_str="steered")
+    steer_event.unified_msg_origin = steer_umo
+    yielded = [item async for item in stage.process(steer_event)]
+
+    assert yielded == []
+    try_capture.assert_called_once_with(steer_event)
+
+
+@pytest.mark.asyncio
+async def test_internal_process_skips_overflowing_queue_mode_turn(monkeypatch):
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.streaming_response = False
+    stage.show_tool_use = True
+    stage.show_tool_call_result = False
+    stage.show_reasoning = False
+    stage.buffer_intermediate_messages = False
+    stage.max_step = 5
+    stage.unsupported_streaming_strategy = "turn_off"
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(_internal_plugin_context())
+    config = {
+        "agent_runner": {
+            "runner_type": "local",
+            "config": {"misc": {"follow_up_mode": "queue"}},
+        }
+    }
+    stage.ctx.execution_context.get_config = lambda umo=None: config
+    acquired: list[tuple[str, int | None]] = []
+
+    class _FullLock:
+        async def __aenter__(self):
+            raise asyncio.QueueFull
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _LockManager:
+        def acquire_lock(self, key, *, max_pending=None):
+            acquired.append((key, max_pending))
+            return _FullLock()
+
+    stage.ctx.execution_context.session_lock_manager = _LockManager()
+    build_main_agent = AsyncMock()
+    monkeypatch.setattr(internal, "call_event_hook", AsyncMock(return_value=False))
+    monkeypatch.setattr(internal, "build_main_agent", build_main_agent)
+    event = FakeInternalProcessEvent(message_str="overflow")
+
+    yielded = [item async for item in stage.process(event)]
+
+    assert yielded == []
+    assert acquired == [(event.unified_msg_origin, 32)]
+    build_main_agent.assert_not_awaited()
+    event.send_typing.assert_awaited_once()
+    event.stop_typing.assert_awaited_once()
+    event.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -202,7 +301,7 @@ async def test_internal_process_sends_error_message_and_finalizes_follow_up_on_e
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     stage.ctx.execution_context.follow_up_coordinator.try_capture = MagicMock(
         return_value=capture
@@ -301,7 +400,7 @@ async def test_internal_process_sends_llm_error_message_when_build_returns_none(
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -340,7 +439,7 @@ async def test_internal_process_build_none_finalizes_follow_up_capture(monkeypat
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -387,7 +486,7 @@ async def test_internal_process_skips_send_when_build_returns_none_without_llm_e
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -429,7 +528,7 @@ async def test_internal_process_closes_reset_coro_when_llm_request_hook_blocks(
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -477,7 +576,7 @@ async def test_internal_process_llm_request_hook_block_finalizes_follow_up_captu
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -560,7 +659,7 @@ async def test_internal_process_continues_when_send_typing_fails(monkeypatch, de
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -641,7 +740,7 @@ async def test_internal_process_sends_error_for_blocked_provider_api_base(
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -730,7 +829,7 @@ async def test_internal_process_streaming_sets_finish_result_from_final_response
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -794,7 +893,7 @@ async def test_internal_process_turns_streaming_into_general_when_platform_lacks
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal,
@@ -856,7 +955,7 @@ async def test_internal_process_awaits_reset_before_running_agent(monkeypatch):
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -910,7 +1009,7 @@ async def test_internal_process_skips_history_save_when_event_stopped_without_ab
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -969,7 +1068,7 @@ async def test_internal_process_saves_history_when_event_stopped_but_runner_abor
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -1025,7 +1124,7 @@ async def test_internal_process_unregisters_runner_and_sends_error_when_history_
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)

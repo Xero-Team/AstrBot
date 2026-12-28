@@ -6,6 +6,10 @@ from contextlib import aclosing
 from typing import Protocol
 
 from astrbot import logger
+from astrbot.core.agent.run_state import (
+    ACK_DELIVERY_RECEIPT_EXTRA,
+    ACK_HISTORY_PROJECTION_EXTRA,
+)
 from astrbot.core.message.message_event_result import MessageEventResult
 from astrbot.core.platform.astr_message_event import AstrMessageEvent, event_context
 from astrbot.core.utils.active_event_registry import ActiveEventControl
@@ -100,7 +104,7 @@ class WorkLoop:
             event.unified_msg_origin, event.message_str
         )
         self._prepare_event(event, session.id)
-        async for progress in self._execute(event, session.id):
+        async for progress in self._execute(event, session):
             yield progress
 
     async def submit(self, event: AstrMessageEvent) -> AsyncGenerator[None]:
@@ -186,7 +190,7 @@ class WorkLoop:
         )
         self._prepare_event(event, session.id)
         if not self._schedule_detached(event, session):
-            await self.sessions.update_status(session.id, WorkSessionStatus.CANCELLED)
+            await self._finalize_session(session, WorkSessionStatus.CANCELLED)
             raise RuntimeError("Work loop cannot run detached work")
         return session
 
@@ -209,11 +213,8 @@ class WorkLoop:
         if not self._detached_ready():
             return False
         assert self._background_tasks is not None
+        self._take_acknowledgement_delivery(event)
         event.set_extra("btw_detached_work", True)
-        # The command's acknowledgement belongs to the request. A cancelled
-        # run may never produce a result to replace its receipt or projection.
-        event.set_extra("delivery_receipt", None)
-        event.set_extra("history_projection", None)
         # Establish the cleanup scope before the registry can cancel the task.
         task = create_tracked_task(
             self._background_tasks,
@@ -243,10 +244,57 @@ class WorkLoop:
         event.set_extra("btw_loop", "work")
         event.set_extra("btw_agent_lock_key", f"{event.unified_msg_origin}:work")
 
+    async def _finalize_session(
+        self,
+        session: WorkSession,
+        status: WorkSessionStatus,
+        *,
+        error: str | None = None,
+    ) -> None:
+        """Record one terminal status for a work session still in flight."""
+        if session.status not in {
+            WorkSessionStatus.PENDING,
+            WorkSessionStatus.RUNNING,
+        }:
+            return
+        await self.sessions.update_status(session.id, status, error=error)
+
+    @staticmethod
+    def _take_acknowledgement_delivery(event: AstrMessageEvent) -> None:
+        """Keep the request acknowledgement receipt, clearing it for work.
+
+        Detached work reuses the request event, so its own result receipt must
+        start empty.  The accepted acknowledgement stays available to the
+        request's pending assistant history under dedicated extras until the
+        work run reaches its executor.
+        """
+        for extra, preserved in (
+            ("delivery_receipt", ACK_DELIVERY_RECEIPT_EXTRA),
+            ("history_projection", ACK_HISTORY_PROJECTION_EXTRA),
+        ):
+            value = event.get_extra(extra)
+            if value is not None:
+                event.set_extra(preserved, value)
+            event.set_extra(extra, None)
+
+    @staticmethod
+    def _open_trace(event: AstrMessageEvent) -> tuple[TraceSpan, str]:
+        """Create the detached work trace linked to its request trace."""
+        parent_id = event.get_extra("btw_parent_trace_id")
+        if parent_id is not None:
+            # A synthetic work event already owns an independent root.
+            return event.trace, parent_id
+        # The request trace belongs to the acknowledgement pipeline.
+        parent_trace = getattr(event, "trace", None)
+        return (
+            TraceSpan("BTW work", umo=event.unified_msg_origin),
+            getattr(parent_trace, "trace_id", ""),
+        )
+
     async def _execute(
         self,
         event: AstrMessageEvent,
-        session_id: str,
+        session: WorkSession,
     ) -> AsyncGenerator[None]:
         """Run one already-created work session and update its lifecycle."""
         produced = False
@@ -260,36 +308,42 @@ class WorkLoop:
                 if stop_requested(event):
                     # The request was stopped while this run waited its turn, so
                     # it never starts work the user already withdrew.
-                    await self.sessions.update_status(
-                        session_id,
+                    await self._finalize_session(
+                        session,
                         WorkSessionStatus.CANCELLED,
                     )
                     return
+                if session.status is not WorkSessionStatus.PENDING:
+                    return
                 await self.sessions.update_status(
-                    session_id,
+                    session.id,
                     WorkSessionStatus.RUNNING,
                 )
+                # The request acknowledgement is no longer in scope once the
+                # work run reaches its executor.
+                event.set_extra(ACK_DELIVERY_RECEIPT_EXTRA, None)
+                event.set_extra(ACK_HISTORY_PROJECTION_EXTRA, None)
                 async with aclosing(self.executor.process(event)) as progress_iter:
                     async for progress in progress_iter:
                         produced = True
                         yield progress
         except asyncio.CancelledError:
-            await self.sessions.update_status(
-                session_id,
+            await self._finalize_session(
+                session,
                 WorkSessionStatus.CANCELLED,
             )
             raise
         except Exception:
-            await self.sessions.update_status(
-                session_id,
+            await self._finalize_session(
+                session,
                 WorkSessionStatus.FAILED,
                 error="Work task failed.",
             )
             raise
         else:
             status = resolve_run_status(event, produced=produced)
-            await self.sessions.update_status(
-                session_id,
+            await self._finalize_session(
+                session,
                 status,
                 error="Work task failed."
                 if status is WorkSessionStatus.FAILED
@@ -301,17 +355,10 @@ class WorkLoop:
     ) -> None:
         """Give each detached run its own trace and cleanup scope."""
         assert self._event_finalizer is not None
-        parent_id = event.get_extra("btw_parent_trace_id")
-        if parent_id is None:
-            # The request trace belongs to the acknowledgement pipeline.
-            parent_id = getattr(getattr(event, "trace", None), "trace_id", "")
-            trace = TraceSpan("BTW work", umo=event.unified_msg_origin)
-        else:
-            # A synthetic work event already owns an independent root.
-            trace = event.trace
         caught_error = False
         cancelled = False
         escaped_error = False
+        finalized = False
 
         def end_fields() -> dict[str, str | None]:
             fields: dict[str, str | None] = {
@@ -331,51 +378,67 @@ class WorkLoop:
                 fields["status"] = "success"
             return fields
 
-        with trace_execution(trace, end_fields=end_fields):
+        try:
             try:
-                trace.record(
-                    "event_received",
-                    parent_trace_id=parent_id,
-                    work_session_id=session.id,
-                )
-                # Yield the eager start back to the acknowledgement pipeline.
-                await asyncio.sleep(0)
-                event.trace = event.span = trace
-                with event_context(event):
-                    await self._execute_and_deliver(event, session.id)
+                trace, parent_id = self._open_trace(event)
             except asyncio.CancelledError:
                 cancelled = True
-                await self.sessions.update_status(
-                    session.id, WorkSessionStatus.CANCELLED
-                )
+                await self._finalize_session(session, WorkSessionStatus.CANCELLED)
                 raise
             except Exception as exc:
                 caught_error = True
-                await self.sessions.update_status(
-                    session.id, WorkSessionStatus.FAILED, error="Work task failed."
+                await self._finalize_session(
+                    session, WorkSessionStatus.FAILED, error="Work task failed."
                 )
                 # Do not send provider details to the background exception log.
                 logger.error("BTW work task failed: %s", safe_error("", exc))
-            finally:
+                return
+
+            with trace_execution(trace, end_fields=end_fields):
                 try:
-                    await self._event_finalizer(event)
-                except BaseException:
-                    escaped_error = True
+                    trace.record(
+                        "event_received",
+                        parent_trace_id=parent_id,
+                        work_session_id=session.id,
+                    )
+                    # Yield the eager start back to the acknowledgement pipeline.
+                    await asyncio.sleep(0)
+                    event.trace = event.span = trace
+                    with event_context(event):
+                        await self._execute_and_deliver(event, session)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    await self._finalize_session(session, WorkSessionStatus.CANCELLED)
                     raise
+                except Exception as exc:
+                    caught_error = True
+                    await self._finalize_session(
+                        session, WorkSessionStatus.FAILED, error="Work task failed."
+                    )
+                    # Do not send provider details to the background exception log.
+                    logger.error("BTW work task failed: %s", safe_error("", exc))
+                finally:
+                    finalized = True
+                    try:
+                        await self._event_finalizer(event)
+                    except BaseException:
+                        escaped_error = True
+                        raise
+        finally:
+            if not finalized:
+                await self._event_finalizer(event)
 
     async def _execute_and_deliver(
-        self, event: AstrMessageEvent, session_id: str
+        self, event: AstrMessageEvent, session: WorkSession
     ) -> None:
         """Close a stopped executor before it emits any further results."""
-        async with aclosing(self._execute(event, session_id)) as execution:
+        async with aclosing(self._execute(event, session)) as execution:
             async for _ in execution:
                 if stop_requested(event):
-                    await self.sessions.update_status(
-                        session_id, WorkSessionStatus.CANCELLED
-                    )
+                    await self._finalize_session(session, WorkSessionStatus.CANCELLED)
                     return
-                await self._deliver(event, session_id)
-        await self._record_delivery_outcome(event, session_id)
+                await self._deliver(event, session.id)
+        await self._record_delivery_outcome(event, session.id)
 
     async def _deliver(self, event: AstrMessageEvent, session_id: str) -> None:
         """Deliver one work result through whoever owns the user-facing report.

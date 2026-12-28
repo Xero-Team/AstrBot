@@ -49,6 +49,7 @@ class ActiveEventRegistry:
             defaultdict(dict)
         )
         self._background_cancel_requested: set[asyncio.Task] = set()
+        self._stopping_platforms: set[str] = set()
 
     def register(self, event: AstrMessageEvent) -> None:
         self._events[event.unified_msg_origin].add(event)
@@ -111,7 +112,10 @@ class ActiveEventRegistry:
             self._background_cancel_requested.discard(done_task)
 
         task.add_done_callback(remove_task)
-        if self.get_background_stop_signal(event).is_set():
+        if (
+            self.get_background_stop_signal(event).is_set()
+            or umo.partition(":")[0] in self._stopping_platforms
+        ):
             self._background_cancel_requested.add(task)
             task.cancel()
 
@@ -150,15 +154,29 @@ class ActiveEventRegistry:
     async def stop_platform(self, platform_id: str) -> None:
         """Stop and drain background executions owned by an adapter.
 
+        Work that registers while this teardown is in progress is cancelled
+        immediately and drained before teardown completes.
+
         Args:
             platform_id: Exact adapter instance whose data is being removed.
         """
-        tasks = []
-        for umo in set(self._events) | set(self._background_tasks):
-            if umo.partition(":")[0] == platform_id:
-                tasks.extend(self._background_tasks.get(umo, {}))
-                self.stop_all(umo)
-        await asyncio.gather(*tasks, return_exceptions=True)
+        self._stopping_platforms.add(platform_id)
+        try:
+            while True:
+                tasks = []
+                for umo in set(self._events) | set(self._background_tasks):
+                    if umo.partition(":")[0] == platform_id:
+                        self.stop_all(umo)
+                        tasks.extend(
+                            task
+                            for task in self._background_tasks.get(umo, {})
+                            if not task.done()
+                        )
+                if not tasks:
+                    return
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            self._stopping_platforms.discard(platform_id)
 
     def request_agent_stop_all(
         self,

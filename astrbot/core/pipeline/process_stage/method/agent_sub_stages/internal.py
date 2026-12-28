@@ -25,10 +25,15 @@ from astrbot.core.agent.request_preparation import (
     prepare_provider_request,
 )
 from astrbot.core.agent.response import AgentStats
-from astrbot.core.agent.run_state import WORK_FAILED_EXTRA
+from astrbot.core.agent.run_state import (
+    ACK_DELIVERY_RECEIPT_EXTRA,
+    ACK_HISTORY_PROJECTION_EXTRA,
+    WORK_FAILED_EXTRA,
+)
 from astrbot.core.assistant_history import (
     AssistantHistoryCommitter,
     AssistantHistoryFinalized,
+    AssistantHistoryProjection,
     PendingAssistantHistory,
     build_pending_assistant_history,
     make_projection,
@@ -849,13 +854,21 @@ class InternalAgentSubStage:
         if not isinstance(pending, PendingAssistantHistory):
             pending = None
         receipt = event.get_extra("delivery_receipt")
+        projection = None
+        if not isinstance(receipt, DeliveryReceipt):
+            receipt = event.get_extra(ACK_DELIVERY_RECEIPT_EXTRA)
+            if isinstance(receipt, DeliveryReceipt):
+                projection = event.get_extra(ACK_HISTORY_PROJECTION_EXTRA)
+                event.set_extra(ACK_DELIVERY_RECEIPT_EXTRA, None)
+                event.set_extra(ACK_HISTORY_PROJECTION_EXTRA, None)
         if not isinstance(receipt, DeliveryReceipt):
             get_platform_id = getattr(event, "get_platform_id", None)
             platform_id = get_platform_id() if callable(get_platform_id) else None
             receipt = DeliveryReceipt.skipped(
                 platform_id=platform_id if isinstance(platform_id, str) else ""
             )
-        projection = make_projection(receipt)
+        if not isinstance(projection, AssistantHistoryProjection):
+            projection = make_projection(receipt)
         committer = getattr(
             self.ctx.execution_context,
             "assistant_history_committer",

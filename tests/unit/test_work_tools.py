@@ -250,6 +250,48 @@ async def test_submit_work_task_registers_the_run_for_stop():
 
 
 @pytest.mark.asyncio
+async def test_cancelled_submission_does_not_mark_the_work_trace_failed(monkeypatch):
+    monkeypatch.setattr(trace, "_config", {"trace": {"enable": True}})
+    store = MagicMock()
+    store.append.return_value = True
+    monkeypatch.setattr(trace, "get_trace_store", lambda _config: store)
+    monkeypatch.setattr(trace, "_get_log_broker", lambda: None)
+    started = asyncio.Event()
+    scheduled = []
+
+    class BlockingWorkLoop(WorkLoop):
+        async def schedule(self, event):
+            scheduled.append(event)
+            started.set()
+            await asyncio.Event().wait()
+
+    work_loop = BlockingWorkLoop(StubWorkExecutor(), WorkSessionManager())
+    runtime_registry.register_work_loop("profile-cancel", work_loop)
+    context = _work_loop_context()
+    try:
+        task = asyncio.create_task(
+            submit_work_task(
+                context,
+                _requesting_event(config_id="profile-cancel"),
+                "run the tools",
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        [work_event] = scheduled
+        assert work_event.trace._finished
+        assert work_event.trace._summary["has_errors"] is False
+        assert work_event.trace._root.attributes["astrbot.status"] == "cancelled"
+        context.active_event_registry.register.assert_called_once_with(work_event)
+        context.active_event_registry.unregister.assert_called_once_with(work_event)
+    finally:
+        runtime_registry.unregister_work_loop("profile-cancel", work_loop)
+
+
+@pytest.mark.asyncio
 async def test_submit_work_task_reports_a_failed_hand_off():
     """A work loop that cannot run detached leaves no run registered."""
     work_loop = WorkLoop(StubWorkExecutor(), WorkSessionManager())

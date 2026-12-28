@@ -57,12 +57,15 @@ async def submit_work_task(
         registry.register(work_event)
     try:
         return await work_loop.schedule(work_event)
-    except (asyncio.CancelledError, Exception) as exc:
+    except asyncio.CancelledError:
+        if registry is not None:
+            registry.unregister(work_event)
+        work_event.trace.record("pipeline_end", status="cancelled")
+        raise
+    except Exception as exc:
         if registry is not None:
             registry.unregister(work_event)
         work_event.trace.record("pipeline_end", status="error")
-        if isinstance(exc, asyncio.CancelledError):
-            raise
         logger.error("Failed to submit a work task: %s", safe_error("", exc))
         return None
 

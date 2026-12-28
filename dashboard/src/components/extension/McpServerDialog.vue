@@ -555,6 +555,11 @@ async function submit(action: 'save' | 'test') {
   gap: 6px;
   min-height: 32px;
   padding: 0;
+  border: 0;
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+  font-family: inherit;
   color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
   font-size: 0.875rem;
 }

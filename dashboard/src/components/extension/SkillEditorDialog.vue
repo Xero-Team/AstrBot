@@ -279,9 +279,14 @@ const editorOptions = computed(() => ({
 
 .skill-editor__file-row {
   align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
   border-radius: 8px;
   color: rgb(var(--v-theme-on-surface));
+  cursor: pointer;
   display: grid;
+  font: inherit;
   gap: 8px;
   grid-template-columns: auto minmax(0, 1fr) auto;
   min-height: 34px;

@@ -906,6 +906,9 @@ const memberHasElevatedAccess = computed(() => {
   justify-content: center;
   width: 28px;
   height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: inherit;
   cursor: help;
 }
@@ -920,6 +923,7 @@ const memberHasElevatedAccess = computed(() => {
   border-radius: 6px;
   color: rgba(var(--v-theme-on-surface), 0.7);
   background: rgba(var(--v-theme-on-surface), 0.035);
+  font-family: inherit;
   font-size: 0.75rem;
   font-weight: 500;
   line-height: 1.4;

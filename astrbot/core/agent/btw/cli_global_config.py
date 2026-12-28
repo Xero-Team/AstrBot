@@ -37,6 +37,12 @@ CODEX_MANAGED_BEGIN = "# >>> astrbot btw (managed; do not edit between these lin
 CODEX_MANAGED_END = "# <<< astrbot btw"
 # Every credential AstrBot stores in ``auth.json`` is named with this prefix.
 _CODEX_KEY_PREFIX = "ASTRBOT_BTW_CODEX_KEY_"
+# The keys AstrBot owns in Claude Code's ``env`` block.
+_CLAUDE_MANAGED_KEYS = (
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_AUTH_TOKEN",
+)
 
 # A one-time copy of the file as it was before AstrBot first wrote to it.
 BACKUP_SUFFIX = ".astrbot-backup"
@@ -244,21 +250,46 @@ def _fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def _write_managed_file(path: Path, text: str, *, private: bool) -> None:
-    """Remember the original file or its absence across provider switches."""
-    backup = _backup_path(path)
+def _write_managed_file(
+    path: Path,
+    text: str,
+    *,
+    private: bool,
+    backup: bool = True,
+    managed_only: bool = False,
+    original_text: str | None = None,
+) -> None:
+    """Remember the original file or its absence across provider switches.
+
+    ``backup=False`` is for a file whose user content survives individual key
+    edits (Codex's ``auth.json``): only its absence is recorded, so a credential
+    the user already had is never copied into a second file.  ``managed_only``
+    and ``original_text`` describe a file an earlier version wrote itself: it
+    held nothing but AstrBot's output, or its pre-AstrBot content is the file
+    without that output.
+    """
+    backup_path = _backup_path(path)
     created = _created_path(path)
-    first_write = not backup.exists() and not created.exists()
+    first_write = not created.exists() and (not backup or not backup_path.exists())
+    recorded_created = False
     if first_write:
-        if path.is_file():
-            original = path.read_text(encoding="utf-8", newline="")
-            _atomic_write(backup, original, private=True)
-        else:
+        if not path.is_file():
             _atomic_write(created, "", private=True)
+            recorded_created = True
+        elif managed_only:
+            _atomic_write(created, "", private=True)
+            recorded_created = True
+        elif backup:
+            original = (
+                original_text
+                if original_text is not None
+                else path.read_text(encoding="utf-8", newline="")
+            )
+            _atomic_write(backup_path, original, private=True)
     try:
         _atomic_write(path, text, private=private)
     except OSError:
-        if first_write and not path.exists():
+        if recorded_created:
             created.unlink(missing_ok=True)
         raise
 
@@ -321,7 +352,12 @@ def _split_at_first_table(text: str) -> tuple[str, str]:
 
 
 def _strip_top_level_keys(text: str, keys: set[str]) -> str:
-    """Remove complete assignments, including quoted keys and multiline values."""
+    """Remove complete assignments, including quoted keys and multiline values.
+
+    A dotted or inline table that merely starts with a managed key is kept:
+    the statement also carries nested user settings, so the candidate parse
+    reports the conflict instead of this function dropping them.
+    """
     lines: list[str] = []
     statement = ""
     for line in text.splitlines(keepends=True):
@@ -331,12 +367,21 @@ def _strip_top_level_keys(text: str, keys: set[str]) -> str:
         except tomllib.TOMLDecodeError:
             # The entire file was parsed first. This value spans more lines.
             continue
-        if keys.isdisjoint(parsed):
+        conflicts = keys & parsed.keys()
+        if not conflicts or any(isinstance(parsed[key], Mapping) for key in conflicts):
             lines.append(statement)
         statement = ""
     if statement:
         raise ValueError("Could not preserve a complete TOML assignment.")
     return "".join(lines)
+
+
+def _claude_holds_only_managed_keys(payload: Mapping) -> bool:
+    """Whether a settings file is exactly what an older AstrBot version wrote."""
+    if set(payload) - {"env"}:
+        return False
+    env = payload.get("env")
+    return isinstance(env, Mapping) and not set(env) - set(_CLAUDE_MANAGED_KEYS)
 
 
 def _managed_bounds(text: str) -> tuple[int, int] | None:
@@ -456,6 +501,7 @@ def apply_provider(cli: str, provider: Mapping) -> ManagedFile:
         # object, which is what keeps the fallback to `{}` from becoming a
         # replacement of everything in it.
         payload = _read_json_object(path)
+        managed_only = _claude_holds_only_managed_keys(payload)
         env = payload.get("env")
         env = dict(env) if isinstance(env, Mapping) else {}
         env["ANTHROPIC_BASE_URL"] = base_url
@@ -472,6 +518,7 @@ def apply_provider(cli: str, provider: Mapping) -> ManagedFile:
             path,
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             private=bool(api_key),
+            managed_only=managed_only,
         )
         return read_state(cli)
 
@@ -491,7 +538,11 @@ def apply_provider(cli: str, provider: Mapping) -> ManagedFile:
     env_key = credential_env_name(provider_id)
     layer = codex_provider_toml(base_url, model, env_key if api_key else "")
     block = f"{CODEX_MANAGED_BEGIN}\n{layer}\n{CODEX_MANAGED_END}"
-    rest_top_level, rest_tables = _split_at_first_table(_strip_managed_block(existing))
+    existing_without_block = _strip_managed_block(existing)
+    managed_only = (
+        _managed_bounds(existing) is not None and not existing_without_block.strip()
+    )
+    rest_top_level, rest_tables = _split_at_first_table(existing_without_block)
     rest_top_level = _strip_top_level_keys(
         rest_top_level,
         {"model", "model_provider"},
@@ -505,8 +556,21 @@ def apply_provider(cli: str, provider: Mapping) -> ManagedFile:
         if part.strip()
     ]
     candidate = "\n\n".join(parts) + "\n"
-    tomllib.loads(candidate)
-    _write_managed_file(path, candidate, private=False)
+    try:
+        tomllib.loads(candidate)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(
+            f"{path} has top-level settings that conflict with AstrBot's section: {exc}"
+        ) from exc
+    # A file an earlier version created without markers holds only AstrBot's
+    # section: that is the state to remember, not a backup of our own output.
+    _write_managed_file(
+        path,
+        candidate,
+        private=False,
+        managed_only=managed_only,
+        original_text=existing_without_block if _managed_bounds(existing) else None,
+    )
 
     _apply_codex_credential(env_key, api_key)
     return read_state(cli)
@@ -526,12 +590,29 @@ def _apply_codex_credential(env_key: str, api_key: str) -> None:
         auth[env_key] = api_key
     else:
         auth.pop(env_key, None)
-    if auth or auth_path.is_file():
-        _write_managed_file(
-            auth_path,
-            json.dumps(auth, ensure_ascii=False, indent=2) + "\n",
-            private=True,
-        )
+    _write_codex_auth(auth_path, auth)
+
+
+def _write_codex_auth(auth_path: Path, auth: Mapping) -> None:
+    """Persist ``auth.json`` without ever copying the user's file aside.
+
+    The user's own keys survive every write, so the only state worth recording
+    is whether the file was absent: when AstrBot's keys were the whole file,
+    taking them back removes it instead of leaving an empty object behind.
+    """
+    created = _created_path(auth_path)
+    if not auth and created.is_file():
+        auth_path.unlink(missing_ok=True)
+        created.unlink(missing_ok=True)
+        return
+    if not auth and not auth_path.is_file():
+        return
+    _write_managed_file(
+        auth_path,
+        json.dumps(auth, ensure_ascii=False, indent=2) + "\n",
+        private=True,
+        backup=False,
+    )
 
 
 def remove_provider(cli: str, provider_id: str = "") -> ManagedFile:
@@ -578,11 +659,7 @@ def remove_provider(cli: str, provider_id: str = "") -> ManagedFile:
             return read_state(cli)
         if isinstance(env, Mapping):
             env = dict(env)
-            for key in (
-                "ANTHROPIC_BASE_URL",
-                "ANTHROPIC_MODEL",
-                "ANTHROPIC_AUTH_TOKEN",
-            ):
+            for key in _CLAUDE_MANAGED_KEYS:
                 env.pop(key, None)
             if env:
                 payload["env"] = env
@@ -624,11 +701,7 @@ def _drop_credentials_for(provider_id: str) -> None:
     if key not in auth:
         return
     auth.pop(key, None)
-    _atomic_write(
-        auth_path,
-        json.dumps(auth, ensure_ascii=False, indent=2) + "\n",
-        private=True,
-    )
+    _write_codex_auth(auth_path, auth)
 
 
 def _drop_stored_credentials() -> None:
@@ -646,13 +719,10 @@ def _drop_stored_credentials() -> None:
     auth = _read_json_object(auth_path)
     stored = [key for key in auth if key.upper().startswith(_CODEX_KEY_PREFIX)]
     if not stored:
+        if not auth and created.is_file():
+            auth_path.unlink(missing_ok=True)
         created.unlink(missing_ok=True)
         return
     for key in stored:
         auth.pop(key, None)
-    _atomic_write(
-        auth_path,
-        json.dumps(auth, ensure_ascii=False, indent=2) + "\n",
-        private=True,
-    )
-    created.unlink(missing_ok=True)
+    _write_codex_auth(auth_path, auth)

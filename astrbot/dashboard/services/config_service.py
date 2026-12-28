@@ -196,7 +196,7 @@ def _stored_twins(posted: list, current: list) -> list[Any]:
     claimed: set[int] = set()
     for index, item in enumerate(posted):
         position = current_by_id.get(_item_identity(item) or "")
-        if position is None:
+        if position is None or position in claimed:
             continue
         twins[index] = current[position]
         matched.add(index)

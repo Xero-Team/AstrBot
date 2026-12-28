@@ -359,10 +359,8 @@ def test_removing_a_codex_preset_drops_the_section_and_the_credential(homes):
     text = path.read_text(encoding="utf-8")
     assert cg.CODEX_MANAGED_BEGIN not in text
     assert "# mine" in text
-    auth = json.loads(
-        (cg.codex_home() / cg.CODEX_AUTH_FILE).read_text(encoding="utf-8")
-    )
-    assert cg.credential_env_name(PROVIDER["id"]) not in auth
+    auth = cg.codex_home() / cg.CODEX_AUTH_FILE
+    assert not auth.exists()
 
 
 def test_a_missing_file_reports_absent_rather_than_raising(homes):
@@ -418,8 +416,8 @@ def test_remove_recovers_the_original_after_any_number_of_switches(
     assert not list(path.parent.glob(f"*{cg.CREATED_SUFFIX}"))
     if cli == "codex" and switches:
         auth = path.with_name(cg.CODEX_AUTH_FILE)
-        assert json.loads(auth.read_text(encoding="utf-8")) == {}
-        assert not auth.with_name(auth.name + cg.BACKUP_SUFFIX).is_file()
+        assert not auth.exists()
+        assert not auth.with_name(auth.name + cg.BACKUP_SUFFIX).exists()
 
 
 @pytest.mark.parametrize("cli", cg.CODING_GLOBAL_AGENT_TYPES)
@@ -486,3 +484,93 @@ def test_invalid_input_or_conflicting_output_does_not_touch_either_file(
         cg.apply_provider("codex", PROVIDER)
     assert path.read_text(encoding="utf-8") == original
     assert list(path.parent.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("cli", cg.CODING_GLOBAL_AGENT_TYPES)
+def test_a_legacy_created_file_is_taken_back_whole(homes, cli):
+    """A file an earlier version created carries neither backup nor marker."""
+    path = cg.target_path(cli)
+    path.parent.mkdir(parents=True)
+    if cli == "claude_code":
+        path.write_text(
+            json.dumps(
+                {
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "https://old.example",
+                        "ANTHROPIC_MODEL": "old",
+                        "ANTHROPIC_AUTH_TOKEN": "old-key",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+    else:
+        layer = cg.codex_provider_toml(
+            "https://old.example", "old", cg.credential_env_name("old")
+        )
+        path.write_text(
+            f"{cg.CODEX_MANAGED_BEGIN}\n{layer}\n{cg.CODEX_MANAGED_END}\n",
+            encoding="utf-8",
+        )
+
+    cg.apply_provider(cli, PROVIDER)
+    assert not path.with_name(path.name + cg.BACKUP_SUFFIX).exists()
+
+    state = cg.remove_provider(cli)
+    assert not state.managed
+    assert not path.exists()
+    assert not list(path.parent.glob(f"*{cg.CREATED_SUFFIX}"))
+
+
+def test_a_legacy_codex_file_keeps_user_content_without_astrbot_section(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    layer = cg.codex_provider_toml(
+        "https://old.example", "old", cg.credential_env_name("old")
+    )
+    user_table = '[mcp_servers.mine]\ncommand = "npx"\n'
+    path.write_text(
+        f"{cg.CODEX_MANAGED_BEGIN}\n{layer}\n{cg.CODEX_MANAGED_END}\n\n{user_table}",
+        encoding="utf-8",
+    )
+
+    cg.apply_provider("codex", PROVIDER)
+    cg.remove_provider("codex")
+
+    assert path.read_text(encoding="utf-8") == user_table
+
+
+def test_an_existing_auth_file_is_left_in_place_without_a_backup(homes):
+    auth_path = cg.codex_home() / cg.CODEX_AUTH_FILE
+    auth_path.parent.mkdir(parents=True)
+    auth_path.write_text(json.dumps({"OPENAI_API_KEY": "user-key"}), encoding="utf-8")
+
+    cg.apply_provider("codex", PROVIDER)
+    assert not auth_path.with_name(auth_path.name + cg.BACKUP_SUFFIX).exists()
+
+    cg.remove_provider("codex")
+    assert json.loads(auth_path.read_text(encoding="utf-8")) == {
+        "OPENAI_API_KEY": "user-key"
+    }
+
+
+def test_a_dotted_model_table_is_refused_not_dropped(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    original = 'model.name = "nested"\n'
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        cg.apply_provider("codex", PROVIDER)
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_a_dotted_model_table_is_kept_when_astrbot_sets_no_model(homes):
+    path = cg.target_path("codex")
+    path.parent.mkdir(parents=True)
+    path.write_text('model.name = "nested"\n', encoding="utf-8")
+
+    cg.apply_provider("codex", {**PROVIDER, "model": ""})
+
+    parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert parsed["model"]["name"] == "nested"

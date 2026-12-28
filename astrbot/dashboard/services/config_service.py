@@ -182,8 +182,9 @@ def _stored_twins(posted: list, current: list) -> list[Any]:
     failure this exists to prevent, and it is also what makes the match survive
     a reordering.  An entry the stored list does not name -- a new one, or one
     the client renamed, which it has no way to say -- falls back to its own
-    position, but only while that stored item is not already claimed by a name,
-    so a fallback can never hand the same stored value out twice.
+    position, but only while that stored item is not already claimed by a name
+    and the posted identity is not itself duplicated, so neither a reorder nor
+    a repeated id can hand out a different entry's stored value.
     """
     current_by_id = _items_by_identity(current)
     if not current_by_id:
@@ -191,6 +192,12 @@ def _stored_twins(posted: list, current: list) -> list[Any]:
             current[index] if index < len(current) else None
             for index in range(len(posted))
         ]
+
+    posted_counts: dict[str, int] = {}
+    for item in posted:
+        identity = _item_identity(item)
+        if identity is not None:
+            posted_counts[identity] = posted_counts.get(identity, 0) + 1
 
     twins: list[Any] = [None] * len(posted)
     matched: set[int] = set()
@@ -204,6 +211,11 @@ def _stored_twins(posted: list, current: list) -> list[Any]:
         claimed.add(position)
     for index in range(len(posted)):
         if index in matched or index >= len(current) or index in claimed:
+            continue
+        identity = _item_identity(posted[index])
+        if identity is not None and (
+            posted_counts[identity] > 1 or identity in current_by_id
+        ):
             continue
         twins[index] = current[index]
     return twins

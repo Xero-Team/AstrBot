@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from astrbot.core.agent.btw import runtime_registry
+from astrbot.core.agent.btw import work_loop as work_loop_module
 from astrbot.core.agent.btw.conversation_report import compose_work_report
 from astrbot.core.agent.btw.submission import work_event_for
 from astrbot.core.agent.btw.types import WorkSessionStatus
@@ -12,11 +13,20 @@ from astrbot.core.agent.btw.work_loop import WorkLoop
 from astrbot.core.agent.btw.work_sessions import WorkSessionManager
 from astrbot.core.agent.conversation_loop import ConversationLoop
 from astrbot.core.agent.llm_types import LLMResponse
+from astrbot.core.agent.run_state import (
+    ACK_DELIVERY_RECEIPT_EXTRA,
+    ACK_HISTORY_PROJECTION_EXTRA,
+)
+from astrbot.core.assistant_history import (
+    AssistantHistoryCommitter,
+    build_pending_assistant_history,
+)
 from astrbot.core.message.message_event_result import (
     MessageChain,
     MessageEventResult,
     ResultContentType,
 )
+from astrbot.core.pipeline.process_stage.method.agent_sub_stages import internal
 from astrbot.core.pipeline.process_stage.method.agent_sub_stages.third_party import (
     ThirdPartyAgentSubStage,
 )
@@ -598,10 +608,10 @@ def _rejected() -> PlatformSendResult:
     )
 
 
-async def setup_receipt_work(executor, send_results):
+async def setup_receipt_work(executor, send_results, *, max_concurrent=2):
     """Wire a real scheduler and respond stage around one work submission."""
     sessions = WorkSessionManager()
-    work = WorkLoop(executor, sessions)
+    work = WorkLoop(executor, sessions, max_concurrent=max_concurrent)
     ctx = SimpleNamespace(
         astrbot_config={},
         file_token_service=MagicMock(),
@@ -1162,3 +1172,164 @@ async def test_failed_finalizer_still_finishes_the_work_trace(tmp_path, request_
     assert event.trace._finished
     assert event.trace._root.attributes["astrbot.work_status"] == "completed"
     assert event.trace._summary["has_errors"] is True
+
+
+@pytest.mark.asyncio
+async def test_work_scheduled_during_platform_teardown_is_cancelled(tmp_path):
+    registry = ActiveEventRegistry()
+    executor = BlockingExecutor()
+    first = _work_event(tmp_path, "first")
+    late = _work_event(tmp_path, "second")
+    for event in (first, late):
+        event.unified_msg_origin = "bot:FriendMessage:shared"
+        executor.started[event.message_id] = asyncio.Event()
+        executor.release[event.message_id] = asyncio.Event()
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    async def finalizer(event):
+        if event is first:
+            cleanup_started.set()
+            await release_cleanup.wait()
+        event.cleanup_temporary_local_files()
+        registry.unregister(event)
+
+    work = WorkLoop(executor, WorkSessionManager(), max_concurrent=1)
+    work.configure_detached_execution(
+        background_tasks=set(),
+        result_dispatcher=AsyncMock(),
+        event_finalizer=finalizer,
+        active_event_registry=registry,
+    )
+    registry.register(first)
+    await work.schedule(first)
+    await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+    try:
+        stop_task = asyncio.create_task(registry.stop_platform("bot"))
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+        registry.register(late)
+        late_session = await work.schedule(late)
+        release_cleanup.set()
+        await asyncio.wait_for(stop_task, timeout=1)
+
+        assert late_session.status is WorkSessionStatus.CANCELLED
+        assert not executor.started["second"].is_set()
+        assert (first.cleaned, late.cleaned) == (1, 1)
+        assert not registry._events
+        assert not registry._background_tasks
+        assert not work._tasks
+    finally:
+        release_cleanup.set()
+        await work.close()
+
+
+@pytest.mark.asyncio
+async def test_trace_setup_failure_finalizes_queued_work(tmp_path, monkeypatch):
+    scheduler, work, _, _, (event, _) = await setup_work(tmp_path)
+
+    def fail_trace(*_args, **_kwargs):
+        raise RuntimeError("tracing unavailable")
+
+    monkeypatch.setattr(work_loop_module, "TraceSpan", fail_trace)
+    try:
+        await scheduler.execute(event)
+        tasks = list(work._tasks)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.sleep(0)
+        session = await work.sessions.get_for_origin(event.unified_msg_origin)
+        assert session is not None
+        assert session.status is WorkSessionStatus.FAILED
+        assert session.error == "Work task failed."
+        assert event.cleaned == 1
+        registry = scheduler.ctx.execution_context.active_event_registry
+        assert not registry._events
+        assert not registry._background_tasks
+        assert not work._tasks
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+async def test_queued_work_keeps_acknowledgement_receipt_for_request_history(
+    monkeypatch,
+):
+    executor = WorkResultExecutor()
+    scheduler, work, event = await setup_receipt_work(
+        executor,
+        [_accepted()],
+        max_concurrent=1,
+    )
+    await work._semaphore.acquire()
+    try:
+        await scheduler.execute(event)
+        for _ in range(10):
+            if event.get_extra("delivery_receipt") is None:
+                break
+            await asyncio.sleep(0)
+        assert event.get_extra("delivery_receipt") is None
+        assert event.get_extra("history_projection") is None
+        receipt = event.get_extra(ACK_DELIVERY_RECEIPT_EXTRA)
+        assert receipt is not None
+        assert receipt.status == "accepted"
+        assert event.get_extra(ACK_HISTORY_PROJECTION_EXTRA) is not None
+
+        conversation_manager = SimpleNamespace(update_conversation=AsyncMock())
+        stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+        stage.conv_manager = conversation_manager
+        stage.ctx = SimpleNamespace(
+            execution_context=SimpleNamespace(
+                assistant_history_committer=AssistantHistoryCommitter(),
+                memory_manager=None,
+            ),
+            handlers=SimpleNamespace(),
+            plugins=SimpleNamespace(),
+        )
+        pending = build_pending_assistant_history(
+            unified_msg_origin=event.unified_msg_origin,
+            conversation_id="conversation-1",
+            history_snapshot=[{"role": "user", "content": "question"}],
+            token_usage=7,
+            assistant_semantic_output="model-only text",
+            checkpoint_id=None,
+            run_id="run-1",
+            sequence=1,
+        )
+        monkeypatch.setattr(internal, "call_event_hook", AsyncMock())
+        await stage._finalize_pending_history(event, SimpleNamespace(), pending)
+
+        assert conversation_manager.update_conversation.await_count == 1
+        history = conversation_manager.update_conversation.await_args.kwargs["history"]
+        assert history[-1] == {"role": "assistant", "content": receipt.history_text}
+        assert event.get_extra(ACK_DELIVERY_RECEIPT_EXTRA) is None
+        assert event.get_extra(ACK_HISTORY_PROJECTION_EXTRA) is None
+    finally:
+        work._semaphore.release()
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_detached_work_updates_status_once(tmp_path):
+    scheduler, work, executor, _, (event, _) = await setup_work(tmp_path)
+    updates = []
+    original = work.sessions.update_status
+
+    async def record(session_id, status, *, error=None):
+        updates.append(status)
+        return await original(session_id, status, error=error)
+
+    work.sessions.update_status = record
+    try:
+        await scheduler.execute(event)
+        await asyncio.wait_for(executor.started["first"].wait(), timeout=1)
+        task = next(iter(work._tasks))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        session = await work.sessions.get_for_origin(event.unified_msg_origin)
+        assert session is not None
+        assert session.status is WorkSessionStatus.CANCELLED
+        assert updates.count(WorkSessionStatus.CANCELLED) == 1
+        assert event.cleaned == 1
+    finally:
+        await scheduler.close()

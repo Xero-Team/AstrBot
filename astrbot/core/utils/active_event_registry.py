@@ -50,6 +50,7 @@ class ActiveEventRegistry:
         )
         self._background_cancel_requested: set[asyncio.Task] = set()
         self._pending_temp_cleanup: set[AstrMessageEvent] = set()
+        self._stopping_platforms: set[str] = set()
 
     def register(self, event: AstrMessageEvent) -> None:
         self._pending_temp_cleanup.discard(event)
@@ -118,7 +119,10 @@ class ActiveEventRegistry:
                 event.cleanup_temporary_local_files()
 
         task.add_done_callback(remove_task)
-        if self.get_background_stop_signal(event).is_set():
+        if (
+            self.get_background_stop_signal(event).is_set()
+            or umo.partition(":")[0] in self._stopping_platforms
+        ):
             self._background_cancel_requested.add(task)
             task.cancel()
 
@@ -197,24 +201,33 @@ class ActiveEventRegistry:
 
         Targetless sessions (such as internal cron runs) are never owned by an
         adapter and stay untouched even when they share a UMO with real traffic.
+        Work that registers while this teardown is in progress is cancelled
+        immediately and drained before teardown completes.
 
         Args:
             platform_id: Exact adapter instance whose data is being removed.
         """
-        tasks = []
-        for umo in set(self._events) | set(self._background_tasks):
-            if umo.partition(":")[0] != platform_id:
-                continue
-            owned_events = self._events_for_umo(umo, skip_targetless=True)
-            owned_background = [
-                task
-                for task, event in self._background_tasks.get(umo, {}).items()
-                if not self._is_targetless(event)
-            ]
-            if owned_events or owned_background:
-                tasks.extend(owned_background)
-                self._stop_events(umo, skip_targetless=True)
-        await asyncio.gather(*tasks, return_exceptions=True)
+        self._stopping_platforms.add(platform_id)
+        try:
+            while True:
+                tasks = []
+                for umo in set(self._events) | set(self._background_tasks):
+                    if umo.partition(":")[0] != platform_id:
+                        continue
+                    owned_events = self._events_for_umo(umo, skip_targetless=True)
+                    owned_background = [
+                        task
+                        for task, event in self._background_tasks.get(umo, {}).items()
+                        if not task.done() and not self._is_targetless(event)
+                    ]
+                    if owned_events or owned_background:
+                        tasks.extend(owned_background)
+                        self._stop_events(umo, skip_targetless=True)
+                if not tasks:
+                    return
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            self._stopping_platforms.discard(platform_id)
 
     def _request_agent_stop(
         self,

@@ -236,6 +236,42 @@ async def test_cancelled_work_retains_cancelled_state_and_propagates():
 
 
 @pytest.mark.asyncio
+async def test_cancelled_detached_work_finalizes_its_session_once():
+    executor = BlockingExecutor()
+    sessions = WorkSessionManager()
+    loop = WorkLoop(executor, sessions)
+    background_tasks: set[asyncio.Task] = set()
+    event_finalizer = AsyncMock()
+    loop.configure_detached_execution(
+        background_tasks=background_tasks,
+        result_dispatcher=AsyncMock(),
+        event_finalizer=event_finalizer,
+    )
+    updates = []
+    original = sessions.update_status
+
+    async def record(session_id, status, *, error=None):
+        updates.append(status)
+        return await original(session_id, status, error=error)
+
+    sessions.update_status = record
+    event = FakeEvent("cancel this work")
+
+    _ = [item async for item in loop.submit(event)]
+    [task] = background_tasks
+    await asyncio.wait_for(executor.started.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    session = await sessions.get_for_origin(event.unified_msg_origin)
+    assert session is not None
+    assert session.status is WorkSessionStatus.CANCELLED
+    assert updates == [WorkSessionStatus.RUNNING, WorkSessionStatus.CANCELLED]
+    event_finalizer.assert_awaited_once_with(event)
+
+
+@pytest.mark.asyncio
 async def test_retention_does_not_expire_active_work():
     sessions = WorkSessionManager(max_age_seconds=1)
     session = await sessions.create("origin", "still running")

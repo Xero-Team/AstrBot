@@ -140,6 +140,11 @@ default = true
 line-length = 88
 target-version = "py315"
 
+[tool.ruff.format]
+# Skip Markdown so documentation edits cannot be reformatted or fail format
+# checks under Ruff 0.16+ embedded-code formatting.
+exclude = ["*.md"]
+
 [tool.ruff.lint]
 # Preview mode is required for the import-level S4xx security rules. Keep
 # preview rule selection explicit so unrelated unstable rules cannot appear

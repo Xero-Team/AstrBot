@@ -323,10 +323,10 @@ class DocumentStorage:
 
         async with self.get_session() as session, session.begin():
             documents = []
-            for doc_id, text, metadata in zip(doc_ids, texts, metadatas):
+            for doc_id, doc_text, metadata in zip(doc_ids, texts, metadatas):
                 document = Document(
                     doc_id=doc_id,
-                    text=text,
+                    text=doc_text,
                     metadata_=json.dumps(metadata),
                     created_at=datetime.now(),
                     updated_at=datetime.now(),

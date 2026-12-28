@@ -120,6 +120,7 @@ class DelegateCodingTaskTool(FunctionTool[AstrAgentContext]):
         from astrbot.core.agent.btw.coding_agents import select_coding_agent
         from astrbot.core.agent.btw.types import WorkDelegation
 
+        started_at = asyncio.get_running_loop().time()
         event = context.context.event
         execution_context = context.context.context
         profile = execution_context.get_config(umo=event.unified_msg_origin)
@@ -156,6 +157,7 @@ class DelegateCodingTaskTool(FunctionTool[AstrAgentContext]):
                 workspace=workspace,
                 task=task_text,
                 tool_timeout_seconds=getattr(context, "tool_call_timeout", None),
+                started_at=started_at,
                 stop_requested=lambda: stop_requested(event),
                 on_event=record_event,
                 trace=getattr(event, "trace", None),

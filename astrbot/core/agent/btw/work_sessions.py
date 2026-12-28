@@ -132,7 +132,7 @@ class WorkSessionManager:
 
         Args:
             session_id: The work-session identifier.
-            paths: Root-relative artifact paths, in report order.
+            paths: Display artifact paths, in report order.
 
         Returns:
             Whether the session was still known and the paths were recorded.

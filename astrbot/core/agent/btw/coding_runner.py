@@ -315,9 +315,14 @@ async def _terminate_guarded(
             await asyncio.shield(task)
         except asyncio.CancelledError as exc:
             cancelled = exc
-    task.result()
     if cancelled is not None:
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning(
+                "Failed to clean up the coding agent tree: %s",
+                safe_error("", task.exception()),
+            )
         raise cancelled
+    task.result()
 
 
 async def _drain(stream: asyncio.StreamReader | None, log) -> str:
@@ -357,8 +362,9 @@ async def _write_stdin(process: asyncio.subprocess.Process, payload: bytes) -> N
     try:
         process.stdin.write(payload)
         await process.stdin.drain()
-    except BrokenPipeError, ConnectionResetError:
-        # A child can finish successfully without reading its input.
+    except OSError:
+        # A child can finish successfully without reading its input, and the
+        # pipe may already be closed by the time the write completes.
         pass
     finally:
         process.stdin.close()
@@ -738,6 +744,7 @@ async def run_coding_task(
     task: str,
     stop_requested: Callable[[], bool] | None = None,
     tool_timeout_seconds: int | None = None,
+    started_at: float | None = None,
     on_event=None,
     trace=None,
 ) -> CodingTaskResult:
@@ -750,6 +757,8 @@ async def run_coding_task(
         stop_requested: Polled while the child runs, so a withdrawn request
             stops waiting instead of running to completion.
         tool_timeout_seconds: Optional upper bound imposed by the local executor.
+        started_at: Optional event-loop timestamp when the caller began work,
+            so setup before this function also counts toward the deadline.
         on_event: Optional async callback for each normalized stream event.
         trace: Optional event TraceSpan for lifecycle and progress records.
 
@@ -762,7 +771,8 @@ async def run_coding_task(
     if tool_timeout_seconds is not None and tool_timeout_seconds < timeout_seconds:
         timeout_seconds = tool_timeout_seconds
         timeout_source = "tool_call_timeout"
-    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    loop = asyncio.get_running_loop()
+    deadline = (started_at if started_at is not None else loop.time()) + timeout_seconds
     workspace = workspace.resolve()
     project_dir = str(agent.get("project_dir", ""))
     # The CLI runs in this task folder. Match its interpretation of relative paths.
@@ -799,7 +809,7 @@ async def run_coding_task(
                     await tree.arm()
                     if is_stopped():
                         status = STATUS_CANCELLED
-                    elif asyncio.get_running_loop().time() >= deadline:
+                    elif loop.time() >= deadline:
                         status = STATUS_TIMED_OUT
                     elif (process := await _launch(tree, invocation)) is None:
                         status = STATUS_FAILED
@@ -834,7 +844,7 @@ async def run_coding_task(
         stdout_text = "".join(stdout_snapshot)
         last_message = ""
         last_message_path = workspace / LAST_MESSAGE_NAME
-        if last_message_path.is_file():
+        if process is not None and last_message_path.is_file():
             last_message = last_message_path.read_text(
                 encoding="utf-8", errors="replace"
             )

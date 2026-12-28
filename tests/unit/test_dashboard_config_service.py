@@ -234,6 +234,31 @@ def test_restore_never_hands_one_stored_key_to_a_duplicate_id() -> None:
     assert [item["api_key"] for item in restored["providers"]] == ["key-b", ""]
 
 
+def test_restore_never_pairs_a_duplicate_id_with_the_next_stored_entry() -> None:
+    current = {
+        "providers": [
+            {"id": "a", "api_key": "key-a"},
+            {"id": "b", "api_key": "key-b"},
+            {"id": "c", "api_key": "key-c"},
+        ]
+    }
+    posted = {
+        "providers": [
+            {"id": "a", "api_key": config_service.REDACTED_SECRET_PLACEHOLDER},
+            {"id": "b", "api_key": config_service.REDACTED_SECRET_PLACEHOLDER},
+            {"id": "b", "api_key": config_service.REDACTED_SECRET_PLACEHOLDER},
+        ]
+    }
+
+    restored = config_service._restore_redacted_sensitive_config(posted, current)
+
+    assert [item["api_key"] for item in restored["providers"]] == [
+        "key-a",
+        "key-b",
+        "",
+    ]
+
+
 def test_restore_keeps_position_when_ids_do_not_name_the_entries() -> None:
     current = {"items": [{"name": "x", "api_key": "key-a"}]}
     posted = {

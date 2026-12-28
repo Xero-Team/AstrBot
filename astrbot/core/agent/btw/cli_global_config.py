@@ -17,14 +17,18 @@ The first write records the original file or its absence. Replacements are
 atomic, and a file holding a credential is restricted to its owner.
 """
 
+import hashlib
 import json
 import os
 import re
 import tempfile
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+from filelock import FileLock, Timeout
 
 CODING_GLOBAL_AGENT_TYPES = ("claude_code", "codex")
 
@@ -50,6 +54,8 @@ BACKUP_SUFFIX = ".astrbot-backup"
 CREATED_SUFFIX = ".astrbot-created"
 # A file holding a credential is readable by its owner and nobody else.
 PRIVATE_FILE_MODE = 0o600
+# Concurrent switches of the same CLI file wait this long for the other worker.
+LOCK_TIMEOUT_SECONDS = 30.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +176,41 @@ def _created_path(path: Path) -> Path:
     return path.with_name(path.name + CREATED_SUFFIX)
 
 
+def _lock_path(path: Path) -> Path:
+    """Return a deterministic lock path for one CLI target file."""
+    root = Path(tempfile.gettempdir()) / ".astrbot" / "btw-cli-locks"
+    normalized = os.path.normcase(str(path.expanduser().resolve()))
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return root / f"{digest}.lock"
+
+
+@contextmanager
+def _target_lock(path: Path) -> Iterator[None]:
+    """Serialize switches and take-backs that target the same CLI file.
+
+    The lock lives outside the user's CLI directory and is keyed by the resolved
+    target path, so separate AstrBot processes and roots share it.
+    """
+    lock_path = _lock_path(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(
+        lock_path,
+        timeout=LOCK_TIMEOUT_SECONDS,
+        fallback_to_soft=False,
+        preserve_lock_file=True,
+    )
+    try:
+        lock.acquire()
+    except Timeout as exc:
+        raise OSError(
+            f"Timed out waiting for another process to finish updating {path}."
+        ) from exc
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _read_json(path: Path) -> dict:
     """Return a JSON object from ``path``, or an empty one.
 
@@ -209,8 +250,18 @@ def _read_json_object(path: Path) -> dict:
     return payload
 
 
-def _atomic_write(path: Path, text: str, *, private: bool) -> None:
-    """Replace ``path`` so a reader never sees a partial file."""
+def _atomic_write(
+    path: Path,
+    text: str,
+    *,
+    private: bool,
+    replaced: list[bool] | None = None,
+) -> None:
+    """Replace ``path`` so a reader never sees a partial file.
+
+    ``replaced`` records that ``os.replace`` already landed when a later step
+    raises, so a caller can keep the marker of a file it created.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=".astrbot-", dir=path.parent)
     temporary = Path(name)
@@ -223,6 +274,8 @@ def _atomic_write(path: Path, text: str, *, private: bool) -> None:
             os.chmod(temporary, PRIVATE_FILE_MODE)
         os.replace(temporary, path)
         temporary = None
+        if replaced is not None:
+            replaced.append(True)
         _fsync_directory(path.parent)
     finally:
         if temporary is not None:
@@ -286,11 +339,57 @@ def _write_managed_file(
                 else path.read_text(encoding="utf-8", newline="")
             )
             _atomic_write(backup_path, original, private=True)
+    replaced: list[bool] = []
     try:
-        _atomic_write(path, text, private=private)
+        _atomic_write(path, text, private=private, replaced=replaced)
     except OSError:
-        if recorded_created:
+        if recorded_created and not replaced:
             created.unlink(missing_ok=True)
+        raise
+
+
+@dataclass(frozen=True, slots=True)
+class _FileSnapshot:
+    path: Path
+    text: str | None
+    private: bool
+
+
+def _capture_files(entries: tuple[tuple[Path, bool], ...]) -> list[_FileSnapshot]:
+    """Remember the current contents or absence of each file in ``entries``."""
+    snapshots: list[_FileSnapshot] = []
+    for path, private in entries:
+        text = path.read_text(encoding="utf-8", newline="") if path.is_file() else None
+        snapshots.append(_FileSnapshot(path=path, text=text, private=private))
+    return snapshots
+
+
+def _restore_files(snapshots: list[_FileSnapshot]) -> None:
+    """Put every file back to the state its snapshot recorded."""
+    for snapshot in snapshots:
+        if snapshot.text is None:
+            snapshot.path.unlink(missing_ok=True)
+            continue
+        current = (
+            snapshot.path.read_text(encoding="utf-8", newline="")
+            if snapshot.path.is_file()
+            else None
+        )
+        if current != snapshot.text:
+            _atomic_write(snapshot.path, snapshot.text, private=snapshot.private)
+
+
+@contextmanager
+def _rollback_files(entries: tuple[tuple[Path, bool], ...]) -> Iterator[None]:
+    """Restore each file in ``entries`` when the guarded operation fails."""
+    snapshots = _capture_files(entries)
+    try:
+        yield
+    except BaseException as exc:
+        try:
+            _restore_files(snapshots)
+        except OSError as rollback_error:
+            exc.add_note(f"Could not restore the previous CLI files: {rollback_error}")
         raise
 
 
@@ -376,14 +475,6 @@ def _strip_top_level_keys(text: str, keys: set[str]) -> str:
     return "".join(lines)
 
 
-def _claude_holds_only_managed_keys(payload: Mapping) -> bool:
-    """Whether a settings file is exactly what an older AstrBot version wrote."""
-    if set(payload) - {"env"}:
-        return False
-    env = payload.get("env")
-    return isinstance(env, Mapping) and not set(env) - set(_CLAUDE_MANAGED_KEYS)
-
-
 def _managed_bounds(text: str) -> tuple[int, int] | None:
     """Return where AstrBot's section starts and ends past the end marker."""
     start = text.find(CODEX_MANAGED_BEGIN)
@@ -419,6 +510,21 @@ def _strip_managed_block(text: str) -> str:
     return text[:start] + text[end:]
 
 
+def _claude_managed(path: Path, env: Mapping) -> bool:
+    """Whether AstrBot has settings in a Claude file rather than the user's own.
+
+    A created marker or backup is affirmative evidence that AstrBot wrote the
+    file, so a remaining model or credential is still ours even after the
+    endpoint is removed.  Legacy files without evidence count only through
+    ``ANTHROPIC_BASE_URL``; a model alone can be the operator's own selection.
+    """
+    return (
+        _created_path(path).is_file()
+        or _backup_path(path).is_file()
+        or "ANTHROPIC_BASE_URL" in env
+    )
+
+
 def read_state(cli: str) -> ManagedFile:
     """Report what the CLI's global config currently holds.
 
@@ -432,9 +538,7 @@ def read_state(cli: str) -> ManagedFile:
         return ManagedFile(
             path=path,
             exists=path.is_file(),
-            # Even key-only presets set this field. A model alone can be the
-            # operator's own selection.
-            managed="ANTHROPIC_BASE_URL" in env,
+            managed=_claude_managed(path, env),
             base_url=str(env.get("ANTHROPIC_BASE_URL", "") or ""),
             model=str(env.get("ANTHROPIC_MODEL", "") or ""),
             has_credential=bool(env.get("ANTHROPIC_AUTH_TOKEN")),
@@ -494,34 +598,65 @@ def apply_provider(cli: str, provider: Mapping) -> ManagedFile:
         )
 
     path = target_path(cli)
+    with _target_lock(path):
+        if cli == "claude_code":
+            return _apply_claude_provider(
+                path, base_url=base_url, model=model, api_key=api_key
+            )
+        return _apply_codex_provider(
+            path,
+            provider_id=provider_id,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+        )
 
-    if cli == "claude_code":
-        # Read before backing up: a file that is refused needs no copy taken.
-        # `_read_json_object` refuses a file that exists and is not a JSON
-        # object, which is what keeps the fallback to `{}` from becoming a
-        # replacement of everything in it.
-        payload = _read_json_object(path)
-        managed_only = _claude_holds_only_managed_keys(payload)
-        env = payload.get("env")
-        env = dict(env) if isinstance(env, Mapping) else {}
-        env["ANTHROPIC_BASE_URL"] = base_url
-        if model:
-            env["ANTHROPIC_MODEL"] = model
-        else:
-            env.pop("ANTHROPIC_MODEL", None)
-        if api_key:
-            env["ANTHROPIC_AUTH_TOKEN"] = api_key
-        else:
-            env.pop("ANTHROPIC_AUTH_TOKEN", None)
-        payload["env"] = env
+
+def _apply_claude_provider(
+    path: Path, *, base_url: str, model: str, api_key: str
+) -> ManagedFile:
+    """Write one provider into Claude Code's settings, backing up the original."""
+    # Read before backing up: a file that is refused needs no copy taken.
+    # `_read_json_object` refuses a file that exists and is not a JSON
+    # object, which is what keeps the fallback to `{}` from becoming a
+    # replacement of everything in it.
+    payload = _read_json_object(path)
+    env = payload.get("env")
+    env = dict(env) if isinstance(env, Mapping) else {}
+    env["ANTHROPIC_BASE_URL"] = base_url
+    if model:
+        env["ANTHROPIC_MODEL"] = model
+    else:
+        env.pop("ANTHROPIC_MODEL", None)
+    if api_key:
+        env["ANTHROPIC_AUTH_TOKEN"] = api_key
+    else:
+        env.pop("ANTHROPIC_AUTH_TOKEN", None)
+    payload["env"] = env
+    with _rollback_files(
+        (
+            (path, bool(api_key)),
+            (_backup_path(path), True),
+            (_created_path(path), True),
+        )
+    ):
         _write_managed_file(
             path,
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             private=bool(api_key),
-            managed_only=managed_only,
         )
-        return read_state(cli)
+    return read_state("claude_code")
 
+
+def _apply_codex_provider(
+    path: Path,
+    *,
+    provider_id: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+) -> ManagedFile:
+    """Write one provider's config and credential together, or neither."""
     existing = path.read_text(encoding="utf-8") if path.is_file() else ""
     if _has_unclosed_block(existing):
         raise ValueError(
@@ -562,18 +697,26 @@ def apply_provider(cli: str, provider: Mapping) -> ManagedFile:
         raise ValueError(
             f"{path} has top-level settings that conflict with AstrBot's section: {exc}"
         ) from exc
-    # A file an earlier version created without markers holds only AstrBot's
-    # section: that is the state to remember, not a backup of our own output.
-    _write_managed_file(
-        path,
-        candidate,
-        private=False,
-        managed_only=managed_only,
-        original_text=existing_without_block if _managed_bounds(existing) else None,
-    )
-
-    _apply_codex_credential(env_key, api_key)
-    return read_state(cli)
+    with _rollback_files(
+        (
+            (path, False),
+            (_backup_path(path), True),
+            (_created_path(path), True),
+            (auth_path, True),
+            (_created_path(auth_path), True),
+        )
+    ):
+        # A file an earlier version created without markers holds only AstrBot's
+        # section: that is the state to remember, not a backup of our own output.
+        _write_managed_file(
+            path,
+            candidate,
+            private=False,
+            managed_only=managed_only,
+            original_text=existing_without_block if _managed_bounds(existing) else None,
+        )
+        _apply_codex_credential(env_key, api_key)
+    return read_state("codex")
 
 
 def _apply_codex_credential(env_key: str, api_key: str) -> None:
@@ -625,9 +768,27 @@ def remove_provider(cli: str, provider_id: str = "") -> ManagedFile:
     if cli not in CODING_GLOBAL_AGENT_TYPES:
         raise ValueError(f"Unknown coding agent type: {cli!r}")
     path = target_path(cli)
+    with _target_lock(path):
+        return _remove_provider_locked(cli, provider_id, path)
 
+
+def _codex_entries(path: Path) -> tuple[tuple[Path, bool], ...]:
+    """Return the config and credential files one Codex operation may change."""
+    auth_path = codex_home() / CODEX_AUTH_FILE
+    return (
+        (path, False),
+        (_backup_path(path), True),
+        (_created_path(path), True),
+        (auth_path, True),
+        (_created_path(auth_path), True),
+    )
+
+
+def _remove_provider_locked(cli: str, provider_id: str, path: Path) -> ManagedFile:
     if provider_id:
-        _drop_credentials_for(provider_id)
+        auth_path = codex_home() / CODEX_AUTH_FILE
+        with _rollback_files(((auth_path, True), (_created_path(auth_path), True))):
+            _drop_credentials_for(provider_id)
         # The config file still names the section; whether to clear it is the
         # caller's choice, so nothing else changes here.
         return read_state(cli)
@@ -636,26 +797,43 @@ def remove_provider(cli: str, provider_id: str = "") -> ManagedFile:
     created = _created_path(path)
     if backup.is_file():
         original = backup.read_text(encoding="utf-8", newline="")
-        _atomic_write(path, original, private=True)
-        backup.unlink()
-        # The backup restores the config file only; a credential lives in
-        # auth.json, which AstrBot has no earlier version of to put back.
-        if cli == "codex":
-            _drop_stored_credentials()
+        entries = (
+            _codex_entries(path)
+            if cli == "codex"
+            else (
+                (path, True),
+                (backup, True),
+                (created, True),
+            )
+        )
+        with _rollback_files(entries):
+            _atomic_write(path, original, private=True)
+            backup.unlink()
+            # The backup restores the config file only; a credential lives in
+            # auth.json, which AstrBot has no earlier version of to put back.
+            if cli == "codex":
+                _drop_stored_credentials()
         return read_state(cli)
 
     if not path.is_file():
-        created.unlink(missing_ok=True)
-        if cli == "codex":
-            _drop_stored_credentials()
+        entries = (
+            _codex_entries(path)
+            if cli == "codex"
+            else (
+                (path, False),
+                (created, True),
+            )
+        )
+        with _rollback_files(entries):
+            created.unlink(missing_ok=True)
+            if cli == "codex":
+                _drop_stored_credentials()
         return read_state(cli)
 
     if cli == "claude_code":
         payload = _read_json_object(path)
         env = payload.get("env")
-        if not created.is_file() and (
-            not isinstance(env, Mapping) or "ANTHROPIC_BASE_URL" not in env
-        ):
+        if not _claude_managed(path, env if isinstance(env, Mapping) else {}):
             return read_state(cli)
         if isinstance(env, Mapping):
             env = dict(env)
@@ -665,29 +843,34 @@ def remove_provider(cli: str, provider_id: str = "") -> ManagedFile:
                 payload["env"] = env
             else:
                 payload.pop("env", None)
-        if not payload and created.is_file():
-            path.unlink()
-        else:
-            _atomic_write(
-                path,
-                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                private=False,
-            )
-        created.unlink(missing_ok=True)
+        with _rollback_files(((path, False), (created, True))):
+            if not payload and created.is_file():
+                path.unlink()
+            else:
+                _atomic_write(
+                    path,
+                    json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                    private=False,
+                )
+            created.unlink(missing_ok=True)
         return read_state(cli)
 
     current = path.read_text(encoding="utf-8")
     remaining = _strip_managed_block(current)
+    remove_file = not remaining.strip() and created.is_file()
     if remaining == current and not created.is_file():
-        _drop_stored_credentials()
+        with _rollback_files(_codex_entries(path)):
+            _drop_stored_credentials()
         return read_state(cli)
-    if not remaining.strip() and created.is_file():
-        path.unlink()
-    else:
+    if not remove_file:
         tomllib.loads(remaining)
-        _atomic_write(path, remaining, private=False)
-    created.unlink(missing_ok=True)
-    _drop_stored_credentials()
+    with _rollback_files(_codex_entries(path)):
+        if remove_file:
+            path.unlink()
+        else:
+            _atomic_write(path, remaining, private=False)
+        created.unlink(missing_ok=True)
+        _drop_stored_credentials()
     return read_state(cli)
 
 

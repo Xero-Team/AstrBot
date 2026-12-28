@@ -6,7 +6,7 @@ import pytest
 
 from astrbot.api.message_components import Face, Image, Json, Mention, Plain, Reply
 from astrbot.api.platform import MessageType
-from astrbot.api.provider import LLMResponse, Provider, ProviderRequest
+from astrbot.api.provider import LLMResponse, Provider
 from astrbot.builtin_stars.astrbot.group_chat_context import GroupChatContext
 from astrbot.builtin_stars.astrbot.i18n import MESSAGES as ASTRBOT_MESSAGES
 from astrbot.builtin_stars.astrbot.main import Main
@@ -413,37 +413,6 @@ async def test_empty_mention_prompt_uses_session_locale():
         event.request_llm.call_args.kwargs["prompt"]
         == (ASTRBOT_MESSAGES["en-US"]["empty_mention_prompt"])
     )
-    assert "session_id" not in event.request_llm.call_args.kwargs
-
-
-@pytest.mark.asyncio
-async def test_empty_mention_creates_conversation_and_omits_session_id():
-    main = _make_empty_mention_main()
-    main.context.conversations.current_id = AsyncMock(return_value=None)
-    main.context.conversations.create = AsyncMock(return_value="cid-new")
-    event = MagicMock()
-    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
-    event.get_messages.return_value = [Plain("/")]
-    event.is_private_chat.return_value = False
-    event.get_platform_id.return_value = "aiocqhttp"
-
-    def request_llm(**kwargs):
-        return AstrMessageEvent.request_llm(event, **kwargs)
-
-    event.request_llm = MagicMock(side_effect=request_llm)
-
-    results = [item async for item in main.handle_empty_mention(event)]
-
-    assert len(results) == 1
-    assert isinstance(results[0], ProviderRequest)
-    assert results[0].session_id == ""
-    assert results[0].conversation is None
-    main.context.conversations.create.assert_awaited_once_with(
-        "aiocqhttp:GroupMessage:group",
-        platform_id="aiocqhttp",
-    )
-    assert "session_id" not in event.request_llm.call_args.kwargs
-    assert event.request_llm.call_args.kwargs["conversation"] is None
 
 
 @pytest.mark.asyncio

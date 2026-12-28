@@ -1217,6 +1217,65 @@ async def test_handle_chat_message_send_reports_processing_failure_and_cleans_qu
 
 
 @pytest.mark.asyncio
+async def test_handle_chat_message_send_exits_when_stream_closed(monkeypatch):
+    service = _service()
+    service.ensure_chat_subscription = AsyncMock(return_value="sub-closed")
+    service.build_chat_message_parts = AsyncMock(
+        return_value=[{"type": "plain", "text": "hello"}]
+    )
+    service.platform_history_mgr.insert = AsyncMock(return_value=_record(11))
+    session = service.create_session("alice")
+    sent_payloads: list[dict] = []
+
+    async def send_json(payload: dict) -> None:
+        sent_payloads.append(payload)
+
+    coordinator = service.webchat_run_coordinator
+    original_next_result = coordinator.next_result
+    waiting = asyncio.Event()
+    calls = {"count": 0}
+
+    async def next_result(run, **kwargs):
+        calls["count"] += 1
+        if calls["count"] > 1:
+            raise AssertionError("handler loop did not exit after stream closed")
+        waiting.set()
+        return await original_next_result(run, **kwargs)
+
+    monkeypatch.setattr(coordinator, "next_result", next_result)
+    monkeypatch.setattr(
+        coordinator.queue_manager,
+        "get_or_create_queue",
+        lambda _conversation_id: asyncio.Queue(),
+    )
+
+    task = asyncio.create_task(
+        service.handle_chat_message(
+            session,
+            {
+                "t": "send",
+                "session_id": "chat-session",
+                "message_id": "msg-closed",
+                "message": [{"type": "plain", "text": "hello"}],
+            },
+            send_json,
+        )
+    )
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    coordinator.queue_manager.remove_back_queue("msg-closed")
+    await asyncio.wait_for(task, timeout=1)
+    assert calls["count"] == 1
+    assert sent_payloads[-1] == {
+        "ct": "chat",
+        "type": "end",
+        "data": "",
+        "streaming": False,
+        "message_id": "msg-closed",
+    }
+    assert all(payload.get("type") != "error" for payload in sent_payloads)
+
+
+@pytest.mark.asyncio
 async def test_handle_chat_message_send_logs_pending_flush_failure_and_still_cleans_queue(
     monkeypatch,
 ):

@@ -755,6 +755,8 @@ class WebChatService:
                 )
 
                 if not result:
+                    if self.webchat_run_coordinator.is_stream_closed(run):
+                        break
                     continue
 
                 result_text = result.get("data", "")

@@ -806,3 +806,58 @@ async def test_handle_chat_ws_send_persists_error_part(monkeypatch):
     assert {item.get("message_id") for item in sent if "message_id" in item} == {
         "message-error"
     }
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_ws_send_rejects_duplicate_active_client_message_id():
+    service = _service()
+    service.prepare_chat_send = AsyncMock(return_value=("alice", "session-1", None))
+    service.update_session_config_route = AsyncMock(return_value=None)
+    existing = service.webchat_run_coordinator.create_run(
+        session_id="session-1",
+        username="alice",
+        request_id="queue-existing",
+        client_request_id="message-1",
+        kind="open_api",
+    )
+    errors: list[tuple[str, str]] = []
+    sent: list[dict] = []
+
+    async def send_json(payload: dict) -> None:
+        sent.append(payload)
+
+    async def send_error(message: str, code: str) -> None:
+        errors.append((message, code))
+
+    async def build_user_message_parts(_message):
+        return [{"type": "plain", "text": "question"}]
+
+    bridge = OpenApiWebSocketChatBridge(
+        build_user_message_parts=build_user_message_parts,
+        create_attachment_from_file=AsyncMock(),
+        extract_web_search_refs=lambda *_args: {},
+        insert_user_message=AsyncMock(),
+        save_bot_message=AsyncMock(),
+    )
+
+    try:
+        await service.handle_chat_ws_send(
+            post_data={"message": "question", "message_id": "message-1"},
+            conf_list=[],
+            chat_bridge=bridge,
+            send_json=send_json,
+            send_error=send_error,
+        )
+    finally:
+        service.webchat_run_coordinator.close_run_now(existing)
+
+    assert errors == [("Duplicate active message_id", "INVALID_MESSAGE")]
+    assert sent == [
+        {
+            "type": "end",
+            "data": "",
+            "streaming": False,
+            "message_id": "message-1",
+        }
+    ]
+    assert service.webchat_run_coordinator.get_run("queue-existing") is None

@@ -1952,3 +1952,68 @@ async def test_handle_chat_message_send_persists_error_part_on_stream_failure(
         for payload in sent_payloads
     )
     assert removed_request_ids == ["msg-fail"]
+
+
+@pytest.mark.asyncio
+async def test_close_session_suppresses_late_webchat_reply_persistence(monkeypatch):
+    service = _service()
+    service.ensure_chat_subscription = AsyncMock(return_value="sub-delete")
+    service.build_chat_message_parts = AsyncMock(
+        return_value=[{"type": "plain", "text": "question"}]
+    )
+    service.platform_history_mgr.insert = AsyncMock(return_value=_record(10))
+    service.save_bot_message = AsyncMock(return_value=_record(20))
+    session = service.create_session("alice")
+    chat_queue: asyncio.Queue = asyncio.Queue()
+    back_queue: asyncio.Queue = asyncio.Queue()
+    sent_payloads: list[dict] = []
+    plain_sent = asyncio.Event()
+
+    back_queue.put_nowait(
+        {
+            "message_id": "msg-deleted",
+            "type": "plain",
+            "data": "late reply",
+            "streaming": True,
+        }
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_queue",
+        lambda _conversation_id: chat_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_back_queue",
+        lambda _request_id, _conversation_id=None: back_queue,
+    )
+
+    async def send_json(payload: dict) -> None:
+        sent_payloads.append(payload)
+        if payload.get("type") == "plain":
+            plain_sent.set()
+
+    task = asyncio.create_task(
+        service.handle_chat_message(
+            session,
+            {
+                "t": "send",
+                "session_id": "chat-session",
+                "message_id": "msg-deleted",
+                "message": [{"type": "plain", "text": "hello"}],
+            },
+            send_json,
+        )
+    )
+    await asyncio.wait_for(plain_sent.wait(), timeout=1)
+
+    await service.webchat_run_coordinator.close_session(
+        "chat-session",
+        remove_input_queue=True,
+    )
+    await asyncio.gather(task, return_exceptions=True)
+
+    assert task.cancelled()
+    assert any(payload.get("type") == "plain" for payload in sent_payloads)
+    assert all(payload.get("type") != "message_saved" for payload in sent_payloads)
+    service.save_bot_message.assert_not_awaited()

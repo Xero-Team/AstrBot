@@ -554,6 +554,7 @@ class OpenApiService:
                     session_id=session_id,
                     username=effective_username,
                     request_id=queue_request_id,
+                    client_request_id=client_message_id,
                     kind="open_api",
                 )
                 self.webchat_run_coordinator.bind_task(run)

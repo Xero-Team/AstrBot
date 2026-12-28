@@ -631,6 +631,10 @@ class WebChatService:
 
         async def save_reply(*, final: bool = False) -> None:
             """Persist the reply and send its history record."""
+            if self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
+                run.back_queue
+            ):
+                return
             parts = message_accumulator.build_message_parts(final=final)
             if not (parts or native_refs or agent_stats):
                 return

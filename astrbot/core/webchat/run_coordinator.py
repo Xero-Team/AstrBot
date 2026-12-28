@@ -36,6 +36,7 @@ class WebChatRun:
     session_id: str
     username: str
     back_queue: asyncio.Queue[Any]
+    client_request_id: str | None = None
     kind: str = "request"
     task: asyncio.Task[None] | None = None
     status: str = "running"
@@ -58,6 +59,7 @@ class WebChatRunCoordinator:
     def __init__(self, queue_manager: WebChatQueueManager) -> None:
         self._queue_manager = queue_manager
         self._runs: dict[str, WebChatRun] = {}
+        self._client_runs: dict[str, WebChatRun] = {}
         self._run_ids_by_session: dict[str, dict[str, None]] = {}
 
     @property
@@ -71,6 +73,7 @@ class WebChatRunCoordinator:
         session_id: str,
         username: str,
         request_id: str | None = None,
+        client_request_id: str | None = None,
         kind: str = "request",
     ) -> WebChatRun:
         """Create and index a run before input can reach the platform adapter.
@@ -79,6 +82,8 @@ class WebChatRunCoordinator:
             session_id: WebChat conversation or session identifier.
             username: Request owner passed to the adapter.
             request_id: Optional transport-provided request identifier.
+            client_request_id: Optional client correlation identifier that must
+                be unique among active runs without becoming the queue key.
             kind: Human-readable request category used for diagnostics.
 
         Returns:
@@ -88,8 +93,19 @@ class WebChatRunCoordinator:
             DuplicateWebChatRunError: If the identifier is already active.
         """
         resolved_request_id = str(request_id or uuid4())
-        if resolved_request_id in self._runs:
+        resolved_client_request_id = (
+            str(client_request_id) if client_request_id is not None else None
+        )
+        if (
+            resolved_request_id in self._runs
+            or resolved_request_id in self._client_runs
+        ):
             raise DuplicateWebChatRunError(resolved_request_id)
+        if resolved_client_request_id is not None and (
+            resolved_client_request_id in self._runs
+            or resolved_client_request_id in self._client_runs
+        ):
+            raise DuplicateWebChatRunError(resolved_client_request_id)
 
         back_queue = self._queue_manager.get_or_create_back_queue(
             resolved_request_id,
@@ -100,9 +116,12 @@ class WebChatRunCoordinator:
             session_id=session_id,
             username=username,
             back_queue=back_queue,
+            client_request_id=resolved_client_request_id,
             kind=kind,
         )
         self._runs[resolved_request_id] = run
+        if resolved_client_request_id is not None:
+            self._client_runs[resolved_client_request_id] = run
         self._run_ids_by_session.setdefault(session_id, {})[resolved_request_id] = None
         return run
 
@@ -317,6 +336,11 @@ class WebChatRunCoordinator:
             return
 
         self._runs.pop(run.request_id, None)
+        if (
+            run.client_request_id is not None
+            and self._client_runs.get(run.client_request_id) is run
+        ):
+            self._client_runs.pop(run.client_request_id, None)
         run_ids = self._run_ids_by_session.get(run.session_id)
         if run_ids is not None:
             run_ids.pop(run.request_id, None)

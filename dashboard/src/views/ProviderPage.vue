@@ -122,21 +122,42 @@
             <template v-else>
               <div v-if="selectedLegacyProvider" class="provider-config-shell">
                 <div class="provider-config-header">
-                  <div class="provider-config-headline">
-                    <div class="provider-config-title">
-                      {{
-                        newSelectedProviderConfig.id ||
-                        selectedLegacyProvider.id
-                      }}
-                    </div>
-                    <div class="provider-config-subtitle">
-                      {{
-                        newSelectedProviderConfig.api_base ||
-                        newSelectedProviderConfig.embedding_api_base ||
-                        newSelectedProviderConfig.rerank_api_base ||
-                        newSelectedProviderConfig.type ||
-                        'N/A'
-                      }}
+                  <div class="provider-config-identity">
+                    <v-avatar
+                      size="42"
+                      rounded="md"
+                      class="provider-config-avatar"
+                    >
+                      <v-img
+                        v-if="resolveSourceIcon(selectedLegacyProvider)"
+                        :src="resolveSourceIcon(selectedLegacyProvider)"
+                        :class="{
+                          'provider-icon--monochrome': isMonochromeSourceIcon(
+                            selectedLegacyProvider,
+                          ),
+                        }"
+                        alt=""
+                        width="28"
+                        height="28"
+                      />
+                      <v-icon v-else size="24">mdi-creation</v-icon>
+                    </v-avatar>
+                    <div class="provider-config-headline">
+                      <div class="provider-config-title">
+                        {{
+                          newSelectedProviderConfig.id ||
+                          selectedLegacyProvider.id
+                        }}
+                      </div>
+                      <div class="provider-config-subtitle">
+                        {{
+                          newSelectedProviderConfig.api_base ||
+                          newSelectedProviderConfig.embedding_api_base ||
+                          newSelectedProviderConfig.rerank_api_base ||
+                          newSelectedProviderConfig.type ||
+                          'N/A'
+                        }}
+                      </div>
                     </div>
                   </div>
 
@@ -276,6 +297,7 @@ type ConfigRecord = Record<string, unknown>;
 
 interface LegacyProvider {
   id?: string;
+  provider?: string;
   type?: string;
   provider_type?: string;
   enable?: boolean;
@@ -801,16 +823,6 @@ async function testSingleProvider(provider: LegacyProvider) {
   overflow: auto;
 }
 
-.provider-empty-state {
-  flex: 1;
-  min-height: 420px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  color: rgb(var(--v-theme-on-surface-variant));
-}
-
 @container provider-workbench (max-width: 960px) {
   .provider-workbench {
     grid-template-columns: minmax(0, 1fr);
@@ -834,12 +846,9 @@ async function testSingleProvider(provider: LegacyProvider) {
   .provider-tab {
     padding-inline: 11px;
   }
-
-  .provider-empty-state {
-    min-height: 260px;
-    padding: var(--astrbot-space-6);
-  }
 }
 </style>
+
+<style scoped src="@/styles/provider-config.css"></style>
 
 <style scoped src="@/styles/config-form.css"></style>

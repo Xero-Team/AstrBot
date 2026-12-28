@@ -221,6 +221,59 @@ describe('ProviderPage', () => {
     expect(wrapper.find('.provider-tabs').exists()).toBe(true);
   });
 
+  it('renders the legacy provider header with the shared layout and icon', async () => {
+    const legacyProvider = {
+      id: 'mimo_stt',
+      provider: 'mimo',
+      type: 'mimo_stt_api',
+      provider_type: 'speech_to_text',
+      enable: true,
+      api_base: 'https://api.xiaomimimo.com/v1',
+    };
+    const resolveSourceIcon = vi.fn((source?: { provider?: string } | null) =>
+      source?.provider ? `/icons/${source.provider}.svg` : '',
+    );
+    testState.providerSourcesState = createProviderSourcesState({
+      selectedProviderType: ref('speech_to_text'),
+      filteredProviders: computed(() => [legacyProvider]),
+      resolveSourceIcon,
+      isMonochromeSourceIcon: (source?: { provider?: string } | null) =>
+        source?.provider === 'mimo',
+    });
+
+    const wrapper = mountWithVuetify(ProviderPage, {
+      props: {
+        defaultTab: 'speech_to_text',
+      },
+    });
+
+    await flushPromises();
+    wrapper
+      .findComponent(testState.providerSourcesPanelStub)
+      .vm.$emit('select-provider-source', legacyProvider);
+    await flushPromises();
+
+    expect(wrapper.find('.provider-config-header').exists()).toBe(true);
+    const avatar = wrapper.find(
+      '.provider-config-identity .provider-config-avatar',
+    );
+    expect(avatar.exists()).toBe(true);
+    expect(resolveSourceIcon).toHaveBeenCalledWith(legacyProvider);
+    expect(avatar.findComponent({ name: 'v-img' }).props('src')).toBe(
+      '/icons/mimo.svg',
+    );
+    expect(avatar.find('.v-img').classes()).toContain(
+      'provider-icon--monochrome',
+    );
+    expect(wrapper.find('.provider-config-title').text()).toBe('mimo_stt');
+    expect(wrapper.find('.provider-config-subtitle').text()).toBe(
+      'https://api.xiaomimimo.com/v1',
+    );
+    expect(
+      wrapper.find('.provider-config-body .provider-section').exists(),
+    ).toBe(true);
+  });
+
   it('uses the query provider type and hides tabs when embedded', async () => {
     testState.routeQuery = { type: 'speech_to_text' };
     testState.providerSourcesState = createProviderSourcesState({

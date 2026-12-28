@@ -371,18 +371,28 @@ class AstrBotConfig(dict):
         self._write_config_snapshot(snapshot, revision, indent)
 
     async def save_config_async(
-        self, replace_config: dict | None = None, *, indent: int = 2
+        self,
+        replace_config: dict | None = None,
+        *,
+        indent: int = 2,
+        managed_fields: frozenset[str] = frozenset(),
     ) -> bool:
         """Persist a stable configuration snapshot without blocking the event loop.
 
         Args:
             replace_config: Values to merge into the configuration before saving.
             indent: Number of spaces used to indent the JSON output.
+            managed_fields: Fields owned by another endpoint; a concurrent
+                change to one is preserved rather than replaced from the
+                incoming snapshot.
 
         Returns:
             Whether this snapshot replaced the persisted configuration.
         """
-        snapshot, revision = self._prepare_config_snapshot(replace_config)
+        snapshot, revision = self._prepare_config_snapshot(
+            replace_config,
+            managed_fields=managed_fields,
+        )
         return await asyncio.to_thread(
             self._write_config_snapshot,
             snapshot,

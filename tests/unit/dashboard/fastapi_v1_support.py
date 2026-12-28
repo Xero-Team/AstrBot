@@ -719,7 +719,11 @@ class FakeAstrBotConfig(dict):
         post_config: dict | None = None,
         *,
         indent: int = 2,
+        managed_fields=frozenset(),
     ) -> bool:
+        if post_config is not None:
+            for key in managed_fields:
+                post_config[key] = self.get(key, [])
         self.save_config(post_config, indent=indent)
         return True
 

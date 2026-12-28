@@ -847,6 +847,8 @@ async def save_config_async(
     post_config: dict,
     config: AstrBotConfig,
     is_core: bool = False,
+    *,
+    managed_fields: frozenset[str] = frozenset(),
 ) -> bool:
     """Validate and persist a Dashboard configuration update.
 
@@ -855,6 +857,8 @@ async def save_config_async(
     function before reloading runtime state that consumes the new values.
     """
     prepared = _prepare_config_update(post_config, config, is_core)
+    if managed_fields:
+        return await config.save_config_async(prepared, managed_fields=managed_fields)
     return await config.save_config_async(prepared)
 
 
@@ -1100,7 +1104,12 @@ class ConfigProfileService:
         saved_revision = None
         if expected_revision is None:
             _require_config_save_commit(
-                await save_config_async(config, current_config, is_core=True)
+                await save_config_async(
+                    config,
+                    current_config,
+                    is_core=True,
+                    managed_fields=managed_fields,
+                )
             )
         else:
             prepared = _prepare_config_update(config, current_config, is_core=True)

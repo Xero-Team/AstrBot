@@ -24,6 +24,8 @@ from .types import (
     resolve_run_status,
 )
 
+_STREAM_REPORT_COMPOSED_EXTRA = "btw_work_report_stream_composed"
+
 
 def report_text(
     locale: str,
@@ -97,8 +99,11 @@ def compose_work_report(
     if result is None or result.type == "chatui_error" or stop_requested(event):
         return False
     if result.result_content_type is ResultContentType.STREAMING_RESULT:
-        if result.async_stream is None:
+        if result.async_stream is None or event.get_extra(
+            _STREAM_REPORT_COMPOSED_EXTRA
+        ):
             return False
+        event.set_extra(_STREAM_REPORT_COMPOSED_EXTRA, True)
         event.set_result(
             replace(
                 result,

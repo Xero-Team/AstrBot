@@ -38,7 +38,7 @@ fork behavior apart from upstream merges:
 
 ### v4.30.x
 
-- [v4.30.0](./changelogs/v4.30.0.md) — `[WIP]`
+- [v4.30.5](./changelogs/v4.30.5.md) — `[WIP]`
 
 ### v4.29.x
 

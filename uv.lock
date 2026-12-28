@@ -178,7 +178,7 @@ wheels = [
 
 [[package]]
 name = "astrbot"
-version = "4.29.1"
+version = "4.30.5"
 source = { editable = "." }
 dependencies = [
     { name = "aiocqhttp" },

@@ -5,6 +5,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.llm_types import LLMResponse, ProviderRequest
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.agent.tool import FunctionTool, ToolSet
+from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.assistant_history import (
     AssistantHistoryCommitter,
     build_pending_assistant_history,
@@ -495,6 +501,89 @@ async def test_streaming_mixed_text_media_keeps_ordered_markers_without_duplicat
         [Plain],
         [Image],
     ]
+
+
+class _SkillsLikeStreamingProvider:
+    """Stream a tool selection, then answer the re-query with media and text."""
+
+    def __init__(self, requery_response: LLMResponse) -> None:
+        self.provider_config = {"id": "skills-like-stream", "max_context_tokens": 0}
+        self.requery_response = requery_response
+        self.call_count = 0
+
+    def get_current_key(self) -> str:
+        return "test-key"
+
+    def set_key(self, key: str) -> None:
+        del key
+
+    def get_model(self) -> str:
+        return "fake-model"
+
+    async def get_models(self) -> list[str]:
+        return ["fake-model"]
+
+    async def text_chat(self, **kwargs) -> LLMResponse:
+        del kwargs
+        self.call_count += 1
+        return self.requery_response
+
+    async def text_chat_stream(self, **kwargs):
+        del kwargs
+        yield LLMResponse(role="assistant", completion_text="", is_chunk=True)
+        yield LLMResponse(
+            role="assistant",
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "test"}],
+            tools_call_ids=["call_selection"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_streaming_skills_like_fallback_delivers_media_once(tmp_path):
+    tool = FunctionTool(
+        name="test_tool",
+        description="test tool",
+        parameters={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+        },
+        handler=AsyncMock(),
+    )
+    provider = _SkillsLikeStreamingProvider(
+        LLMResponse(
+            role="assistant",
+            result_chain=MessageChain(
+                chain=[Image(file="file:///tmp/reply.png"), Plain("caption")]
+            ),
+        )
+    )
+    runner = ToolLoopAgentRunner(ToolImageCache(tmp_path / "tool_images"))
+    await runner.reset(
+        provider=provider,
+        request=ProviderRequest(
+            prompt="请看图",
+            func_tool=ToolSet(tools=[tool]),
+            contexts=[],
+        ),
+        run_context=ContextWrapper(context=SimpleNamespace(event=None)),
+        tool_executor=SimpleNamespace(),
+        agent_hooks=BaseAgentRunHooks(),
+        streaming=True,
+        tool_schema_mode="skills_like",
+    )
+    event, delivered = _streaming_event(runner)
+
+    await _stage().process(event)
+
+    receipt = event.get_extra("delivery_receipt")
+    assert receipt.status == "accepted"
+    assert receipt.history_text == "[Image] caption"
+    assert provider.call_count == 1
+    assert [[type(comp) for comp in chain.chain] for chain in delivered] == [
+        [Image, Plain]
+    ]
+    assert delivered[0].get_plain_text() == "caption"
 
 
 @pytest.mark.asyncio

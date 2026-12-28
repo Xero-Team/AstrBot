@@ -335,6 +335,8 @@ def test_render_markdown_preserves_escapes_entities_and_math_in_bold_labels():
     assert render_markdown("**A\\:**text") == "<p><strong>A:</strong>text</p>\n"
     assert render_markdown("**A&amp;**text") == "<p><strong>A&amp;</strong>text</p>\n"
     assert render_markdown("`**A:**text`") == "<p><code>**A:**text</code></p>\n"
+    assert render_markdown("\\*\\*Note:\\*\\*text") == "<p>**Note:**text</p>\n"
+    assert render_markdown("&#42;&#42;Note:&#42;&#42;text") == "<p>**Note:**text</p>\n"
 
     math = render_markdown("$**A:**text$")
     assert '<span class="katex">' in math

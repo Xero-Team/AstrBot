@@ -16,6 +16,7 @@ from sqlmodel import col, delete, select
 
 from astrbot import logger
 from astrbot.core.auth.models import (
+    CRON_RUNTIME_SUBJECT_ID,
     GLOBAL_SCOPE_ID,
     HIGH_RISK_ACTIONS,
     INSTANCE_TOOL_ROLES,
@@ -177,6 +178,27 @@ def _is_private_im_origin(
         and session_scope is not None
         and context.message_type == MessageType.FRIEND_MESSAGE.value
         and _session_umo_is_friend(session_scope)
+    )
+
+
+def _is_cron_runtime_origin(
+    subject: Subject,
+    context: AuthContext,
+    *,
+    origin_matches: bool,
+    session_scope: Resource | None,
+) -> bool:
+    """Return whether this is the cron runtime acting on its origin session."""
+
+    return (
+        subject.id == CRON_RUNTIME_SUBJECT_ID
+        and subject.kind == "system"
+        and subject.authenticated
+        and context.source == "cron"
+        and context.authenticated
+        and context.platform == "cron"
+        and origin_matches
+        and session_scope is not None
     )
 
 
@@ -1664,6 +1686,19 @@ class AuthorizationService:
         )
         if private_im_origin and session_scope is not None:
             facts.append((Role.SESSION_OWNER, "private_session", session_scope))
+        if (
+            _is_cron_runtime_origin(
+                subject,
+                context,
+                origin_matches=origin_matches,
+                session_scope=session_scope,
+            )
+            and session_scope is not None
+        ):
+            # Scheduled runs act for the runtime on exactly their own origin
+            # session; instance, global, and cross-session authority stays out
+            # of reach, and high-risk tools remain dashboard/WebChat-only.
+            facts.append((Role.SESSION_OWNER, "cron_runtime", session_scope))
         skip_platform_elevation = private_im_origin
         now = utc_now()
         async with self._db.get_db() as session:

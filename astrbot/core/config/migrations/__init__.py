@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
-CONFIG_SCHEMA_REVISION = 9
+CONFIG_SCHEMA_REVISION = 10
 
 
 class ConfigMigrationError(RuntimeError):
@@ -255,6 +255,23 @@ def _migrate_removed_runner_compression_options(conf: dict) -> bool:
     return changed
 
 
+def _migrate_removed_gemini_thinking_budget(conf: dict) -> bool:
+    """Drop the retired Gemini 2.x thinking-budget key from saved providers."""
+    providers = conf.get("provider")
+    if not isinstance(providers, list):
+        return False
+
+    changed = False
+    for provider in providers:
+        if not isinstance(provider, dict):
+            continue
+        thinking = provider.get("gm_thinking_config")
+        if isinstance(thinking, dict) and "budget" in thinking:
+            thinking.pop("budget")
+            changed = True
+    return changed
+
+
 def migrate_config_dict(conf: dict) -> bool:
     """Bring a raw configuration document to the current revision.
 
@@ -305,6 +322,8 @@ def migrate_config_dict(conf: dict) -> bool:
             changed |= _migrate_removed_platform_logo_token(conf)
         elif revision == 8:
             changed |= _migrate_removed_runner_compression_options(conf)
+        elif revision == 9:
+            changed |= _migrate_removed_gemini_thinking_budget(conf)
         revision += 1
         changed = True
 

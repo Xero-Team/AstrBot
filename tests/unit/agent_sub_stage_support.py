@@ -89,7 +89,7 @@ def _internal_plugin_context(tts_provider=None) -> SimpleNamespace:
         get_using_tts_provider=lambda _umo: tts_provider,
         database=SimpleNamespace(insert_provider_stat=AsyncMock()),
         session_lock_manager=SimpleNamespace(
-            acquire_lock=lambda _umo: _AsyncLockContext()
+            acquire_lock=lambda _umo, **_kwargs: _AsyncLockContext()
         ),
         background_tasks=set(),
         follow_up_coordinator=SimpleNamespace(

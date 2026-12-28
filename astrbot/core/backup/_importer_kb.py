@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, select
 
 from astrbot import logger
-from astrbot.core.knowledge_base.models import KBDocument
+from astrbot.core.knowledge_base.models import KBDocument, KnowledgeBase
 from astrbot.core.utils.error_redaction import safe_error
 
 from .constants import (
@@ -45,13 +45,12 @@ async def clear_kb_data(
 
     kb_root = resolve_kb_root(kb_root_dir, getattr(kb_manager, "kb_db", None))
     known_kb_ids: set[str] = set()
-    kb_model = KB_METADATA_MODELS["knowledge_bases"]
 
     async with kb_manager.kb_db.get_db() as session:
         async with session.begin():
-            result = await session.execute(select(kb_model.kb_id))
-            for kb_id in result.scalars().all():
-                normalized = normalize_kb_id(kb_id)
+            result = await session.execute(select(KnowledgeBase))
+            for kb_row in result.scalars().all():
+                normalized = normalize_kb_id(kb_row.kb_id)
                 if normalized is not None:
                     known_kb_ids.add(normalized)
             for table_name, model_class in KB_METADATA_MODELS.items():

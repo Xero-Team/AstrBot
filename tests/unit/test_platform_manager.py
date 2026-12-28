@@ -1335,6 +1335,80 @@ async def test_platform_manager_terminate_retry_finishes_after_cancellation(
 
 @pytest.mark.asyncio
 @pytest.mark.blocking
+async def test_platform_manager_shutdown_retries_cleanup_cancelled_before_claim(
+    monkeypatch,
+):
+    manager = _make_manager()
+    instances = _install_lifecycle_adapter(monkeypatch)
+    config = {"enable": True, "id": "bot", "type": "lifecycle-fake"}
+    try:
+        await manager.load_platform(config)
+        inst = instances[0]
+        await inst.run_started.wait()
+
+        original_start = manager._start_termination
+        first = True
+
+        def start_with_cancelled_cleanup(platform):
+            nonlocal first
+            if not first:
+                return original_start(platform)
+            first = False
+            task = asyncio.create_task(asyncio.sleep(0))
+            task.cancel()
+            manager._terminating[id(platform)] = task
+            return task
+
+        monkeypatch.setattr(manager, "_start_termination", start_with_cancelled_cleanup)
+
+        await manager.terminate(concurrent=True)
+
+        assert first is False
+        assert inst.run_cancelled.is_set()
+        assert manager._platform_insts == []
+        assert manager._inst_map == {}
+    finally:
+        await _cleanup_lifecycle_manager(manager, instances)
+
+
+@pytest.mark.asyncio
+@pytest.mark.blocking
+async def test_platform_manager_non_concurrent_shutdown_is_sequential(monkeypatch):
+    manager = _make_manager()
+    instances = _install_lifecycle_adapter(monkeypatch, client_ids=["first", "second"])
+    first_config = {"enable": True, "id": "first", "type": "lifecycle-fake"}
+    second_config = {"enable": True, "id": "second", "type": "lifecycle-fake"}
+    shutdown: asyncio.Task | None = None
+    try:
+        await manager.load_platform(first_config)
+        await manager.load_platform(second_config)
+        first, second = instances
+        await asyncio.gather(first.run_started.wait(), second.run_started.wait())
+        first.allow_terminate.clear()
+
+        shutdown = asyncio.create_task(manager.terminate())
+        await first.terminate_started.wait()
+        await asyncio.sleep(0)
+        assert not second.terminate_started.is_set()
+
+        first.allow_terminate.set()
+        await shutdown
+
+        assert first.run_cancelled.is_set()
+        assert second.run_cancelled.is_set()
+        assert manager._inst_map == {}
+        assert manager._platform_insts == []
+        assert manager._platform_tasks == {}
+    finally:
+        if shutdown is not None and not shutdown.done():
+            shutdown.cancel()
+        if shutdown is not None:
+            await asyncio.gather(shutdown, return_exceptions=True)
+        await _cleanup_lifecycle_manager(manager, instances)
+
+
+@pytest.mark.asyncio
+@pytest.mark.blocking
 @pytest.mark.parametrize("attempt", range(3))
 async def test_platform_manager_early_reload_cancel_keeps_adapter_retryable(
     monkeypatch,

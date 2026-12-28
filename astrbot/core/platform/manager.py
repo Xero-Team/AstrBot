@@ -515,16 +515,38 @@ class PlatformManager:
         async with self._shutdown_lock:
             self._inst_map.clear()
             adapters = list(self._platform_insts)
-            scheduled = [self._start_termination(inst) for inst in adapters]
             if concurrent:
+                scheduled = [self._start_termination(inst) for inst in adapters]
                 # A cancelled reload must not interrupt the other adapters.
                 await asyncio.gather(
-                    *self._terminating.values(),
+                    *dict.fromkeys((*scheduled, *self._terminating.values())),
                     return_exceptions=True,
                 )
+                # A cleanup task cancelled before it claimed its adapter leaves
+                # the adapter registered, so give those instances a new attempt.
+                unclaimed = [
+                    inst
+                    for inst in adapters
+                    if any(candidate is inst for candidate in self._platform_insts)
+                ]
+                if unclaimed:
+                    await asyncio.gather(
+                        *(self._start_termination(inst) for inst in unclaimed),
+                        return_exceptions=True,
+                    )
             else:
-                for task in scheduled:
-                    await task
+                for inst in adapters:
+                    await asyncio.gather(
+                        self._start_termination(inst),
+                        return_exceptions=True,
+                    )
+                    # Retry a cleanup cancelled before it claimed the adapter,
+                    # then move on so the next cleanup starts sequentially.
+                    if any(candidate is inst for candidate in self._platform_insts):
+                        await asyncio.gather(
+                            self._start_termination(inst),
+                            return_exceptions=True,
+                        )
                 await asyncio.gather(
                     *self._terminating.values(),
                     return_exceptions=True,

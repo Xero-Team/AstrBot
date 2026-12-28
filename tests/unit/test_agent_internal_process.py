@@ -124,7 +124,7 @@ async def test_internal_process_accepts_non_text_messages_with_reply_or_media(
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal,
@@ -301,7 +301,7 @@ async def test_internal_process_sends_error_message_and_finalizes_follow_up_on_e
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     stage.ctx.execution_context.follow_up_coordinator.try_capture = MagicMock(
         return_value=capture
@@ -400,7 +400,7 @@ async def test_internal_process_sends_llm_error_message_when_build_returns_none(
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -439,7 +439,7 @@ async def test_internal_process_build_none_finalizes_follow_up_capture(monkeypat
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -486,7 +486,7 @@ async def test_internal_process_skips_send_when_build_returns_none_without_llm_e
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -528,7 +528,7 @@ async def test_internal_process_closes_reset_coro_when_llm_request_hook_blocks(
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -576,7 +576,7 @@ async def test_internal_process_llm_request_hook_block_finalizes_follow_up_captu
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -659,7 +659,7 @@ async def test_internal_process_continues_when_send_typing_fails(monkeypatch, de
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -740,7 +740,7 @@ async def test_internal_process_sends_error_for_blocked_provider_api_base(
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -829,7 +829,7 @@ async def test_internal_process_streaming_sets_finish_result_from_final_response
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -893,7 +893,7 @@ async def test_internal_process_turns_streaming_into_general_when_platform_lacks
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal,
@@ -955,7 +955,7 @@ async def test_internal_process_awaits_reset_before_running_agent(monkeypatch):
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -1009,7 +1009,7 @@ async def test_internal_process_skips_history_save_when_event_stopped_without_ab
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -1068,7 +1068,7 @@ async def test_internal_process_saves_history_when_event_stopped_but_runner_abor
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)
@@ -1124,7 +1124,7 @@ async def test_internal_process_unregisters_runner_and_sends_error_when_history_
     monkeypatch.setattr(
         stage.ctx.execution_context.session_lock_manager,
         "acquire_lock",
-        lambda _umo: _AsyncLockContext(),
+        lambda _umo, **_kwargs: _AsyncLockContext(),
     )
     monkeypatch.setattr(
         internal, "replace", lambda _cfg, **kwargs: _fake_build_cfg(**kwargs)

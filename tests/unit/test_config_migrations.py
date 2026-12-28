@@ -469,3 +469,58 @@ def test_config_load_persists_removed_runner_compression_options(tmp_path):
         "provider_id": "compress-provider",
         "fallback_max_tokens": 64000,
     }
+
+
+def test_revision_ten_drops_retired_gemini_thinking_budget():
+    conf = {
+        "schema_revision": 9,
+        "provider": [
+            {
+                "id": "gemini",
+                "type": "googlegenai_chat_completion",
+                "gm_thinking_config": {"budget": 128, "level": "HIGH"},
+            },
+            {
+                "id": "gemini-level-only",
+                "type": "googlegenai_chat_completion",
+                "gm_thinking_config": {"level": "AUTO"},
+            },
+            {"id": "openai", "type": "openai_chat_completions"},
+            "not-a-provider",
+        ],
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert conf["provider"][0]["gm_thinking_config"] == {"level": "HIGH"}
+    assert conf["provider"][1]["gm_thinking_config"] == {"level": "AUTO"}
+    assert conf["provider"][2] == {"id": "openai", "type": "openai_chat_completions"}
+    assert conf["provider"][3] == "not-a-provider"
+    snapshot = json.dumps(conf, sort_keys=True)
+    assert migrate_config_dict(conf) is False
+    assert json.dumps(conf, sort_keys=True) == snapshot
+
+
+def test_config_load_persists_removed_gemini_thinking_budget(tmp_path):
+    config_path = tmp_path / "cmd_config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "schema_revision": 9,
+                "provider": [
+                    {
+                        "id": "gemini",
+                        "type": "googlegenai_chat_completion",
+                        "gm_thinking_config": {"budget": 128, "level": "HIGH"},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    AstrBotConfig(config_path=str(config_path))
+
+    stored = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    assert stored["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert stored["provider"][0]["gm_thinking_config"] == {"level": "HIGH"}

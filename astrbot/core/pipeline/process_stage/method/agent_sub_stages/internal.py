@@ -481,19 +481,10 @@ class InternalAgentSubStage:
                 if follow_up_mode == "queue" and not is_detached_work
                 else None
             )
-            if pending_limit is None:
-                session_lock = (
-                    self.ctx.execution_context.session_lock_manager.acquire_lock(
-                        lock_key
-                    )
-                )
-            else:
-                session_lock = (
-                    self.ctx.execution_context.session_lock_manager.acquire_lock(
-                        lock_key,
-                        max_pending=pending_limit,
-                    )
-                )
+            session_lock = self.ctx.execution_context.session_lock_manager.acquire_lock(
+                lock_key,
+                max_pending=pending_limit,
+            )
 
             async with AsyncExitStack() as stack:
                 await stack.enter_async_context(turn_cm)

@@ -12,6 +12,7 @@ from astrbot.core.config.agent_runner import (
 )
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.config.default import DEFAULT_CONFIG
+from astrbot.core.config.migrations import CONFIG_SCHEMA_REVISION
 
 
 @pytest.mark.parametrize(
@@ -256,7 +257,7 @@ def test_old_runner_compression_options_are_removed_on_load(tmp_path):
     loaded = AstrBotConfig(config_path=str(config_path))
 
     compression = loaded["agent_runner"]["config"]["compression"]
-    assert loaded["schema_revision"] == 9
+    assert loaded["schema_revision"] == CONFIG_SCHEMA_REVISION
     for key in ("max_turns", "trim_turns", "overflow_strategy"):
         assert key not in compression
     assert compression == get_agent_runner_config_default("local")["compression"]

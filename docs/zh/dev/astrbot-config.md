@@ -133,6 +133,8 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 
 配置 schema revision 9 会从已保存的 `agent_runner.config.compression` 对象中移除
 已废弃的 `max_turns`、`trim_turns` 和 `overflow_strategy`，其余压缩设置保持不变。
+配置 schema revision 10 会从已保存的 Provider 条目中移除已废弃的 Gemini 2.x
+`gm_thinking_config.budget`，同时保留 `gm_thinking_config.level`。
 
 完整行为见 [自动上下文压缩](../use/context-compress)。
 

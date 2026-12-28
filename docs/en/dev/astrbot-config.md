@@ -131,7 +131,9 @@ These fields live under `agent_runner.config.compression`:
 
 Configuration schema revision 9 removes the retired `max_turns`, `trim_turns`, and
 `overflow_strategy` keys from saved `agent_runner.config.compression` objects while
-preserving the remaining compression settings.
+preserving the remaining compression settings. Revision 10 removes the retired
+Gemini 2.x `gm_thinking_config.budget` key from saved provider entries while
+preserving `gm_thinking_config.level`.
 
 See [Automatic Context Compression](../use/context-compress) for the full behavior.
 

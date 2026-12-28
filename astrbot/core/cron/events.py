@@ -2,6 +2,12 @@ import time
 import uuid
 from typing import Any
 
+from astrbot.core.auth.models import (
+    CRON_RUNTIME_SUBJECT_ID,
+    AuthContext,
+    Resource,
+    Subject,
+)
 from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import (
@@ -82,4 +88,30 @@ class CronMessageEvent(AstrMessageEvent):
         return last_result
 
 
-__all__ = ["CronMessageEvent"]
+def attach_cron_authorization(event: AstrMessageEvent, *, config_id: str) -> None:
+    """Attach the trusted runtime actor for a cron-triggered run.
+
+    Cron runs are initiated by the scheduler rather than an inbound actor. They
+    carry the dedicated ``system:cron`` subject with ``source="cron"`` so
+    authorization grants the runtime session authority only on this event's
+    own origin session instead of borrowing a platform user's roles.
+
+    Args:
+        event: Cron event whose origin session scopes the run.
+        config_id: Resolved configuration profile id for the cron session.
+    """
+    subject = Subject.from_id(CRON_RUNTIME_SUBJECT_ID)
+    resource = Resource.session(config_id, event.unified_msg_origin)
+    context = AuthContext(
+        subject=subject,
+        source="cron",
+        config_id=config_id,
+        platform=event.get_platform_name(),
+        message_type=event.get_message_type().value,
+        authenticated=True,
+        origin_session_resource_id=resource.id,
+    )
+    event.attach_authorization(subject=subject, resource=resource, context=context)
+
+
+__all__ = ["CronMessageEvent", "attach_cron_authorization"]

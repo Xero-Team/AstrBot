@@ -966,7 +966,7 @@ class AstrBotImporter:
                 raise ValueError("Knowledge base documents exceed the size limit.")
             with zf.open(doc_path) as source:
                 doc_data = json.load(source)
-            await self._import_kb_documents(kb_id, kb_dir, doc_data)
+            await self._import_kb_documents(kb_id, kb_dir, doc_data, result)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1069,6 +1069,7 @@ class AstrBotImporter:
         kb_id: str,
         kb_dir: Path,
         doc_data: dict,
+        result: ImportResult,
     ) -> None:
         """导入知识库文档到向量数据库"""
         from astrbot.core.db.vec_db.document_storage import DocumentStorage
@@ -1082,21 +1083,26 @@ class AstrBotImporter:
         try:
             documents = doc_data.get("documents", [])
             for doc in documents:
-                raw_metadata = doc.get("metadata")
-                metadata = (
-                    json.loads(raw_metadata)
-                    if isinstance(raw_metadata, str)
-                    else raw_metadata
-                    if isinstance(raw_metadata, dict)
-                    else {}
-                )
-                await doc_storage.insert_document(
-                    doc_id=doc.get("doc_id", ""),
-                    text=doc.get("text", ""),
-                    metadata=metadata,
-                    # The copied FAISS index refers to these integer IDs.
-                    integer_id=doc.get("id"),
-                )
+                try:
+                    raw_metadata = doc.get("metadata")
+                    metadata = (
+                        json.loads(raw_metadata)
+                        if isinstance(raw_metadata, str)
+                        else raw_metadata
+                        if isinstance(raw_metadata, dict)
+                        else {}
+                    )
+                    await doc_storage.insert_document(
+                        doc_id=doc.get("doc_id", ""),
+                        text=doc.get("text", ""),
+                        metadata=metadata,
+                        # The copied FAISS index refers to these integer IDs.
+                        integer_id=doc.get("id"),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    result.add_internal_warning("导入知识库文档失败", exc)
         finally:
             await doc_storage.close()
 

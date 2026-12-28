@@ -28,11 +28,6 @@ SHIKI_RUNTIME_TEMPLATE_PATTERN = re.compile(
 JINJA_RAW_OPEN_PATTERN = re.compile(r"{%-?\s*raw\s*-?%}")
 JINJA_RAW_CLOSE_PATTERN = re.compile(r"{%-?\s*endraw\s*-?%}")
 CODE_BLOCK_PATTERN = re.compile(r"```|~~~|<pre\b|<code\b", re.IGNORECASE)
-INDENTED_CODE_PATTERN = re.compile(
-    r"(?:\A|\r?\n[ \t]*\r?\n)(?:>[ \t]*)*(?: {4,}|\t)\S"
-    r"|^[ \t]*+(?:>[ \t]?+)*+(?: {4,}|\t)\S",
-    re.MULTILINE,
-)
 
 logger = logging.getLogger("astrbot")
 
@@ -62,7 +57,7 @@ def get_markdown_renderer() -> MarkdownIt:
 
     markdown_it.add_render_rule("math_inline", render_math_inline)
     markdown_it.add_render_rule("math_block", render_math_block)
-    markdown_it.core.ruler.after(
+    markdown_it.core.ruler.before(
         "text_join",
         "bold_label_punctuation",
         _rewrite_bold_label_text,
@@ -74,8 +69,8 @@ def _is_punctuation_or_symbol(char: str) -> bool:
     return unicodedata.category(char)[0] in {"P", "S"}
 
 
-def _find_bold_label_matches(text: str) -> list[tuple[int, int, str]]:
-    matches: list[tuple[int, int, str]] = []
+def _find_bold_label_matches(text: str) -> list[tuple[int, int, str, int]]:
+    matches: list[tuple[int, int, str, int]] = []
     index = 0
     length = len(text)
     while index + 2 < length:
@@ -94,60 +89,85 @@ def _find_bold_label_matches(text: str) -> list[tuple[int, int, str]]:
                         and not text[following].isspace()
                         and not _is_punctuation_or_symbol(text[following])
                     ):
-                        matches.append((index, following, text[label_start:closing]))
+                        matches.append(
+                            (index, following, text[label_start:closing], closing)
+                        )
                         index = following
                         continue
         index += 1
     return matches
 
 
-def _split_bold_label_text(token: Token) -> list[Token]:
-    matches = _find_bold_label_matches(token.content)
+def _rewrite_text_run(tokens: list[Token]) -> list[Token]:
+    """Rewrite bold labels within one run of plain and escaped text tokens."""
+    combined_parts: list[str] = []
+    plain: list[bool] = []
+    for token in tokens:
+        combined_parts.append(token.content)
+        plain.extend([token.type == "text"] * len(token.content))
+    combined = "".join(combined_parts)
+    matches = [
+        match
+        for match in _find_bold_label_matches(combined)
+        if plain[match[0]]
+        and plain[match[0] + 1]
+        and plain[match[3]]
+        and plain[match[3] + 1]
+    ]
     if not matches:
-        return [token]
+        return tokens
 
-    tokens: list[Token] = []
+    level = tokens[0].level
+    rewritten: list[Token] = []
     cursor = 0
-    for start, end, label in matches:
+    for start, end, label, _ in matches:
         if start > cursor:
-            tokens.append(
+            rewritten.append(
                 Token(
                     "text",
                     "",
                     0,
-                    level=token.level,
-                    content=token.content[cursor:start],
+                    level=level,
+                    content=combined[cursor:start],
                 )
             )
-        tokens.append(Token("strong_open", "strong", 1, level=token.level, markup="**"))
-        tokens.append(Token("text", "", 0, level=token.level + 1, content=label))
-        tokens.append(
-            Token("strong_close", "strong", -1, level=token.level, markup="**")
-        )
+        rewritten.append(Token("strong_open", "strong", 1, level=level, markup="**"))
+        rewritten.append(Token("text", "", 0, level=level + 1, content=label))
+        rewritten.append(Token("strong_close", "strong", -1, level=level, markup="**"))
         cursor = end
-    if cursor < len(token.content):
-        tokens.append(
+    if cursor < len(combined):
+        rewritten.append(
             Token(
                 "text",
                 "",
                 0,
-                level=token.level,
-                content=token.content[cursor:],
+                level=level,
+                content=combined[cursor:],
             )
         )
-    return tokens
+    return rewritten
 
 
 def _rewrite_bold_label_text(state: StateCore) -> None:
     def rewrite(tokens: list[Token]) -> list[Token]:
         rewritten: list[Token] = []
-        for token in tokens:
-            if token.children:
-                token.children = rewrite(token.children)
-            if token.type == "text":
-                rewritten.extend(_split_bold_label_text(token))
-            else:
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            if token.type not in {"text", "text_special"}:
+                if token.children:
+                    token.children = rewrite(token.children)
                 rewritten.append(token)
+                index += 1
+                continue
+            run_end = index + 1
+            while run_end < len(tokens) and tokens[run_end].type in {
+                "text",
+                "text_special",
+            }:
+                run_end += 1
+            rewritten.extend(_rewrite_text_run(tokens[index:run_end]))
+            index = run_end
         return rewritten
 
     state.tokens = rewrite(state.tokens)
@@ -216,13 +236,21 @@ def get_shiki_runtime() -> str:
     return re.sub(r"</(script)", r"<\/\1", runtime, flags=re.IGNORECASE)
 
 
+def _has_indented_code_block(text: str) -> bool:
+    if "    " not in text and "\t" not in text:
+        return False
+    return any(
+        token.type == "code_block" for token in get_markdown_renderer().parse(text)
+    )
+
+
 def _has_code_marker(root: object) -> bool:
     stack = [root]
     seen: set[int] = set()
     while stack:
         item = stack.pop()
         if isinstance(item, str):
-            if CODE_BLOCK_PATTERN.search(item) or INDENTED_CODE_PATTERN.search(item):
+            if CODE_BLOCK_PATTERN.search(item) or _has_indented_code_block(item):
                 return True
             continue
         item_id = id(item)

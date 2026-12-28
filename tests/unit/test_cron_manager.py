@@ -3,11 +3,16 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+from astrbot.core.auth.models import Resource
+from astrbot.core.auth.service import AuthorizationService
 from astrbot.core.cron.events import CronMessageEvent
 from astrbot.core.cron.manager import (
     CronJobManager,
@@ -15,8 +20,11 @@ from astrbot.core.cron.manager import (
     _normalize_crontab_day_of_week,
 )
 from astrbot.core.db.po import CronJob
+from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.tools.function_tool_manager import FunctionToolManager
+from astrbot.core.utils.active_event_registry import ActiveEventRegistry
 
 
 @pytest.fixture
@@ -1129,6 +1137,226 @@ class TestRunActiveAgentJob:
             )
 
         assert runner.captured_max_step == expected_max_step
+
+    @pytest.mark.asyncio
+    async def test_targetless_cron_run_creates_nested_targetless_task(self, tmp_path):
+        """A real targetless cron run reaches FutureTaskTool through authorization."""
+        db = SQLiteDatabase(str(tmp_path / "cron-authorization.db"))
+        await db.initialize()
+        authorization = AuthorizationService(db)
+        await authorization.start()
+        try:
+            created = SimpleNamespace(
+                job_id="nested-1", name="active_agent_task", next_run_time=None
+            )
+            tool_cron_mgr = SimpleNamespace(
+                add_active_job=AsyncMock(return_value=created),
+                get_next_run_time=MagicMock(return_value=None),
+            )
+            cfg = {
+                "provider_settings": {},
+                "agent_runner": {"runner_type": "local", "config": {}},
+            }
+            ctx = SimpleNamespace(
+                authorization=authorization,
+                astrbot_config_mgr=SimpleNamespace(
+                    get_conf_info=lambda _umo: {"id": "default"}
+                ),
+                active_event_registry=ActiveEventRegistry(),
+                conversation_manager=SimpleNamespace(),
+                cron_manager=tool_cron_mgr,
+                preferences=None,
+                get_config=lambda umo=None: cfg,
+            )
+            manager = CronJobManager(MagicMock())
+            manager.ctx = ctx
+            captured = {}
+
+            class FakeRunner:
+                def step_until_done(self, max_step):
+                    async def gen():
+                        if False:
+                            yield None
+
+                    return gen()
+
+                def get_final_llm_resp(self):
+                    return None
+
+            async def fake_build_main_agent(*, event, plugin_context, config, req):
+                captured["event"] = event
+                return MagicMock(agent_runner=FakeRunner())
+
+            with (
+                patch(
+                    "astrbot.core.astr_agent_runtime.main_agent.request._get_session_conv",
+                    AsyncMock(return_value=MagicMock(history="[]")),
+                ),
+                patch(
+                    "astrbot.core.astr_agent_runtime.main_agent.builder.build_main_agent",
+                    side_effect=fake_build_main_agent,
+                ),
+                patch(
+                    "astrbot.core.cron.manager.persist_agent_history",
+                    AsyncMock(),
+                ),
+            ):
+                await manager._woke_main_agent(
+                    message="run internal task",
+                    session_str="cron:OtherMessage:job-1",
+                    extras={
+                        "cron_job": {"id": "job-1"},
+                        "cron_payload": {"session": ""},
+                    },
+                    targetless=True,
+                )
+
+            event = captured["event"]
+            assert event.targetless is True
+            assert event.subject.id == "system:cron"
+            assert event.auth_context.source == "cron"
+            assert event.resource.config_id == "default"
+
+            tool = FunctionToolManager().get_builtin_tool("future_task")
+            run_context = ContextWrapper(
+                context=SimpleNamespace(event=event, context=ctx)
+            )
+            result = "".join(
+                [
+                    content.text
+                    async for item in FunctionToolExecutor.execute(
+                        tool,
+                        run_context,
+                        action="create",
+                        cron_expression="0 8 * * *",
+                        note="follow up",
+                    )
+                    for content in item.content
+                    if getattr(content, "text", None)
+                ]
+            )
+
+            assert result.startswith("Scheduled future task nested-1")
+            payload = tool_cron_mgr.add_active_job.await_args.kwargs["payload"]
+            assert payload["session"] == ""
+
+            high_risk = await authorization.authorize(
+                event.subject,
+                "tool.file_write",
+                Resource.named("tool", "file_write", config_id="default"),
+                event.auth_context,
+            )
+            assert high_risk.allowed is False
+            cross_session = await authorization.authorize(
+                event.subject,
+                "session.send",
+                Resource.session("default", "test:FriendMessage:other"),
+                event.auth_context,
+            )
+            assert cross_session.allowed is False
+        finally:
+            await authorization.close()
+            await db.close()
+
+    @pytest.mark.asyncio
+    async def test_delivery_cron_sends_to_its_delivery_session(self, tmp_path):
+        """A scheduled run with a delivery target may message that session."""
+        from astrbot.core.platform.send_result import PlatformSendResult
+
+        db = SQLiteDatabase(str(tmp_path / "cron-delivery.db"))
+        await db.initialize()
+        authorization = AuthorizationService(db)
+        await authorization.start()
+        try:
+            cfg = {
+                "provider_settings": {},
+                "agent_runner": {"runner_type": "local", "config": {}},
+            }
+            ctx = SimpleNamespace(
+                authorization=authorization,
+                astrbot_config_mgr=SimpleNamespace(
+                    get_conf_info=lambda _umo: {"id": "default"}
+                ),
+                active_event_registry=ActiveEventRegistry(),
+                conversation_manager=SimpleNamespace(),
+                get_llm_tool_manager=lambda: FunctionToolManager(),
+                send_message=AsyncMock(
+                    return_value=PlatformSendResult(
+                        platform_id="test",
+                        success=True,
+                        target="user-123",
+                        message_count=1,
+                    )
+                ),
+                preferences=None,
+                get_config=lambda umo=None: cfg,
+            )
+            manager = CronJobManager(MagicMock())
+            manager.ctx = ctx
+            captured = {}
+
+            class FakeRunner:
+                def step_until_done(self, max_step):
+                    async def gen():
+                        if False:
+                            yield None
+
+                    return gen()
+
+                def get_final_llm_resp(self):
+                    return None
+
+            async def fake_build_main_agent(*, event, plugin_context, config, req):
+                captured["event"] = event
+                return MagicMock(agent_runner=FakeRunner())
+
+            with (
+                patch(
+                    "astrbot.core.astr_agent_runtime.main_agent.request._get_session_conv",
+                    AsyncMock(return_value=MagicMock(history="[]")),
+                ),
+                patch(
+                    "astrbot.core.astr_agent_runtime.main_agent.builder.build_main_agent",
+                    side_effect=fake_build_main_agent,
+                ),
+                patch(
+                    "astrbot.core.cron.manager.persist_agent_history",
+                    AsyncMock(),
+                ),
+            ):
+                await manager._woke_main_agent(
+                    message="send the report",
+                    session_str="test:FriendMessage:user-123",
+                    extras={"cron_job": {"id": "job-2"}, "cron_payload": {}},
+                    delivery_session_str="test:FriendMessage:user-123",
+                )
+
+            event = captured["event"]
+            assert event.targetless is False
+            tool = FunctionToolManager().get_builtin_tool("send_message_to_user")
+            run_context = ContextWrapper(
+                context=SimpleNamespace(event=event, context=ctx)
+            )
+            result = "".join(
+                [
+                    content.text
+                    async for item in FunctionToolExecutor.execute(
+                        tool,
+                        run_context,
+                        messages=[{"type": "plain", "text": "report ready"}],
+                    )
+                    for content in item.content
+                    if getattr(content, "text", None)
+                ]
+            )
+
+            assert result.startswith("Message sent to session")
+            sent_session, sent_chain = ctx.send_message.await_args.args
+            assert str(sent_session) == "test:FriendMessage:user-123"
+            assert sent_chain.get_plain_text() == "report ready"
+        finally:
+            await authorization.close()
+            await db.close()
 
 
 class TestGetNextRunTime:

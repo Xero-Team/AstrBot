@@ -3770,3 +3770,67 @@ async def test_kwargs_tool_args_exclude_reserved_dispatch_names(
 
     assert any(event.type == "tool_call" for event in events)
     assert captured == [expected_args]
+
+
+@pytest.mark.asyncio
+async def test_closed_schema_tool_args_exclude_reserved_dispatch_names(
+    runner, mock_hooks
+):
+    parameters = {
+        "type": "object",
+        "properties": {
+            "target": {"type": "string"},
+            "event": {"type": "string"},
+            "tool": {"type": "string"},
+        },
+        "additionalProperties": False,
+    }
+    tool = FunctionTool(
+        name="demo_tool",
+        description="demo",
+        parameters=parameters,
+        handler=_dynamic_demo_handler,
+    )
+
+    captured: list[dict[str, Any]] = []
+
+    class CapturingExecutor:
+        def execute(self, tool, run_context, **tool_args):
+            captured.append(dict(tool_args))
+
+            async def generator():
+                from mcp.types import CallToolResult, TextContent
+
+                yield CallToolResult(
+                    content=[TextContent(type="text", text="工具执行结果")]
+                )
+
+            return generator()
+
+    provider = MockToolCallProvider(
+        "demo_tool",
+        {
+            "target": "x",
+            "event": "override",
+            "tool": "override",
+            "_": True,
+        },
+    )
+    request = ProviderRequest(
+        prompt="hi",
+        func_tool=ToolSet(tools=[tool]),
+        contexts=[],
+    )
+    await runner.reset(
+        provider=provider,
+        request=request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=CapturingExecutor(),
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    events = [event async for event in runner.step()]
+
+    assert any(event.type == "tool_call" for event in events)
+    assert captured == [{"target": "x"}]

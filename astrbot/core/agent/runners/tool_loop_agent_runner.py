@@ -242,6 +242,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         # execution before a full agent reset.
         self._inflight_operations: set[asyncio.Future[T.Any]] = set()
         self._stop_cleanup_tasks: set[asyncio.Future[T.Any]] = set()
+        self._stream_to_general = False
 
     def _get_prompt_custom_error_message(self) -> str | None:
         """Read prompt-level custom error message from event extras when available."""
@@ -419,6 +420,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._step_budget_max: int | None = None
         self._step_budget_used = 0
         self._step_budget_notified: set[int] = set()
+        self._stream_to_general = False
         self._inflight_operations: set[asyncio.Future[T.Any]] = set()
         self._stop_cleanup_tasks: set[asyncio.Future[T.Any]] = set()
         self._agent_done_notified = False
@@ -1309,7 +1311,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     else response.usage.total
                 )
 
-    def _final_response_events(self, response: LLMResponse) -> list[AgentResponse]:
+    def _final_response_events(
+        self, response: LLMResponse, *, include_content: bool = True
+    ) -> list[AgentResponse]:
         """Build source, reasoning, and final-content events for one response."""
         events: list[AgentResponse] = []
         if response.citations or response.sources:
@@ -1348,6 +1352,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     ),
                 )
             )
+        if not include_content:
+            return events
         if response.result_chain:
             events.append(
                 AgentResponse(
@@ -1641,7 +1647,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         logger.warning(
             "skills_like tool re-query returned no tool calls; fallback to assistant response."
         )
-        for response_event in self._final_response_events(resolved_response):
+        # The re-query reply was not streamed, so in real streaming delivery the
+        # trailing delta carries the whole final chain exactly once. Keeping the
+        # content llm_result as well would replay its media components.
+        emit_stream_delta = self.streaming and not self._stream_to_general
+        for response_event in self._final_response_events(
+            resolved_response, include_content=not emit_stream_delta
+        ):
             yield response_event
         await self._complete_with_assistant_response(resolved_response)
         if self.streaming:
@@ -1897,21 +1909,22 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             }:
                 first_positional_name = param.name
 
+        reserved_names = _RESERVED_TOOL_ARG_NAMES
+        if first_positional_name:
+            reserved_names = reserved_names | {first_positional_name}
+
         valid_params: dict[str, T.Any]
         if (
             accepts_var_kwargs
             and params_schema.get("additionalProperties") is not False
         ):
-            reserved_names = _RESERVED_TOOL_ARG_NAMES
-            if first_positional_name:
-                reserved_names = reserved_names | {first_positional_name}
             valid_params = {
                 key: value
                 for key, value in tool_args.items()
                 if key not in reserved_names
             }
         elif params_schema.get("properties"):
-            expected_params = set(params_schema["properties"].keys())
+            expected_params = set(params_schema["properties"].keys()) - reserved_names
             valid_params = {
                 key: value for key, value in tool_args.items() if key in expected_params
             }

@@ -2528,7 +2528,7 @@ async def test_kb_restore_preserves_sparse_document_ids(tmp_path, backend):
 
     await AstrBotImporter(
         MagicMock(), kb_root_dir=str(tmp_path / "rest")
-    )._import_kb_documents("kb1", rest_dir, {"documents": docs})
+    )._import_kb_documents("kb1", rest_dir, {"documents": docs}, ImportResult())
     shutil.copyfile(orig_index, rest_index)
 
     rest = create_vector_store(
@@ -2547,6 +2547,33 @@ async def test_kb_restore_preserves_sparse_document_ids(tmp_path, backend):
         assert await rest.insert("alpha", id="delta") == 4
     finally:
         await rest.close()
+
+
+@pytest.mark.asyncio
+async def test_import_kb_documents_skips_malformed_document_rows(tmp_path):
+    from astrbot.core.db.vec_db.document_storage import DocumentStorage
+
+    kb_dir = tmp_path / "kb1"
+    kb_dir.mkdir()
+    docs = [
+        {"id": 1, "doc_id": "ok", "text": "first", "metadata": {}},
+        {"id": 1, "doc_id": "dup", "text": "duplicate", "metadata": {}},
+        {"id": 2, "doc_id": "ok2", "text": "second", "metadata": {}},
+    ]
+    result = ImportResult()
+
+    await AstrBotImporter(MagicMock(), kb_root_dir=str(tmp_path))._import_kb_documents(
+        "kb1", kb_dir, {"documents": docs}, result
+    )
+
+    assert result.warnings == ["导入知识库文档失败"]
+    storage = DocumentStorage(str(kb_dir / "doc.db"))
+    await storage.initialize()
+    try:
+        stored = await storage.get_documents({})
+        assert {doc["doc_id"] for doc in stored} == {"ok", "ok2"}
+    finally:
+        await storage.close()
 
 
 @pytest.mark.asyncio
@@ -2858,7 +2885,7 @@ async def test_clear_kb_data_removes_stale_kb_dirs_and_preserves_sidecars(tmp_pa
             return self
 
         def all(self):
-            return ["known-kb"]
+            return [SimpleNamespace(kb_id="known-kb")]
 
     class _Session:
         def begin(self):

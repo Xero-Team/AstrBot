@@ -36,7 +36,7 @@ class StubWorkExecutor:
             yield
 
 
-def _requesting_event(*, config_id: str = "default"):
+def _requesting_event(*, config_id: str = "default", targetless: bool = False):
     subject = Subject.dashboard_account("account-1", "user")
     resource = Resource.session(config_id, UMO)
     return SimpleNamespace(
@@ -47,6 +47,7 @@ def _requesting_event(*, config_id: str = "default"):
         platform_role_source="config",
         platform_role_expires_at=None,
         plugins_name=["allowed"],
+        targetless=targetless,
         auth_context=AuthContext(
             subject=subject,
             source="webchat",
@@ -107,6 +108,19 @@ def test_work_event_mirrors_identity_without_a_consumed_proof():
     assert work_event.auth_context.request_id != event.auth_context.request_id
     assert work_event.auth_context.step_up_token is None
     assert work_event.auth_context.metadata == {"dashboard_session_id": "sid-1"}
+
+
+def test_work_event_inherits_targetless_delivery_isolation():
+    """Detached work from a targetless run stays targetless."""
+    event = _requesting_event(targetless=True)
+
+    work_event = work_event_for(_work_loop_context(), event, "the task")
+
+    assert work_event.targetless is True
+    assert (
+        work_event_for(_work_loop_context(), _requesting_event(), "x").targetless
+        is False
+    )
 
 
 @pytest.mark.asyncio

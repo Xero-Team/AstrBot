@@ -16,7 +16,7 @@ from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.runners.base import AgentState
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.conversation_mgr import load_sanitized_history
-from astrbot.core.cron.events import CronMessageEvent
+from astrbot.core.cron.events import CronMessageEvent, attach_cron_authorization
 from astrbot.core.db.po import CronJob
 from astrbot.core.db.protocols import CronStore
 from astrbot.core.log import log_context
@@ -31,6 +31,27 @@ from astrbot.core.utils.trace import trace_execution
 
 _CRONTAB_WEEKDAY_NAMES = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 _CRONTAB_WEEKDAY_PATTERN = re.compile(r"^(?:(\*)|(\d+)(?:-(\d+))?)(?:/(\d+))?$")
+
+
+def _cron_config_id(ctx: Any, umo: str) -> str:
+    """Resolve the configuration profile id bound to a cron session."""
+    get_conf_info = getattr(
+        getattr(ctx, "astrbot_config_mgr", None), "get_conf_info", None
+    )
+    if callable(get_conf_info):
+        try:
+            conf_info = get_conf_info(umo)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to resolve config id for cron session %s: %s",
+                umo,
+                safe_error("", exc),
+            )
+        else:
+            config_id = conf_info.get("id") if isinstance(conf_info, dict) else None
+            if isinstance(config_id, str) and config_id:
+                return config_id
+    return "default"
 
 
 def _normalize_crontab_day_of_week(day_of_week: str) -> str:
@@ -657,6 +678,10 @@ class CronJobManager:
             trace_execution(cron_event.trace),
         ):
             umo = cron_event.unified_msg_origin
+            attach_cron_authorization(
+                cron_event,
+                config_id=_cron_config_id(self.ctx, umo),
+            )
             cfg = self.ctx.get_config(umo=umo)
             enabled_plugins_name = cfg.get("plugin_set", ["*"])
             cron_event.plugins_name = (

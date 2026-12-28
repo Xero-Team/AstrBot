@@ -14,6 +14,7 @@ import threading
 import zipfile
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
+from inspect import isawaitable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -127,6 +128,14 @@ class AstrBotExporter:
         except OSError as exc:
             logger.warning("清理失败的备份文件失败: %s", safe_error("", exc))
 
+    async def _initialize_main_db(self) -> None:
+        """Finish deferred database initialization before reading its file."""
+        initialize = getattr(self.main_db, "initialize", None)
+        if getattr(self.main_db, "inited", True) is False and callable(initialize):
+            initialized = initialize()
+            if isawaitable(initialized):
+                await initialized
+
     async def export_all(
         self,
         output_dir: str | None = None,
@@ -159,10 +168,7 @@ class AstrBotExporter:
             and raw_db_path != ":memory:"
             and not raw_db_path.startswith("file::memory:")
         ):
-            if getattr(self.main_db, "inited", True) is False and hasattr(
-                self.main_db, "initialize"
-            ):
-                await self.main_db.initialize()
+            await self._initialize_main_db()
             candidate = Path(raw_db_path)
             if candidate.is_file():
                 sqlite_db_path = candidate
@@ -369,12 +375,11 @@ class AstrBotExporter:
                 progress_queue,
                 cancel_event,
             )
-            if progress_queue is not None:
-                worker_fut.add_done_callback(
-                    lambda _fut: progress_queue.put_nowait(None)
-                )
+            if progress_queue is not None and progress_callback is not None:
+                queue = progress_queue
+                worker_fut.add_done_callback(lambda _fut: queue.put_nowait(None))
                 while True:
-                    item = await progress_queue.get()
+                    item = await queue.get()
                     if item is None:
                         break
                     await progress_callback(*item)

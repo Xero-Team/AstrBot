@@ -101,6 +101,7 @@ ACTIONS = frozenset(
 
 GLOBAL_SCOPE_ID = "__global__"
 ANY_CONFIG_SCOPE_ID = "__any_config__"
+CRON_RUNTIME_SUBJECT_ID = "system:cron"
 
 
 def persist_capability_config_id(config_id: str | None) -> str:

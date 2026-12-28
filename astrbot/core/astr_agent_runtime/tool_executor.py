@@ -752,6 +752,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             message=note,
             extras=extras,
             message_type=session.message_type,
+            targetless=getattr(event, "targetless", False) is True,
         )
         cron_event.platform_member_role = getattr(
             event, "platform_member_role", "unknown"

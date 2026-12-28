@@ -61,7 +61,7 @@
       >
         {{ tm('btwPage.loadError') }}
         <template #append>
-          <v-btn size="small" variant="text" @click="loadProfile">
+          <v-btn size="small" variant="text" @click="reloadProfile">
             {{ tm('btwPage.retry') }}
           </v-btn>
         </template>
@@ -90,7 +90,10 @@
           </v-btn>
         </div>
 
-        <ConfigRevisionConflict v-if="revisionConflict" @reload="loadProfile" />
+        <ConfigRevisionConflict
+          v-if="revisionConflict"
+          @reload="reloadProfile"
+        />
         <v-alert
           v-for="error in validationErrors"
           :key="error"
@@ -231,8 +234,18 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function savedBtw(): Record<string, unknown> | null {
+  try {
+    const saved = asRecord(JSON.parse(savedSnapshot.value || '{}'));
+    return asRecord(saved?.btw);
+  } catch {
+    return null;
+  }
+}
+
 function validateBtw(config: OpenConfig): string[] {
   const btw = asRecord(config.btw);
+  const baselineBtw = savedBtw();
   const threshold = asRecord(btw?.classifier)?.confidence_threshold;
   const concurrent = asRecord(btw?.work_loop)?.max_concurrent;
   const retention = asRecord(btw?.work_session)?.max_age_seconds;
@@ -241,20 +254,40 @@ function validateBtw(config: OpenConfig): string[] {
     Number.isInteger(value) &&
     value > 0 &&
     value <= 2147483647;
+  const unchanged = (value: unknown, section: string, key: string) => {
+    const baselineSection = asRecord(baselineBtw?.[section]);
+    if (!baselineSection || !(key in baselineSection)) return false;
+    const baseline = baselineSection[key];
+    return typeof value === typeof baseline && value === baseline;
+  };
   const errors: string[] = [];
   if (
     threshold !== undefined &&
+    !unchanged(threshold, 'classifier', 'confidence_threshold') &&
     !(typeof threshold === 'number' && threshold >= 0 && threshold <= 1)
   ) {
     errors.push(tm('btwPage.invalidThreshold'));
   }
-  if (concurrent !== undefined && !validCount(concurrent)) {
+  if (
+    concurrent !== undefined &&
+    !unchanged(concurrent, 'work_loop', 'max_concurrent') &&
+    !validCount(concurrent)
+  ) {
     errors.push(tm('btwPage.invalidConcurrency'));
   }
-  if (retention !== undefined && !validCount(retention)) {
+  if (
+    retention !== undefined &&
+    !unchanged(retention, 'work_session', 'max_age_seconds') &&
+    !validCount(retention)
+  ) {
     errors.push(tm('btwPage.invalidRetention'));
   }
   return errors;
+}
+
+/** Remount the editor after a load so it re-reads the loaded profile. */
+async function reloadProfile() {
+  if (await loadProfile()) configKey.value += 1;
 }
 
 interface BtwCategory {
@@ -376,7 +409,7 @@ async function loadProfiles() {
 
 async function loadAll() {
   await loadProfiles();
-  await loadProfile();
+  await reloadProfile();
 }
 
 /** Restore the last saved profile, dropping edits made since. */
@@ -421,7 +454,7 @@ async function onScopeChange(next: unknown) {
 
   if (!hasUnsavedChanges.value) {
     scope.value = target;
-    await loadProfile();
+    await reloadProfile();
     return;
   }
 
@@ -438,7 +471,7 @@ async function onScopeChange(next: unknown) {
   }
 
   scope.value = target;
-  await loadProfile();
+  await reloadProfile();
 }
 
 onBeforeRouteLeave(async () => {

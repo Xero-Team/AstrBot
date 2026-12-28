@@ -307,6 +307,159 @@ async def test_bad_btw_settings_cannot_be_persisted(tmp_path, section, key, valu
 
 
 @pytest.mark.asyncio
+async def test_failed_save_does_not_publish_settings_or_revision(tmp_path, monkeypatch):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    before = path.read_bytes()
+    initial, revision = current.edit_snapshot()
+
+    def failing_dump(*args, **kwargs):
+        raise OSError("disk unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("astrbot.core.config.astrbot_config.json.dump", failing_dump)
+        with pytest.raises(OSError, match="disk unavailable"):
+            await current.save_config_async({"btw": {"enabled": True}})
+
+    assert path.read_bytes() == before
+    assert current["btw"]["enabled"] is False
+    assert current.edit_snapshot() == (initial, revision)
+
+    # A later background save must not persist the failed settings.
+    assert await current.save_config_async()
+    stored = AstrBotConfig._load_config_dict(str(path))
+    assert stored["btw"]["enabled"] is False
+    assert current.edit_snapshot()[1] == revision
+
+
+@pytest.mark.asyncio
+async def test_failed_conditional_save_keeps_draft_revision_and_allows_retry(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    before = path.read_bytes()
+    initial, revision = current.edit_snapshot()
+
+    def failing_dump(*args, **kwargs):
+        raise OSError("disk unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("astrbot.core.config.astrbot_config.json.dump", failing_dump)
+        with pytest.raises(OSError, match="disk unavailable"):
+            await current.save_config_revision(
+                {"btw": {"enabled": True}},
+                expected_revision=revision,
+            )
+
+    assert path.read_bytes() == before
+    assert current["btw"]["enabled"] is False
+    assert current.edit_snapshot() == (initial, revision)
+
+    retried = await current.save_config_revision(
+        {"btw": {"enabled": True}},
+        expected_revision=revision,
+    )
+    assert retried is not None
+    assert retried != revision
+    assert current["btw"]["enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_reverted_edit_does_not_revive_stale_revision(tmp_path):
+    current = AstrBotConfig(str(tmp_path / "profile.json"))
+    original, stale_revision = current.edit_snapshot()
+    assert original["btw"]["enabled"] is False
+
+    changed = copy.deepcopy(original)
+    changed["btw"]["enabled"] = True
+    after_change = await current.save_config_revision(
+        changed,
+        expected_revision=stale_revision,
+    )
+    assert after_change is not None
+    assert after_change != stale_revision
+
+    reverted = copy.deepcopy(original)
+    after_revert = await current.save_config_revision(
+        reverted,
+        expected_revision=after_change,
+    )
+    assert after_revert is not None
+    assert current["btw"]["enabled"] is False
+    assert after_revert != stale_revision
+
+    stale_edit = copy.deepcopy(original)
+    stale_edit["timezone"] = "UTC"
+    with pytest.raises(ConfigRevisionConflict):
+        await current.save_config_revision(
+            stale_edit,
+            expected_revision=stale_revision,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("section", "key", "legacy_value", "corrected_value"),
+    [
+        ("classifier", "confidence_threshold", 1.5, 0.5),
+        ("work_loop", "max_concurrent", 0, 2),
+        ("work_session", "max_age_seconds", 0, 60),
+    ],
+)
+async def test_legacy_invalid_btw_values_save_unrelated_and_can_be_corrected(
+    tmp_path, section, key, legacy_value, corrected_value
+):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    current["btw"][section][key] = legacy_value
+    assert await current.save_config_async()
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+
+    profile = service.get_profile("default")
+    profile["config"]["timezone"] = "UTC"
+    await service.update_profile(
+        "default",
+        profile["config"],
+        subject="test",
+        expected_revision=profile["revision"],
+    )
+    stored = AstrBotConfig._load_config_dict(str(path))
+    assert stored["timezone"] == "UTC"
+    assert stored["btw"][section][key] == legacy_value
+
+    reloaded = service.get_profile("default")
+    corrected = copy.deepcopy(reloaded["config"])
+    corrected["btw"][section][key] = corrected_value
+    await service.update_profile(
+        "default",
+        corrected,
+        subject="test",
+        expected_revision=reloaded["revision"],
+    )
+    stored = AstrBotConfig._load_config_dict(str(path))
+    assert stored["btw"][section][key] == corrected_value
+
+    invalid = service.get_profile("default")
+    invalid["config"]["btw"][section][key] = legacy_value
+    with pytest.raises(
+        DashboardValidationError,
+        match=rf"btw\.{section}\.{key}",
+    ):
+        await service.update_profile(
+            "default",
+            invalid["config"],
+            subject="test",
+            expected_revision=invalid["revision"],
+        )
+
+
+@pytest.mark.asyncio
 async def test_profile_revision_is_bound_to_one_snapshot_and_config_object(tmp_path):
     path = tmp_path / "profile.json"
     current = AstrBotConfig(str(path))

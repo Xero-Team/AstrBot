@@ -98,7 +98,7 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
     return JSON.stringify(value ?? {});
   }
 
-  async function loadProfile() {
+  async function loadProfile(): Promise<boolean> {
     const target = options.getCurrentScope();
     const sequence = ++loadSequence;
     const previousScope = loadedScope.value;
@@ -115,7 +115,7 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
       const response = await configProfileApi.get(target);
       // A second request can even select the original profile again.
       if (sequence !== loadSequence || target !== options.getCurrentScope())
-        return;
+        return false;
       const payload = asRecord(response.data?.data);
       const config = asRecord(payload?.config);
       const version = payload?.revision;
@@ -126,7 +126,7 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
         !version
       ) {
         markFailed();
-        return;
+        return false;
       }
       configData.value = config;
       metadata.value = asRecord(payload?.metadata) ?? {};
@@ -134,8 +134,10 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
       savedSnapshot.value = snapshot(config);
       revisionConflict.value = false;
       loadedScope.value = target;
+      return true;
     } catch {
       if (sequence === loadSequence) markFailed();
+      return false;
     }
   }
 

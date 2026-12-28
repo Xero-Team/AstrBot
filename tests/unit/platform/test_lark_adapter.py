@@ -195,6 +195,95 @@ def test_lark_parse_text_treats_all_placeholder_as_mention_all():
     assert adapter._build_message_str_from_components(components) == "hello @all world"
 
 
+def test_lark_build_at_map_maps_at_all_mention_to_mention_all():
+    adapter = _adapter()
+    at_map = adapter._build_at_map(
+        [SimpleNamespace(key="@_all", id=None, name="所有人")]
+    )
+
+    assert isinstance(at_map["@_all"], Comp.MentionAll)
+
+
+def test_lark_parse_text_at_all_without_mention_entry_is_mention_all():
+    adapter = _adapter()
+    components = adapter._parse_text_message_components(
+        {"text": "@_all hello"},
+        {},
+    )
+
+    assert [type(component) for component in components] == [
+        Comp.MentionAll,
+        Comp.Plain,
+    ]
+    assert components[1].text == "hello"
+
+
+def test_lark_parse_text_does_not_split_at_all_prefixed_identifier():
+    adapter = _adapter()
+    components = adapter._parse_text_message_components(
+        {"text": "@_all_employees hello"},
+        {},
+    )
+
+    assert components == [Comp.Plain("@_all_employees hello")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", ["@_all", "all"])
+async def test_lark_parse_post_at_all_placeholder_is_mention_all(user_id):
+    adapter = _adapter()
+    components = await adapter._parse_post_or_image_message_components(
+        message_id="msg-all",
+        message_type="post",
+        content={
+            "content": [
+                [
+                    {"tag": "at", "user_id": user_id},
+                    {"tag": "text", "text": "hi"},
+                ]
+            ]
+        },
+        at_map={},
+        tracked_paths=[],
+    )
+
+    assert [type(component) for component in components] == [
+        Comp.MentionAll,
+        Comp.Plain,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_msg_maps_at_all_mentions_to_mention_all():
+    adapter = _adapter()
+    adapter.handle_msg = AsyncMock()
+    event = SimpleNamespace(
+        event=SimpleNamespace(
+            message=SimpleNamespace(
+                create_time="1710000000123",
+                chat_type="group",
+                chat_id="chat-group-1",
+                parent_id=None,
+                mentions=[SimpleNamespace(key="@_all", id=None, name="所有人")],
+                content='{"text":"@_all hello"}',
+                message_type="text",
+                message_id="msg-at-all",
+            ),
+            sender=SimpleNamespace(
+                sender_id=SimpleNamespace(open_id="user-open-1"),
+            ),
+        )
+    )
+
+    await adapter.convert_msg(event)
+
+    abm = adapter.handle_msg.await_args.args[0]
+    assert any(isinstance(part, Comp.MentionAll) for part in abm.message)
+    assert "@_all" not in abm.message_str
+    assert "hello" in abm.message_str
+    assert all("@_all" not in getattr(part, "text", "") for part in abm.message)
+
+
 @pytest.mark.asyncio
 async def test_lark_parse_post_at_all_is_mention_all():
     adapter = _adapter()

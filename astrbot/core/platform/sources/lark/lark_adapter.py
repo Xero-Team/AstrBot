@@ -272,8 +272,10 @@ class LarkPlatformAdapter(Platform):
         return result
 
     @staticmethod
-    def _build_at_map(mentions: list[Any] | None) -> dict[str, Comp.Mention]:
-        at_map: dict[str, Comp.Mention] = {}
+    def _build_at_map(
+        mentions: list[Any] | None,
+    ) -> dict[str, Comp.BaseMessageComponent]:
+        at_map: dict[str, Comp.BaseMessageComponent] = {}
         if not mentions:
             return at_map
 
@@ -291,6 +293,9 @@ class LarkPlatformAdapter(Platform):
                     open_id = str(mention_id)
 
             mention_name = str(getattr(mention, "name", "") or "")
+            if key == "@_all":
+                at_map[key] = Comp.MentionAll()
+                continue
             at_map[key] = Comp.Mention(target=open_id, name=mention_name)
 
         return at_map
@@ -298,15 +303,17 @@ class LarkPlatformAdapter(Platform):
     @staticmethod
     def _parse_text_message_components(
         content: dict[str, Any],
-        at_map: dict[str, Comp.Mention],
+        at_map: dict[str, Comp.BaseMessageComponent],
     ) -> list[Comp.BaseMessageComponent]:
         components: list[Comp.BaseMessageComponent] = []
-        parts = re.split(r"(@_user_\d+|@_all(?:_\d+)?)", str(content.get("text", "")))
+        parts = re.split(
+            r"(@_user_\d+|@_all(?![A-Za-z0-9_]))", str(content.get("text", ""))
+        )
         for part in parts:
             segment = part.strip()
             if not segment:
                 continue
-            if re.fullmatch(r"@_all(?:_\d+)?", segment):
+            if segment == "@_all":
                 components.append(Comp.MentionAll())
                 continue
             components.append(at_map.get(segment, Comp.Plain(segment)))
@@ -318,7 +325,7 @@ class LarkPlatformAdapter(Platform):
         message_id: str | None,
         message_type: str,
         content: dict[str, Any],
-        at_map: dict[str, Comp.Mention],
+        at_map: dict[str, Comp.BaseMessageComponent],
         tracked_paths: list[str],
     ) -> list[Comp.BaseMessageComponent]:
         components: list[Comp.BaseMessageComponent] = []
@@ -331,7 +338,7 @@ class LarkPlatformAdapter(Platform):
             tag = comp.get("tag")
             if tag == "at":
                 user_key = str(comp.get("user_id", ""))
-                if user_key == "all":
+                if user_key in ("@_all", "all"):
                     components.append(Comp.MentionAll())
                 elif mention := at_map.get(user_key):
                     components.append(mention)
@@ -513,7 +520,7 @@ class LarkPlatformAdapter(Platform):
         message_id: str | None,
         message_type: str,
         content: dict[str, Any],
-        at_map: dict[str, Comp.Mention],
+        at_map: dict[str, Comp.BaseMessageComponent],
         temporary_file_paths: list[str] | None = None,
     ) -> list[Comp.BaseMessageComponent]:
         tracked_paths = temporary_file_paths if temporary_file_paths is not None else []
@@ -810,6 +817,9 @@ class LarkPlatformAdapter(Platform):
 
         if message.mentions:
             for m in message.mentions:
+                if m.key == "@_all":
+                    at_list[m.key] = Comp.MentionAll()
+                    continue
                 if m.id is None:
                     continue
                 # 飞书 open_id 可能是 None，这里做个防护

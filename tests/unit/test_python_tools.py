@@ -10,7 +10,7 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools.python import (
     handle_result,
 )
 from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
-    LOCAL_NETWORK_POLICY_NOTICE,
+    get_local_permission_policy,
 )
 from astrbot.core.auth.models import Role
 from tests.fixtures.auth import attach_authorized_tool_context
@@ -199,8 +199,35 @@ async def test_local_python_tool_accepts_timeout_alias(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "network_mode",
+        "filesystem_scope",
+        "allow_addresses",
+        "unix_socket_mode",
+        "expect_notice",
+    ),
+    [
+        (
+            "off",
+            "workspace" if platform.system() == "Windows" else "host",
+            False,
+            "deny",
+            True,
+        ),
+        ("allowlist", "workspace", False, "deny", True),
+        ("unrestricted", "workspace", False, "deny", True),
+        ("unrestricted", "host", True, "allow_all", False),
+    ],
+)
 async def test_local_python_reports_network_policy_notice_on_failure(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
+    network_mode,
+    filesystem_scope,
+    allow_addresses,
+    unix_socket_mode,
+    expect_notice,
 ):
     python_exec = AsyncMock(
         return_value={
@@ -230,18 +257,19 @@ async def test_local_python_reports_network_policy_notice_on_failure(
                 "computer_use_local_permissions": {
                     "admin": {
                         "allow_execution": True,
-                        "filesystem_scope": (
-                            "workspace" if platform.system() == "Windows" else "host"
-                        ),
+                        "filesystem_scope": filesystem_scope,
                         "network": {
-                            "mode": "off",
+                            "mode": network_mode,
                             "allowed_domains": [],
                             "denied_domains": [],
-                            "allow_private_network": False,
-                            "allow_loopback": False,
+                            "allow_private_network": allow_addresses,
+                            "allow_loopback": allow_addresses,
                         },
                         "filesystem": {"deny_read": [], "deny_write": []},
-                        "unix_sockets": {"mode": "deny", "allowed_paths": []},
+                        "unix_sockets": {
+                            "mode": unix_socket_mode,
+                            "allowed_paths": [],
+                        },
                     }
                 },
             }
@@ -262,26 +290,28 @@ async def test_local_python_reports_network_policy_notice_on_failure(
         context=SimpleNamespace(event=event, context=runtime),
         tool_call_timeout=60,
     )
-
     result = await LocalPythonTool().call(context, code="print('ok')")
     output = [part.text for part in result.content]
     assert output == ["ok"]
+    policy = get_local_permission_policy(context)
+    assert policy.requires_sandbox is expect_notice
+    notice = policy.network_notice if expect_notice else ""
 
     python_exec.return_value = {
         "data": {"output": {"text": "ok", "images": []}, "error": "execution failed"}
     }
     error_result = await LocalPythonTool().call(context, code="print('ok')")
-    assert [part.text for part in error_result.content] == [
-        LOCAL_NETWORK_POLICY_NOTICE,
-        "error: execution failed",
-        "ok",
-    ]
+    expected_error = (
+        [notice, "error: execution failed", "ok"]
+        if expect_notice
+        else ["error: execution failed", "ok"]
+    )
+    assert [part.text for part in error_result.content] == expected_error
 
     python_exec.side_effect = RuntimeError("execution failed")
     result = await LocalPythonTool().call(context, code="print('ok')")
-    assert result == (
-        f"Error executing code: execution failed\n{LOCAL_NETWORK_POLICY_NOTICE}"
-    )
+    expected_suffix = f"\n{notice}" if expect_notice else ""
+    assert result == f"Error executing code: execution failed{expected_suffix}"
 
 
 @pytest.mark.asyncio

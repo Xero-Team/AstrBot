@@ -96,6 +96,13 @@ class LocalPermissionPolicy:
         return build_local_network_notice(self.sandbox)
 
 
+def local_policy_failure_notice(policy: LocalPermissionPolicy | None) -> str:
+    """Return the policy notice for a failed restricted sandbox execution."""
+    if policy is None or not policy.requires_sandbox:
+        return ""
+    return policy.network_notice
+
+
 def workspace_root(umo: str) -> Path:
     """Root directory for relative paths in local runtime"""
     normalized_umo = normalize_umo_for_workspace(umo)

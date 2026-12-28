@@ -246,6 +246,68 @@ async def test_internal_process_skips_overflowing_queue_mode_turn(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop_mode", ["stopped", "agent_stop_requested"])
+async def test_internal_process_skips_queued_turn_stopped_while_waiting_for_lock(
+    monkeypatch,
+    stop_mode,
+):
+    stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
+    stage.streaming_response = False
+    stage.show_tool_use = True
+    stage.show_tool_call_result = False
+    stage.show_reasoning = False
+    stage.buffer_intermediate_messages = False
+    stage.max_step = 5
+    stage.unsupported_streaming_strategy = "turn_off"
+    stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.ctx = _pipeline_context(_internal_plugin_context())
+    config = {
+        "agent_runner": {
+            "runner_type": "local",
+            "config": {"misc": {"follow_up_mode": "queue"}},
+        }
+    }
+    stage.ctx.execution_context.get_config = lambda umo=None: config
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    class _BlockingLock:
+        async def __aenter__(self):
+            waiting.set()
+            await release.wait()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _LockManager:
+        def acquire_lock(self, key, *, max_pending=None):
+            return _BlockingLock()
+
+    stage.ctx.execution_context.session_lock_manager = _LockManager()
+    build_main_agent = AsyncMock()
+    run_agent = AsyncMock()
+    monkeypatch.setattr(internal, "call_event_hook", AsyncMock(return_value=False))
+    monkeypatch.setattr(internal, "build_main_agent", build_main_agent)
+    monkeypatch.setattr(internal, "run_agent", run_agent)
+    event = FakeInternalProcessEvent(message_str="stopped while queued")
+
+    async def collect():
+        return [item async for item in stage.process(event)]
+
+    task = asyncio.create_task(collect())
+    await asyncio.wait_for(waiting.wait(), 1)
+    if stop_mode == "stopped":
+        event.stop_event()
+    else:
+        event.set_extra("agent_stop_requested", True)
+    release.set()
+
+    assert await asyncio.wait_for(task, 1) == []
+    build_main_agent.assert_not_awaited()
+    run_agent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_internal_process_stops_when_follow_up_ticket_was_consumed(monkeypatch):
     stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
     stage.streaming_response = False
@@ -991,7 +1053,7 @@ async def test_internal_process_skips_history_save_when_event_stopped_without_ab
     stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
     stage.main_agent_cfg = object()
     stage.ctx = _pipeline_context(_internal_plugin_context())
-    event = FakeInternalProcessEvent(message_str="hello", stopped=True)
+    event = FakeInternalProcessEvent(message_str="hello")
     runner = FakeInternalRunner(aborted=False)
     build_result = SimpleNamespace(
         agent_runner=runner,
@@ -1004,6 +1066,7 @@ async def test_internal_process_skips_history_save_when_event_stopped_without_ab
     unregister_runner = MagicMock()
 
     async def fake_run_agent(*args, **kwargs):
+        event.stop_event()
         yield
 
     monkeypatch.setattr(
@@ -1051,7 +1114,7 @@ async def test_internal_process_saves_history_when_event_stopped_but_runner_abor
     stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
     stage.main_agent_cfg = object()
     stage.ctx = _pipeline_context(_internal_plugin_context())
-    event = FakeInternalProcessEvent(message_str="hello", stopped=True)
+    event = FakeInternalProcessEvent(message_str="hello")
     runner = FakeInternalRunner(aborted=True)
     req = ProviderRequest(conversation=SimpleNamespace(cid="conv-2"))
     build_result = SimpleNamespace(
@@ -1063,6 +1126,7 @@ async def test_internal_process_saves_history_when_event_stopped_but_runner_abor
     save_to_history = AsyncMock()
 
     async def fake_run_agent(*args, **kwargs):
+        event.stop_event()
         yield
 
     monkeypatch.setattr(

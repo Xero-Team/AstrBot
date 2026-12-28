@@ -503,6 +503,13 @@ class InternalAgentSubStage:
                     logger.debug("Skipped new Agent turn: session queue is full")
                     return
                 logger.debug("acquired session lock for llm request")
+                if event.is_stopped() or event.get_extra("agent_stop_requested"):
+                    logger.debug(
+                        "Event was stopped while waiting for the session lock; "
+                        "skipping request for %s.",
+                        event.unified_msg_origin,
+                    )
+                    return
                 current_config = self._profile_config(event)
                 llm_disabled = not current_config.get("provider_settings", {}).get(
                     "enable", True

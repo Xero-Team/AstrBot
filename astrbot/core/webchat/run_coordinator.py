@@ -344,6 +344,9 @@ class WebChatRunCoordinator:
                 removed.  Use this only when the conversation itself is deleted.
         """
         runs = self.get_session_runs(session_id)
+        if remove_input_queue:
+            for run in runs:
+                self._queue_manager.mark_back_queue_deleted(run.back_queue)
         tasks = [
             run.task
             for run in runs

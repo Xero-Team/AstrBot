@@ -186,3 +186,26 @@ async def test_close_session_cancels_only_its_own_request_tasks() -> None:
 
     second_task.cancel()
     await asyncio.gather(second_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_close_session_marks_active_back_queues_deleted() -> None:
+    queue_manager = WebChatQueueManager()
+    coordinator = WebChatRunCoordinator(queue_manager)
+    run = coordinator.create_run(
+        session_id="session-1",
+        username="alice",
+        request_id="request-1",
+    )
+    task = coordinator.start_task(
+        run,
+        asyncio.Event().wait(),
+        name="request-1",
+    )
+
+    await coordinator.close_session("session-1", remove_input_queue=True)
+
+    assert task.cancelled()
+    assert queue_manager.is_back_queue_deleted(run.back_queue)
+    assert queue_manager.is_back_queue_closed(run.back_queue)
+    assert "request-1" not in queue_manager.back_queues

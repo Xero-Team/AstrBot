@@ -154,6 +154,10 @@ class WebChatQueueManager:
             return False
         return close_event.is_set() and queue.empty()
 
+    def mark_back_queue_deleted(self, queue: asyncio.Queue) -> None:
+        """Mark a response queue deleted before its conversation is removed."""
+        self._deleted_back_queues.add(queue)
+
     def is_back_queue_deleted(self, queue: asyncio.Queue) -> bool:
         """Return whether a back queue was closed due to conversation deletion."""
         return queue in self._deleted_back_queues

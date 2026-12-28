@@ -892,3 +892,67 @@ async def test_stopped_local_work_is_cancelled_not_completed(tmp_path):
     session = await sessions.get_for_origin(event.unified_msg_origin)
     assert session is not None
     assert session.status is WorkSessionStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_close_interrupts_a_finalizer_stuck_after_cancellation(tmp_path):
+    """A task already unwinding can still be stopped when the profile closes."""
+    event = _work_event(tmp_path)
+    started = asyncio.Event()
+    finalizer_started = asyncio.Event()
+
+    class WaitingExecutor:
+        async def process(self, event):
+            del event
+            started.set()
+            await asyncio.Event().wait()
+            if False:  # noqa: SIM223 -- keeps this an async generator
+                yield
+
+    async def stuck_finalizer(_event):
+        finalizer_started.set()
+        await asyncio.Event().wait()
+
+    work = WorkLoop(WaitingExecutor(), WorkSessionManager())
+    work.configure_detached_execution(
+        background_tasks=set(),
+        result_dispatcher=AsyncMock(),
+        event_finalizer=stuck_finalizer,
+    )
+    await work.schedule(event)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task = next(iter(work._tasks))
+    task.cancel()
+    await asyncio.wait_for(finalizer_started.wait(), timeout=1)
+    assert task.cancelling()
+
+    await asyncio.wait_for(work.close(), timeout=1)
+    assert task.done()
+
+
+@pytest.mark.asyncio
+async def test_failed_finalizer_still_finishes_the_work_trace(tmp_path, request_trace):
+    event = _work_event(tmp_path)
+
+    class ResultExecutor:
+        async def process(self, event):
+            event.set_result(MessageEventResult().message("done"))
+            yield
+
+    async def failing_finalizer(_event):
+        raise OSError("cleanup failed")
+
+    work = WorkLoop(ResultExecutor(), WorkSessionManager())
+    work.configure_detached_execution(
+        background_tasks=set(),
+        result_dispatcher=AsyncMock(),
+        event_finalizer=failing_finalizer,
+    )
+    await work.schedule(event)
+    task = next(iter(work._tasks))
+    with pytest.raises(OSError, match="cleanup failed"):
+        await asyncio.wait_for(task, timeout=5)
+
+    assert event.trace._finished
+    assert event.trace._root.attributes["astrbot.work_status"] == "completed"
+    assert event.trace._summary["has_errors"] is True

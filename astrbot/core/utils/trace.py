@@ -3,7 +3,7 @@
 import json
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -454,11 +454,18 @@ class TraceSpan:
 
 
 @contextmanager
-def trace_execution(trace: TraceSpan) -> Iterator[None]:
+def trace_execution(
+    trace: TraceSpan,
+    *,
+    end_fields: Callable[[], Mapping[str, Any]] | None = None,
+) -> Iterator[None]:
     """Bind and finish a trace independently of message-event resources.
 
     Args:
         trace: Trace whose outermost execution scope owns completion.
+        end_fields: Extra terminal fields evaluated when the scope exits, such
+            as a work loop's final status.  They override the execution outcome
+            only where the caller owns that outcome.
 
     Yields:
         Control while the trace's root span is bound.
@@ -481,7 +488,10 @@ def trace_execution(trace: TraceSpan) -> Iterator[None]:
             raise
         finally:
             try:
-                trace.record("pipeline_end", status=status, error=error)
+                fields = {"status": status, "error": error}
+                if end_fields is not None:
+                    fields.update(end_fields())
+                trace.record("pipeline_end", **fields)
             finally:
                 trace._finished = True
                 trace._execution_active = False

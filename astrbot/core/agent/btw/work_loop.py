@@ -232,8 +232,7 @@ class WorkLoop:
         self._closed = True
         tasks = list(self._tasks)
         for task in tasks:
-            if not task.cancelling():
-                task.cancel()
+            task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -310,7 +309,29 @@ class WorkLoop:
         else:
             # A synthetic work event already owns an independent root.
             trace = event.trace
-        with trace_execution(trace):
+        caught_error = False
+        cancelled = False
+        escaped_error = False
+
+        def end_fields() -> dict[str, str | None]:
+            fields: dict[str, str | None] = {
+                "work_status": session.status.value,
+                "delivery_status": getattr(
+                    event.get_extra("delivery_receipt"), "status", None
+                ),
+            }
+            if escaped_error:
+                return fields
+            if cancelled or session.status is WorkSessionStatus.CANCELLED:
+                fields["status"] = "cancelled"
+                fields["error"] = None
+            elif caught_error or session.status is WorkSessionStatus.FAILED:
+                fields["status"] = "error"
+            elif session.status is WorkSessionStatus.COMPLETED:
+                fields["status"] = "success"
+            return fields
+
+        with trace_execution(trace, end_fields=end_fields):
             try:
                 trace.record(
                     "event_received",
@@ -323,30 +344,24 @@ class WorkLoop:
                 with event_context(event):
                     await self._execute_and_deliver(event, session.id)
             except asyncio.CancelledError:
+                cancelled = True
                 await self.sessions.update_status(
                     session.id, WorkSessionStatus.CANCELLED
                 )
                 raise
             except Exception as exc:
+                caught_error = True
                 await self.sessions.update_status(
                     session.id, WorkSessionStatus.FAILED, error="Work task failed."
                 )
                 # Do not send provider details to the background exception log.
                 logger.error("BTW work task failed: %s", safe_error("", exc))
             finally:
-                await self._event_finalizer(event)
-                status = {
-                    WorkSessionStatus.FAILED: "error",
-                    WorkSessionStatus.COMPLETED: "success",
-                }.get(session.status, session.status.value)
-                trace.record(
-                    "pipeline_end",
-                    status=status,
-                    work_status=session.status.value,
-                    delivery_status=getattr(
-                        event.get_extra("delivery_receipt"), "status", None
-                    ),
-                )
+                try:
+                    await self._event_finalizer(event)
+                except BaseException:
+                    escaped_error = True
+                    raise
 
     async def _execute_and_deliver(
         self, event: AstrMessageEvent, session_id: str

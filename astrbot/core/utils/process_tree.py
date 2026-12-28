@@ -348,18 +348,33 @@ class ProcessTree:
         kwargs.update(self.spawn_kwargs())
         process = await asyncio.create_subprocess_exec(*argv, **kwargs)
         assigner = self._assigner
-        if assigner is not None:
-            bound = await assigner.assign(
-                process.pid,
-                resume_on_failure=not require_binding,
-            )
-        elif self._job is not None and _KERNEL32 is not None:
-            # Unarmed Windows: the child is already running, so the best that
-            # is left is binding it from a thread that can wait on it.
-            bound = await asyncio.to_thread(self._bind_blocking, process.pid)
-        else:
-            # POSIX uses a session and has no job to bind.
-            bound = True
+        try:
+            if assigner is not None:
+                bound = await assigner.assign(
+                    process.pid,
+                    resume_on_failure=not require_binding,
+                )
+            elif self._job is not None and _KERNEL32 is not None:
+                # Unarmed Windows: the child is already running, so the best that
+                # is left is binding it from a thread that can wait on it.
+                bound = await asyncio.to_thread(self._bind_blocking, process.pid)
+            else:
+                # POSIX uses a session and has no job to bind.
+                bound = True
+        except BaseException:
+            # Cancellation after the child was created must still reap it, in
+            # case it was never assigned to a job or its own session.
+            try:
+                process.kill()
+            except ProcessLookupError:
+                logger.debug("The child exited before cancellation cleanup.")
+            try:
+                await asyncio.wait_for(process.wait(), 5)
+            except TimeoutError:
+                logger.warning("The cancelled child did not exit after being killed.")
+            except asyncio.CancelledError:
+                pass
+            raise
         if bound or not require_binding:
             return process
         try:

@@ -100,7 +100,8 @@ async def record_work_artifacts(event, paths: list[str]) -> bool:
 
     Args:
         event: The work event the delegation ran under.
-        paths: Root-relative artifact paths the delegated run reported.
+        paths: Display paths the delegated run reported, relative to the
+            reported workspace or ``project/`` alias.
 
     Returns:
         Whether a work session was found and the paths were recorded.

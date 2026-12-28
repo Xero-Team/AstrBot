@@ -219,6 +219,25 @@ async def test_stream_appends_report_after_the_last_chunk_and_discovers_late_fil
 
 
 @pytest.mark.asyncio
+async def test_a_streamed_result_is_reported_once_when_composed_twice():
+    session = WorkSession(origin="umo-1", request="task")
+    body = MessageChain().message("answer")
+
+    async def stream():
+        yield body
+
+    event = FakeEvent(result=_result("", ResultContentType.STREAMING_RESULT))
+    event.result.set_async_stream(stream())
+    assert compose_work_report(event, session, "en-US") is True
+    assert compose_work_report(event, session, "en-US") is False
+    chunks = [chunk async for chunk in event.result.async_stream]
+    assert [chunk.get_plain_text() for chunk in chunks[:1]] == ["answer"]
+    report = [chunk.get_plain_text() for chunk in chunks[1:]]
+    assert len(report) == 1
+    assert "Work task completed." in report[0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("end", ["stop", "close", "error"])
 async def test_stopped_or_failed_stream_has_no_completion_message(end):
     event = FakeEvent(result=_result("", ResultContentType.STREAMING_RESULT))

@@ -15,8 +15,9 @@ Source map: `astrbot/core/pipeline/` (`bootstrap.py`, `waking_check/`,
 `turn_router.py`, `admission_check/`, `process_stage/`),
 `astrbot/core/agent/` (`conversation_loop.py`, `runners/`,
 `tool_executor.py`, `mcp_client.py`, `handoff.py`, `btw/`),
-`astrbot/core/astr_agent_tool_exec.py`, `astrbot/core/tool_catalog.py`,
-`astrbot/core/astr_main_agent.py`, `astrbot/core/astr_main_agent_resources.py`,
+`astrbot/core/astr_agent_runtime/tool_executor.py`,
+`astrbot/core/astr_agent_runtime/main_agent/`, `astrbot/core/tool_catalog.py`,
+`astrbot/core/astr_main_agent_resources.py`,
 `astrbot/core/subagent_orchestrator.py`,
 `astrbot/core/webchat/run_coordinator.py`.
 

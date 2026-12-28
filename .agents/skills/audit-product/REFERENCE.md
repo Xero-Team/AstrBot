@@ -112,13 +112,13 @@ tree at the frozen SHA; this table is a starting map, not a substitute for
 | ------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------- |
 | `runtime`          | Process starts, owns services, shuts down cleanly  | `main.py`, `runtime_bootstrap.py`, `core_lifecycle.py`, `runtime_services.py`, `initial_loader.py` | architecture    |
 | `config`           | Profiles, defaults, atomic async save              | `astrbot/core/config/`, `astrbot_config_mgr.py`, `umop_config_router.py`                           | dataflow        |
-| `authz`            | One `authorize()` door, Dashboard auth, API keys   | `astrbot/core/auth/`, `dashboard/api/auth.py`, `authorization.py`                                  | architecture    |
+| `authz`            | One `authorize()` door, Dashboard auth, API keys   | `astrbot/core/auth/`, `astrbot/dashboard/api/auth.py`, `authorization.py`                          | architecture    |
 | `db`               | `data_v4.db` schema, domain stores                 | `astrbot/core/db/`                                                                                 | architecture    |
 | `pipeline`         | EventBus → ordered stages → respond                | `event_bus.py`, `astrbot/core/pipeline/`                                                           | workflow        |
 | `command`          | Orbit parse/bind, command catalog                  | `astrbot/core/command/`, star filters                                                              | sequence        |
 | `platform`         | IM adapters normalize to `AstrMessageEvent`        | `astrbot/core/platform/`                                                                           | architecture    |
 | `provider`         | Chat/STT/TTS/embed/rerank via lazy modules         | `astrbot/core/provider/`                                                                           | architecture    |
-| `agent`            | Tool loop, MCP, runners, sub-agents, `agent_stats` | `astrbot/core/agent/`, `astr_main_agent.py`, `subagent_orchestrator.py`                            | sequence        |
+| `agent`            | Tool loop, MCP, runners, sub-agents, `agent_stats` | `astrbot/core/agent/`, `astrbot/core/astr_agent_runtime/main_agent/`, `subagent_orchestrator.py`   | sequence        |
 | `star`             | Plugin SDK, load/unload, Dashboard Extension v1    | `astrbot/core/star/`, `astrbot/api/`                                                               | architecture    |
 | `builtin-stars`    | Built-in Stars behave as plugins                   | `astrbot/builtin_stars/`                                                                           | workflow        |
 | `knowledge-base`   | Upload, chunk, FAISS, compensating cleanup         | `astrbot/core/knowledge_base/`, `db/vec_db/`                                                       | dataflow        |
@@ -127,7 +127,7 @@ tree at the frozen SHA; this table is a starting map, not a substitute for
 | `conversation`     | Conversations, history, attachments                | `conversation_mgr.py`, message history                                                             | lifecycle       |
 | `cron`             | Scheduled jobs                                     | `astrbot/core/cron/`                                                                               | lifecycle       |
 | `skills`           | Skill discovery from data/plugins/workspace        | `astrbot/core/skills/`                                                                             | architecture    |
-| `computer`         | Computer-use / local tools                         | `astrbot/core/computer/`, `core/tools/`                                                            | sequence        |
+| `computer`         | Computer-use / local tools                         | `astrbot/core/astr_agent_runtime/computer/`, `astrbot/core/tools/`                                 | sequence        |
 | `backup`           | Backup and restore                                 | `astrbot/core/backup/`                                                                             | dataflow        |
 | `dashboard-api`    | FastAPI `/api/v1`, services, envelopes             | `astrbot/dashboard/`                                                                               | architecture    |
 | `dashboard-ui`     | Operator WebUI                                     | `dashboard/src/`                                                                                   | architecture    |

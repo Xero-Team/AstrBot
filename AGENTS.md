@@ -416,8 +416,8 @@ checksum fails startup.
   `session_bridge*` transport), `provider/`, `config/`, `message/`,
   `knowledge_base/`, `conversation_mgr.py`, `memory/`, `cron/`, `skills/`,
   `astr_agent_runtime/computer/` (with `process_sandbox/` for
-  bubblewrap/Seatbelt/seccomp plus `fs_policy.py`, `network.py`, and an
-  in-process egress `proxy.py`), `tools/`,
+  bubblewrap/Seatbelt/seccomp/Windows AppContainer plus `fs_policy.py`,
+  `network.py`, and an in-process egress `proxy.py`), `tools/`,
   `webchat/` (request-scoped chat runs), `observability/` (metrics and trace
   runtime), `auth/` (unified `AuthorizationService` for admission and
   preflight), `command/` (command binder and engine, exported through

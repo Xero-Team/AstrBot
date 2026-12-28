@@ -28,6 +28,7 @@ from .misskey_utils import (
     cache_user_info,
     create_base_message,
     extract_sender_info,
+    find_bot_mention_spans,
     format_poll,
     is_valid_chat_session_id,
     is_valid_room_session_id,
@@ -547,7 +548,10 @@ class MisskeyPlatformAdapter(Platform):
             return False
 
         mentions = note.get("mentions", [])
-        if self._bot_username and f"@{self._bot_username}" in text:
+        mentioned_in_text = bool(
+            find_bot_mention_spans(text, self._bot_username, self.instance_url)
+        )
+        if mentioned_in_text:
             return True
         if self.bot_self_id in [str(uid) for uid in mentions]:
             return True
@@ -556,7 +560,7 @@ class MisskeyPlatformAdapter(Platform):
         if reply and isinstance(reply, dict):
             reply_user_id = str(reply.get("user", {}).get("id", ""))
             if reply_user_id == self.bot_self_id:
-                return True
+                return mentioned_in_text
 
         return False
 
@@ -652,6 +656,7 @@ class MisskeyPlatformAdapter(Platform):
                 raw_text,
                 self._bot_username,
                 self.bot_self_id,
+                self.instance_url,
             )
             message_parts.extend(text_parts)
 
@@ -733,17 +738,14 @@ class MisskeyPlatformAdapter(Platform):
         message_parts = []
 
         if raw_text:
-            if self._bot_username and f"@{self._bot_username}" in raw_text:
-                text_parts, processed_text = process_at_mention(
-                    message,
-                    raw_text,
-                    self._bot_username,
-                    self.bot_self_id,
-                )
-                message_parts.extend(text_parts)
-            else:
-                message.message.append(Comp.Plain(raw_text))
-                message_parts.append(raw_text)
+            text_parts, processed_text = process_at_mention(
+                message,
+                raw_text,
+                self._bot_username,
+                self.bot_self_id,
+                self.instance_url,
+            )
+            message_parts.extend(text_parts)
 
         files = raw_data.get("files", [])
         file_parts = await process_files(message, files)

@@ -183,8 +183,6 @@ async def list_work_sessions(
             sessions.extend(
                 (profile, session) for session in await manager.list_sessions()
             )
-    if len(managers) <= 1:
-        return sessions
     sessions.sort(key=lambda item: item[1].created_at, reverse=True)
     return sessions
 

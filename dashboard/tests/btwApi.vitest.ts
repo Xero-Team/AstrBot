@@ -20,7 +20,7 @@ it('encodes BTW filters in the generated URL and forwards transport options', as
   };
   const options = { adapter, timeout: 12000, signal: controller.signal };
   const config_id = '工作 / A&B';
-  await btwApi.listWorkSessions(undefined, options);
+  await btwApi.listWorkSessions({}, options);
   await btwApi.listWorkSessions({ summary: true, config_id }, options);
   await btwApi.listWorkSessions({ config_id, session_id: 'one+two' }, options);
   expect(urls[0].pathname).toBe('/api/v1/btw/work-sessions');

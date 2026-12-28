@@ -16,6 +16,17 @@ function sessionKey(session: BtwWorkSession) {
   return JSON.stringify([session.config_id, session.id]);
 }
 
+function progressSignature(session: BtwWorkSession) {
+  const { delegations, ...rest } = session;
+  return JSON.stringify([
+    rest.status,
+    rest.updated_at,
+    rest.error,
+    rest.artifacts,
+    delegations.map(({ recent_events: _recentEvents, ...run }) => run),
+  ]);
+}
+
 export function useBtwRuns() {
   const sessions = shallowRef<BtwWorkSession[]>([]);
   const profiles = ref<string[]>([]);
@@ -91,10 +102,11 @@ export function useBtwRuns() {
         timelines.delete(key);
       } else if (
         !state.error &&
-        state.detail?.updated_at !== session.updated_at
+        (!state.detail ||
+          progressSignature(state.detail) !== progressSignature(session))
       ) {
-        // An event advances the session timestamp. Unchanged sessions keep
-        // their existing event lists, including after completion.
+        // Timestamps can coincide while delegation progress changes, so compare
+        // the progress fields instead of relying on `updated_at` alone.
         void loadTimeline(session);
       }
     }

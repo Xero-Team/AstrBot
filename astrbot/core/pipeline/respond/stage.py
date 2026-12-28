@@ -7,6 +7,7 @@ from astrbot import logger
 from astrbot.core.assistant_history import make_projection
 from astrbot.core.message.message_event_result import MessageChain, ResultContentType
 from astrbot.core.platform.astr_message_event import (
+    STREAMING_DELIVERY_ATTEMPTS_EXTRA,
     AstrMessageEvent,
     streaming_response_event,
 )
@@ -384,9 +385,17 @@ class RespondStage(Stage):
                 tracked_stream(), realtime_segmenting
             )
         except asyncio.CancelledError:
+            interrupted = event.get_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA)
+            if interrupted:
+                self._store_delivery_receipt(
+                    event, self._receipt_for_attempts(event, list(interrupted))
+                )
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error("流式消息发送异常: %s", safe_error("", exc))
+            interrupted = event.get_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA)
+            if interrupted:
+                return self._receipt_for_attempts(event, list(interrupted))
             return self._receipt_for_attempts(
                 event,
                 [

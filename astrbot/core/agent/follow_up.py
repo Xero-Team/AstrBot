@@ -172,18 +172,16 @@ class FollowUpCoordinator:
         consumed_marked: bool,
     ) -> None:
         """Release all state retained for a completed or abandoned capture."""
-        if not capture.monitor_task.done():
-            capture.monitor_task.cancel()
-            try:
-                await capture.monitor_task
-            except asyncio.CancelledError:
-                # The monitor task is cancelled as part of capture cleanup.
-                pass
-
-        if activated:
-            await self._finish(capture._state_key(), capture.order_seq)
-        elif not consumed_marked:
-            await self._mark_consumed(capture._state_key(), capture.order_seq)
+        try:
+            # The monitor task is auxiliary and cancelled as part of cleanup.
+            if not capture.monitor_task.done():
+                capture.monitor_task.cancel()
+                await asyncio.gather(capture.monitor_task, return_exceptions=True)
+        finally:
+            if activated:
+                await self._finish(capture._state_key(), capture.order_seq)
+            elif not consumed_marked:
+                await self._mark_consumed(capture._state_key(), capture.order_seq)
 
     async def terminate(self) -> None:
         """Cancel pending monitors and discard state held by this runtime."""

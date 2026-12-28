@@ -500,7 +500,8 @@ class OpenApiService:
             )
             return
 
-        message_id = str(post_data.get("message_id") or uuid4())
+        client_message_id = str(post_data.get("message_id") or uuid4())
+        queue_request_id = str(uuid4())
         selected_provider = post_data.get("selected_provider")
         selected_model = post_data.get("selected_model")
         flags = resolve_webchat_request_flags(post_data)
@@ -511,8 +512,17 @@ class OpenApiService:
         finalized = False
         stream_error: Exception | None = None
 
+        run = None
+
         async def save_reply(*, final: bool):
             """Save received output to the turn's existing history record."""
+            if (
+                run is not None
+                and self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
+                    run.back_queue
+                )
+            ):
+                return None
             if not (message_accumulator.has_content() or native_refs or agent_stats):
                 return None
             parts = message_accumulator.build_message_parts(final=final)
@@ -538,13 +548,12 @@ class OpenApiService:
             message_accumulator.record = record
             return record
 
-        run = None
         try:
             try:
                 run = self.webchat_run_coordinator.create_run(
                     session_id=session_id,
                     username=effective_username,
-                    request_id=message_id,
+                    request_id=queue_request_id,
                     kind="open_api",
                 )
                 self.webchat_run_coordinator.bind_task(run)
@@ -573,7 +582,7 @@ class OpenApiService:
                         "type": "session_id",
                         "data": None,
                         "session_id": session_id,
-                        "message_id": message_id,
+                        "message_id": client_message_id,
                     }
                 )
 
@@ -584,7 +593,15 @@ class OpenApiService:
                     )
 
                     if not result:
+                        if self.webchat_run_coordinator.is_stream_closed(run):
+                            break
                         continue
+
+                    if "message_id" in result:
+                        result = {
+                            **result,
+                            "message_id": client_message_id,
+                        }
 
                     result_text = result.get("data", "")
                     msg_type = result.get("type")
@@ -686,6 +703,15 @@ class OpenApiService:
                     await self.webchat_run_coordinator.close_run(run)
         if stream_error is not None:
             await send_error("Failed to process message", "PROCESSING_ERROR")
+        if not finalized:
+            await send_json(
+                {
+                    "type": "end",
+                    "data": "",
+                    "streaming": False,
+                    "message_id": client_message_id,
+                }
+            )
 
     async def get_chat_sessions(
         self,

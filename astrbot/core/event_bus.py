@@ -20,7 +20,7 @@ from astrbot import logger
 from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.config import AstrBotConfig
 from astrbot.core.observability import get_observability
-from astrbot.core.pipeline.scheduler import PipelineScheduler
+from astrbot.core.pipeline.scheduler import PipelineScheduler, send_closing_frame
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.error_redaction import redact_sensitive_text
 
@@ -88,6 +88,7 @@ class EventBus:
             event: AstrMessageEvent = await self.event_queue.get()
             if self._closed or event.get_platform_id() in self.stopped_platforms:
                 event.trace.record("pipeline_end", status="cancelled")
+                await send_closing_frame(event, unwinding=True)
                 continue
             get_observability().record_event(event.get_platform_name())
             try:
@@ -108,12 +109,14 @@ class EventBus:
                         status="error",
                         error=_MISSING_SCHEDULER_TRACE_ERROR,
                     )
+                    await send_closing_frame(event, unwinding=True)
                     continue
                 self._apply_session_isolation(event, scheduler.ctx.astrbot_config)
                 await self._semaphore.acquire()
                 if event.get_platform_id() in self.stopped_platforms:
                     self._semaphore.release()
                     event.trace.record("pipeline_end", status="cancelled")
+                    await send_closing_frame(event, unwinding=True)
                     continue
                 task = asyncio.create_task(
                     self._execute_scheduler(scheduler, event),
@@ -134,23 +137,36 @@ class EventBus:
         """
         self.stopped_platforms.add(platform_id)
         retained = []
+        dropped: list[AstrMessageEvent] = []
         while not self.event_queue.empty():
             event = self.event_queue.get_nowait()
             if event.get_platform_id() == platform_id:
                 event.trace.record("pipeline_end", status="cancelled")
+                dropped.append(event)
             else:
                 retained.append(event)
         for event in retained:
             self.event_queue.put_nowait(event)
-        tasks = [
-            task
+        pending = [
+            (task, event)
             for task, event in self._pending_tasks.items()
             if event.get_platform_id() == platform_id
         ]
-        for task in tasks:
+        for task, _ in pending:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            if pending:
+                await asyncio.gather(
+                    *(task for task, _ in pending), return_exceptions=True
+                )
+        finally:
+            to_close = [*(event for _, event in pending), *dropped]
+            if to_close:
+                await asyncio.gather(
+                    *(send_closing_frame(event, unwinding=True) for event in to_close),
+                    return_exceptions=True,
+                )
         registries = {
             id(scheduler.ctx.execution_context.active_event_registry): (
                 scheduler.ctx.execution_context.active_event_registry
@@ -237,12 +253,27 @@ class EventBus:
     async def close(self) -> None:
         """Stop dispatching and let active message pipelines finish cancellation."""
         self._closed = True
-        tasks = list(self._pending_tasks)
-        for task in tasks:
+        dropped: list[AstrMessageEvent] = []
+        while not self.event_queue.empty():
+            event = self.event_queue.get_nowait()
+            event.trace.record("pipeline_end", status="cancelled")
+            dropped.append(event)
+        pending = list(self._pending_tasks.items())
+        for task, _ in pending:
             task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        self._pending_tasks.clear()
+        try:
+            if pending:
+                await asyncio.gather(
+                    *(task for task, _ in pending), return_exceptions=True
+                )
+        finally:
+            self._pending_tasks.clear()
+            to_close = [*(event for _, event in pending), *dropped]
+            if to_close:
+                await asyncio.gather(
+                    *(send_closing_frame(event, unwinding=True) for event in to_close),
+                    return_exceptions=True,
+                )
 
     def _print_event(self, event: AstrMessageEvent, conf_name: str) -> None:
         """用于记录事件信息

@@ -224,18 +224,19 @@ class WebChatRunCoordinator:
         """Receive the next result belonging to one request.
 
         Results incorrectly addressed to another request are ignored without
-        affecting that other run.  ``None`` is returned for a timeout or an
-        empty/non-dict queue item.
+        affecting that other run.  ``None`` is returned for a timeout, an
+        empty/non-dict queue item, or a closed response queue.
         """
         self._require_active(run)
         try:
             if wait_seconds is None:
-                item = await run.back_queue.get()
+                ok, item = await self._queue_manager.get_back_queue(run.back_queue)
             else:
-                item = await asyncio.wait_for(
-                    run.back_queue.get(), timeout=wait_seconds
-                )
+                async with asyncio.timeout(wait_seconds):
+                    ok, item = await self._queue_manager.get_back_queue(run.back_queue)
         except TimeoutError:
+            return None
+        if not ok:
             return None
 
         if not isinstance(item, dict):
@@ -245,6 +246,10 @@ class WebChatRunCoordinator:
             return None
         self.observe_result(run, item)
         return item
+
+    def is_stream_closed(self, run: WebChatRun) -> bool:
+        """Return whether the run's response queue was closed and drained."""
+        return self._queue_manager.is_back_queue_closed(run.back_queue)
 
     def observe_result(self, run: WebChatRun, result: dict[str, Any]) -> None:
         """Record transport-neutral protocol state without changing payloads."""
@@ -306,8 +311,8 @@ class WebChatRunCoordinator:
             if request_id in self._runs
         ]
 
-    async def close_run(self, run: WebChatRun) -> None:
-        """Remove one run's queue and indexes exactly once."""
+    def close_run_now(self, run: WebChatRun) -> None:
+        """Remove one run's queue and indexes synchronously, idempotently."""
         if self._runs.get(run.request_id) is not run:
             return
 
@@ -318,6 +323,10 @@ class WebChatRunCoordinator:
             if not run_ids:
                 self._run_ids_by_session.pop(run.session_id, None)
         self._queue_manager.remove_back_queue(run.request_id)
+
+    async def close_run(self, run: WebChatRun) -> None:
+        """Remove one run's queue and indexes exactly once."""
+        self.close_run_now(run)
 
     async def close_session(
         self,

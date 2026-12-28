@@ -31,6 +31,40 @@ async def test_removed_back_queue_unblocks_pending_writer():
 
 
 @pytest.mark.asyncio
+async def test_removed_back_queue_unblocks_pending_reader():
+    queue_manager = WebChatQueueManager()
+    queue = queue_manager.get_or_create_back_queue("request-1", "conversation-1")
+    reader = asyncio.create_task(queue_manager.get_back_queue(queue))
+    await asyncio.sleep(0)
+    assert not reader.done()
+
+    queue_manager.remove_back_queue("request-1")
+
+    assert await asyncio.wait_for(reader, timeout=1) == (False, None)
+
+
+@pytest.mark.asyncio
+async def test_listener_restarts_after_clear_listener():
+    queue_manager = WebChatQueueManager()
+    received: list[tuple] = []
+    ready = asyncio.Event()
+
+    async def listener(data: tuple) -> None:
+        received.append(data)
+        ready.set()
+
+    queue = queue_manager.get_or_create_queue("conversation-1")
+    queue_manager.set_listener(listener)
+    await queue_manager.clear_listener()
+
+    await queue.put(("u1", "conversation-1", {"message_id": "m1"}))
+    queue_manager.set_listener(listener)
+    await asyncio.wait_for(ready.wait(), timeout=1)
+    assert len(received) == 1
+    await queue_manager.clear_listener()
+
+
+@pytest.mark.asyncio
 async def test_replaced_listener_remains_tracked_after_old_task_finishes():
     queue_manager = WebChatQueueManager()
 

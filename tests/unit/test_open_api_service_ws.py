@@ -263,6 +263,7 @@ async def test_handle_chat_ws_send_reduces_queue_results_and_persists_native_ref
     chat_queue.put = AsyncMock()
     service.prepare_chat_send = AsyncMock(return_value=("alice", "session-1", None))
     service.update_session_config_route = AsyncMock(return_value=None)
+    monkeypatch.setattr(open_api_service_module, "uuid4", lambda: "queue-request-1")
     monkeypatch.setattr(
         service.webchat_run_coordinator.queue_manager,
         "get_or_create_back_queue",
@@ -311,7 +312,7 @@ async def test_handle_chat_ws_send_reduces_queue_results_and_persists_native_ref
     await back_queue.put({"message_id": "wrong", "type": "plain", "data": "ignored"})
     await back_queue.put(
         {
-            "message_id": "message-1",
+            "message_id": "queue-request-1",
             "type": "plain",
             "data": '{"id":"tool-1","name":"search"}',
             "streaming": True,
@@ -320,7 +321,7 @@ async def test_handle_chat_ws_send_reduces_queue_results_and_persists_native_ref
     )
     await back_queue.put(
         {
-            "message_id": "message-1",
+            "message_id": "queue-request-1",
             "type": "agent_stats",
             "data": '{"latency": 3}',
             "chain_type": "agent_stats",
@@ -328,14 +329,14 @@ async def test_handle_chat_ws_send_reduces_queue_results_and_persists_native_ref
     )
     await back_queue.put(
         {
-            "message_id": "message-1",
+            "message_id": "queue-request-1",
             "type": "refs",
             "data": {"used": [{"url": "https://example.com", "snippet": "Native"}]},
         }
     )
     await back_queue.put(
         {
-            "message_id": "message-1",
+            "message_id": "queue-request-1",
             "type": "plain",
             "data": "answer",
             "streaming": True,
@@ -343,13 +344,13 @@ async def test_handle_chat_ws_send_reduces_queue_results_and_persists_native_ref
     )
     await back_queue.put(
         {
-            "message_id": "message-1",
+            "message_id": "queue-request-1",
             "type": "file",
             "data": "[FILE]stored.pdf|report.pdf",
             "streaming": False,
         }
     )
-    await back_queue.put({"message_id": "message-1", "type": "end", "data": ""})
+    await back_queue.put({"message_id": "queue-request-1", "type": "end", "data": ""})
 
     sent = []
 
@@ -390,6 +391,9 @@ async def test_handle_chat_ws_send_reduces_queue_results_and_persists_native_ref
     assert "_api_key_allow_admin_role" not in chat_queue.put.await_args.args[0][2]
     assert not any(item.get("data") == "ignored" for item in sent)
     assert any(item.get("type") == "refs" for item in sent)
+    assert {item.get("message_id") for item in sent if "message_id" in item} == {
+        "message-1"
+    }
 
 
 @pytest.mark.asyncio
@@ -756,9 +760,10 @@ async def test_handle_chat_ws_send_persists_error_part(monkeypatch):
         save_bot_message=save_bot_message,
     )
     error = {"code": "noProvider", "message": "Configure a model"}
+    monkeypatch.setattr(open_api_service_module, "uuid4", lambda: "queue-error-1")
     await back_queue.put(
         {
-            "message_id": "message-error",
+            "message_id": "queue-error-1",
             "type": "plain",
             "data": "Partial reply",
             "streaming": True,
@@ -766,14 +771,14 @@ async def test_handle_chat_ws_send_persists_error_part(monkeypatch):
     )
     await back_queue.put(
         {
-            "message_id": "message-error",
+            "message_id": "queue-error-1",
             "type": "error",
             "data": error,
             "streaming": True,
             "chain_type": "chatui_error",
         }
     )
-    await back_queue.put({"message_id": "message-error", "type": "end", "data": ""})
+    await back_queue.put({"message_id": "queue-error-1", "type": "end", "data": ""})
     sent = []
 
     async def send_json(payload):
@@ -798,3 +803,6 @@ async def test_handle_chat_ws_send_persists_error_part(monkeypatch):
     assert any(
         item.get("type") == "error" and item.get("data") == error for item in sent
     )
+    assert {item.get("message_id") for item in sent if "message_id" in item} == {
+        "message-error"
+    }

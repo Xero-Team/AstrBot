@@ -1202,7 +1202,14 @@ async def test_handle_chat_message_send_reports_processing_failure_and_cleans_qu
             "data": "Unable to process the message.",
             "code": "PROCESSING_ERROR",
             "message_id": "msg-error",
-        }
+        },
+        {
+            "ct": "chat",
+            "type": "end",
+            "data": "",
+            "streaming": False,
+            "message_id": "msg-error",
+        },
     ]
     assert "queue boom" in caplog.text
     assert "queue boom" not in sent_payloads[0]["data"]

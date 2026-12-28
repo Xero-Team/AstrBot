@@ -456,6 +456,8 @@ class WebChatService:
             while True:
                 result = await self.webchat_run_coordinator.next_result(run)
                 if not result:
+                    if self.webchat_run_coordinator.is_stream_closed(run):
+                        break
                     continue
                 await self.send_chat_payload(
                     session, {"ct": "chat", **result}, send_json
@@ -669,6 +671,8 @@ class WebChatService:
                     send_json,
                 )
 
+        sent_end = False
+        disconnected = False
         try:
             await self.ensure_chat_subscription(session, session_id, send_json)
             principal_payload = self._dashboard_principal_payload(
@@ -791,6 +795,7 @@ class WebChatService:
                 if result_type == "end":
                     await save_reply(final=True)
                     final_saved = True
+                    sent_end = True
                     await self.send_chat_payload(
                         session, {"ct": "chat", **result}, send_json
                     )
@@ -870,6 +875,11 @@ class WebChatService:
                 ):
                     await save_reply()
 
+        except WebSocketDisconnect:
+            disconnected = True
+        except asyncio.CancelledError:
+            disconnected = True
+            raise
         except Exception as exc:
             logger.error(f"[WebChat] 处理 chat 消息失败: {exc}", exc_info=True)
             error = {
@@ -899,6 +909,21 @@ class WebChatService:
                 )
             session.interrupted_chat_requests.discard(message_id)
             await self.webchat_run_coordinator.close_run(run)
+            if not sent_end and not disconnected:
+                try:
+                    await self.send_chat_payload(
+                        session,
+                        {
+                            "ct": "chat",
+                            "type": "end",
+                            "data": "",
+                            "streaming": False,
+                            "message_id": message_id,
+                        },
+                        send_json,
+                    )
+                except WebSocketDisconnect:
+                    pass
 
     async def _build_non_empty_chat_message_parts(
         self, payload: object
@@ -972,7 +997,8 @@ class WebChatService:
             message_id = message.get("message_id")
             if message_id:
                 request_id = str(message_id)
-                session.interrupted_chat_requests.add(request_id)
+                if request_id in session.chat_request_tasks:
+                    session.interrupted_chat_requests.add(request_id)
                 self.webchat_run_coordinator.request_interrupt(request_id)
             else:
                 session.interrupted_chat_requests.update(session.chat_request_tasks)

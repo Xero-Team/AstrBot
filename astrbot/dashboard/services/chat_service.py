@@ -1206,6 +1206,10 @@ class ChatService:
             parts = reply.build_message_parts(final=final)
             if final:
                 run.message_parts = deepcopy(parts)
+            if self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
+                run.run.back_queue
+            ):
+                return
             if not (parts or run.refs or run.agent_stats):
                 return
 
@@ -1252,6 +1256,8 @@ class ChatService:
             while True:
                 result = await self.webchat_run_coordinator.next_result(run.run)
                 if not result:
+                    if self.webchat_run_coordinator.is_stream_closed(run.run):
+                        break
                     continue
 
                 result_text = result.get("data", "")
@@ -1386,21 +1392,7 @@ class ChatService:
                         safe_error("", exc),
                     )
                 finally:
-                    self._publish_chat_run(run, end_frame)
-                    # A full queue cannot take a sentinel; subscribers notice
-                    # the closed flag once they drain the queued end frame.
-                    run.subscribers_closed = True
-                    self.chat_run_states.pop(run.run.request_id, None)
-                    # Close the request-scoped queue before signalling the
-                    # final SSE subscriber item. The coordinator's own task
-                    # wrapper will invoke close_run again; it is idempotent.
-                    await self.webchat_run_coordinator.close_run(run.run)
-                    for subscriber in list(run.subscribers):
-                        # Preserve final output; a full queue closes after it
-                        # has drained.
-                        if not subscriber.full():
-                            subscriber.put_nowait(None)
-                    run.subscribers.clear()
+                    self._release_chat_run(run, end_frame)
 
             cleanup_task = asyncio.create_task(
                 finalize_run(),
@@ -1414,6 +1406,35 @@ class ChatService:
 
         if cancellation is not None:
             raise cancellation
+
+    def _release_chat_run(
+        self, run: ChatRunState, end_frame: dict | None = None
+    ) -> None:
+        if end_frame is None:
+            if self.chat_run_states.get(run.run.request_id) is not run:
+                return
+            run.run.status = "stopped"
+            end_frame = {
+                "type": "end",
+                "data": "",
+                "streaming": False,
+                "message_id": run.run.request_id,
+            }
+        self._publish_chat_run(run, end_frame)
+        # A full queue cannot take a sentinel; subscribers notice the closed
+        # flag once they drain the queued end frame.
+        run.subscribers_closed = True
+        # Close the request-scoped queue before signalling the final SSE
+        # subscriber item. The coordinator's task wrapper will invoke its own
+        # idempotent close after the worker returns.
+        self.webchat_run_coordinator.close_run_now(run.run)
+        if self.chat_run_states.get(run.run.request_id) is run:
+            self.chat_run_states.pop(run.run.request_id, None)
+        for subscriber in list(run.subscribers):
+            # Preserve final output; a full queue closes after it has drained.
+            if not subscriber.full():
+                subscriber.put_nowait(None)
+        run.subscribers.clear()
 
     async def build_chat_stream(
         self,
@@ -1495,10 +1516,13 @@ class ChatService:
             include_snapshot=False,
             saved_user_record=saved_user_record,
         )
-        self.webchat_run_coordinator.start_task(
+        task = self.webchat_run_coordinator.start_task(
             webchat_run,
             self._consume_chat_run(run),
             name=f"webchat_run_{message_id}",
+        )
+        task.add_done_callback(
+            lambda _task, current_run=run: self._release_chat_run(current_run)
         )
 
         try:
@@ -1525,6 +1549,7 @@ class ChatService:
             if webchat_run.task is not None:
                 webchat_run.task.cancel()
                 await asyncio.gather(webchat_run.task, return_exceptions=True)
+            self._release_chat_run(run)
             raise
 
         return stream

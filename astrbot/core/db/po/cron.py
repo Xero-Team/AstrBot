@@ -26,9 +26,7 @@ class CronJob(SQLModel, table=True):
     job_type: str = Field(max_length=32, nullable=False)  # basic | active_agent
     cron_expression: str | None = Field(default=None, max_length=255)
     interval_seconds: int | None = Field(default=None)
-    interval_anchor_at: datetime | None = Field(
-        default=None, sa_type=DateTime(timezone=False)
-    )
+    interval_anchor_at: datetime | None = Field(default=None, sa_type=DateTime)
     timezone: str | None = Field(default=None, max_length=64)
     payload: dict = Field(default_factory=dict, sa_type=JSON)
     enabled: bool = Field(default=True)

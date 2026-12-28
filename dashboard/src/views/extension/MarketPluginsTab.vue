@@ -381,10 +381,6 @@ const openMarketPluginDetail = (plugin: PluginMarketItem) => {
   gap: 8px;
 }
 
-.market-plugin-grid {
-  min-height: 416px;
-}
-
 .market-sort-control {
   flex-wrap: wrap;
 }

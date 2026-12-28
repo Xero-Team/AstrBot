@@ -849,7 +849,7 @@ class WebChatService:
                         # Move an already-saved reply below this follow-up.
                         # A first insert after this transaction is already in order.
                         display_at = saved_user_created_at + timedelta(microseconds=1)
-                        async with self.db.get_db() as db_session, db_session.begin():
+                        async with self.db.write_transaction() as db_session:
                             await db_session.execute(
                                 update(PlatformMessageHistory)
                                 .where(

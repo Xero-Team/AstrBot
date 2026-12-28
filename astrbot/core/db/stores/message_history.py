@@ -4,7 +4,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, delete, desc, func, select, update
 
 from astrbot.core.db.po import PlatformMessageHistory
-from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
+from astrbot.core.db.stores.mixin import (
+    DatabaseStoreMixin,
+    store_session,
+    write_session,
+)
 
 
 class MessageHistoryStoreMixin(DatabaseStoreMixin):
@@ -21,42 +25,40 @@ class MessageHistoryStoreMixin(DatabaseStoreMixin):
         max_messages: int | None = None,
     ) -> PlatformMessageHistory:
         """Insert a new platform message history record."""
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                new_history = PlatformMessageHistory(
-                    platform_id=platform_id,
-                    user_id=user_id,
-                    content=content,
-                    sender_id=sender_id,
-                    sender_name=sender_name,
-                    role=role,
-                    is_group=is_group,
-                    llm_checkpoint_id=llm_checkpoint_id,
+        async with write_session(self) as session:
+            new_history = PlatformMessageHistory(
+                platform_id=platform_id,
+                user_id=user_id,
+                content=content,
+                sender_id=sender_id,
+                sender_name=sender_name,
+                role=role,
+                is_group=is_group,
+                llm_checkpoint_id=llm_checkpoint_id,
+            )
+            session.add(new_history)
+            await session.flush()
+            if max_messages is not None:
+                keep_count = max(1, int(max_messages))
+                keep_ids = (
+                    select(PlatformMessageHistory.id)
+                    .where(
+                        col(PlatformMessageHistory.platform_id) == platform_id,
+                        col(PlatformMessageHistory.user_id) == user_id,
+                        col(PlatformMessageHistory.is_group) == is_group,
+                    )
+                    .order_by(desc(PlatformMessageHistory.id))
+                    .limit(keep_count)
                 )
-                session.add(new_history)
-                await session.flush()
-                if max_messages is not None:
-                    keep_count = max(1, int(max_messages))
-                    keep_ids = (
-                        select(PlatformMessageHistory.id)
-                        .where(
-                            col(PlatformMessageHistory.platform_id) == platform_id,
-                            col(PlatformMessageHistory.user_id) == user_id,
-                            col(PlatformMessageHistory.is_group) == is_group,
-                        )
-                        .order_by(desc(PlatformMessageHistory.id))
-                        .limit(keep_count)
+                await session.execute(
+                    delete(PlatformMessageHistory).where(
+                        col(PlatformMessageHistory.platform_id) == platform_id,
+                        col(PlatformMessageHistory.user_id) == user_id,
+                        col(PlatformMessageHistory.is_group) == is_group,
+                        col(PlatformMessageHistory.id).not_in(keep_ids),
                     )
-                    await session.execute(
-                        delete(PlatformMessageHistory).where(
-                            col(PlatformMessageHistory.platform_id) == platform_id,
-                            col(PlatformMessageHistory.user_id) == user_id,
-                            col(PlatformMessageHistory.is_group) == is_group,
-                            col(PlatformMessageHistory.id).not_in(keep_ids),
-                        )
-                    )
-                return new_history
+                )
+            return new_history
 
     async def update_platform_message_history(
         self,
@@ -76,14 +78,12 @@ class MessageHistoryStoreMixin(DatabaseStoreMixin):
         if not values:
             return
 
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                await session.execute(
-                    update(PlatformMessageHistory)
-                    .where(col(PlatformMessageHistory.id) == message_id)
-                    .values(**values)
-                )
+        async with write_session(self) as session:
+            await session.execute(
+                update(PlatformMessageHistory)
+                .where(col(PlatformMessageHistory.id) == message_id)
+                .values(**values)
+            )
 
     async def delete_platform_message_history_by_id(self, message_id: int) -> None:
         """Delete a platform message history record by ID."""

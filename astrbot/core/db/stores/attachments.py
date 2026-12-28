@@ -5,22 +5,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, delete, select
 
 from astrbot.core.db.po import Attachment
-from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
+from astrbot.core.db.stores.mixin import (
+    DatabaseStoreMixin,
+    store_session,
+    write_session,
+)
 
 
 class AttachmentStoreMixin(DatabaseStoreMixin):
     async def insert_attachment(self, path, type, mime_type):
         """Insert a new attachment record."""
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                new_attachment = Attachment(
-                    path=path,
-                    type=type,
-                    mime_type=mime_type,
-                )
-                session.add(new_attachment)
-                return new_attachment
+        async with write_session(self) as session:
+            new_attachment = Attachment(
+                path=path,
+                type=type,
+                mime_type=mime_type,
+            )
+            session.add(new_attachment)
+            return new_attachment
 
     async def get_attachment_by_id(self, attachment_id):
         """Get an attachment by its ID."""

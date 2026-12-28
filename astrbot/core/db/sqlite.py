@@ -1,10 +1,13 @@
 import asyncio
+import sqlite3
 import typing as T
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from weakref import WeakSet
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import SQLModel
 
@@ -40,6 +43,10 @@ from astrbot.core.db.stores.sessions import PlatformSessionStoreMixin
 from astrbot.core.db.stores.shares import ConversationShareStoreMixin
 from astrbot.core.db.stores.statistics import StatisticsStoreMixin
 from astrbot.core.db.stores.webchat import WebChatThreadStoreMixin
+
+SQLITE_WRITE_TIMEOUT = 30.0
+SQLITE_BUSY_TIMEOUT_MS = 30_000
+WRITE_TIMEOUT_MESSAGE = "Timed out acquiring the SQLite write transaction"
 
 
 class SQLiteDatabase(
@@ -82,7 +89,7 @@ class SQLiteDatabase(
             expire_on_commit=False,
         )
         self._active_sessions: WeakSet[AsyncSession] = WeakSet()
-        self._init_lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
         self.chat_usage_writer = ChatUsageWriter(self)
         self.inited = False
 
@@ -140,26 +147,106 @@ class SQLiteDatabase(
                 ledger row, so it is not a recognized pre-runner store and
                 guessing its shape could lose or corrupt rows.
         """
-        async with self._init_lock:
-            if self.inited:
-                return
-            legacy_path = self.legacy_db_path
-            if legacy_path is not None and await self._needs_legacy_import():
-                await import_legacy_main_database(
-                    self.engine, legacy_path, MAIN_MIGRATIONS
+        async with self._write_lock:
+            await self._initialize_schema()
+
+    async def _initialize_schema(self) -> None:
+        if self.inited:
+            return
+        legacy_path = self.legacy_db_path
+        if legacy_path is not None and await self._needs_legacy_import():
+            await import_legacy_main_database(self.engine, legacy_path, MAIN_MIGRATIONS)
+            await apply_runtime_pragmas(self.engine)
+        else:
+            if await self._has_user_rows() and not await self._ledger_has("main"):
+                raise MigrationError(
+                    f"{self.db_path} contains user rows but no 'main' "
+                    "migration ledger; it is not a recognized pre-runner "
+                    "main database. The supported pre-runner file is "
+                    "data_v4.db; restore a backup or start from an empty "
+                    "file instead",
                 )
-                await apply_runtime_pragmas(self.engine)
-            else:
-                if await self._has_user_rows() and not await self._ledger_has("main"):
-                    raise MigrationError(
-                        f"{self.db_path} contains user rows but no 'main' "
-                        "migration ledger; it is not a recognized pre-runner "
-                        "main database. The supported pre-runner file is "
-                        "data_v4.db; restore a backup or start from an empty "
-                        "file instead",
+            await initialize_sqlite_schema(self.engine)
+        self.inited = True
+
+    @asynccontextmanager
+    async def write_transaction(self) -> T.AsyncGenerator[AsyncSession]:
+        """Serialize writers before checking out a pooled connection.
+
+        Yields:
+            A session with the SQLite writer reservation held until commit or rollback.
+
+        Raises:
+            SQLAlchemyTimeoutError: The shared acquisition deadline expired.
+        """
+        if not self.inited:
+            async with self._write_lock:
+                if not self.inited:
+                    await self._initialize_schema()
+
+        last_error: list[OperationalError] = []
+        async with AsyncExitStack() as stack:
+            try:
+                async with asyncio.timeout(SQLITE_WRITE_TIMEOUT):
+                    await stack.enter_async_context(self._write_lock)
+                    session = await stack.enter_async_context(
+                        self._transaction_session()
                     )
-                await initialize_sqlite_schema(self.engine)
-            self.inited = True
+                    await self._begin_immediate(session, last_error)
+            except TimeoutError as exc:
+                cause = last_error[0] if last_error else exc
+                raise SQLAlchemyTimeoutError(WRITE_TIMEOUT_MESSAGE) from cause
+
+            yield session
+
+    @asynccontextmanager
+    async def _transaction_session(self) -> T.AsyncGenerator[AsyncSession]:
+        async with self.get_db() as session, session.begin():
+            yield session
+
+    async def _begin_immediate(
+        self, session: AsyncSession, last_error: list[OperationalError]
+    ) -> None:
+        """Retry only the SQLite writer reservation, never application work."""
+        connection = await session.connection()
+        delay = 0.01
+        busy_timeout_modified = False
+        unwinding = False
+        try:
+            # The acquisition deadline includes time already spent in the local queue.
+            await connection.exec_driver_sql("PRAGMA busy_timeout=0")
+            busy_timeout_modified = True
+            while True:
+                try:
+                    await connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    break
+                except OperationalError as exc:
+                    code = getattr(exc.orig, "sqlite_errorcode", None)
+                    if (
+                        exc.connection_invalidated
+                        or not isinstance(code, int)
+                        or not (
+                            (code & 0xFF) == sqlite3.SQLITE_BUSY
+                            or code == sqlite3.SQLITE_LOCKED_SHAREDCACHE
+                        )
+                    ):
+                        raise
+                    last_error[:] = [exc]
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 0.25)
+        except BaseException:
+            unwinding = True
+            raise
+        finally:
+            if busy_timeout_modified and not connection.invalidated:
+                try:
+                    await connection.exec_driver_sql(
+                        f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}"
+                    )
+                except BaseException:
+                    await connection.invalidate()
+                    if not unwinding:
+                        raise
 
     @asynccontextmanager
     async def get_db(self) -> T.AsyncGenerator[AsyncSession]:

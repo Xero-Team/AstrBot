@@ -8,7 +8,11 @@ from sqlmodel import col, delete, desc, or_, select, update
 from astrbot.core.auth.models import persist_capability_config_id
 from astrbot.core.auth.registry import dashboard_api_capability_specs
 from astrbot.core.db.po import ApiKey, AuthCapability
-from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
+from astrbot.core.db.stores.mixin import (
+    DatabaseStoreMixin,
+    store_session,
+    write_session,
+)
 
 
 async def _upsert_capability_in_session(
@@ -130,14 +134,12 @@ class ApiKeyStoreMixin(DatabaseStoreMixin):
 
     async def touch_api_key(self, key_id: str) -> None:
         """Update last_used_at of an API key."""
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                await session.execute(
-                    update(ApiKey)
-                    .where(col(ApiKey.key_id) == key_id)
-                    .values(last_used_at=datetime.now(UTC)),
-                )
+        async with write_session(self) as session:
+            await session.execute(
+                update(ApiKey)
+                .where(col(ApiKey.key_id) == key_id)
+                .values(last_used_at=datetime.now(UTC)),
+            )
 
     async def revoke_api_key(self, key_id: str) -> bool:
         """Revoke an API key."""

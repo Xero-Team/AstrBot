@@ -16,9 +16,9 @@ Download the model you want in LM Studio and start its local inference server.
 
 On AstrBot's **Providers** page, add a Provider source and select **OpenAI Chat Completions** or the LM Studio preset.
 
-Set `API Base URL` to `http://localhost:1234/v1`
+Set `API Base URL` to `http://127.0.0.1:1234/v1`
 
-Set `API Key` to `lm-studio`
+Set `API Key` to `lmstudio` by default
 
 > For users deploying AstrBot via Docker Desktop on Mac or Windows, set `API Base URL` to `http://host.docker.internal:1234/v1`.
 >

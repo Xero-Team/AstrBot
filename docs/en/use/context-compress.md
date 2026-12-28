@@ -18,6 +18,8 @@ After an upgrade, AstrBot ignores previous turn limits and truncation settings; 
 
 AstrBot checks the context before every Agent step. This includes the next model call after a tool finishes. Compression is triggered when the estimated context usage exceeds **82%** of the model's context window.
 
+When using Gemini's reported usage to decide whether to compress, AstrBot excludes separately reported internal thinking tokens. They still count toward model usage.
+
 The window size is resolved in this order:
 
 1. Use `max_context_tokens` from the model configuration.

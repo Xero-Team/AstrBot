@@ -13,6 +13,7 @@ that would keep writing to the host after their parent was stopped.
 
 import asyncio
 import codecs
+import contextlib
 import json
 import os
 import re
@@ -20,7 +21,7 @@ import sys
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -160,6 +161,77 @@ class CodingTaskResult:
     summary: dict = field(default_factory=dict)
 
 
+class _ProjectTurn:
+    """One external project's run-serialization slot."""
+
+    __slots__ = ("lock", "users")
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.users = 0
+
+
+_project_turns: dict[Path, _ProjectTurn] = {}
+
+
+@contextlib.asynccontextmanager
+async def _exclusive_project(
+    project_dir: Path | None,
+    deadline: float,
+    stop_requested: Callable[[], bool] | None = None,
+) -> AsyncIterator[bool]:
+    """Serialize runs whose artifact snapshots cover one external project.
+
+    Two delegations writing the same project at once have the same baseline
+    and finish with the same combined Git or modification-time delta, so each
+    would claim the other's files. Holding the project turn from the baseline
+    snapshot through artifact collection keeps every reported delta owned by
+    the run that produced it.
+
+    Args:
+        project_dir: The resolved external project directory, or ``None`` when
+            the run reports no project changes.
+        deadline: Event-loop time by which a waiting run must acquire its turn.
+        stop_requested: Polled while waiting so a withdrawn request stops
+            waiting for the turn.
+
+    Yields:
+        Whether the turn was acquired before ``deadline`` and before the
+        request was withdrawn.
+    """
+    if project_dir is None:
+        yield True
+        return
+    stop = stop_requested or (lambda: False)
+    turn = _project_turns.get(project_dir)
+    if turn is None:
+        turn = _ProjectTurn()
+        _project_turns[project_dir] = turn
+    turn.users += 1
+    acquired = False
+    try:
+        loop = asyncio.get_running_loop()
+        while not stop():
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(
+                    turn.lock.acquire(), min(STOP_POLL_SECONDS, remaining)
+                )
+            except TimeoutError:
+                continue
+            acquired = True
+            break
+        yield acquired
+    finally:
+        if acquired:
+            turn.lock.release()
+        turn.users -= 1
+        if turn.users == 0 and _project_turns.get(project_dir) is turn:
+            del _project_turns[project_dir]
+
+
 @dataclass(frozen=True, slots=True)
 class ArtifactBaseline:
     """What the writable root outside the task folder held before the run.
@@ -174,6 +246,11 @@ class ArtifactBaseline:
     # a work tree; ``None`` when it is not one.
     git_status: str | None = None
     git_head: str | None = None
+    # Bounded ``path -> (mtime_ns, size)`` snapshot for a plain project root.
+    # Comparing against it keeps a run from claiming files another run wrote
+    # just before this baseline, which the clock tolerance could otherwise
+    # include.
+    project_files: Mapping[str, tuple[int, int]] | None = None
 
 
 def workspace_root(profile: Mapping) -> Path:
@@ -297,7 +374,13 @@ async def _reaped(process: asyncio.subprocess.Process) -> bool:
 async def _terminate_guarded(
     tree: ProcessTree, process: asyncio.subprocess.Process, *streams: asyncio.Task
 ) -> None:
-    """Join the process tree and its log writers before propagating cancellation."""
+    """Join the process tree and its log writers before propagating cancellation.
+
+    Args:
+        tree: The process tree that owns the child and its descendants.
+        process: The launched child process to stop and reap.
+        *streams: Background drain and wait tasks to cancel and join.
+    """
 
     async def cleanup() -> None:
         for stream in streams:
@@ -443,7 +526,15 @@ async def _drain_stdout(
 async def _launch(
     tree: ProcessTree, invocation: CodingInvocation
 ) -> asyncio.subprocess.Process | None:
-    """Start only the configured agent, keeping startup errors out of the reply."""
+    """Start only the configured agent, keeping startup errors out of the reply.
+
+    Args:
+        tree: The process tree that should own the launched child.
+        invocation: The resolved command, working directory, and environment.
+
+    Returns:
+        The running child, or ``None`` when the command could not start.
+    """
     try:
         return await tree.spawn(
             *invocation.argv,
@@ -462,7 +553,16 @@ async def _wait_for_exit(
     tasks: list[asyncio.Task],
     stop_requested: Callable[[], bool],
 ) -> str:
-    """Wait for both launcher and inherited pipes under the caller's deadline."""
+    """Wait for both launcher and inherited pipes under the caller's deadline.
+
+    Args:
+        tasks: The child wait and stream-drain tasks that must all finish.
+        stop_requested: Polled while waiting so a withdrawn request ends early.
+
+    Returns:
+        ``STATUS_CANCELLED`` when the request was withdrawn, otherwise
+        ``STATUS_COMPLETED``.
+    """
     pending = set(tasks)
     while pending:
         if stop_requested():
@@ -513,7 +613,14 @@ async def _run_git(root: Path, *args: str) -> str | None:
 
 
 def _porcelain_paths(status: str) -> tuple[set[str], set[str]]:
-    """Separate present paths from deletions without stripping literal names."""
+    """Separate present paths from deletions without stripping literal names.
+
+    Args:
+        status: NUL-separated porcelain status output.
+
+    Returns:
+        Present and deleted project-relative path sets.
+    """
     present, deleted = set(), set()
     for record in status.split("\0"):
         if len(record) > 3:
@@ -529,6 +636,13 @@ async def _git_state(root: Path) -> tuple[str, str] | None:
     A work tree whose ``HEAD`` does not resolve yet is still one: a folder the
     operator just ran ``git init`` in has a status and an empty history, and the
     files the run writes there are reported by that status.
+
+    Args:
+        root: The directory that may be a Git work tree.
+
+    Returns:
+        The porcelain status and current HEAD, or ``None`` for a non-Git or
+        unreadable root.
     """
     if not (root / ".git").exists():
         return None
@@ -542,19 +656,76 @@ async def _git_state(root: Path) -> tuple[str, str] | None:
 
 
 async def snapshot_artifacts(project_dir: Path | None) -> ArtifactBaseline:
-    """Record what a run's writable root held before the run starts."""
+    """Record what a run's writable root held before the run starts.
+
+    Args:
+        project_dir: The resolved external project directory, or ``None``.
+
+    Returns:
+        The per-run baseline used later to isolate this run's project changes.
+    """
     started_at = time.time()
     if project_dir is None:
         return ArtifactBaseline(started_at=started_at)
     state = await _git_state(project_dir)
     if state is None:
-        return ArtifactBaseline(started_at=started_at)
+        files = (
+            await asyncio.to_thread(_project_file_states, project_dir)
+            if project_dir.is_dir()
+            else {}
+        )
+        return ArtifactBaseline(started_at=started_at, project_files=files)
     status, head = state
     return ArtifactBaseline(started_at=started_at, git_status=status, git_head=head)
 
 
+def _project_file_states(root: Path) -> dict[str, tuple[int, int]]:
+    """Snapshot a bounded plain project's files for per-run comparison.
+
+    Args:
+        root: The plain project directory to enumerate.
+
+    Returns:
+        A mapping of root-relative paths to ``(mtime_ns, size)``.
+    """
+    states: dict[str, tuple[int, int]] = {}
+    pending = [root]
+    remaining = MAX_SCANNED_ENTRIES
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not remaining:
+                        return states
+                    remaining -= 1
+                    if entry.name == ".git":
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        elif entry.is_file():
+                            relative = Path(entry.path).relative_to(root).as_posix()
+                            stat = entry.stat()
+                            states[relative] = (stat.st_mtime_ns, stat.st_size)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return states
+
+
 def _is_task_folder(folder: Path, workspace: Path) -> bool:
-    """Recognize our own folder and sibling runs in a shared project."""
+    """Recognize our own folder and sibling runs in a shared project.
+
+    Args:
+        folder: The candidate directory beside or inside the workspace.
+        workspace: The task folder of the run currently collecting artifacts.
+
+    Returns:
+        Whether ``folder`` is this run's workspace or another generated task
+        folder with a matching ``run.json``.
+    """
     if folder == workspace:
         return True
     # Only inspect generated names. A project's own TASK.md or run.json is
@@ -577,12 +748,28 @@ def _is_task_folder(folder: Path, workspace: Path) -> bool:
 
 
 def _scan_artifacts(
-    root: Path, since: float | None = None, workspace: Path | None = None
+    root: Path,
+    since: float | None = None,
+    workspace: Path | None = None,
+    baseline_files: Mapping[str, tuple[int, int]] | None = None,
 ) -> tuple[list[str], bool]:
     """Enumerate a bounded number of entries outside the event loop.
 
     The fresh task folder has no baseline. An operator-owned plain project
     folder only contributes files written since the run began.
+
+    Args:
+        root: The directory tree to enumerate.
+        since: Modification-time boundary for a plain project root, or
+            ``None`` for a task folder whose contents all belong to the run.
+        workspace: The current run's task folder, used to skip sibling runs
+            inside a shared workspace parent.
+        baseline_files: Per-run plain-project file state; a file is an
+            artifact when its path or ``(mtime_ns, size)`` state differs.
+
+    Returns:
+        A sorted list of root-relative artifact paths and whether the scan
+        stopped at ``MAX_SCANNED_ENTRIES``.
     """
     artifacts = []
     boundary = since - MTIME_TOLERANCE_SECONDS if since is not None else None
@@ -614,12 +801,23 @@ def _scan_artifacts(
                             ):
                                 continue
                             pending.append(child)
-                        elif entry.is_file() and (
-                            boundary is None or entry.stat().st_mtime >= boundary
-                        ):
-                            artifacts.append(
-                                Path(entry.path).relative_to(root).as_posix()
+                        elif entry.is_file():
+                            relative = Path(entry.path).relative_to(root).as_posix()
+                            stat = entry.stat()
+                            previous = (
+                                baseline_files.get(relative)
+                                if baseline_files is not None
+                                else None
                             )
+                            if previous == (stat.st_mtime_ns, stat.st_size):
+                                continue
+                            if (
+                                previous is None
+                                and boundary is not None
+                                and stat.st_mtime < boundary
+                            ):
+                                continue
+                            artifacts.append(relative)
                     except OSError:
                         continue
         except OSError:
@@ -628,7 +826,16 @@ def _scan_artifacts(
 
 
 async def _git_artifacts(root: Path, baseline: ArtifactBaseline) -> list[str] | None:
-    """Identify worktree changes and commits, excluding pre-existing edits."""
+    """Identify worktree changes and commits, excluding pre-existing edits.
+
+    Args:
+        root: The Git work tree to read.
+        baseline: The per-run snapshot taken before the agent started.
+
+    Returns:
+        Sorted changed project-relative paths, or ``None`` when ``root`` is not
+        a readable Git work tree.
+    """
     state = await _git_state(root)
     if state is None or baseline.git_status is None:
         return None
@@ -659,7 +866,17 @@ async def _git_artifacts(root: Path, baseline: ArtifactBaseline) -> list[str] | 
 
 
 def _exclude_task_paths(paths: list[str], project: Path, workspace: Path) -> list[str]:
-    """Filter Git's project-relative paths, reading each run summary at most once."""
+    """Filter Git's project-relative paths, reading each run summary at most once.
+
+    Args:
+        paths: Project-relative paths from Git.
+        project: The Git work tree root that owns the paths.
+        workspace: The current run's task folder.
+
+    Returns:
+        Paths outside sibling task folders, capped just above ``MAX_ARTIFACTS``
+        so the caller can report truncation.
+    """
     parent = workspace.parent.relative_to(project)
     prefix = parent.as_posix() + "/" if parent.parts else ""
 
@@ -685,7 +902,17 @@ async def collect_artifacts(
     workspace: Path,
     project_dir: Path | None = None,
 ) -> tuple[list[str], bool]:
-    """Return scoped display paths and whether either scan or the report was capped."""
+    """Return scoped display paths and whether either scan or the report was capped.
+
+    Args:
+        baseline: The per-run snapshot of the project root.
+        workspace: The task folder that belongs to this run.
+        project_dir: An additional external root the agent could write to.
+
+    Returns:
+        Root-scoped artifact display paths and whether the list or a scan hit
+        its bound.
+    """
     local, truncated = await asyncio.to_thread(_scan_artifacts, workspace)
     artifacts = [f"{workspace.name}/{path}" for path in local[: MAX_ARTIFACTS + 1]]
     # A project inside the task folder has already been scanned. If the
@@ -699,7 +926,11 @@ async def collect_artifacts(
         changed = await _git_artifacts(project_dir, baseline)
         if changed is None:
             changed, limited = await asyncio.to_thread(
-                _scan_artifacts, project_dir, baseline.started_at, workspace
+                _scan_artifacts,
+                project_dir,
+                baseline.started_at,
+                workspace,
+                baseline.project_files,
             )
             truncated |= limited
         elif workspace.is_relative_to(project_dir):
@@ -798,112 +1029,140 @@ async def run_coding_task(
     adapter = adapter_for(str(agent.get("type", "")))
     stdout_snapshot: list[str] = []
     streams: list[asyncio.Task] = []
+    project_guard = (
+        project_path
+        if project_path is not None and not project_path.is_relative_to(workspace)
+        else None
+    )
     try:
-        with (workspace / OUTPUT_LOG_NAME).open("w", encoding="utf-8") as log:
-            budget = asyncio.timeout_at(deadline)
-            try:
-                async with budget:
-                    write_task_file(workspace, task)
-                    invocation = build_invocation(agent, workspace=workspace)
-                    baseline = await snapshot_artifacts(project_path)
-                    await tree.arm()
-                    if is_stopped():
-                        status = STATUS_CANCELLED
-                    elif loop.time() >= deadline:
+        async with _exclusive_project(project_guard, deadline, is_stopped) as acquired:
+            with (workspace / OUTPUT_LOG_NAME).open("w", encoding="utf-8") as log:
+                if acquired:
+                    budget = asyncio.timeout_at(deadline)
+                    try:
+                        async with budget:
+                            write_task_file(workspace, task)
+                            invocation = build_invocation(agent, workspace=workspace)
+                            baseline = await snapshot_artifacts(project_path)
+                            await tree.arm()
+                            if is_stopped():
+                                status = STATUS_CANCELLED
+                            elif loop.time() >= deadline:
+                                status = STATUS_TIMED_OUT
+                            elif (process := await _launch(tree, invocation)) is None:
+                                status = STATUS_FAILED
+                            else:
+                                stdout = _drain_stdout(
+                                    process.stdout,
+                                    log,
+                                    adapter=adapter,
+                                    observer=observer,
+                                    snapshot=stdout_snapshot,
+                                )
+                                streams.append(asyncio.create_task(stdout))
+                                streams.append(
+                                    asyncio.create_task(_drain(process.stderr, log))
+                                )
+                                streams.append(
+                                    asyncio.create_task(
+                                        _write_stdin(process, task.encode("utf-8"))
+                                    )
+                                )
+                                streams.append(asyncio.create_task(process.wait()))
+                                status = await _wait_for_exit(streams, is_stopped)
+                    except TimeoutError:
+                        if not budget.expired():
+                            raise
                         status = STATUS_TIMED_OUT
-                    elif (process := await _launch(tree, invocation)) is None:
-                        status = STATUS_FAILED
-                    else:
-                        stdout = _drain_stdout(
-                            process.stdout,
-                            log,
-                            adapter=adapter,
-                            observer=observer,
-                            snapshot=stdout_snapshot,
-                        )
-                        streams.append(asyncio.create_task(stdout))
-                        streams.append(asyncio.create_task(_drain(process.stderr, log)))
-                        streams.append(
-                            asyncio.create_task(
-                                _write_stdin(process, task.encode("utf-8"))
-                            )
-                        )
-                        streams.append(asyncio.create_task(process.wait()))
-                        status = await _wait_for_exit(streams, is_stopped)
-            except TimeoutError:
-                if not budget.expired():
-                    raise
-                status = STATUS_TIMED_OUT
-            finally:
-                # The work budget has ended. Reap the tree and join outstanding
-                # writers before closing their log or publishing a terminal state.
-                if process is not None:
-                    await _terminate_guarded(tree, process, *streams)
+                    finally:
+                        # The work budget has ended. Reap the tree and join
+                        # outstanding writers before closing their log or
+                        # publishing a terminal state.
+                        if process is not None:
+                            await _terminate_guarded(tree, process, *streams)
+                else:
+                    status = STATUS_CANCELLED if is_stopped() else STATUS_TIMED_OUT
 
-        exit_code = process.returncode if process is not None else None
-        stdout_text = "".join(stdout_snapshot)
-        last_message = ""
-        last_message_path = workspace / LAST_MESSAGE_NAME
-        if process is not None and last_message_path.is_file():
-            last_message = last_message_path.read_text(
-                encoding="utf-8", errors="replace"
+            exit_code = process.returncode if process is not None else None
+            stdout_text = "".join(stdout_snapshot)
+            last_message = ""
+            last_message_path = workspace / LAST_MESSAGE_NAME
+            if process is not None and last_message_path.is_file():
+                last_message = last_message_path.read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            detail = ""
+            if status == STATUS_TIMED_OUT:
+                detail = (
+                    f"The coding agent ran longer than {timeout_seconds}s "
+                    f"({timeout_source}). Output may be incomplete."
+                )
+                detail += _stall_hint(agent)
+            elif status == STATUS_CANCELLED:
+                detail = "The coding agent was stopped."
+            elif process is None:
+                detail = "The coding agent could not be started."
+            elif exit_code != 0:
+                detail = f"The coding agent exited with code {exit_code}."
+                status = STATUS_FAILED
+            artifacts = []
+            if baseline is not None and process is not None:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    detail = (
+                        f"{detail} Artifact collection skipped at the deadline."
+                    ).strip()
+                else:
+                    try:
+                        async with asyncio.timeout(remaining):
+                            artifacts, truncated = await collect_artifacts(
+                                baseline, workspace, project_path
+                            )
+                    except TimeoutError:
+                        artifacts = []
+                        detail = (
+                            f"{detail} Artifact collection stopped at the deadline."
+                        ).strip()
+                    else:
+                        if truncated:
+                            detail = f"{detail} Artifact list truncated.".strip()
+            if adapter is not None and adapter.skipped_oversized_line:
+                # Do not replay the discarded line or earlier progress from the
+                # raw tail. A later valid message or Codex's own final file wins.
+                stdout_text = ""
+                detail = (
+                    f"{detail} Oversized output skipped. "
+                    "Output and usage may be incomplete."
+                ).strip()
+            output_text = adapter.final_text if adapter is not None else ""
+            if not output_text:
+                output_text = agent_result_text(agent, stdout_text, last_message)
+            elif str(agent.get("type", "")) == "codex" and last_message.strip():
+                output_text = last_message.strip()
+            summary = observer.finish(
+                status=status,
+                exit_code=exit_code,
+                artifacts=artifacts,
+                detail=detail,
+                latest_action=output_text or detail or status,
             )
-        detail = ""
-        if status == STATUS_TIMED_OUT:
-            detail = (
-                f"The coding agent ran longer than {timeout_seconds}s "
-                f"({timeout_source}). Output may be incomplete."
+            detail = str(summary.get("detail", detail))
+            return CodingTaskResult(
+                status=status,
+                exit_code=exit_code,
+                workspace=workspace,
+                artifacts=artifacts,
+                output=truncate_output(
+                    output_text,
+                    int(agent.get("max_output_chars", 0)) or 1,
+                ),
+                detail=detail,
+                run_id=observer.run_id,
+                event_count=observer.events,
+                tool_call_count=observer.tool_calls,
+                usage=dict(observer.usage),
+                summary=summary,
             )
-            detail += _stall_hint(agent)
-        elif status == STATUS_CANCELLED:
-            detail = "The coding agent was stopped."
-        elif process is None:
-            detail = "The coding agent could not be started."
-        elif exit_code != 0:
-            detail = f"The coding agent exited with code {exit_code}."
-            status = STATUS_FAILED
-        artifacts = []
-        if baseline is not None and process is not None:
-            artifacts, truncated = await collect_artifacts(
-                baseline, workspace, project_path
-            )
-            if truncated:
-                detail = f"{detail} Artifact list truncated.".strip()
-        if adapter is not None and adapter.skipped_oversized_line:
-            # Do not replay the discarded line or earlier progress from the
-            # raw tail. A later valid message or Codex's own final file wins.
-            stdout_text = ""
-            detail = (
-                f"{detail} Oversized output skipped. Output and usage may be incomplete."
-            ).strip()
-        output_text = adapter.final_text if adapter is not None else ""
-        if not output_text:
-            output_text = agent_result_text(agent, stdout_text, last_message)
-        elif str(agent.get("type", "")) == "codex" and last_message.strip():
-            output_text = last_message.strip()
-        summary = observer.finish(
-            status=status,
-            exit_code=exit_code,
-            artifacts=artifacts,
-            detail=detail,
-            latest_action=output_text or detail or status,
-        )
-        return CodingTaskResult(
-            status=status,
-            exit_code=exit_code,
-            workspace=workspace,
-            artifacts=artifacts,
-            output=truncate_output(
-                output_text,
-                int(agent.get("max_output_chars", 0)) or 1,
-            ),
-            detail=detail,
-            run_id=observer.run_id,
-            event_count=observer.events,
-            tool_call_count=observer.tool_calls,
-            usage=dict(observer.usage),
-            summary=summary,
-        )
     except asyncio.CancelledError:
         if observer.finished_at is None:
             observer.finish(

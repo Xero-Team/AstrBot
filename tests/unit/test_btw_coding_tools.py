@@ -177,6 +177,9 @@ Path("same.txt").write_text("task")
     assert str(tmp_path) not in reply
     if status == "timed_out":
         assert source in delegation.detail
+        # The child writes at 1.5s; wait past that before checking that the
+        # stopped or timed-out tree left no files behind.
+        await asyncio.sleep(1.5)
         assert not list(project.iterdir())
         assert not (folder / "same.txt").exists()
         return

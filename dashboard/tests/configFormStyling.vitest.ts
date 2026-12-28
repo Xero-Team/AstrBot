@@ -26,4 +26,31 @@ describe('provider configuration form styling', () => {
       expect(text, file).toContain('@/styles/config-form.css');
     }
   });
+
+  it('shares the provider-config layout between chat and legacy provider tabs', async () => {
+    const page = await source('src/views/ProviderPage.vue');
+    const body = await source(
+      'src/components/provider/ProviderChatCompletionBody.vue',
+    );
+
+    for (const [file, text] of [
+      ['src/views/ProviderPage.vue', page],
+      ['src/components/provider/ProviderChatCompletionBody.vue', body],
+    ]) {
+      expect(text, file).toContain('@/styles/provider-config.css');
+      expect(text, file).not.toContain('.provider-config-header {');
+      expect(text, file).not.toContain('.provider-config-body {');
+    }
+
+    const styles = await source('src/styles/provider-config.css');
+    for (const selector of [
+      '.provider-config-shell {',
+      '.provider-config-header {',
+      '.provider-config-identity {',
+      '.provider-config-body {',
+      '.provider-section {',
+    ]) {
+      expect(styles).toContain(selector);
+    }
+  });
 });

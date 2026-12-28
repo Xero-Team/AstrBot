@@ -252,6 +252,7 @@ class BackupService:
             if not os.path.isfile(file_path):
                 continue
 
+            stat: os.stat_result | None = None
             try:
                 with open(file_path, "rb") as archive_file:
                     with zipfile.ZipFile(archive_file, "r") as archive:
@@ -265,14 +266,15 @@ class BackupService:
                     # Use metadata from the same open file as the manifest.
                     # A path replacement during the scan must not mix metadata
                     # from a different archive into this row.
-                    stat = os.fstat(archive_file.fileno())
+                    file_stat = os.fstat(archive_file.fileno())
                     path_stat = os.stat(file_path)
-                    if (stat.st_dev, stat.st_ino) != (
+                    if (file_stat.st_dev, file_stat.st_ino) != (
                         path_stat.st_dev,
                         path_stat.st_ino,
                     ):
                         logger.debug(f"Backup file changed while listing: {filename}")
                         continue
+                    stat = file_stat
             except FileNotFoundError:
                 # The archive disappeared during the scan; skip this row.
                 logger.debug(f"Backup file vanished while listing: {filename}")
@@ -281,7 +283,7 @@ class BackupService:
                 logger.debug("读取备份 manifest 失败: %s", safe_error("", exc))
                 manifest = None
 
-            if manifest is None:
+            if manifest is None or stat is None:
                 logger.debug(f"跳过无效备份文件: {filename}")
                 continue
 

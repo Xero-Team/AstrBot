@@ -12,7 +12,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, type Ref, useAttrs } from 'vue';
+import { computed, inject, type Ref, unref, useAttrs } from 'vue';
 import { CodeBlockNode, type CodeBlockNodeProps } from 'markstream-vue';
 import { copyToClipboard } from '@/utils/clipboard';
 import { isFenceLanguageSettled } from '@/utils/shikiLimitedBundle';
@@ -39,12 +39,7 @@ async function writeCodeToClipboard(code: string) {
 
 const injectedIsDark = inject<Ref<boolean> | boolean>('isDark');
 const effectiveIsDark = computed(
-  () =>
-    props.isDark ??
-    (injectedIsDark instanceof Object && 'value' in injectedIsDark
-      ? injectedIsDark.value
-      : injectedIsDark) ??
-    false,
+  () => props.isDark ?? unref(injectedIsDark) ?? false,
 );
 
 const attrs = useAttrs();

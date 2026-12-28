@@ -66,10 +66,10 @@ The reproducible development/CI baseline is:
 
 | Tool                | Baseline and source of truth                                                 |
 | ------------------- | ---------------------------------------------------------------------------- |
-| Python              | 3.15.0 in `.python-version`, CI, and `Dockerfile`; project floor is `>=3.15` |
-| Node.js             | 26.11.1 in `.nvmrc`, CI, and `Dockerfile`                                    |
-| root npm            | 12.2.0 in the root `package.json` `packageManager` field                     |
-| Dashboard/docs pnpm | 12.11.2 in their `package.json` `packageManager` fields                      |
+| Python              | 3.15.3 in `.python-version`, CI, and `Dockerfile`; project floor is `>=3.15` |
+| Node.js             | 26.15.1 in `.nvmrc`, CI, and `Dockerfile`                                    |
+| root npm            | 12.2.3 in the root `package.json` `packageManager` field                     |
+| Dashboard/docs pnpm | 12.31.0 in their `package.json` `packageManager` fields                      |
 | Python manager      | `uv` (required, currently not patch-pinned)                                  |
 
 Use the globally installed `npm` and `pnpm` commands. Workflows may instead use a
@@ -77,8 +77,8 @@ commit-pinned package-manager setup action and invoke its installed binary
 directly. A toolchain upgrade must update every matching declaration,
 workflow, image build, and lockfile in the same change. CI installs
 `shellcheck` from the distro plus pinned `shfmt`/`hadolint` downloads
-(`shfmt` 3.13.1, `hadolint` 2.14.0), while the image pins its own
-`SHFMT_VERSION` 3.14.1 / `HADOLINT_VERSION` 2.15.1. Those two native-tool pins
+(`shfmt` 3.15.0, `hadolint` 2.18.0), while the image pins its own
+`SHFMT_VERSION` 3.15.0 / `HADOLINT_VERSION` 2.18.0. Those two native-tool pins
 are independent by design; check both when either is upgraded and do not
 describe them as already aligned.
 
@@ -90,7 +90,7 @@ make bootstrap
 ```
 
 `make doctor` is strict. It checks Python 3.15.x, `uv`, Node 26.x, and
-pnpm 12.11.x; on POSIX it also requires `shellcheck`, `shfmt`, and `hadolint`.
+pnpm 12.31.x; on POSIX it also requires `shellcheck`, `shfmt`, and `hadolint`.
 Docker is optional. Windows additionally needs GNU Make and PowerShell 7, while
 `check-ps` needs PSScriptAnalyzer; `doctor` does not currently validate those
 three items. `make bootstrap` installs the locked Python development
@@ -416,8 +416,8 @@ checksum fails startup.
   `session_bridge*` transport), `provider/`, `config/`, `message/`,
   `knowledge_base/`, `conversation_mgr.py`, `memory/`, `cron/`, `skills/`,
   `astr_agent_runtime/computer/` (with `process_sandbox/` for
-  bubblewrap/Seatbelt/seccomp plus `fs_policy.py`, `network.py`, and an
-  in-process egress `proxy.py`), `tools/`,
+  bubblewrap/Seatbelt/seccomp/Windows AppContainer plus `fs_policy.py`,
+  `network.py`, and an in-process egress `proxy.py`), `tools/`,
   `webchat/` (request-scoped chat runs), `observability/` (metrics and trace
   runtime), `auth/` (unified `AuthorizationService` for admission and
   preflight), `command/` (command binder and engine, exported through

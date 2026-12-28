@@ -85,8 +85,7 @@
             :href="currentTabDocsHref"
             target="_blank"
             rel="noopener noreferrer"
-            >{{ tm('help.documentation') }}</a
-          >{{ tm('help.helpSuffix') }}
+            >{{ tm('help.documentation') }}</a>{{ tm('help.helpSuffix') }}
         </small>
       </div>
     </main>

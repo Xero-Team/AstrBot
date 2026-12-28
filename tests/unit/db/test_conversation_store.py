@@ -192,6 +192,74 @@ async def test_get_filtered_conversations_supports_unicode_and_literal_wildcards
 
 
 @pytest.mark.asyncio
+async def test_get_filtered_conversations_treats_search_wildcards_and_webchat_session_suffixes_literally(
+    temp_db: SQLiteDatabase,
+):
+    for cid, name, progress in [
+        ("doc_id", "file_name", "100%"),
+        ("docXid", "fileXname", "1000"),
+    ]:
+        session_id = f"session-{name}"
+        await temp_db.create_platform_session(
+            creator="user",
+            session_id=session_id,
+            display_name=f"Upload {progress}",
+        )
+        await temp_db.create_conversation(
+            cid=cid,
+            platform_id="webchat",
+            user_id=f"webchat:FriendMessage:webchat!user!{session_id}",
+            title=f"Report {progress}",
+            content=[
+                {"role": "user", "content": rf"Open {name} at C:\{progress}"},
+                {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": f'路径 "{name}"'}],
+                },
+            ],
+        )
+
+    for filters in [
+        {"keyword_query": "open file_name"},
+        {"keyword_query": r"C:\100%"},
+        {"keyword_query": '路径 "file_name"'},
+        {"keyword_query": "Report 100%"},
+        {"keyword_query": "Upload 100%"},
+        {"search_query": "doc_id", "platform_ids": ["webchat", "qq"]},
+        {"umo_query": "file_name"},
+    ]:
+        matches, total = await temp_db.get_filtered_conversations(**filters)
+        assert total == 1, filters
+        assert [item.conversation_id for item in matches] == ["doc_id"]
+
+    await temp_db.create_platform_session(
+        creator="user",
+        session_id="sess_1",
+        display_name="Only First Session",
+    )
+    await temp_db.create_conversation(
+        cid="suffix-match",
+        platform_id="webchat",
+        user_id="webchat:FriendMessage:webchat!user!sess_1",
+        title="first",
+        content=[{"role": "user", "content": "neutral"}],
+    )
+    await temp_db.create_conversation(
+        cid="suffix-decoy",
+        platform_id="webchat",
+        user_id="webchat:FriendMessage:webchat!user!sessX1",
+        title="second",
+        content=[{"role": "user", "content": "neutral"}],
+    )
+
+    suffix_matches, suffix_total = await temp_db.get_filtered_conversations(
+        search_query="Only First Session"
+    )
+    assert suffix_total == 1
+    assert [item.conversation_id for item in suffix_matches] == ["suffix-match"]
+
+
+@pytest.mark.asyncio
 async def test_get_filtered_conversations_supports_keyword_umo_sort_and_session_groups(
     temp_db: SQLiteDatabase,
 ):

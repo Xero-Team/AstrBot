@@ -1590,10 +1590,15 @@ onBeforeUnmount(() => {
 
 .detail-link {
   align-items: center;
+  background: transparent;
+  border: 0;
   color: rgb(var(--v-theme-primary));
+  cursor: pointer;
   display: inline-flex;
+  font: inherit;
   gap: 6px;
   max-width: 100%;
+  padding: 0;
 }
 
 .detail-link span {

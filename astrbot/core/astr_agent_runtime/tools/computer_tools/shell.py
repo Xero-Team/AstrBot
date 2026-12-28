@@ -14,10 +14,10 @@ from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from ..registry import builtin_tool
 from .fs import _read_allowed_roots, _write_allowed_roots
 from .util import (
-    LOCAL_NETWORK_POLICY_NOTICE,
     check_local_execution_permission,
     get_local_permission_policy,
     is_local_runtime,
+    local_policy_failure_notice,
     workspace_root,
 )
 
@@ -157,20 +157,14 @@ class ExecuteShellTool(FunctionTool):
                 yield_time_ms=0 if background else yield_time_ms,
                 allowed_root=str(current_workspace_root),
             )
-            if (
-                local_policy
-                and not local_policy.allow_network
-                and _shell_failed(result)
-            ):
-                result = {"policy_notice": LOCAL_NETWORK_POLICY_NOTICE, **result}
+            notice = local_policy_failure_notice(local_policy)
+            if notice and _shell_failed(result):
+                result = {"policy_notice": notice, **result}
             return json.dumps(result, ensure_ascii=False)
         except Exception as e:
             detail = str(e) or type(e).__name__
-            suffix = (
-                f"\n{LOCAL_NETWORK_POLICY_NOTICE}"
-                if local_policy and not local_policy.allow_network
-                else ""
-            )
+            notice = local_policy_failure_notice(local_policy)
+            suffix = f"\n{notice}" if notice else ""
             return f"Error executing command: {detail}{suffix}"
 
 
@@ -299,22 +293,16 @@ class ShellSessionTool(FunctionTool):
                     )
                 else:
                     return f"Error managing shell session: unsupported action {action}."
-            if (
-                local_policy
-                and not local_policy.allow_network
-                and _shell_failed(result)
-            ):
-                result = {"policy_notice": LOCAL_NETWORK_POLICY_NOTICE, **result}
+            notice = local_policy_failure_notice(local_policy)
+            if notice and _shell_failed(result):
+                result = {"policy_notice": notice, **result}
             return json.dumps(result, ensure_ascii=False)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             detail = str(exc) or type(exc).__name__
-            suffix = (
-                f"\n{LOCAL_NETWORK_POLICY_NOTICE}"
-                if local_policy and not local_policy.allow_network
-                else ""
-            )
+            notice = local_policy_failure_notice(local_policy)
+            suffix = f"\n{notice}" if notice else ""
             return f"Error managing shell session: {detail}{suffix}"
 
 

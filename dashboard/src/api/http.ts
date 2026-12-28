@@ -45,8 +45,18 @@ function hasAxiosHeader(
 }
 
 function attachAxiosHeaders(config: InternalAxiosRequestConfig) {
+  let rawUrl: string;
   try {
-    const requestUrl = new URL(axios.getUri(config), window.location.href);
+    rawUrl = axios.getUri(config);
+  } catch {
+    if (!config.url && !config.baseURL) {
+      rawUrl = window.location.href;
+    } else {
+      return config;
+    }
+  }
+  try {
+    const requestUrl = new URL(rawUrl, window.location.href);
     if (requestUrl.origin !== window.location.origin) {
       return config;
     }

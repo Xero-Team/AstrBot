@@ -36,6 +36,7 @@ class WebChatRun:
     session_id: str
     username: str
     back_queue: asyncio.Queue[Any]
+    client_request_id: str | None = None
     kind: str = "request"
     task: asyncio.Task[None] | None = None
     status: str = "running"
@@ -58,6 +59,7 @@ class WebChatRunCoordinator:
     def __init__(self, queue_manager: WebChatQueueManager) -> None:
         self._queue_manager = queue_manager
         self._runs: dict[str, WebChatRun] = {}
+        self._client_runs: dict[str, WebChatRun] = {}
         self._run_ids_by_session: dict[str, dict[str, None]] = {}
 
     @property
@@ -71,6 +73,7 @@ class WebChatRunCoordinator:
         session_id: str,
         username: str,
         request_id: str | None = None,
+        client_request_id: str | None = None,
         kind: str = "request",
     ) -> WebChatRun:
         """Create and index a run before input can reach the platform adapter.
@@ -79,6 +82,8 @@ class WebChatRunCoordinator:
             session_id: WebChat conversation or session identifier.
             username: Request owner passed to the adapter.
             request_id: Optional transport-provided request identifier.
+            client_request_id: Optional client correlation identifier that must
+                be unique among active runs without becoming the queue key.
             kind: Human-readable request category used for diagnostics.
 
         Returns:
@@ -88,8 +93,19 @@ class WebChatRunCoordinator:
             DuplicateWebChatRunError: If the identifier is already active.
         """
         resolved_request_id = str(request_id or uuid4())
-        if resolved_request_id in self._runs:
+        resolved_client_request_id = (
+            str(client_request_id) if client_request_id is not None else None
+        )
+        if (
+            resolved_request_id in self._runs
+            or resolved_request_id in self._client_runs
+        ):
             raise DuplicateWebChatRunError(resolved_request_id)
+        if resolved_client_request_id is not None and (
+            resolved_client_request_id in self._runs
+            or resolved_client_request_id in self._client_runs
+        ):
+            raise DuplicateWebChatRunError(resolved_client_request_id)
 
         back_queue = self._queue_manager.get_or_create_back_queue(
             resolved_request_id,
@@ -100,9 +116,12 @@ class WebChatRunCoordinator:
             session_id=session_id,
             username=username,
             back_queue=back_queue,
+            client_request_id=resolved_client_request_id,
             kind=kind,
         )
         self._runs[resolved_request_id] = run
+        if resolved_client_request_id is not None:
+            self._client_runs[resolved_client_request_id] = run
         self._run_ids_by_session.setdefault(session_id, {})[resolved_request_id] = None
         return run
 
@@ -224,18 +243,19 @@ class WebChatRunCoordinator:
         """Receive the next result belonging to one request.
 
         Results incorrectly addressed to another request are ignored without
-        affecting that other run.  ``None`` is returned for a timeout or an
-        empty/non-dict queue item.
+        affecting that other run.  ``None`` is returned for a timeout, an
+        empty/non-dict queue item, or a closed response queue.
         """
         self._require_active(run)
         try:
             if wait_seconds is None:
-                item = await run.back_queue.get()
+                ok, item = await self._queue_manager.get_back_queue(run.back_queue)
             else:
-                item = await asyncio.wait_for(
-                    run.back_queue.get(), timeout=wait_seconds
-                )
+                async with asyncio.timeout(wait_seconds):
+                    ok, item = await self._queue_manager.get_back_queue(run.back_queue)
         except TimeoutError:
+            return None
+        if not ok:
             return None
 
         if not isinstance(item, dict):
@@ -245,6 +265,10 @@ class WebChatRunCoordinator:
             return None
         self.observe_result(run, item)
         return item
+
+    def is_stream_closed(self, run: WebChatRun) -> bool:
+        """Return whether the run's response queue was closed and drained."""
+        return self._queue_manager.is_back_queue_closed(run.back_queue)
 
     def observe_result(self, run: WebChatRun, result: dict[str, Any]) -> None:
         """Record transport-neutral protocol state without changing payloads."""
@@ -306,18 +330,27 @@ class WebChatRunCoordinator:
             if request_id in self._runs
         ]
 
-    async def close_run(self, run: WebChatRun) -> None:
-        """Remove one run's queue and indexes exactly once."""
+    def close_run_now(self, run: WebChatRun) -> None:
+        """Remove one run's queue and indexes synchronously, idempotently."""
         if self._runs.get(run.request_id) is not run:
             return
 
         self._runs.pop(run.request_id, None)
+        if (
+            run.client_request_id is not None
+            and self._client_runs.get(run.client_request_id) is run
+        ):
+            self._client_runs.pop(run.client_request_id, None)
         run_ids = self._run_ids_by_session.get(run.session_id)
         if run_ids is not None:
             run_ids.pop(run.request_id, None)
             if not run_ids:
                 self._run_ids_by_session.pop(run.session_id, None)
         self._queue_manager.remove_back_queue(run.request_id)
+
+    async def close_run(self, run: WebChatRun) -> None:
+        """Remove one run's queue and indexes exactly once."""
+        self.close_run_now(run)
 
     async def close_session(
         self,
@@ -335,6 +368,9 @@ class WebChatRunCoordinator:
                 removed.  Use this only when the conversation itself is deleted.
         """
         runs = self.get_session_runs(session_id)
+        if remove_input_queue:
+            for run in runs:
+                self._queue_manager.mark_back_queue_deleted(run.back_queue)
         tasks = [
             run.task
             for run in runs

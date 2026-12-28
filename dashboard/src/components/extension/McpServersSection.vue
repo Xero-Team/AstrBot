@@ -1011,8 +1011,14 @@ onUnmounted(() => {
 
 .mcp-server-tools__button {
   align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
   color: rgba(var(--v-theme-on-surface), 0.62);
+  cursor: pointer;
   display: inline-flex;
+  font: inherit;
+  padding: 0;
   text-decoration: underline;
 }
 

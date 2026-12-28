@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
+import botpy.errors
 import pytest
 import pytest_asyncio
 
@@ -60,6 +61,32 @@ async def test_qq_login_recovers_after_transient_and_empty_responses(
 
     assert adapter.status == PlatformStatus.RUNNING
     assert adapter.last_error is None
+
+
+@pytest.mark.asyncio
+async def test_qq_login_records_redacted_transient_error(adapter, monkeypatch):
+    monkeypatch.setattr(qq, "LOGIN_RETRY_DELAY", 0)
+    secret_url = "https://api.sgroup.qq.com/gateway/bot"
+    secret_token = "QQBot secret-token-123"
+    monkeypatch.setattr(
+        adapter.client,
+        "start",
+        AsyncMock(
+            side_effect=[
+                botpy.errors.ServerError(f"{secret_url} authorization: {secret_token}"),
+                RuntimeError("non-retryable failure"),
+            ]
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="non-retryable failure"):
+        await asyncio.wait_for(adapter.run(), timeout=1)
+
+    recorded = adapter.get_stats()["last_error"]["message"]
+    assert secret_url not in recorded
+    assert secret_token not in recorded
+    assert "secret-token-123" not in recorded
+    assert "[REDACTED" in recorded
 
 
 @pytest.mark.asyncio

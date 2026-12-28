@@ -6,11 +6,11 @@
   },
   "devDependencies": {
     "@vscode/markdown-it-katex": "^1.1.2",
-    "katex": "0.19.1",
+    "katex": "0.19.4",
     "vitepress": "^1.6.4"
   },
   "dependencies": {
-    "vue": "^3.5.44"
+    "vue": "^3.5.48"
   },
-  "packageManager": "pnpm@12.11.2+sha512.25a51652a196785af5f28bda6dfe8dc582ebefa4ac1d180221ce1390231c5fb76637822ea4b6e4633ce74acdcb0a77f725af11bad38177fdeddaee818a955cb9"
+  "packageManager": "pnpm@12.31.0+sha512.90cdfee8c65ef9820815252693b0ca14d16bb15283fb5729d82b37dc33c46f69a0dc2539c0cca8a7f737a5a1e20a351d630611ce0809504f824daa7e36f4b9d0"
 }

@@ -1102,7 +1102,10 @@ defineExpose({ getCurrentSelection });
   padding: 0 8px;
   border: 1px solid rgba(var(--v-theme-on-surface), 0.16);
   border-radius: 10px;
+  background: transparent;
   color: rgb(var(--v-theme-on-surface));
+  cursor: pointer;
+  font-family: inherit;
   font-size: 12px;
 }
 

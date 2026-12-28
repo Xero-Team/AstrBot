@@ -158,16 +158,8 @@ def is_recoverable_image_error(error: Exception) -> bool:
     )
 
 
-@dataclass(slots=True)
-class _MediaDataFields:
-    """Keep the public constructor, equality and serialization based on raw data."""
-
-    base64_data: str
-    mime_type: str
-    format: str | None = None
-
-
-class ResolvedMediaData(_MediaDataFields):
+@dataclass(slots=True, init=False)
+class ResolvedMediaData:
     """Base64 media bytes plus the metadata needed by provider payloads.
 
     Attributes:
@@ -176,7 +168,19 @@ class ResolvedMediaData(_MediaDataFields):
         format: Optional normalized media format, such as ``wav`` for audio.
     """
 
-    __slots__ = ("_data",)
+    _data: str = field(repr=False)
+    mime_type: str
+    format: str | None = None
+
+    def __init__(
+        self,
+        base64_data: str,
+        mime_type: str,
+        format: str | None = None,
+    ) -> None:
+        self._data = base64_data
+        self.mime_type = mime_type
+        self.format = format
 
     @property
     def base64_data(self) -> str:

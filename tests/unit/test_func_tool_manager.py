@@ -12,6 +12,9 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools.shell import (
     ExecuteShellTool,
     ShellSessionTool,
 )
+from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
+    get_local_permission_policy,
+)
 from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
 from astrbot.core.astr_agent_runtime.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
 from astrbot.core.auth.models import Role
@@ -462,7 +465,8 @@ def _local_shell_tool_context(
     [
         ("off", 0, False),
         ("off", 1, True),
-        ("unrestricted", 1, False),
+        ("allowlist", 1, True),
+        ("unrestricted", 1, True),
     ],
 )
 async def test_execute_shell_reports_network_policy_only_on_failure(
@@ -488,9 +492,12 @@ async def test_execute_shell_reports_network_policy_only_on_failure(
     success = json.loads(
         await ExecuteShellTool().call(context, command="echo done", timeout=10)
     )
+    policy = get_local_permission_policy(context)
+    assert policy.requires_sandbox
+    notice = policy.network_notice
     assert success["exit_code"] == exit_code
     if expect_notice:
-        assert success["policy_notice"] == shell_tools.LOCAL_NETWORK_POLICY_NOTICE
+        assert success["policy_notice"] == notice
     else:
         assert "policy_notice" not in success
 
@@ -498,10 +505,7 @@ async def test_execute_shell_reports_network_policy_only_on_failure(
         LocalShellComponent, "exec_managed", AsyncMock(side_effect=RuntimeError("boom"))
     )
     error = await ExecuteShellTool().call(context, command="echo done", timeout=10)
-    expected_suffix = (
-        f"\n{shell_tools.LOCAL_NETWORK_POLICY_NOTICE}" if network_mode == "off" else ""
-    )
-    assert error == f"Error executing command: boom{expected_suffix}"
+    assert error == f"Error executing command: boom\n{notice}"
 
 
 @pytest.mark.asyncio
@@ -510,7 +514,8 @@ async def test_execute_shell_reports_network_policy_only_on_failure(
     [
         ("off", "completed", 0, False),
         ("off", "failed", 1, True),
-        ("unrestricted", "failed", 1, False),
+        ("allowlist", "failed", 1, True),
+        ("unrestricted", "failed", 1, True),
     ],
 )
 async def test_shell_session_reports_network_policy_only_on_failure(
@@ -536,8 +541,11 @@ async def test_shell_session_reports_network_policy_only_on_failure(
             context, action="poll", session_id="sh_test", yield_time_ms=0
         )
     )
+    policy = get_local_permission_policy(context)
+    assert policy.requires_sandbox
+    notice = policy.network_notice
     if expect_notice:
-        assert payload["policy_notice"] == shell_tools.LOCAL_NETWORK_POLICY_NOTICE
+        assert payload["policy_notice"] == notice
     else:
         assert "policy_notice" not in payload
 
@@ -549,7 +557,4 @@ async def test_shell_session_reports_network_policy_only_on_failure(
     error = await ShellSessionTool().call(
         context, action="poll", session_id="sh_test", yield_time_ms=0
     )
-    expected_suffix = (
-        f"\n{shell_tools.LOCAL_NETWORK_POLICY_NOTICE}" if network_mode == "off" else ""
-    )
-    assert error == f"Error managing shell session: boom{expected_suffix}"
+    assert error == f"Error managing shell session: boom\n{notice}"

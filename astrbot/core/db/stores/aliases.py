@@ -6,7 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from astrbot.core.db.po import UmoAlias, UmoSender
-from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
+from astrbot.core.db.stores.mixin import (
+    DatabaseStoreMixin,
+    store_session,
+    write_session,
+)
 
 
 class UmoAliasStoreMixin(DatabaseStoreMixin):
@@ -36,14 +40,12 @@ class UmoAliasStoreMixin(DatabaseStoreMixin):
                 "updated_at": now,
             },
         )
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                await session.execute(statement)
-                result = await session.execute(
-                    select(UmoAlias).where(col(UmoAlias.umo) == umo)
-                )
-                return result.scalar_one()
+        async with write_session(self) as session:
+            await session.execute(statement)
+            result = await session.execute(
+                select(UmoAlias).where(col(UmoAlias.umo) == umo)
+            )
+            return result.scalar_one()
 
     async def upsert_umo_auto_name(
         self,
@@ -71,10 +73,8 @@ class UmoAliasStoreMixin(DatabaseStoreMixin):
                 statement.excluded.auto_name
             ),
         )
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                await session.execute(statement)
+        async with write_session(self) as session:
+            await session.execute(statement)
 
     async def get_umo_alias(self, umo: str) -> UmoAlias | None:
         """Get alias metadata for one UMO."""
@@ -120,10 +120,8 @@ class UmoAliasStoreMixin(DatabaseStoreMixin):
                 statement.excluded.sender_name
             ),
         )
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                await session.execute(statement)
+        async with write_session(self) as session:
+            await session.execute(statement)
 
     async def get_umo_senders(
         self,

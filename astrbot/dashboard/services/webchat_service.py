@@ -28,6 +28,7 @@ from astrbot.core.webchat.request_flags import (
 )
 from astrbot.core.webchat.result_reducer import (
     BotMessageAccumulator,
+    accumulate_plain_result_data,
     build_bot_history_content,
     collect_plain_text_from_message_parts,
     merge_webchat_refs,
@@ -456,6 +457,8 @@ class WebChatService:
             while True:
                 result = await self.webchat_run_coordinator.next_result(run)
                 if not result:
+                    if self.webchat_run_coordinator.is_stream_closed(run):
+                        break
                     continue
                 await self.send_chat_payload(
                     session, {"ct": "chat", **result}, send_json
@@ -629,6 +632,10 @@ class WebChatService:
 
         async def save_reply(*, final: bool = False) -> None:
             """Persist the reply and send its history record."""
+            if self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
+                run.back_queue
+            ):
+                return
             parts = message_accumulator.build_message_parts(final=final)
             if not (parts or native_refs or agent_stats):
                 return
@@ -669,6 +676,8 @@ class WebChatService:
                     send_json,
                 )
 
+        sent_end = False
+        disconnected = False
         try:
             await self.ensure_chat_subscription(session, session_id, send_json)
             principal_payload = self._dashboard_principal_payload(
@@ -751,6 +760,8 @@ class WebChatService:
                 )
 
                 if not result:
+                    if self.webchat_run_coordinator.is_stream_closed(run):
+                        break
                     continue
 
                 result_text = result.get("data", "")
@@ -791,19 +802,20 @@ class WebChatService:
                 if result_type == "end":
                     await save_reply(final=True)
                     final_saved = True
+                    sent_end = True
                     await self.send_chat_payload(
                         session, {"ct": "chat", **result}, send_json
                     )
                     break
 
                 if result_type == "plain":
-                    outgoing_text = message_accumulator.add_plain(
+                    result = accumulate_plain_result_data(
+                        message_accumulator,
+                        result,
                         str(result_text),
                         chain_type=chain_type,
                         streaming=streaming,
                     )
-                    if outgoing_text != result_text:
-                        result = {**result, "data": outgoing_text}
                 elif result_type == "break":
                     message_accumulator.end_plain_segment()
                 elif result_type == "error":
@@ -814,21 +826,12 @@ class WebChatService:
                     )
                     message_accumulator.add_part({**error, "type": "error"})
                 elif result_type in {"image", "record", "file", "video"}:
-                    attachment = parse_webchat_attachment(result_type, result_text)
-                    if attachment is not None:
-                        filename, attach_type, display_name = attachment
-                        if display_name is None:
-                            part = await self.create_attachment_from_file(
-                                filename, attach_type
-                            )
-                        else:
-                            part = await self.create_attachment_from_file(
-                                filename,
-                                attach_type,
-                                display_name=display_name,
-                            )
-                        message_accumulator.add_attachment(part)
-                        await send_attachment_saved_event(part)
+                    part = await self._store_chat_attachment(
+                        message_accumulator,
+                        result_type,
+                        result_text,
+                    )
+                    await send_attachment_saved_event(part)
                 elif result_type == "follow_up_captured" and isinstance(
                     result_text, dict
                 ):
@@ -842,7 +845,7 @@ class WebChatService:
                         # Move an already-saved reply below this follow-up.
                         # A first insert after this transaction is already in order.
                         display_at = saved_user_created_at + timedelta(microseconds=1)
-                        async with self.db.get_db() as db_session, db_session.begin():
+                        async with self.db.write_transaction() as db_session:
                             await db_session.execute(
                                 update(PlatformMessageHistory)
                                 .where(
@@ -870,6 +873,11 @@ class WebChatService:
                 ):
                     await save_reply()
 
+        except WebSocketDisconnect:
+            disconnected = True
+        except asyncio.CancelledError:
+            disconnected = True
+            raise
         except Exception as exc:
             logger.error(f"[WebChat] 处理 chat 消息失败: {exc}", exc_info=True)
             error = {
@@ -899,6 +907,45 @@ class WebChatService:
                 )
             session.interrupted_chat_requests.discard(message_id)
             await self.webchat_run_coordinator.close_run(run)
+            if not sent_end and not disconnected:
+                try:
+                    await self.send_chat_payload(
+                        session,
+                        {
+                            "ct": "chat",
+                            "type": "end",
+                            "data": "",
+                            "streaming": False,
+                            "message_id": message_id,
+                        },
+                        send_json,
+                    )
+                except WebSocketDisconnect:
+                    logger.debug(
+                        "[WebChat] WebSocket disconnected before closing frame: %s",
+                        message_id,
+                    )
+
+    async def _store_chat_attachment(
+        self,
+        message_accumulator: BotMessageAccumulator,
+        result_type: str,
+        result_text: object,
+    ) -> dict | None:
+        attachment = parse_webchat_attachment(result_type, result_text)
+        if attachment is None:
+            return None
+        filename, attach_type, display_name = attachment
+        if display_name is None:
+            part = await self.create_attachment_from_file(filename, attach_type)
+        else:
+            part = await self.create_attachment_from_file(
+                filename,
+                attach_type,
+                display_name=display_name,
+            )
+        message_accumulator.add_attachment(part)
+        return part
 
     async def _build_non_empty_chat_message_parts(
         self, payload: object
@@ -972,7 +1019,8 @@ class WebChatService:
             message_id = message.get("message_id")
             if message_id:
                 request_id = str(message_id)
-                session.interrupted_chat_requests.add(request_id)
+                if request_id in session.chat_request_tasks:
+                    session.interrupted_chat_requests.add(request_id)
                 self.webchat_run_coordinator.request_interrupt(request_id)
             else:
                 session.interrupted_chat_requests.update(session.chat_request_tasks)

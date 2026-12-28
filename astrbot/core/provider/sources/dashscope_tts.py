@@ -5,10 +5,10 @@ from pathlib import Path
 
 import aiohttp
 import dashscope
-from dashscope.audio.tts_v2 import AudioFormat, SpeechSynthesizer
+from dashscope.legacy_1x.audio.tts_v2 import AudioFormat, SpeechSynthesizer
 
 try:
-    from dashscope.aigc.multimodal_conversation import MultiModalConversation
+    from dashscope import MultiModalConversation
 except (
     ImportError
 ):  # pragma: no cover - older dashscope versions without Qwen TTS support

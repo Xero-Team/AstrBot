@@ -5,7 +5,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, func, select, text
 
 from astrbot.core.db.po import PlatformStat, ProviderStat
-from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
+from astrbot.core.db.stores.mixin import (
+    DatabaseStoreMixin,
+    store_session,
+    write_session,
+)
 
 
 def utc_local_hour_bucket(timestamp: datetime | None = None) -> datetime:
@@ -41,24 +45,22 @@ class StatisticsStoreMixin(DatabaseStoreMixin):
         timestamp=None,
     ) -> None:
         """Insert a new platform statistic record."""
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                current_hour = utc_local_hour_bucket(timestamp)
-                await session.execute(
-                    text("""
-                    INSERT INTO platform_stats (timestamp, platform_id, platform_type, count)
-                    VALUES (:timestamp, :platform_id, :platform_type, :count)
-                    ON CONFLICT(timestamp, platform_id, platform_type) DO UPDATE SET
-                        count = platform_stats.count + EXCLUDED.count
-                    """),
-                    {
-                        "timestamp": current_hour,
-                        "platform_id": platform_id,
-                        "platform_type": platform_type,
-                        "count": count,
-                    },
-                )
+        current_hour = utc_local_hour_bucket(timestamp)
+        async with write_session(self) as session:
+            await session.execute(
+                text("""
+                INSERT INTO platform_stats (timestamp, platform_id, platform_type, count)
+                VALUES (:timestamp, :platform_id, :platform_type, :count)
+                ON CONFLICT(timestamp, platform_id, platform_type) DO UPDATE SET
+                    count = platform_stats.count + EXCLUDED.count
+                """),
+                {
+                    "timestamp": current_hour,
+                    "platform_id": platform_id,
+                    "platform_type": platform_type,
+                    "count": count,
+                },
+            )
 
     async def count_platform_stats(self) -> int:
         """Count the number of platform statistics records."""

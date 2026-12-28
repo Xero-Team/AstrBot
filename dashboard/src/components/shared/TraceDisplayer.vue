@@ -150,6 +150,9 @@ const selectedEvent = computed(() => {
 });
 
 const normalizedSearch = computed(() => searchText.value.trim().toLowerCase());
+const hasTraceQuery = computed(() =>
+  Boolean(normalizedSearch.value || selectedFilters.value.length),
+);
 
 const filteredEvents = computed(() => {
   return events.value.filter((event) => {
@@ -868,10 +871,7 @@ async function fetchTraceHistory(
     const newTraceIds = (data.traces || [])
       .map((trace) => trace.trace_id)
       .filter((traceId) => traceId && !eventIndex.has(traceId));
-    const isDefaultFirstPage =
-      historyPage.value === 1 &&
-      !normalizedSearch.value &&
-      selectedFilters.value.length === 0;
+    const isDefaultFirstPage = historyPage.value === 1 && !hasTraceQuery.value;
     processNewTraces((data.traces || []).map((trace) => ({ trace })));
     events.value = events.value.filter((event) => keep.has(event.span_id));
     if (isDefaultFirstPage)
@@ -970,10 +970,7 @@ function connectSSE() {
         const traceId =
           payload.trace?.trace_id || payload.span?.trace_id || payload.span_id;
         const wasKnown = eventIndex.has(traceId);
-        const canInsertLive =
-          historyPage.value === 1 &&
-          !normalizedSearch.value &&
-          selectedFilters.value.length === 0;
+        const canInsertLive = historyPage.value === 1 && !hasTraceQuery.value;
         if (wasKnown || canInsertLive) {
           processNewTraces([payload]);
           if (!wasKnown && eventIndex.has(traceId)) {
@@ -1345,7 +1342,7 @@ onBeforeUnmount(() => {
           @click="fetchTraceHistory(true, true, true)"
         >
           <RefreshCw :size="16" aria-hidden="true" />
-          <span>{{ tm('refresh') }}</span>
+          <span class="trace-refresh-label">{{ tm('refresh') }}</span>
         </v-btn>
       </div>
 
@@ -1424,11 +1421,15 @@ onBeforeUnmount(() => {
             class="trace-list"
             :aria-label="tm('traceList')"
           >
-            <div v-if="loading" class="trace-empty-state">
+            <div
+              v-if="loading || (historyBusy && !traceRows.length)"
+              class="trace-empty-state"
+              role="status"
+            >
               {{ tm('loading') }}
             </div>
             <v-data-table-server
-              v-else
+              v-else-if="traceRows.length || (totalRecords && !historyError)"
               class="trace-list-table"
               :headers="traceHeaders"
               :items="traceRows"
@@ -1439,7 +1440,8 @@ onBeforeUnmount(() => {
               :items-per-page-options="[25, 50, 100]"
               :items-per-page-text="tm('pagination.perPage')"
               :page-text="tm('pagination.range')"
-              :no-data-text="tm('empty')"
+              :hide-default-header="!traceRows.length"
+              :no-data-text="tm('noMatches')"
               @update:options="
                 ({ page, itemsPerPage }) => {
                   if (page === historyPage && itemsPerPage === pageSize) return;
@@ -1604,6 +1606,23 @@ onBeforeUnmount(() => {
                 <span :title="tm('columns.spansHint')">{{ item.spans }}</span>
               </template>
             </v-data-table-server>
+            <div
+              v-else-if="!historyError"
+              class="trace-list-empty"
+              role="status"
+            >
+              <span class="trace-empty-icon" aria-hidden="true">
+                <component :is="hasTraceQuery ? Search : Activity" :size="28" />
+              </span>
+              <strong>{{
+                hasTraceQuery ? tm('noMatches') : tm('empty')
+              }}</strong>
+              <p v-if="hasTraceQuery">{{ tm('noMatchesHint') }}</p>
+              <p v-else-if="recordingEnabled">{{ tm('emptyHint') }}</p>
+              <p v-else>
+                {{ tm('pausedHint', { start: tm('controls.start') }) }}
+              </p>
+            </div>
           </section>
 
           <main
@@ -1617,8 +1636,9 @@ onBeforeUnmount(() => {
                   <span
                     class="trace-status-badge"
                     :class="statusClass(selectedEvent)"
-                    >{{ statusLabel(selectedEvent) }}</span
-                  ><span>{{ shortSpan(selectedEvent.span_id) }}</span>
+                    >{{ statusLabel(selectedEvent) }}</span><span>{{
+                    shortSpan(selectedEvent.span_id)
+                  }}</span>
                 </div>
                 <TraceMessagePreview
                   :key="selectedEvent.span_id"
@@ -2783,6 +2803,37 @@ onBeforeUnmount(() => {
   justify-content: center;
   min-height: 180px;
 }
+.trace-list-empty {
+  align-items: center;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  justify-content: safe center;
+  overflow: auto;
+  padding: 16px;
+  text-align: center;
+}
+.trace-empty-icon {
+  align-items: center;
+  background: rgba(var(--v-theme-primary), 0.1);
+  border-radius: 18px;
+  color: rgb(var(--v-theme-primary));
+  display: grid;
+  flex-shrink: 0;
+  height: 64px;
+  justify-items: center;
+  margin-bottom: 8px;
+  width: 64px;
+}
+.trace-list-empty p {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+  font-size: 14px;
+  line-height: 1.7;
+  margin: 0;
+  max-width: 26em;
+  text-wrap: balance;
+}
 @media (max-width: 1100px) {
   .trace-detail {
     border-left: 1px solid var(--trace-border);
@@ -2827,26 +2878,29 @@ onBeforeUnmount(() => {
 @media (max-width: 640px) {
   .trace-explorer-toolbar {
     flex-wrap: wrap;
-  }
-  .filter-toggle-btn {
-    order: 1;
+    gap: 8px;
+    padding-inline: 4px;
   }
   .trace-search {
-    flex: 1 1 160px;
-    max-width: none;
-    order: 1;
+    flex: 1 0 100%;
+    order: -1;
   }
   .trace-recording-btn {
-    order: 2;
-  }
-  .refresh-button {
-    margin-left: auto;
-    order: 2;
+    margin-inline-start: auto;
   }
   .trace-detail {
     width: 100%;
   }
   .trace-detail-time {
+    display: none;
+  }
+}
+@media (max-width: 375px) {
+  .refresh-button {
+    min-width: 36px;
+    padding-inline: 0;
+  }
+  .trace-refresh-label {
     display: none;
   }
 }

@@ -13,3 +13,8 @@ class DatabaseStoreMixin:
 def store_session(store: object) -> AbstractAsyncContextManager[AsyncSession]:
     """Return the host database session context manager."""
     return cast(DatabaseSessionStore, store).get_db()
+
+
+def write_session(store: object) -> AbstractAsyncContextManager[AsyncSession]:
+    """Return the host database write-transaction context manager."""
+    return cast(DatabaseSessionStore, store).write_transaction()

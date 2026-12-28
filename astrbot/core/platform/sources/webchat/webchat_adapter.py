@@ -200,6 +200,7 @@ class WebChatAdapter(Platform):
             history = await self._get_message_history(message_id)
             if (
                 not history
+                or not isinstance(history.content, dict)
                 or not history.content
                 or history.platform_id not in _WEBCHAT_HISTORY_PLATFORM_IDS
                 or history.user_id != conversation_id

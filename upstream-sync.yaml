@@ -32,11 +32,15 @@ last_synced:
     upstream agent-output, plugin-view, and decision-provider layers. Deferred
     eleven decisions that build on the deferred runtime-session,
     conversation-store, and agent-output work, plus QQ button-reply media
-    preservation. Fork changes are recorded in changelogs/v4.30.0.md; the fork
-    version stays 4.29.1 while it tracks its next release as 4.30.0. The
-    decisions for this interval were recorded by the 2026-12-02 and 2026-12-17
-    sync runs without advancing this cursor, so this entry advances it
-    afterwards in a metadata-only record commit. Residual: 23 pre-existing
+    preservation. Fork changes are recorded in changelogs/v4.30.5.md; the fork
+    version is 4.30.5, following the upstream release at the current sync
+    position (v4.30.5). Later windows through the 2026-12-28 sync run are
+    recorded in upstream-decisions.jsonl and integrated on master, but this
+    cursor stays at 22834e6277fedef68914582947abf2e134092169 until every pending
+    upstream commit through upstream/master has a disposition. The decisions
+    for this interval were recorded by the 2026-12-02 and 2026-12-17 sync runs
+    without advancing this cursor, so this entry advances it afterwards in a
+    metadata-only record commit. Residual: 23 pre-existing
     ledger audit errors from the 2026-12-02 run (11 records without
     reviewed_at_utc, 12 integration commits without an upstream provenance
     trailer).

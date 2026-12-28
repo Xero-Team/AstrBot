@@ -49,6 +49,8 @@ class DatabaseSessionStore(Protocol):
 
     def get_db(self) -> AbstractAsyncContextManager[AsyncSession]: ...
 
+    def write_transaction(self) -> AbstractAsyncContextManager[AsyncSession]: ...
+
 
 @runtime_checkable
 class KnowledgeBaseTaskStore(Protocol):

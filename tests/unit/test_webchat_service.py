@@ -1202,11 +1202,77 @@ async def test_handle_chat_message_send_reports_processing_failure_and_cleans_qu
             "data": "Unable to process the message.",
             "code": "PROCESSING_ERROR",
             "message_id": "msg-error",
-        }
+        },
+        {
+            "ct": "chat",
+            "type": "end",
+            "data": "",
+            "streaming": False,
+            "message_id": "msg-error",
+        },
     ]
     assert "queue boom" in caplog.text
     assert "queue boom" not in sent_payloads[0]["data"]
     assert removed_request_ids == ["msg-error"]
+
+
+@pytest.mark.asyncio
+async def test_handle_chat_message_send_exits_when_stream_closed(monkeypatch):
+    service = _service()
+    service.ensure_chat_subscription = AsyncMock(return_value="sub-closed")
+    service.build_chat_message_parts = AsyncMock(
+        return_value=[{"type": "plain", "text": "hello"}]
+    )
+    service.platform_history_mgr.insert = AsyncMock(return_value=_record(11))
+    session = service.create_session("alice")
+    sent_payloads: list[dict] = []
+
+    async def send_json(payload: dict) -> None:
+        sent_payloads.append(payload)
+
+    coordinator = service.webchat_run_coordinator
+    original_next_result = coordinator.next_result
+    waiting = asyncio.Event()
+    calls = {"count": 0}
+
+    async def next_result(run, **kwargs):
+        calls["count"] += 1
+        if calls["count"] > 1:
+            raise AssertionError("handler loop did not exit after stream closed")
+        waiting.set()
+        return await original_next_result(run, **kwargs)
+
+    monkeypatch.setattr(coordinator, "next_result", next_result)
+    monkeypatch.setattr(
+        coordinator.queue_manager,
+        "get_or_create_queue",
+        lambda _conversation_id: asyncio.Queue(),
+    )
+
+    task = asyncio.create_task(
+        service.handle_chat_message(
+            session,
+            {
+                "t": "send",
+                "session_id": "chat-session",
+                "message_id": "msg-closed",
+                "message": [{"type": "plain", "text": "hello"}],
+            },
+            send_json,
+        )
+    )
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    coordinator.queue_manager.remove_back_queue("msg-closed")
+    await asyncio.wait_for(task, timeout=1)
+    assert calls["count"] == 1
+    assert sent_payloads[-1] == {
+        "ct": "chat",
+        "type": "end",
+        "data": "",
+        "streaming": False,
+        "message_id": "msg-closed",
+    }
+    assert all(payload.get("type") != "error" for payload in sent_payloads)
 
 
 @pytest.mark.asyncio
@@ -1886,3 +1952,68 @@ async def test_handle_chat_message_send_persists_error_part_on_stream_failure(
         for payload in sent_payloads
     )
     assert removed_request_ids == ["msg-fail"]
+
+
+@pytest.mark.asyncio
+async def test_close_session_suppresses_late_webchat_reply_persistence(monkeypatch):
+    service = _service()
+    service.ensure_chat_subscription = AsyncMock(return_value="sub-delete")
+    service.build_chat_message_parts = AsyncMock(
+        return_value=[{"type": "plain", "text": "question"}]
+    )
+    service.platform_history_mgr.insert = AsyncMock(return_value=_record(10))
+    service.save_bot_message = AsyncMock(return_value=_record(20))
+    session = service.create_session("alice")
+    chat_queue: asyncio.Queue = asyncio.Queue()
+    back_queue: asyncio.Queue = asyncio.Queue()
+    sent_payloads: list[dict] = []
+    plain_sent = asyncio.Event()
+
+    back_queue.put_nowait(
+        {
+            "message_id": "msg-deleted",
+            "type": "plain",
+            "data": "late reply",
+            "streaming": True,
+        }
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_queue",
+        lambda _conversation_id: chat_queue,
+    )
+    monkeypatch.setattr(
+        service.webchat_run_coordinator.queue_manager,
+        "get_or_create_back_queue",
+        lambda _request_id, _conversation_id=None: back_queue,
+    )
+
+    async def send_json(payload: dict) -> None:
+        sent_payloads.append(payload)
+        if payload.get("type") == "plain":
+            plain_sent.set()
+
+    task = asyncio.create_task(
+        service.handle_chat_message(
+            session,
+            {
+                "t": "send",
+                "session_id": "chat-session",
+                "message_id": "msg-deleted",
+                "message": [{"type": "plain", "text": "hello"}],
+            },
+            send_json,
+        )
+    )
+    await asyncio.wait_for(plain_sent.wait(), timeout=1)
+
+    await service.webchat_run_coordinator.close_session(
+        "chat-session",
+        remove_input_queue=True,
+    )
+    await asyncio.gather(task, return_exceptions=True)
+
+    assert task.cancelled()
+    assert any(payload.get("type") == "plain" for payload in sent_payloads)
+    assert all(payload.get("type") != "message_saved" for payload in sent_payloads)
+    service.save_bot_message.assert_not_awaited()

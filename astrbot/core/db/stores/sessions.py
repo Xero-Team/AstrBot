@@ -6,7 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, delete, desc, func, select, update
 
 from astrbot.core.db.po import ChatUIProject, PlatformSession, SessionProjectRelation
-from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
+from astrbot.core.db.stores.mixin import (
+    DatabaseStoreMixin,
+    store_session,
+    write_session,
+)
 
 
 def _escape_like(value: str) -> str:
@@ -28,19 +32,17 @@ class PlatformSessionStoreMixin(DatabaseStoreMixin):
         if session_id:
             kwargs["session_id"] = session_id
 
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                new_session = PlatformSession(
-                    creator=creator,
-                    platform_id=platform_id,
-                    display_name=display_name,
-                    **kwargs,
-                )
-                session.add(new_session)
-                await session.flush()
-                await session.refresh(new_session)
-                return new_session
+        async with write_session(self) as session:
+            new_session = PlatformSession(
+                creator=creator,
+                platform_id=platform_id,
+                display_name=display_name,
+                **kwargs,
+            )
+            session.add(new_session)
+            await session.flush()
+            await session.refresh(new_session)
+            return new_session
 
     async def get_platform_session_by_id(
         self, session_id: str
@@ -199,18 +201,16 @@ class PlatformSessionStoreMixin(DatabaseStoreMixin):
         display_name: str | None = None,
     ) -> None:
         """Update a Platform session's updated_at timestamp and optionally display_name."""
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                values: dict[str, T.Any] = {"updated_at": datetime.now(UTC)}
-                if display_name is not None:
-                    values["display_name"] = display_name
+        async with write_session(self) as session:
+            values: dict[str, T.Any] = {"updated_at": datetime.now(UTC)}
+            if display_name is not None:
+                values["display_name"] = display_name
 
-                await session.execute(
-                    update(PlatformSession)
-                    .where(col(PlatformSession.session_id) == session_id)
-                    .values(**values),
-                )
+            await session.execute(
+                update(PlatformSession)
+                .where(col(PlatformSession.session_id) == session_id)
+                .values(**values),
+            )
 
     async def delete_platform_session(self, session_id: str) -> None:
         """Delete a Platform session by its ID."""

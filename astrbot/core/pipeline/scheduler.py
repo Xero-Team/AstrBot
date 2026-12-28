@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncGenerator, Awaitable
 from contextlib import aclosing
 from time import time
@@ -17,11 +18,49 @@ from .context import PipelineContext
 from .result_decorate.stage import ResultDecorateStage
 from .stage import Stage
 
+_UNWIND_CLOSE_TIMEOUT = 2.0
+
 
 class _EmptyCompletionEvent(Protocol):
     """An adapter event that accepts an empty completion signal."""
 
     def send(self, message: MessageChain | None) -> Awaitable[object]: ...
+
+
+def _drop_webchat_back_queue(event: AstrMessageEvent) -> None:
+    queue_manager = getattr(event, "_webchat_queue_manager", None)
+    remove_back_queue = getattr(queue_manager, "remove_back_queue", None)
+    if callable(remove_back_queue):
+        message_id = getattr(event.message_obj, "message_id", None)
+        if message_id is not None:
+            remove_back_queue(str(message_id))
+
+
+async def send_closing_frame(event: AstrMessageEvent, *, unwinding: bool) -> None:
+    """Send the transport closing frame once for stream-oriented events.
+
+    Args:
+        event: Event whose response stream should close.
+        unwinding: Whether the pipeline is unwinding from an error or cancellation.
+    """
+    if event.get_extra("_pipeline_closing_handled"):
+        return
+    if event.get_extra("skip_empty_completion"):
+        return
+    event.set_extra("_pipeline_closing_handled", True)
+    if not event.requires_empty_completion:
+        return
+    try:
+        async with asyncio.timeout(_UNWIND_CLOSE_TIMEOUT if unwinding else None):
+            await cast(_EmptyCompletionEvent, event).send(None)
+    except asyncio.CancelledError:
+        _drop_webchat_back_queue(event)
+        raise
+    except Exception:
+        _drop_webchat_back_queue(event)
+        if not unwinding:
+            raise
+        logger.exception("Failed to send closing frame after pipeline failure.")
 
 
 class PipelineScheduler:
@@ -78,10 +117,7 @@ class PipelineScheduler:
             return
         event.set_extra("btw_detached_work_finished", True)
         try:
-            if event.requires_empty_completion and not event.get_extra(
-                "skip_empty_completion"
-            ):
-                await cast(_EmptyCompletionEvent, event).send(None)
+            await send_closing_frame(event, unwinding=False)
         finally:
             self.ctx.execution_context.active_event_registry.cleanup_or_defer_temp_files(
                 event
@@ -149,19 +185,20 @@ class PipelineScheduler:
             trace_execution(event.trace),
         ):
             try:
-                await self._process_stages(event)
-
-                # 发送一个空消息, 以便于后续的处理
-                if (
-                    event.requires_empty_completion
-                    and not event.get_extra("skip_empty_completion")
-                    and not event.get_extra("btw_detached_work")
-                ):
-                    # Only adapters whose send implementation accepts ``None`` set this
-                    # flag. The base event contract deliberately remains message-only.
-                    # Coalesced fragments skip this so WebChat does not emit ``end``
-                    # before the later flush event replies.
-                    await cast(_EmptyCompletionEvent, event).send(None)
+                unwinding = False
+                try:
+                    await self._process_stages(event)
+                except BaseException:
+                    unwinding = True
+                    raise
+                finally:
+                    # Only adapters whose send implementation accepts ``None`` set
+                    # ``requires_empty_completion``. The base event contract
+                    # deliberately remains message-only. Coalesced fragments skip
+                    # this so WebChat does not emit ``end`` before the later flush
+                    # event replies.
+                    if not event.get_extra("btw_detached_work"):
+                        await send_closing_frame(event, unwinding=unwinding)
 
                 elapsed = time() - started_at
                 if elapsed >= self._PIPELINE_SLOW_LOG_THRESHOLD_S:
@@ -175,12 +212,18 @@ class PipelineScheduler:
                 else:
                     logger.debug("pipeline execution completed.")
             finally:
-                if not event.get_extra("btw_detached_work"):
-                    self.ctx.execution_context.active_event_registry.unregister(event)
-                # A work submission acknowledges its request before the work loop
-                # registers the background run.  Ending the event is the last chance
-                # to reclaim a queued task whose request stopped in between.
-                if event.get_extra("btw_work_session_id"):
-                    from astrbot.core.agent.btw import runtime_registry
+                try:
+                    if not event.get_extra("btw_detached_work"):
+                        self.ctx.execution_context.active_event_registry.unregister(
+                            event
+                        )
+                    # A work submission acknowledges its request before the work loop
+                    # registers the background run.  Ending the event is the last chance
+                    # to reclaim a queued task whose request stopped in between.
+                    if event.get_extra("btw_work_session_id"):
+                        from astrbot.core.agent.btw import runtime_registry
 
-                    await runtime_registry.cancel_pending_work(event)
+                        await runtime_registry.cancel_pending_work(event)
+                finally:
+                    if not event.get_extra("btw_detached_work"):
+                        await send_closing_frame(event, unwinding=True)

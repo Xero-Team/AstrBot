@@ -2369,3 +2369,49 @@ async def test_prepare_regenerate_message_payload_rejects_missing_linked_bot_dis
             "alice",
             {"session_id": "session-1", "message_id": 20},
         )
+
+
+@pytest.mark.asyncio
+async def test_close_session_suppresses_late_chat_reply_persistence():
+    service = _service()
+    service.save_bot_message = AsyncMock()
+    session_id = "deleted-session"
+    run = _create_webchat_run(
+        service,
+        session_id=session_id,
+        username="alice",
+        request_id="request-deleted",
+    )
+    state = ChatRunState(
+        run=run,
+        llm_checkpoint_id="turn-1",
+        platform_history_id="webchat",
+    )
+    service.chat_run_states[run.request_id] = state
+    await service.webchat_run_coordinator.queue_manager.put_back_queue(
+        run.request_id,
+        {
+            "type": "plain",
+            "data": "late reply",
+            "streaming": True,
+            "message_id": run.request_id,
+        },
+    )
+    task = service.webchat_run_coordinator.start_task(
+        run,
+        service._consume_chat_run(state),
+        name=f"webchat_run_{run.request_id}",
+    )
+    for _ in range(100):
+        if state.message_parts:
+            break
+        await asyncio.sleep(0)
+    assert state.message_parts
+
+    await service.webchat_run_coordinator.close_session(
+        session_id,
+        remove_input_queue=True,
+    )
+
+    assert task.cancelled()
+    service.save_bot_message.assert_not_awaited()

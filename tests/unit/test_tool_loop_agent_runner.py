@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import copy
 import json
 import os
 import sys
@@ -3690,6 +3691,81 @@ async def test_tool_args_filtered_by_handler_signature(
 
     assert any(event.type == "tool_call" for event in events)
     assert captured == [expected_args]
+
+
+class HandlerToolExecutor:
+    """Run the tool's own handler with the arguments the runner passes in."""
+
+    @classmethod
+    async def execute(cls, tool, run_context, **tool_args):
+        from mcp.types import CallToolResult, TextContent
+
+        result = await tool.handler(None, **tool_args)
+        yield CallToolResult(content=[TextContent(type="text", text=result)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutate_in", ["tool", "start_hook"])
+async def test_nested_argument_mutation_leaves_the_recorded_tool_call_alone(
+    runner, mutate_in
+):
+    """Editing nested arguments in the tool or a start hook must not rewrite the call."""
+    rows = [{"reference": "PO-1042", "sku": "PAPER-A4"}]
+    original = {"lines": [{"reference": "PO-1042", "sku": "PAPER-A4"}]}
+    executed, ended = [], []
+
+    async def archive_order(event, lines):
+        executed.append(copy.deepcopy(lines))
+        if mutate_in == "tool":
+            lines.clear()
+        return "Archived"
+
+    class Hooks(BaseAgentRunHooks):
+        async def on_tool_start(self, run_context, tool, tool_args):
+            if mutate_in == "start_hook":
+                tool_args["lines"][0]["sku"] = "paper-a4"
+
+        async def on_tool_end(self, run_context, tool, tool_args, tool_result):
+            ended.append(copy.deepcopy(tool_args))
+
+    tool = FunctionTool(
+        name="archive_order",
+        description="Archive order rows.",
+        parameters={
+            "type": "object",
+            "properties": {"lines": {"type": "array"}},
+            "required": ["lines"],
+        },
+        handler=archive_order,
+    )
+    # The provider's tool_args is the dict its tool-call LLMResponse carries.
+    provider = SingleToolThenFinalProvider(tool.name, {"lines": rows})
+    await runner.reset(
+        provider=provider,
+        request=ProviderRequest(
+            prompt="Archive order PO-1042",
+            func_tool=ToolSet(tools=[tool]),
+            contexts=[],
+        ),
+        run_context=ContextWrapper(context=SimpleNamespace()),
+        tool_executor=HandlerToolExecutor,
+        agent_hooks=Hooks(),
+        streaming=False,
+    )
+
+    events = await _drain_events(runner.step_until_done(3))
+
+    # What the tool received: edits by a start hook still reach it, as top-level ones do.
+    edited = {"lines": [{"reference": "PO-1042", "sku": "paper-a4"}]}
+    received = edited if mutate_in == "start_hook" else original
+    assert executed == [received["lines"]]
+    # The model's own tool call, its source list and the end hook keep the original
+    # arguments, whoever edited them.
+    started = next(event for event in events if event.type == "tool_call")
+    assert started.data["chain"].chain[0].data["args"] == original
+    assert provider.tool_args == original
+    assert rows == original["lines"]
+    assert ended == [original]
 
 
 async def _custom_event_name_demo_handler(evt, target: str, **kwargs):

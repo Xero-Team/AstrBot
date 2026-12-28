@@ -80,12 +80,12 @@ def main() -> None:
             failures.append(check.name)
 
     dashboard_pnpm = version(("pnpm", "--version"), root / "dashboard")
-    pnpm_ok = dashboard_pnpm is not None and dashboard_pnpm.startswith("12.11.")
+    pnpm_ok = dashboard_pnpm is not None and dashboard_pnpm.startswith("12.31.")
     print(
         f"{'pnpm':12} {'ok' if pnpm_ok else 'missing/unexpected':18} {dashboard_pnpm or ''}"
     )
     if not pnpm_ok:
-        failures.append("pnpm 12.11")
+        failures.append("pnpm 12.31")
 
     if failures:
         print(

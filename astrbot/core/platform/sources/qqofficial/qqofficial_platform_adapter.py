@@ -41,6 +41,7 @@ from astrbot.core.platform import (
 from astrbot.core.platform.astr_message_event import MessageSession
 from astrbot.core.platform.message_protocol import MessageDeliveryCapabilities
 from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import MediaResolver
 
 from ...register import register_platform_adapter
@@ -248,8 +249,8 @@ class botClient(Client):
             raise botpy.errors.ServerError("No response from /users/@me")
 
         gateway = await self.api.get_ws_url()
-        if gateway is None:
-            raise botpy.errors.ServerError("No response from /gateway/bot")
+        if not isinstance(gateway, dict):
+            raise botpy.errors.ServerError("Invalid response from /gateway/bot")
 
         self._ws_ap = gateway
         self._connection = ConnectionSession(
@@ -1153,7 +1154,7 @@ class QQOfficialPlatformAdapter(Platform):
             except (aiohttp.ClientError, TimeoutError, botpy.errors.ServerError) as exc:
                 if self.client.is_shutting_down:
                     return
-                error = str(exc) or type(exc).__name__
+                error = safe_error("", exc) or type(exc).__name__
                 if not self.last_error:
                     self.record_error(error)
                 logger.warning(

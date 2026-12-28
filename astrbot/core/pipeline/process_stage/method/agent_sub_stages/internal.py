@@ -693,17 +693,19 @@ class InternalAgentSubStage:
                 build_agent_error_chain(event, get_agent_error_message(event))
             )
         finally:
-            if typing_requested:
-                try:
-                    await event.stop_typing()
-                except Exception as exc:
-                    logger.warning("stop_typing failed: %s", safe_error("", exc))
-            if follow_up_capture:
-                await self.ctx.execution_context.follow_up_coordinator.finalize_capture(
-                    follow_up_capture,
-                    activated=follow_up_activated,
-                    consumed_marked=follow_up_consumed_marked,
-                )
+            try:
+                if typing_requested:
+                    try:
+                        await event.stop_typing()
+                    except Exception as exc:
+                        logger.warning("stop_typing failed: %s", safe_error("", exc))
+            finally:
+                if follow_up_capture:
+                    await self.ctx.execution_context.follow_up_coordinator.finalize_capture(
+                        follow_up_capture,
+                        activated=follow_up_activated,
+                        consumed_marked=follow_up_consumed_marked,
+                    )
 
     async def _save_to_history(
         self,

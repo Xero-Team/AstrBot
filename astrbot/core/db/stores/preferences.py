@@ -2,7 +2,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, delete, func, select
 
 from astrbot.core.db.po import Preference
-from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
+from astrbot.core.db.stores.mixin import (
+    DatabaseStoreMixin,
+    store_session,
+    write_session,
+)
 
 
 class PreferenceStoreMixin(DatabaseStoreMixin):
@@ -14,27 +18,25 @@ class PreferenceStoreMixin(DatabaseStoreMixin):
         value: dict,
     ) -> Preference:
         """Insert a new preference record or update if it exists."""
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                query = select(Preference).where(
-                    Preference.scope == scope,
-                    Preference.scope_id == scope_id,
-                    Preference.key == key,
-                )
-                result = await session.execute(query)
-                existing_preference = result.scalar_one_or_none()
-                if existing_preference:
-                    existing_preference.value = value
-                    return existing_preference
-                new_preference = Preference(
-                    scope=scope,
-                    scope_id=scope_id,
-                    key=key,
-                    value=value,
-                )
-                session.add(new_preference)
-                return new_preference
+        async with write_session(self) as session:
+            query = select(Preference).where(
+                Preference.scope == scope,
+                Preference.scope_id == scope_id,
+                Preference.key == key,
+            )
+            result = await session.execute(query)
+            existing_preference = result.scalar_one_or_none()
+            if existing_preference:
+                existing_preference.value = value
+                return existing_preference
+            new_preference = Preference(
+                scope=scope,
+                scope_id=scope_id,
+                key=key,
+                value=value,
+            )
+            session.add(new_preference)
+            return new_preference
 
     async def get_preference(
         self,
@@ -110,27 +112,21 @@ class PreferenceStoreMixin(DatabaseStoreMixin):
 
     async def remove_preference(self, scope: str, scope_id: str, key: str) -> None:
         """Remove a preference by scope ID and key."""
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                await session.execute(
-                    delete(Preference).where(
-                        col(Preference.scope) == scope,
-                        col(Preference.scope_id) == scope_id,
-                        col(Preference.key) == key,
-                    ),
-                )
-            await session.commit()
+        async with write_session(self) as session:
+            await session.execute(
+                delete(Preference).where(
+                    col(Preference.scope) == scope,
+                    col(Preference.scope_id) == scope_id,
+                    col(Preference.key) == key,
+                ),
+            )
 
     async def clear_preferences(self, scope: str, scope_id: str) -> None:
         """Clear all preferences for a specific scope ID."""
-        async with store_session(self) as session:
-            session: AsyncSession
-            async with session.begin():
-                await session.execute(
-                    delete(Preference).where(
-                        col(Preference.scope) == scope,
-                        col(Preference.scope_id) == scope_id,
-                    ),
-                )
-            await session.commit()
+        async with write_session(self) as session:
+            await session.execute(
+                delete(Preference).where(
+                    col(Preference.scope) == scope,
+                    col(Preference.scope_id) == scope_id,
+                ),
+            )

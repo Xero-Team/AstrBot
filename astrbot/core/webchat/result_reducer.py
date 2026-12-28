@@ -245,6 +245,25 @@ class BotMessageAccumulator:
         return parsed if isinstance(parsed, dict) else None
 
 
+def accumulate_plain_result_data(
+    message_accumulator: BotMessageAccumulator,
+    result: dict,
+    result_text: str,
+    *,
+    chain_type: str | None,
+    streaming: bool,
+) -> dict:
+    """Accumulate a plain result frame and return the frame to forward."""
+    outgoing_text = message_accumulator.add_plain(
+        result_text,
+        chain_type=chain_type,
+        streaming=streaming,
+    )
+    if outgoing_text == result_text:
+        return result
+    return {**result, "data": outgoing_text}
+
+
 def merge_webchat_refs(extracted_refs: dict, native_refs: dict) -> dict:
     """Merge native LLM sources with tool-derived refs, deduplicated by URL."""
     merged = dict(extracted_refs) if isinstance(extracted_refs, dict) else {}

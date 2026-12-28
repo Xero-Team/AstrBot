@@ -221,10 +221,15 @@ quality-pyright: quality-sync
 quality-bandit: quality-sync
 	PYTHONIOENCODING=utf-8 uv run bandit -ll -ii -r $(QUALITY_SECURITY_TARGETS) -c pyproject.toml
 
+# CVE-2026-137940 affects every Pillow release through 13.0.0 and has no fixed
+# release yet. AstrBot never calls Pillow's ImageMath evaluator, so the issue is
+# not reachable here; drop this ignore once Pillow publishes a fix.
+PIP_AUDIT_IGNORE ?= --ignore-vuln CVE-2026-137940
+
 quality-audit: quality-sync
 	# Local checkout is an unpublished editable install. --strict treats that
 	# skip as a collection failure, so only skip-editable is used.
-	uv run pip-audit --skip-editable
+	uv run pip-audit --skip-editable $(PIP_AUDIT_IGNORE)
 
 quality-web-audit:
 	cd $(DASHBOARD_DIR) && $(PNPM) install --frozen-lockfile
@@ -258,7 +263,7 @@ quality-report-bandit: quality-sync
 	PYTHONIOENCODING=utf-8 uv run bandit -ll -ii -r astrbot -c pyproject.toml
 
 quality-report-audit: quality-sync
-	uv run pip-audit --skip-editable
+	uv run pip-audit --skip-editable $(PIP_AUDIT_IGNORE)
 
 quality-report-radon-cc: quality-sync
 	uv run radon cc astrbot -s -n C

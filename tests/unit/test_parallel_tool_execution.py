@@ -1,4 +1,5 @@
 import asyncio
+import copy
 from types import SimpleNamespace
 
 import pytest
@@ -115,6 +116,77 @@ async def test_parallel_tools_overlap_and_preserve_result_order(tmp_path):
     assert [block.tool_call_id for block in blocks] == ["call-a", "call-b"]
     assert "result-a" in str(blocks[0].content)
     assert "result-b" in str(blocks[1].content)
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_argument_mutations_leave_end_arguments_alone(tmp_path):
+    executed = []
+    ended = []
+
+    async def handler_a(_event, lines):
+        executed.append(("read_a", copy.deepcopy(lines)))
+        return "a"
+
+    async def handler_b(_event, lines):
+        lines.clear()
+        executed.append(("read_b", []))
+        return "b"
+
+    class Hooks(BaseAgentRunHooks):
+        async def on_tool_start(self, run_context, tool, tool_args):
+            if tool.name == "read_a":
+                tool_args["lines"][0]["sku"] = "paper-a4"
+
+        async def on_tool_end(self, run_context, tool, tool_args, tool_result):
+            ended.append((tool.name, copy.deepcopy(tool_args)))
+
+    lines_a = [{"reference": "PO-1", "sku": "PAPER-A4"}]
+    lines_b = [{"reference": "PO-2", "sku": "PAPER-A4"}]
+    tools = [
+        FunctionTool(
+            name=name,
+            description=f"read {name}",
+            parameters={
+                "type": "object",
+                "properties": {"lines": {"type": "array"}},
+            },
+            handler=handler,
+            handler_module_path="tests.parallel_tools",
+            parallel_policy="safe",
+            required_actions=("session.read",),
+        )
+        for name, handler in (("read_a", handler_a), ("read_b", handler_b))
+    ]
+    runner = _make_runner(
+        tmp_path,
+        _Preferences(
+            {
+                "enabled": True,
+                "allowed_tool_ids": [get_tool_id(tool) for tool in tools],
+                "max_calls": 8,
+            }
+        ),
+    )
+    runner.agent_hooks = Hooks()
+    request = ProviderRequest(func_tool=ToolSet(tools=tools), contexts=[])
+    original_a = {"lines": [{"reference": "PO-1", "sku": "PAPER-A4"}]}
+    original_b = {"lines": [{"reference": "PO-2", "sku": "PAPER-A4"}]}
+    response = LLMResponse(
+        role="assistant",
+        tools_call_name=["read_a", "read_b"],
+        tools_call_args=[{"lines": lines_a}, {"lines": lines_b}],
+        tools_call_ids=["call-a", "call-b"],
+    )
+
+    async for _ in runner._handle_function_tools(request, response):
+        pass
+
+    assert dict(executed) == {
+        "read_a": [{"reference": "PO-1", "sku": "paper-a4"}],
+        "read_b": [],
+    }
+    assert dict(ended) == {"read_a": original_a, "read_b": original_b}
+    assert response.tools_call_args == [original_a, original_b]
 
 
 @pytest.mark.asyncio

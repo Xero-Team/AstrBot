@@ -22,6 +22,7 @@ from astrbot.core.webchat.request_flags import (
 )
 from astrbot.core.webchat.result_reducer import (
     BotMessageAccumulator,
+    accumulate_plain_result_data,
     collect_plain_text_from_message_parts,
     merge_webchat_refs,
     parse_webchat_attachment,
@@ -500,7 +501,8 @@ class OpenApiService:
             )
             return
 
-        message_id = str(post_data.get("message_id") or uuid4())
+        client_message_id = str(post_data.get("message_id") or uuid4())
+        queue_request_id = str(uuid4())
         selected_provider = post_data.get("selected_provider")
         selected_model = post_data.get("selected_model")
         flags = resolve_webchat_request_flags(post_data)
@@ -511,8 +513,17 @@ class OpenApiService:
         finalized = False
         stream_error: Exception | None = None
 
+        run = None
+
         async def save_reply(*, final: bool):
             """Save received output to the turn's existing history record."""
+            if (
+                run is not None
+                and self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
+                    run.back_queue
+                )
+            ):
+                return None
             if not (message_accumulator.has_content() or native_refs or agent_stats):
                 return None
             parts = message_accumulator.build_message_parts(final=final)
@@ -538,13 +549,13 @@ class OpenApiService:
             message_accumulator.record = record
             return record
 
-        run = None
         try:
             try:
                 run = self.webchat_run_coordinator.create_run(
                     session_id=session_id,
                     username=effective_username,
-                    request_id=message_id,
+                    request_id=queue_request_id,
+                    client_request_id=client_message_id,
                     kind="open_api",
                 )
                 self.webchat_run_coordinator.bind_task(run)
@@ -573,7 +584,7 @@ class OpenApiService:
                         "type": "session_id",
                         "data": None,
                         "session_id": session_id,
-                        "message_id": message_id,
+                        "message_id": client_message_id,
                     }
                 )
 
@@ -584,7 +595,15 @@ class OpenApiService:
                     )
 
                     if not result:
+                        if self.webchat_run_coordinator.is_stream_closed(run):
+                            break
                         continue
+
+                    if "message_id" in result:
+                        result = {
+                            **result,
+                            "message_id": client_message_id,
+                        }
 
                     result_text = result.get("data", "")
                     msg_type = result.get("type")
@@ -608,13 +627,13 @@ class OpenApiService:
                         continue
 
                     if msg_type == "plain":
-                        outgoing_text = message_accumulator.add_plain(
+                        result = accumulate_plain_result_data(
+                            message_accumulator,
+                            result,
                             result_text,
                             chain_type=chain_type,
                             streaming=streaming,
                         )
-                        if outgoing_text != result_text:
-                            result = {**result, "data": outgoing_text}
                     elif msg_type == "break":
                         message_accumulator.end_plain_segment()
                     elif msg_type == "error":
@@ -625,15 +644,12 @@ class OpenApiService:
                         )
                         message_accumulator.add_part({**error, "type": "error"})
                     elif msg_type in {"image", "record", "file", "video"}:
-                        attachment = parse_webchat_attachment(msg_type, result_text)
-                        assert attachment is not None
-                        filename, attach_type, display_name = attachment
-                        part = await chat_bridge.create_attachment_from_file(
-                            filename,
-                            attach_type,
-                            **({"display_name": display_name} if display_name else {}),
+                        await self._add_open_api_attachment(
+                            chat_bridge=chat_bridge,
+                            message_accumulator=message_accumulator,
+                            msg_type=msg_type,
+                            result_text=result_text,
                         )
-                        message_accumulator.add_attachment(part)
                     elif msg_type == "follow_up_captured" and isinstance(
                         result_text, dict
                     ):
@@ -686,6 +702,33 @@ class OpenApiService:
                     await self.webchat_run_coordinator.close_run(run)
         if stream_error is not None:
             await send_error("Failed to process message", "PROCESSING_ERROR")
+        if not finalized:
+            await send_json(
+                {
+                    "type": "end",
+                    "data": "",
+                    "streaming": False,
+                    "message_id": client_message_id,
+                }
+            )
+
+    async def _add_open_api_attachment(
+        self,
+        *,
+        chat_bridge: OpenApiWebSocketChatBridge,
+        message_accumulator: BotMessageAccumulator,
+        msg_type: str,
+        result_text: Any,
+    ) -> None:
+        attachment = parse_webchat_attachment(msg_type, result_text)
+        assert attachment is not None
+        filename, attach_type, display_name = attachment
+        part = await chat_bridge.create_attachment_from_file(
+            filename,
+            attach_type,
+            **({"display_name": display_name} if display_name else {}),
+        )
+        message_accumulator.add_attachment(part)
 
     async def get_chat_sessions(
         self,

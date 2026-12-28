@@ -72,7 +72,7 @@ uv run python scripts/sync_dashboard_dist.py
 uv run main.py
 ```
 
-Install [uv](https://docs.astral.sh/uv/), Node.js 26.11.1, and pnpm 12.11.2 first. The checkout pins Python 3.15.0 and the required pnpm version. On first startup, open `http://localhost:6185` and use the random password shown on the attached operator terminal; the default username is `astrbot`. The password is not written to the startup log.
+Install [uv](https://docs.astral.sh/uv/), Node.js 26.15.1, and pnpm 12.31.0 first. The checkout pins Python 3.15.3 and the required pnpm version. On first startup, open `http://localhost:6185` and use the random password shown on the attached operator terminal; the default username is `astrbot`. The password is not written to the startup log.
 
 If you enable local text-to-image or plugin HTML rendering, also run `uv run astrbot install-browser` once. See [Deploy AstrBot from Source](docs/en/deploy/astrbot/cli.md) for updates, remote access, and security guidance.
 

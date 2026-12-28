@@ -55,6 +55,18 @@ async def test_shortening_retention_applies_on_next_operation(clock):
 
 
 @pytest.mark.asyncio
+async def test_configured_retention_is_not_clamped(clock):
+    retention = 2**32
+    manager = WorkSessionManager(max_age_seconds=retention)
+    session = await manager.create("one", "work")
+    await manager.cancel_if_pending(session.id)
+    clock.current += timedelta(seconds=retention - 1)
+    assert await manager.list_sessions() == [session]
+    clock.current += timedelta(seconds=2)
+    assert await manager.list_sessions() == []
+
+
+@pytest.mark.asyncio
 async def test_progress_does_not_scan_all_sessions_before_expiry(clock, monkeypatch):
     class CountScans(dict):
         scans = 0

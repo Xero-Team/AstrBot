@@ -8,12 +8,14 @@ import type {
   ListBtwWorkSessionsData,
 } from '../generated/openapi-v1';
 
+type BtwWorkSessionsQuery = NonNullable<ListBtwWorkSessionsData['query']>;
+
 export type { BtwDelegation, BtwDelegationEvent, BtwWorkSession };
 export type BtwWorkSessionsPayload = BtwWorkSessionsEnvelope['data'];
 
 export const btwApi = {
   listWorkSessions(
-    params?: ListBtwWorkSessionsData['query'],
+    params: BtwWorkSessionsQuery,
     requestConfig?: AxiosRequestConfig,
   ) {
     return typed<BtwWorkSessionsPayload>(

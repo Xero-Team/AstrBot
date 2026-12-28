@@ -130,13 +130,28 @@ describe('BtwRunsPage', () => {
       ...summary,
       delegations: [...summary.delegations, { ...other, recent_events: [] }],
     };
+    const refreshedEvent = {
+      type: 'tool_call',
+      timestamp: '2026-10-17T00:00:04+00:00',
+      summary: 'shell: pytest --lf',
+      tool: 'shell',
+      status: 'running',
+    };
     const updated_at = '2026-10-17T00:00:05+00:00';
+    const refreshed = {
+      ...detail,
+      updated_at,
+      delegations: detail.delegations.map((run) => ({
+        ...run,
+        recent_events: [refreshedEvent],
+      })),
+    };
     state.listMock
       .mockResolvedValueOnce(response(compact))
       .mockResolvedValueOnce(response(detail))
       .mockResolvedValueOnce(response(compact))
       .mockResolvedValueOnce(response({ ...compact, updated_at }))
-      .mockResolvedValueOnce(response({ ...detail, updated_at }))
+      .mockResolvedValueOnce(response(refreshed))
       .mockResolvedValueOnce(response());
     const wrapper = mountPage();
     await flushPromises();
@@ -146,13 +161,82 @@ describe('BtwRunsPage', () => {
     }
     expect(state.listMock).toHaveBeenCalledTimes(2);
     expect(wrapper.findAll('.btw-runs-page__timeline li')).toHaveLength(2);
+    expect(wrapper.find('.btw-runs-page__timeline').text()).toContain(
+      'shell: pytest -q',
+    );
     await vi.advanceTimersByTimeAsync(3000);
     expect(state.listMock).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(3000);
     expect(state.listMock).toHaveBeenCalledTimes(5);
+    await flushPromises();
+    expect(wrapper.find('.btw-runs-page__timeline').text()).toContain(
+      'shell: pytest --lf',
+    );
+    expect(wrapper.find('.btw-runs-page__timeline').text()).not.toContain(
+      'shell: pytest -q',
+    );
     await vi.advanceTimersByTimeAsync(3000);
     expect(state.listMock).toHaveBeenCalledTimes(6);
     expect(wrapper.find('.btw-runs-page__empty').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('refreshes an open timeline when delegation progress changes at the same timestamp', async () => {
+    vi.useFakeTimers();
+    const refreshedEvent = {
+      type: 'tool_call',
+      timestamp: '2026-10-17T00:00:02+00:00',
+      summary: 'shell: pytest --lf',
+      tool: 'shell',
+      status: 'running',
+    };
+    const progressed = {
+      ...summary,
+      status: 'completed',
+      delegations: [
+        {
+          ...summary.delegations[0],
+          status: 'completed',
+          latest_action: 'shell: pytest --lf',
+          event_count: 3,
+        },
+      ],
+    };
+    const refreshed = {
+      ...SESSION,
+      status: 'completed',
+      delegations: [
+        {
+          ...SESSION.delegations[0],
+          status: 'completed',
+          latest_action: 'shell: pytest --lf',
+          event_count: 3,
+          recent_events: [refreshedEvent],
+        },
+      ],
+    };
+    state.listMock
+      .mockResolvedValueOnce(response(summary))
+      .mockResolvedValueOnce(response(SESSION))
+      .mockResolvedValueOnce(response(progressed))
+      .mockResolvedValueOnce(response(refreshed));
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.find('.btw-runs-page__timeline-toggle').trigger('click');
+    await flushPromises();
+    expect(state.listMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('.btw-runs-page__timeline').text()).toContain(
+      'shell: pytest -q',
+    );
+    await vi.advanceTimersByTimeAsync(3000);
+    await flushPromises();
+    expect(state.listMock).toHaveBeenCalledTimes(4);
+    expect(wrapper.find('.btw-runs-page__timeline').text()).toContain(
+      'shell: pytest --lf',
+    );
+    expect(wrapper.find('.btw-runs-page__timeline').text()).not.toContain(
+      'shell: pytest -q',
+    );
     wrapper.unmount();
   });
 

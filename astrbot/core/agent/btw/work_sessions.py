@@ -6,11 +6,6 @@ from datetime import UTC, datetime, timedelta
 
 from .types import WorkDelegation, WorkSession, WorkSessionStatus
 
-# Keep the configured retention within the positive int32 range that the
-# Dashboard and JSON configuration surfaces accept, so an out-of-range value
-# cannot overflow `timedelta` or silently exceed the documented limit.
-MAX_SESSION_RETENTION_SECONDS = 2**31 - 1
-
 
 class WorkSessionManager:
     """Own active and recent work-loop session state for one pipeline.
@@ -34,11 +29,7 @@ class WorkSessionManager:
             value: Number of seconds to keep a completed, failed, or cancelled
                 session before a later manager operation removes it.
         """
-        self._max_age_seconds = (
-            min(MAX_SESSION_RETENTION_SECONDS, max(1, value))
-            if type(value) is int
-            else 3600
-        )
+        self._max_age_seconds = max(1, value) if type(value) is int else 3600
         self._retention = timedelta(seconds=self._max_age_seconds)
         self._next_expiry: datetime | None = None
 
@@ -62,7 +53,7 @@ class WorkSessionManager:
     async def get_for_origin(self, origin: str) -> WorkSession | None:
         """Return the most recent work session for an origin."""
         async with self._lock:
-            self._cleanup_expired_locked()
+            self._cleanup_expired_locked(self._by_origin.get(origin))
             return self._by_origin.get(origin)
 
     async def get_by_id(self, session_id: str) -> WorkSession | None:
@@ -75,7 +66,7 @@ class WorkSessionManager:
             The matching session, or ``None`` after it has expired.
         """
         async with self._lock:
-            self._cleanup_expired_locked()
+            self._cleanup_expired_locked(self._by_id.get(session_id))
             return self._by_id.get(session_id)
 
     async def update_status(
@@ -275,10 +266,19 @@ class WorkSessionManager:
             WorkSessionStatus.CANCELLED,
         )
 
-    def _cleanup_expired_locked(self) -> None:
-        """Remove old terminal sessions while the manager lock is held."""
+    def _cleanup_expired_locked(self, lookup: WorkSession | None = None) -> None:
+        """Sweep only when a terminal session can expire, or a lookup is stale."""
         now = datetime.now(UTC)
-        if self._next_expiry is not None and now < self._next_expiry:
+        if (
+            self._next_expiry is not None
+            and now < self._next_expiry
+            and (
+                lookup is None
+                or lookup.status
+                in {WorkSessionStatus.PENDING, WorkSessionStatus.RUNNING}
+                or now - lookup.updated_at <= self._retention
+            )
+        ):
             return
         cutoff = now - self._retention
         # A newly finished run cannot expire before now + retention. Refreshing

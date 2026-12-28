@@ -665,6 +665,26 @@ def test_gemini_process_content_parts_collects_reasoning_tool_calls_and_images()
     )
 
 
+def test_gemini_process_content_parts_coalesces_visible_text_across_thought_part():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    llm_response = LLMResponse(role="assistant")
+    candidate = SimpleNamespace(
+        content=SimpleNamespace(
+            parts=[
+                google_types.Part(text="Hel"),
+                google_types.Part(text="think", thought=True),
+                google_types.Part(text="lo"),
+            ]
+        ),
+        finish_reason=google_types.FinishReason.STOP,
+    )
+
+    chain = provider._process_content_parts(candidate, llm_response)
+
+    assert chain.get_plain_text() == "Hello"
+    assert llm_response.reasoning_content == "think"
+
+
 @pytest.mark.parametrize(
     ("finish_reason", "error_message"),
     [
@@ -813,6 +833,102 @@ async def test_gemini_query_stream_accumulates_text_and_reasoning(monkeypatch):
     assert responses[2].completion_text == "Hello"
     assert responses[2].reasoning_content == "ponder"
     assert responses[2].usage.total == 8
+
+
+@pytest.mark.asyncio
+async def test_gemini_query_stream_merges_streamed_text_with_tool_call_chunk(
+    monkeypatch,
+):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {}
+    provider.provider_settings = {}
+    provider.get_model = lambda: "gemini-test"
+    provider._prepare_conversation = AsyncMock(return_value=["conversation"])
+    provider._prepare_query_config = AsyncMock(return_value="config")
+
+    class FakeStream:
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        def __aiter__(self):
+            self._iterator = iter(self._chunks)
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self._iterator)
+            except StopIteration as exc:
+                raise StopAsyncIteration from exc
+
+    chunks = [
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(parts=[google_types.Part(text="Hel")]),
+                    finish_reason=None,
+                )
+            ],
+            text="Hel",
+            response_id="resp-1",
+            usage_metadata=None,
+        ),
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[
+                            google_types.Part(text="lo"),
+                            google_types.Part.from_function_call(
+                                name="lookup",
+                                args={"value": 1},
+                            ),
+                        ]
+                    ),
+                    finish_reason=google_types.FinishReason.STOP,
+                )
+            ],
+            text="lo",
+            response_id="resp-2",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=5,
+                cached_content_token_count=2,
+                candidates_token_count=3,
+            ),
+        ),
+    ]
+
+    async def fake_generate_content_stream(**kwargs):
+        return FakeStream(chunks)
+
+    provider.client = SimpleNamespace(
+        models=SimpleNamespace(generate_content_stream=fake_generate_content_stream)
+    )
+
+    async def fake_retry_provider_request(name, factory, max_attempts=None):
+        return await factory()
+
+    monkeypatch.setattr(
+        gemini_source_module,
+        "retry_provider_request",
+        fake_retry_provider_request,
+    )
+
+    responses = [
+        response
+        async for response in provider._query_stream(
+            {
+                "messages": [{"role": "user", "content": "hello"}],
+                "model": "gemini-test",
+            },
+            tools=None,
+        )
+    ]
+
+    assert [response.is_chunk for response in responses] == [True, False]
+    assert responses[0].completion_text == "Hel"
+    assert responses[1].completion_text == "Hello"
+    assert responses[1].tools_call_name == ["lookup"]
+    assert responses[1].tools_call_args == [{"value": 1}]
 
 
 @pytest.mark.asyncio

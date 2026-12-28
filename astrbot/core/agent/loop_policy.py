@@ -9,7 +9,6 @@ from collections.abc import Mapping
 
 LOOP_CONVERSATION = "conversation"
 LOOP_WORK = "work"
-MAX_BTW_INTEGER = 2**31 - 1
 
 
 def loop_mode_of(value: object) -> str:

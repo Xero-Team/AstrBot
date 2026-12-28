@@ -41,6 +41,7 @@ from astrbot.core.platform import (
 from astrbot.core.platform.astr_message_event import MessageSession
 from astrbot.core.platform.message_protocol import MessageDeliveryCapabilities
 from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import MediaResolver
 
 from ...register import register_platform_adapter
@@ -1153,7 +1154,7 @@ class QQOfficialPlatformAdapter(Platform):
             except (aiohttp.ClientError, TimeoutError, botpy.errors.ServerError) as exc:
                 if self.client.is_shutting_down:
                     return
-                error = str(exc) or type(exc).__name__
+                error = safe_error("", exc) or type(exc).__name__
                 if not self.last_error:
                     self.record_error(error)
                 logger.warning(

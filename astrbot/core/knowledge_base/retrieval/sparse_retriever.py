@@ -5,6 +5,7 @@
 
 import json
 import os
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -17,7 +18,19 @@ from astrbot.core.knowledge_base.retrieval.tokenizer import (
 if TYPE_CHECKING:
     from astrbot.core.db.vec_db.faiss import FaissVecDB
 
-_BM25Index = tuple[Any, list[dict[str, Any]]]
+_BM25Index = tuple[Any, list[dict[str, Any]], list[list[str]]]
+
+
+def _bm25_token(token: str) -> str:
+    """Fold case and Latin accents like the FTS5 unicode61 index."""
+    if token.isascii():
+        return token.lower()
+    return "".join(
+        unicodedata.normalize("NFD", char)[0]
+        if unicodedata.name(char, "").startswith("LATIN ")
+        else char
+        for char in token
+    ).lower()
 
 
 @dataclass
@@ -152,16 +165,20 @@ class SparseRetriever:
                 }
             )
         if not chunks:
-            index: _BM25Index = (None, [])
+            index: _BM25Index = (None, [], [])
             self._index_cache[kb_id] = index
             return index
 
         from rank_bm25 import BM25Okapi
 
         tokenized_corpus = [
-            tokenize_text(chunk["text"], self.hit_stopwords) for chunk in chunks
+            [
+                _bm25_token(token)
+                for token in tokenize_text(chunk["text"], self.hit_stopwords)
+            ]
+            for chunk in chunks
         ]
-        index = (BM25Okapi(tokenized_corpus), chunks)
+        index = (BM25Okapi(tokenized_corpus), chunks, tokenized_corpus)
         self._index_cache[kb_id] = index
         return index
 
@@ -179,26 +196,37 @@ class SparseRetriever:
         )
         if not tokenized_query:
             return []
+        tokenized_query = [_bm25_token(token) for token in tokenized_query]
+        query_terms = set(tokenized_query)
         results: list[SparseResult] = []
         for kb_id in kb_ids:
             vec_db: FaissVecDB | None = kb_options.get(kb_id, {}).get("vec_db")
             if not vec_db:
                 continue
             top_k_sparse = kb_options.get(kb_id, {}).get("top_k_sparse", 50)
-            bm25, chunks = await self._get_or_build_bm25_index(kb_id, vec_db)
+            bm25, chunks, tokenized_corpus = await self._get_or_build_bm25_index(
+                kb_id, vec_db
+            )
             if bm25 is None or not chunks:
                 continue
-            scores = bm25.get_scores(tokenized_query)
+            matching_indices = [
+                index
+                for index, tokens in enumerate(tokenized_corpus)
+                if not query_terms.isdisjoint(tokens)
+            ]
+            if not matching_indices:
+                continue
+            scores = bm25.get_batch_scores(tokenized_query, matching_indices)
             kb_results = [
                 SparseResult(
-                    chunk_id=chunk["chunk_id"],
-                    chunk_index=chunk["chunk_index"],
-                    doc_id=chunk["doc_id"],
-                    kb_id=chunk["kb_id"],
-                    content=chunk["text"],
+                    chunk_id=chunks[index]["chunk_id"],
+                    chunk_index=chunks[index]["chunk_index"],
+                    doc_id=chunks[index]["doc_id"],
+                    kb_id=chunks[index]["kb_id"],
+                    content=chunks[index]["text"],
                     score=float(score),
                 )
-                for chunk, score in zip(chunks, scores)
+                for index, score in zip(matching_indices, scores)
             ]
             kb_results.sort(key=lambda item: item.score, reverse=True)
             kb_results = kb_results[:top_k_sparse]

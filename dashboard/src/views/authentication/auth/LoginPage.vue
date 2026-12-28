@@ -273,7 +273,11 @@ onBeforeUnmount(() => {
           @click="versionDialogVisible = true"
         >
           <v-icon size="16">mdi-help-circle-outline</v-icon>
-          <v-tooltip activator="parent" location="top">
+          <v-tooltip
+            activator="parent"
+            location="top"
+            :disabled="versionDialogVisible"
+          >
             {{ t('versions.mismatchTooltip') }}
           </v-tooltip>
         </v-btn>

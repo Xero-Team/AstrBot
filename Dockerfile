@@ -221,7 +221,7 @@ RUN --mount=type=cache,target=/pnpm/store,sharing=locked \
     && pnpm build \
     && rm -rf /AstrBot/astrbot/dashboard/dist \
     && mkdir -p /AstrBot/astrbot/dashboard \
-    && cp -r dist /AstrBot/astrbot/dashboard/
+    && cp -R dist /AstrBot/astrbot/dashboard/
 
 WORKDIR /AstrBot/docs
 RUN --mount=type=cache,target=/pnpm/store,sharing=locked \
@@ -534,6 +534,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         esac; \
     done \
     && apt_packages="bash ca-certificates curl file git jq openssh-client procps psmisc ripgrep sqlite3 tini unzip wget xxd zip" \
+    && if [[ ",${features}," == *,browser,* || ",${features}," == *,node,* ]]; then \
+        apt_packages="${apt_packages} libatomic1"; \
+    fi \
     && if [[ ",${features}," == *,media,* ]]; then \
         apt_packages="${apt_packages} ffmpeg ghostscript imagemagick libavcodec-extra libmagic1"; \
     fi \

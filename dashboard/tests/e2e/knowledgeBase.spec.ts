@@ -138,6 +138,10 @@ test.describe('knowledge-base operator workflow', () => {
     await expect(
       page.getByText('operator-guide.md', { exact: true }),
     ).toHaveCount(0);
+    // The global snackbar closes on browser back, so let it dismiss first.
+    const deleteToast = page.getByText('Document deleted successfully');
+    await expect(deleteToast).toBeVisible();
+    await expect(deleteToast).toBeHidden({ timeout: 15_000 });
 
     await page.goBack();
     await page.locator('.list-action-icon-btn').last().click({ force: true });

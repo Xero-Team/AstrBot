@@ -1636,8 +1636,9 @@ onBeforeUnmount(() => {
                   <span
                     class="trace-status-badge"
                     :class="statusClass(selectedEvent)"
-                    >{{ statusLabel(selectedEvent) }}</span
-                  ><span>{{ shortSpan(selectedEvent.span_id) }}</span>
+                    >{{ statusLabel(selectedEvent) }}</span><span>{{
+                    shortSpan(selectedEvent.span_id)
+                  }}</span>
                 </div>
                 <TraceMessagePreview
                   :key="selectedEvent.span_id"

@@ -28,6 +28,7 @@ from astrbot.core.webchat.request_flags import (
 )
 from astrbot.core.webchat.result_reducer import (
     BotMessageAccumulator,
+    accumulate_plain_result_data,
     build_bot_history_content,
     collect_plain_text_from_message_parts,
     merge_webchat_refs,
@@ -808,13 +809,13 @@ class WebChatService:
                     break
 
                 if result_type == "plain":
-                    outgoing_text = message_accumulator.add_plain(
+                    result = accumulate_plain_result_data(
+                        message_accumulator,
+                        result,
                         str(result_text),
                         chain_type=chain_type,
                         streaming=streaming,
                     )
-                    if outgoing_text != result_text:
-                        result = {**result, "data": outgoing_text}
                 elif result_type == "break":
                     message_accumulator.end_plain_segment()
                 elif result_type == "error":
@@ -825,21 +826,12 @@ class WebChatService:
                     )
                     message_accumulator.add_part({**error, "type": "error"})
                 elif result_type in {"image", "record", "file", "video"}:
-                    attachment = parse_webchat_attachment(result_type, result_text)
-                    if attachment is not None:
-                        filename, attach_type, display_name = attachment
-                        if display_name is None:
-                            part = await self.create_attachment_from_file(
-                                filename, attach_type
-                            )
-                        else:
-                            part = await self.create_attachment_from_file(
-                                filename,
-                                attach_type,
-                                display_name=display_name,
-                            )
-                        message_accumulator.add_attachment(part)
-                        await send_attachment_saved_event(part)
+                    part = await self._store_chat_attachment(
+                        message_accumulator,
+                        result_type,
+                        result_text,
+                    )
+                    await send_attachment_saved_event(part)
                 elif result_type == "follow_up_captured" and isinstance(
                     result_text, dict
                 ):
@@ -933,6 +925,27 @@ class WebChatService:
                         "[WebChat] WebSocket disconnected before closing frame: %s",
                         message_id,
                     )
+
+    async def _store_chat_attachment(
+        self,
+        message_accumulator: BotMessageAccumulator,
+        result_type: str,
+        result_text: object,
+    ) -> dict | None:
+        attachment = parse_webchat_attachment(result_type, result_text)
+        if attachment is None:
+            return None
+        filename, attach_type, display_name = attachment
+        if display_name is None:
+            part = await self.create_attachment_from_file(filename, attach_type)
+        else:
+            part = await self.create_attachment_from_file(
+                filename,
+                attach_type,
+                display_name=display_name,
+            )
+        message_accumulator.add_attachment(part)
+        return part
 
     async def _build_non_empty_chat_message_parts(
         self, payload: object

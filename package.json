@@ -13,11 +13,11 @@
   },
   "devDependencies": {
     "@taplo/cli": "0.7.0",
-    "markdownlint-cli2": "0.24.0",
-    "prettier": "3.9.10"
+    "markdownlint-cli2": "0.25.0",
+    "prettier": "3.10.3"
   },
-  "packageManager": "npm@12.2.0+sha512.66c2632a94e796649738b2d7894d710c2cc2e1696893823066687f6b0d8a52e5f2b54eeaeaa32ffdc513ecca1e49ff794a5c2ec3f9515d879f1b3182b291cf35",
+  "packageManager": "npm@12.2.3+sha512.a2f98d4517bbe89bdca7513a88e78f43a1fd66be1730eaea81f69e18d86d46f3f75d29762e8fdaf42d4de7f8d194b2ebb2a09e9bfa268067591e96796baca7d5",
   "overrides": {
-    "katex": "0.19.1"
+    "katex": "0.19.4"
   }
 }

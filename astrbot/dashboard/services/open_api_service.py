@@ -22,6 +22,7 @@ from astrbot.core.webchat.request_flags import (
 )
 from astrbot.core.webchat.result_reducer import (
     BotMessageAccumulator,
+    accumulate_plain_result_data,
     collect_plain_text_from_message_parts,
     merge_webchat_refs,
     parse_webchat_attachment,
@@ -626,13 +627,13 @@ class OpenApiService:
                         continue
 
                     if msg_type == "plain":
-                        outgoing_text = message_accumulator.add_plain(
+                        result = accumulate_plain_result_data(
+                            message_accumulator,
+                            result,
                             result_text,
                             chain_type=chain_type,
                             streaming=streaming,
                         )
-                        if outgoing_text != result_text:
-                            result = {**result, "data": outgoing_text}
                     elif msg_type == "break":
                         message_accumulator.end_plain_segment()
                     elif msg_type == "error":
@@ -643,15 +644,12 @@ class OpenApiService:
                         )
                         message_accumulator.add_part({**error, "type": "error"})
                     elif msg_type in {"image", "record", "file", "video"}:
-                        attachment = parse_webchat_attachment(msg_type, result_text)
-                        assert attachment is not None
-                        filename, attach_type, display_name = attachment
-                        part = await chat_bridge.create_attachment_from_file(
-                            filename,
-                            attach_type,
-                            **({"display_name": display_name} if display_name else {}),
+                        await self._add_open_api_attachment(
+                            chat_bridge=chat_bridge,
+                            message_accumulator=message_accumulator,
+                            msg_type=msg_type,
+                            result_text=result_text,
                         )
-                        message_accumulator.add_attachment(part)
                     elif msg_type == "follow_up_captured" and isinstance(
                         result_text, dict
                     ):
@@ -713,6 +711,24 @@ class OpenApiService:
                     "message_id": client_message_id,
                 }
             )
+
+    async def _add_open_api_attachment(
+        self,
+        *,
+        chat_bridge: OpenApiWebSocketChatBridge,
+        message_accumulator: BotMessageAccumulator,
+        msg_type: str,
+        result_text: Any,
+    ) -> None:
+        attachment = parse_webchat_attachment(msg_type, result_text)
+        assert attachment is not None
+        filename, attach_type, display_name = attachment
+        part = await chat_bridge.create_attachment_from_file(
+            filename,
+            attach_type,
+            **({"display_name": display_name} if display_name else {}),
+        )
+        message_accumulator.add_attachment(part)
 
     async def get_chat_sessions(
         self,

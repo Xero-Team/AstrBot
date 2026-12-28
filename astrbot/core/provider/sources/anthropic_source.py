@@ -334,7 +334,9 @@ class ProviderAnthropic(Provider):
                 new_messages.append(message)
 
         if all(isinstance(part, str) for part in system_parts):
-            system_prompt = "\n\n".join(system_parts)
+            system_prompt = "\n\n".join(
+                part for part in system_parts if isinstance(part, str)
+            )
         else:
             system_prompt = []
             for part in system_parts:

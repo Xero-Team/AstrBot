@@ -7,10 +7,10 @@
 
 - Git
 - `uv`
-- Node.js 26.11.1
-- pnpm 12.11.2
+- Node.js 26.15.1
+- pnpm 12.31.0
 
-Package metadata requires Python 3.15 or later. The checkout pins Python 3.15.0 in `.python-version`; `uv` can download that version when its managed-Python support is enabled.
+Package metadata requires Python 3.15 or later. The checkout pins Python 3.15.3 in `.python-version`; `uv` can download that version when its managed-Python support is enabled.
 
 ## Clone the Repository
 

@@ -1,6 +1,6 @@
 import socket
 
-import httpx
+import httpx2
 import pytest
 
 from astrbot.core.agent.mcp_client import (
@@ -55,7 +55,7 @@ def test_allow_private_network_access_reads_boolean_flags() -> None:
 async def test_create_mcp_http_client_without_redirects_disables_redirects() -> None:
     client = _create_mcp_http_client_without_redirects(
         headers={"X-Test": "1"},
-        timeout=httpx.Timeout(5.0),
+        timeout=httpx2.Timeout(5.0),
     )
     try:
         assert client.follow_redirects is False

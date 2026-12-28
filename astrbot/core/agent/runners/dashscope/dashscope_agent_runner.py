@@ -6,8 +6,8 @@ from typing import Any, cast, override
 
 import aiohttp
 from dashscope import Application
-from dashscope.api_entities.api_request_factory import _build_api_request
-from dashscope.app.application_response import ApplicationResponse
+from dashscope.legacy_1x.api_entities.api_request_factory import _build_api_request
+from dashscope.legacy_1x.app.application_response import ApplicationResponse
 
 import astrbot.core.message.components as Comp
 from astrbot import logger

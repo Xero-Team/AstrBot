@@ -49,11 +49,11 @@ def _config_values_equal(left: object, right: object) -> bool:
     """Compare persisted JSON values without treating bools as integers."""
     if type(left) is not type(right):
         return False
-    if isinstance(left, dict):
+    if isinstance(left, dict) and isinstance(right, dict):
         if left.keys() != right.keys():
             return False
         return all(_config_values_equal(left[key], right[key]) for key in left)
-    if isinstance(left, list):
+    if isinstance(left, list) and isinstance(right, list):
         return len(left) == len(right) and all(
             _config_values_equal(a, b) for a, b in zip(left, right, strict=True)
         )

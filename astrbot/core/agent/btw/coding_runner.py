@@ -399,10 +399,11 @@ async def _terminate_guarded(
         except asyncio.CancelledError as exc:
             cancelled = exc
     if cancelled is not None:
-        if not task.cancelled() and task.exception() is not None:
+        cleanup_error = task.exception()
+        if not task.cancelled() and cleanup_error is not None:
             logger.warning(
                 "Failed to clean up the coding agent tree: %s",
-                safe_error("", task.exception()),
+                safe_error("", cleanup_error),
             )
         raise cancelled
     task.result()
@@ -1036,7 +1037,9 @@ async def run_coding_task(
     )
     try:
         async with _exclusive_project(project_guard, deadline, is_stopped) as acquired:
-            with (workspace / OUTPUT_LOG_NAME).open("w", encoding="utf-8") as log:
+            with (workspace / OUTPUT_LOG_NAME).open(
+                "w", encoding="utf-8", newline=""
+            ) as log:
                 if acquired:
                     budget = asyncio.timeout_at(deadline)
                     try:

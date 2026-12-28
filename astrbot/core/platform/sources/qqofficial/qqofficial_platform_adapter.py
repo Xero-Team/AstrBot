@@ -249,8 +249,8 @@ class botClient(Client):
             raise botpy.errors.ServerError("No response from /users/@me")
 
         gateway = await self.api.get_ws_url()
-        if gateway is None:
-            raise botpy.errors.ServerError("No response from /gateway/bot")
+        if not isinstance(gateway, dict):
+            raise botpy.errors.ServerError("Invalid response from /gateway/bot")
 
         self._ws_ap = gateway
         self._connection = ConnectionSession(

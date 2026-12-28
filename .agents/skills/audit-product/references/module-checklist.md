@@ -305,7 +305,7 @@ WebChat. Name the skipped ones.
 
 ## `ops-supply-chain`
 
-- Toolchain pins: Python 3.15.0, Node 26.11.1, npm 12.2.0, pnpm 12.11.2.
+- Toolchain pins: Python 3.15.3, Node 26.15.1, npm 12.2.3, pnpm 12.31.0.
 - `uv.lock` + `requirements.txt` + `pyproject.toml` stay aligned.
   `uv sync --locked` / `uv lock --check` is the contract.
 - Compose `build:` + `astrbot:local`; no upstream image substitution.

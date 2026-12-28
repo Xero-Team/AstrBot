@@ -82,6 +82,7 @@ describe('TraceDisplayer', () => {
   });
 
   it('inserts an unknown live trace on the default first page', async () => {
+    vi.useFakeTimers();
     const wrapper = mountWithVuetify(TraceDisplayer);
     await flushPromises();
 

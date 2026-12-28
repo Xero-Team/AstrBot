@@ -1,5 +1,49 @@
+import { Blob as NodeBlob } from 'node:buffer';
+import { URL as NodeURL } from 'node:url';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { initI18n } from '@/i18n/composables';
+
+const nodeUrl = NodeURL as unknown as {
+  createObjectURL: (blob: NodeBlob) => string;
+  revokeObjectURL: (url: string) => void;
+};
+let objectUrlCounter = 0;
+
+// Vitest 5.1 reads jsdom <31 Blob internals in URL.createObjectURL; jsdom 31
+// stores Blob bytes behind a different implementation. Read the public
+// `bytes()` method instead so object URLs work with the current jsdom.
+function createObjectUrl(blob: Blob): string {
+  const bytes = (blob as Blob & { bytes?: () => ArrayBuffer | ArrayBufferView })
+    .bytes;
+  if (typeof bytes === 'function') {
+    const buffer = bytes.call(blob);
+    return nodeUrl.createObjectURL(
+      new NodeBlob([buffer], { type: blob.type || '' }),
+    );
+  }
+  try {
+    return nodeUrl.createObjectURL(blob as unknown as NodeBlob);
+  } catch {
+    objectUrlCounter += 1;
+    return `blob:vitest-${objectUrlCounter}`;
+  }
+}
+
+Object.defineProperty(URL, 'createObjectURL', {
+  configurable: true,
+  writable: true,
+  value: createObjectUrl,
+});
+
+Object.defineProperty(URL, 'revokeObjectURL', {
+  configurable: true,
+  writable: true,
+  value: (url: string) => {
+    if (!url.startsWith('blob:vitest-')) {
+      nodeUrl.revokeObjectURL(url);
+    }
+  },
+});
 
 class ResizeObserverMock {
   observe() {}

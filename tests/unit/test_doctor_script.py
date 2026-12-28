@@ -50,11 +50,11 @@ def test_version_retries_shebangless_launcher_through_sh(
         invocations.append(tuple(command))
         if command[0] == resolved:
             raise OSError(8, "Exec format error")
-        return CompletedProcess(command, 0, stdout="12.11.2\n", stderr="")
+        return CompletedProcess(command, 0, stdout="12.31.0\n", stderr="")
 
     monkeypatch.setattr(doctor.subprocess, "run", run)
 
-    assert doctor.version(("pnpm", "--version"), tmp_path) == "12.11.2"
+    assert doctor.version(("pnpm", "--version"), tmp_path) == "12.31.0"
     assert invocations == [
         (resolved, "--version"),
         ("/bin/sh", resolved, "--version"),

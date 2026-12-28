@@ -20,7 +20,7 @@ installed version, trust the installed package and `dashboard/src/design/theme.t
 
 ## Vuetify 4
 
-Upstream skill targets `vuetify@4.0.1`; this repo pins `4.2.4`, so the 4.0
+Upstream skill targets `vuetify@4.0.1`; this repo pins `4.4.2`, so the 4.0
 breaking changes below still apply.
 
 - Environment: Vue `^3.5.0` peer, ESM only, modern browsers, minimum design
@@ -113,7 +113,7 @@ notes are informational only.
 
 ## Pinia 4
 
-Repo pins `pinia@4.0.3`.
+Repo pins `pinia@4.1.1`.
 
 - ESM only; `@vue/devtools-api` is a required peer install.
 - Define stores with `defineStore('id', ...)`. The object-only
@@ -130,7 +130,7 @@ promptStore,routerLoading,toast}.ts` — all option stores.
 
 ## vue-router 5
 
-Repo pins `vue-router@5.4.0` and uses classic routes with
+Repo pins `vue-router@5.7.7` and uses classic routes with
 `createWebHashHistory` (`dashboard/src/router/index.ts`, route modules in
 `src/router/`). File-based routing is not used.
 

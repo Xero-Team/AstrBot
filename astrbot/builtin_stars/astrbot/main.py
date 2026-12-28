@@ -139,13 +139,12 @@ class Main(star.Star):
                                 curr_cid,
                             )
                         else:
-                            curr_cid = await self.context.conversations.create(
+                            await self.context.conversations.create(
                                 event.unified_msg_origin,
                                 platform_id=event.get_platform_id(),
                             )
                         request = event.request_llm(
                             prompt=messages_i18n["empty_mention_prompt"],
-                            session_id=curr_cid,
                             contexts=[],
                             system_prompt="",
                             conversation=conversation,

@@ -76,6 +76,8 @@ class _LazyExtraValue:
 streaming_response_event: ContextVar[AstrMessageEvent | None] = ContextVar(
     "streaming_response_event", default=None
 )
+# Interrupted streaming submissions stay readable by the response stage.
+STREAMING_DELIVERY_ATTEMPTS_EXTRA = "streaming_delivery_attempts"
 current_message_event: ContextVar[AstrMessageEvent | None] = ContextVar(
     "current_message_event", default=None
 )

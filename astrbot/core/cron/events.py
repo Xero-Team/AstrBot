@@ -4,6 +4,7 @@ import uuid
 from dataclasses import replace
 from typing import Any
 
+from astrbot import logger
 from astrbot.core.auth.models import (
     CRON_RUNTIME_SUBJECT_ID,
     AuthContext,
@@ -13,6 +14,7 @@ from astrbot.core.auth.models import (
 from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import (
+    STREAMING_DELIVERY_ATTEMPTS_EXTRA,
     AstrMessageEvent,
     streaming_response_event,
 )
@@ -21,6 +23,7 @@ from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
+from astrbot.core.utils.error_redaction import safe_error
 
 
 class CronMessageEvent(AstrMessageEvent):
@@ -86,31 +89,74 @@ class CronMessageEvent(AstrMessageEvent):
     ) -> PlatformSendResult:
         """Keep the transport outcome and accepted history of each real send."""
         attempts: list[DeliveryAttempt] = []
-        async for chain in generator:
-            if chain is None or chain.type == "break" or not chain.chain:
-                continue
-            # Capture the submitted text before an adapter can change the chain.
-            visible = chain.type not in {"reasoning", "tool_call"}
-            text = self._history_semantic_text(chain) if visible else ""
-            try:
-                result = await self.send(chain)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                result = None
-            if not isinstance(result, PlatformSendResult):
-                attempts.append(
-                    DeliveryAttempt(
-                        status="unknown",
-                        semantic_text=text,
-                        error_summary="platform streaming submission outcome unknown",
+        self.set_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA, ())
+        in_flight_text = ""
+        try:
+            async for chain in generator:
+                if chain is None or chain.type == "break" or not chain.chain:
+                    continue
+                # Capture the submitted text before an adapter can change the chain.
+                visible = chain.type not in {"reasoning", "tool_call"}
+                text = self._history_semantic_text(chain) if visible else ""
+                in_flight_text = text
+                try:
+                    result = await self.send(chain)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.error("Cron streaming send failed: %s", safe_error("", exc))
+                    in_flight_text = ""
+                    attempts.append(
+                        DeliveryAttempt(
+                            status="unknown",
+                            semantic_text=text,
+                            error_summary=(
+                                "platform streaming submission outcome unknown: "
+                                f"{safe_error('', exc)}"
+                            ),
+                        )
                     )
+                    continue
+                in_flight_text = ""
+                if not isinstance(result, PlatformSendResult):
+                    attempts.append(
+                        DeliveryAttempt(
+                            status="unknown",
+                            semantic_text=text,
+                            error_summary=(
+                                "platform streaming submission outcome unknown"
+                            ),
+                        )
+                    )
+                    continue
+                for attempt in result.to_delivery_attempts(semantic_text=text):
+                    if not visible:
+                        attempt = replace(attempt, semantic_text="")
+                    elif not attempt.semantic_text:
+                        attempt = replace(attempt, semantic_text=text)
+                    attempts.append(attempt)
+        except asyncio.CancelledError:
+            attempts.append(
+                DeliveryAttempt(
+                    status="unknown",
+                    semantic_text=in_flight_text,
+                    error_summary="platform streaming interrupted before completion",
                 )
-                continue
-            for attempt in result.to_delivery_attempts(semantic_text=text):
-                attempts.append(
-                    attempt if visible else replace(attempt, semantic_text="")
+            )
+            self.set_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA, tuple(attempts))
+            raise
+        except Exception as exc:
+            logger.error("Cron streaming generator failed: %s", safe_error("", exc))
+            attempts.append(
+                DeliveryAttempt(
+                    status="unknown",
+                    semantic_text=in_flight_text,
+                    error_summary=(
+                        "platform streaming interrupted before completion: "
+                        f"{safe_error('', exc)}"
+                    ),
                 )
+            )
         return PlatformSendResult.from_delivery_attempts(
             attempts,
             platform_id=self.get_platform_id(),

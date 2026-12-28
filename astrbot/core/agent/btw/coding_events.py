@@ -256,13 +256,15 @@ class ClaudeStreamAdapter(CodingStreamAdapter):
                     )
                 )
             content = message.get("content")
+            message_texts: list[str] = []
             for part in content if isinstance(content, list) else []:
                 if not isinstance(part, Mapping):
                     continue
                 part_type = str(part.get("type", ""))
                 if part_type == "text":
-                    text = self._remember_text(part.get("text"))
+                    text = str(part.get("text") or "").strip()
                     if text:
+                        message_texts.append(text)
                         events.append(
                             CodingAgentEvent(
                                 type="message",
@@ -309,6 +311,8 @@ class ClaudeStreamAdapter(CodingStreamAdapter):
                                 status="changed",
                             )
                         )
+            if message_texts:
+                self._remember_text("\n".join(message_texts))
             return events
 
         if event_type == "user":
@@ -761,6 +765,7 @@ class CodingRunObserver:
         self.usage: dict[str, int | float] = {}
         self._sequence = 0
         self._next_summary = 0.0
+        self._persistence_failed = False
         self._events_path = workspace / EVENTS_LOG_NAME
         self._summary_path = workspace / RUN_SUMMARY_NAME
         self._events_file = self._events_path.open("w", encoding="utf-8")
@@ -845,37 +850,78 @@ class CodingRunObserver:
             return True
         return event.type == "tool_call"
 
-    def _persist_event(self, payload: dict) -> None:
+    def _persist_event(self, payload: dict, event: CodingAgentEvent) -> None:
+        """Append one event and update counters only after it is flushed.
+
+        Args:
+            payload: Redacted event record, including its sequence number.
+            event: The normalized event whose counters and latest action follow
+                a successful write.
+        """
         self._events_file.write(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
         )
         self._events_file.flush()
-        now = time.monotonic()
-        if now >= self._next_summary or self.events % SUMMARY_INTERVAL_EVENTS == 0:
-            self._write_summary()
-            self._next_summary = now + SUMMARY_INTERVAL_SECONDS
-
-    async def record(self, event: CodingAgentEvent) -> None:
-        """Persist one event and forward it to the live consumers."""
-        self._sequence += 1
-        payload = sanitize_log_payload(event.as_dict())
-        payload["seq"] = self._sequence
+        # Counters move only after the event reached the log, so a failed
+        # write cannot inflate event_count or latest_action in run.json.
+        self._sequence = int(payload["seq"])
         self.events += 1
         if self._counts_tool_call(event):
             self.tool_calls += 1
         if event.type == "usage":
             self.usage.update(event.usage)
         self.latest_action = event.summary or event.type
-        # The stdout reader is the only writer. Cancelling a to_thread await
-        # does not stop its thread, so join it before finish() can seal run.json.
-        write = asyncio.create_task(asyncio.to_thread(self._persist_event, payload))
-        try:
-            await asyncio.shield(write)
-        except asyncio.CancelledError:
-            await asyncio.gather(write, return_exceptions=True)
-            raise
-        except OSError as exc:
+        now = time.monotonic()
+        if now >= self._next_summary or self.events % SUMMARY_INTERVAL_EVENTS == 0:
+            self._write_summary()
+            self._next_summary = now + SUMMARY_INTERVAL_SECONDS
+
+    def _record_persistence_failure(self, exc: OSError) -> None:
+        """Report a failed event write without coupling the run to its sink.
+
+        Args:
+            exc: The write failure to redact and log.
+        """
+        if self._persistence_failed:
             logger.debug("Could not write coding run event: %s", safe_error("", exc))
+            return
+        self._persistence_failed = True
+        logger.warning("Could not persist coding run events: %s", safe_error("", exc))
+
+    async def record(self, event: CodingAgentEvent) -> None:
+        """Persist one event and forward it to the live consumers."""
+        sequence = self._sequence + 1
+        payload = sanitize_log_payload(event.as_dict())
+        payload["seq"] = sequence
+        # The stdout reader is the only writer. Cancelling a to_thread await
+        # does not stop its thread, so join it before finish() can seal run.json,
+        # even when cancellation arrives repeatedly while summary I/O runs.
+        write = asyncio.create_task(
+            asyncio.to_thread(self._persist_event, payload, event)
+        )
+        cancelled: asyncio.CancelledError | None = None
+        failure: OSError | None = None
+        while not write.done():
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+            except OSError as exc:
+                failure = exc
+                break
+        if failure is None and write.done() and not write.cancelled():
+            try:
+                write.result()
+            except OSError as exc:
+                failure = exc
+        if failure is not None:
+            self._record_persistence_failure(failure)
+        if cancelled is not None:
+            raise cancelled
+        if failure is not None:
+            # Do not advance live progress counts with an event missing from
+            # the persisted log.
+            return
 
         self._trace(
             "coding_agent_event",
@@ -911,6 +957,11 @@ class CodingRunObserver:
         self.exit_code = exit_code
         self.artifacts = list(artifacts)
         self.detail = detail
+        if self._persistence_failed:
+            detail = (
+                f"{self.detail} Event log persistence failed; event count is partial."
+            ).strip()
+            self.detail = detail
         if latest_action:
             self.latest_action = latest_action
         self.finished_at = time.time()

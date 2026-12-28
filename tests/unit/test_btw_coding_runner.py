@@ -493,6 +493,65 @@ async def test_scan_is_bounded_and_does_not_block_the_loop(tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_artifact_collection_cannot_extend_the_run_past_deadline(
+    tmp_path, monkeypatch
+):
+    async def slow_collect(*_args, **_kwargs):
+        await asyncio.sleep(30)
+        return [], False
+
+    monkeypatch.setattr(cr, "collect_artifacts", slow_collect)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    result = await cr.run_coding_task(
+        _agent("pass", timeout_seconds=1), workspace=tmp_path, task="t"
+    )
+    elapsed = loop.time() - started
+    assert elapsed < 2.0
+    assert result.status == cr.STATUS_COMPLETED
+    assert "Artifact collection stopped at the deadline." in result.detail
+    assert result.summary["detail"] == result.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("git", [False, True])
+async def test_overlapping_project_runs_report_only_their_own_files(tmp_path, git):
+    project = tmp_path / "project"
+    project.mkdir()
+    if git:
+        await _git("init", "-q", cwd=project)
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    code = (
+        "import pathlib, sys, time;"
+        "time.sleep(0.4);"
+        "pathlib.Path(sys.argv[1]).write_text('x', encoding='utf-8')"
+    )
+    first_agent = _agent(
+        code,
+        timeout_seconds=30,
+        project_dir=str(project),
+        extra_args=["-c", code, str(project / "first.txt")],
+    )
+    second_agent = _agent(
+        code,
+        timeout_seconds=30,
+        project_dir=str(project),
+        extra_args=["-c", code, str(project / "second.txt")],
+    )
+    results = await asyncio.gather(
+        cr.run_coding_task(first_agent, workspace=first, task="first"),
+        cr.run_coding_task(second_agent, workspace=second, task="second"),
+    )
+    assert "project/first.txt" in results[0].artifacts
+    assert "project/second.txt" not in results[0].artifacts
+    assert "project/second.txt" in results[1].artifacts
+    assert "project/first.txt" not in results[1].artifacts
+
+
+@pytest.mark.asyncio
 async def test_truncation_is_visible_in_run_details(tmp_path, monkeypatch):
     monkeypatch.setattr(cr, "MAX_ARTIFACTS", 1)
     code = "from pathlib import Path; Path('b').touch(); Path('a').touch()"
@@ -599,6 +658,9 @@ async def test_helper_on_inherited_pipes_respects_timeout_and_stop(tmp_path, sto
     )
     assert result.status == ("cancelled" if stop else "timed_out")
     assert result.summary["status"] == result.status
+    # The helper's own write point is well past the stop; only a surviving
+    # child would reach it, so the absence check must wait through that point.
+    await asyncio.sleep(HELPER_SLEEP_SECONDS)
     assert not (tmp_path / "sentinel.txt").exists()
 
 

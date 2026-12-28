@@ -117,17 +117,22 @@ async def test_progress_coalesces_summaries_but_preserves_all_events(
     monkeypatch.setattr(os, "replace", count_replace)
     observer = CodingRunObserver(agent={}, workspace=tmp_path, run_id="run")
     try:
-        for index in range(1000):
+        for index in range(1024):
             await observer.record(CodingAgentEvent(type="message", summary=str(index)))
-        assert 1 < replacements < 100
+        # Initial + one time-triggered write + every interval refresh (32 each).
+        assert replacements >= 1 + 1024 // coding_events.SUMMARY_INTERVAL_EVENTS
+        running = json.loads((tmp_path / RUN_SUMMARY_NAME).read_text())
+        assert running["status"] == "running"
+        assert running["event_count"] == 1024
+        assert running["latest_action"] == "1023"
         summary = observer.finish(status="completed", exit_code=0, artifacts=[])
         assert json.loads((tmp_path / RUN_SUMMARY_NAME).read_text()) == summary
-        assert summary["event_count"] == 1000
-        assert summary["latest_action"] == "999"
+        assert summary["event_count"] == 1024
+        assert summary["latest_action"] == "1023"
     finally:
         observer.close()
     lines = (tmp_path / EVENTS_LOG_NAME).read_text().splitlines()
-    assert [json.loads(line)["seq"] for line in lines] == list(range(1, 1001))
+    assert [json.loads(line)["seq"] for line in lines] == list(range(1, 1025))
 
 
 @pytest.mark.asyncio
@@ -176,6 +181,156 @@ async def test_cancel_joins_progress_write_before_sealing_summary(
     assert summary["status"] == "cancelled"
     assert summary["event_count"] == 1
     assert len((tmp_path / EVENTS_LOG_NAME).read_text().splitlines()) == 1
+
+
+@pytest.mark.asyncio
+async def test_record_joins_a_summary_write_across_repeated_cancellation(
+    tmp_path, monkeypatch
+):
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    writes = []
+    old_write = CodingRunObserver._write_summary
+
+    def block_progress(self):
+        status = self.status
+        if status == "running" and self.events:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+        old_write(self)
+        writes.append(status)
+
+    monkeypatch.setattr(CodingRunObserver, "_write_summary", block_progress)
+    observer = CodingRunObserver(agent={}, workspace=tmp_path, run_id="run")
+    writes.clear()
+    try:
+        task = asyncio.create_task(
+            observer.record(CodingAgentEvent(type="message", summary="event"))
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.sleep(0.05)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert writes == ["running"]
+        assert observer.events == 1
+        summary = json.loads((tmp_path / RUN_SUMMARY_NAME).read_text())
+        assert summary["status"] == "running"
+        assert summary["event_count"] == 1
+        assert summary["latest_action"] == "event"
+        assert len((tmp_path / EVENTS_LOG_NAME).read_text().splitlines()) == 1
+    finally:
+        observer.close()
+
+
+def test_claude_assistant_message_assembles_all_text_parts():
+    adapter = adapter_for("claude_code")
+    assert adapter is not None
+    message = json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "text", "text": "first part"},
+                    {"type": "tool_use", "name": "Read", "input": {}},
+                    {"type": "text", "text": "second part"},
+                ]
+            },
+        }
+    )
+    events = adapter.feed(message)
+    assert [event.detail for event in events if event.type == "message"] == [
+        "first part",
+        "second part",
+    ]
+    assert adapter.final_text == "first part\nsecond part"
+
+    later = json.dumps(
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "new answer"}]},
+        }
+    )
+    adapter.feed(later)
+    assert adapter.final_text == "new answer"
+
+
+@pytest.mark.asyncio
+async def test_failed_event_write_is_reported_and_not_counted(
+    tmp_path, caplog, monkeypatch
+):
+    observer = CodingRunObserver(agent={}, workspace=tmp_path, run_id="run")
+    old_persist = CodingRunObserver._persist_event
+    failed = {"done": False}
+
+    def fail_once(self, payload, event):
+        if not failed["done"]:
+            failed["done"] = True
+            raise OSError(
+                "disk full at /Users/me/private/secret.txt?token=sk-abcdefghijklmnop"
+            )
+        old_persist(self, payload, event)
+
+    monkeypatch.setattr(CodingRunObserver, "_persist_event", fail_once)
+    try:
+        with caplog.at_level("WARNING"):
+            await observer.record(CodingAgentEvent(type="message", summary="one"))
+            await observer.record(CodingAgentEvent(type="message", summary="two"))
+            await observer.record(CodingAgentEvent(type="message", summary="three"))
+        summary = observer.finish(status="completed", exit_code=0, artifacts=[])
+    finally:
+        observer.close()
+
+    lines = (tmp_path / EVENTS_LOG_NAME).read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["seq"] for line in lines] == [1, 2]
+    assert [json.loads(line)["summary"] for line in lines] == ["two", "three"]
+    assert observer.events == summary["event_count"] == 2
+    assert summary["latest_action"] == "three"
+    assert "Event log persistence failed" in summary["detail"]
+    assert "sk-abcdefghijklmnop" not in caplog.text
+    assert "/Users/me/private/secret.txt" not in caplog.text
+    assert "Could not persist coding run events" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_runner_details_include_event_persistence_failure(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    old_persist = CodingRunObserver._persist_event
+    failed = {"done": False}
+
+    def fail_once(self, payload, event):
+        if not failed["done"]:
+            failed["done"] = True
+            raise OSError("No space left on device")
+        old_persist(self, payload, event)
+
+    def fake_invocation(agent, *, workspace):
+        del agent
+        return CodingInvocation(
+            argv=(sys.executable, str(FAKE_CLI), str(CASES[0].fixture)),
+            cwd=workspace,
+        )
+
+    monkeypatch.setattr(CodingRunObserver, "_persist_event", fail_once)
+    monkeypatch.setattr(coding_runner, "build_invocation", fake_invocation)
+    result = await coding_runner.run_coding_task(
+        normalized_agent(CASES[0]), workspace=workspace, task="fail write"
+    )
+
+    assert result.status == coding_runner.STATUS_COMPLETED
+    assert "Event log persistence failed" in result.detail
+    assert result.summary["detail"] == result.detail
+    lines = (workspace / EVENTS_LOG_NAME).read_text().splitlines()
+    assert result.event_count == result.summary["event_count"] == len(lines)
+    assert [json.loads(line)["seq"] for line in lines] == list(range(1, len(lines) + 1))
 
 
 @pytest.mark.asyncio

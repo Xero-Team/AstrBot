@@ -13,6 +13,19 @@ from tests.unit.builtin_command_fakes import FakeI18n
 from tests.unit.test_builtin_command_extensions import DummyEvent
 
 
+def _work_context(*, btw_enabled: bool = True):
+    config = {
+        "btw": {
+            "enabled": btw_enabled,
+            "work_loop": {"enabled": btw_enabled},
+        }
+    }
+    return SimpleNamespace(
+        i18n=FakeI18n(),
+        config=SimpleNamespace(get=lambda **_: config),
+    )
+
+
 @pytest.fixture(autouse=True)
 def isolated_registry(monkeypatch):
     monkeypatch.setattr(runtime_registry, "_managers", {})
@@ -29,7 +42,7 @@ async def test_work_status_localizes_every_terminal_and_active_state(locale, sta
     session = await manager.create(event.unified_msg_origin, "inspect the workspace")
     await manager.update_status(session.id, status)
     runtime_registry.register("profile-a", manager)
-    context = SimpleNamespace(i18n=FakeI18n())
+    context = _work_context()
 
     await WorkCommands(context).handle(event, "STATUS")
 
@@ -80,9 +93,25 @@ async def test_status_command_uses_resource_config_without_profile_fallback():
     await manager.create(event.unified_msg_origin, "profile-a task")
     runtime_registry.register("profile-a", manager)
 
-    await WorkCommands(SimpleNamespace(i18n=FakeI18n())).handle(event)
+    await WorkCommands(_work_context()).handle(event)
 
     assert event.result.get_plain_text() == "No BTW work task has run in this session."
+
+
+@pytest.mark.asyncio
+async def test_disabled_profile_does_not_read_a_registered_work_session():
+    manager = WorkSessionManager()
+    event = DummyEvent(message_str="work status")
+    event.resource = SimpleNamespace(config_id="profile-a")
+    await manager.create(event.unified_msg_origin, "inspect the workspace")
+    runtime_registry.register("profile-a", manager)
+    context = _work_context(btw_enabled=False)
+
+    await WorkCommands(context).handle(event, "status")
+
+    expected = await context.i18n.t(event, "work.status.none")
+    assert event.result.get_plain_text() == expected
+    assert "inspect the workspace" not in event.result.get_plain_text()
 
 
 @pytest.mark.asyncio
@@ -179,7 +208,7 @@ async def test_status_snapshot_and_command_include_live_delegation_progress():
         status="running",
     )
     runtime_registry.register("profile-a", manager)
-    context = SimpleNamespace(i18n=FakeI18n())
+    context = _work_context()
 
     snapshot = await runtime_registry.latest_status_snapshot(
         "profile-a", event.unified_msg_origin

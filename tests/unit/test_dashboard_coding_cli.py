@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from astrbot.core.agent.btw import cli_global_config
 from astrbot.dashboard.api import coding_cli
 from astrbot.dashboard.responses import ApiError
 
@@ -36,7 +37,7 @@ def homes(tmp_path, monkeypatch):
 
 
 def test_only_usable_entries_are_kept():
-    providers = coding_cli.cli_global_config.normalize_cli_providers(
+    providers = cli_global_config.normalize_cli_providers(
         PROFILE["btw"]["cli_providers"]
     )
     assert [provider["id"] for provider in providers] == ["gw", "scoped"]
@@ -62,16 +63,15 @@ def test_an_unscoped_provider_applies_to_every_cli(homes):
 def test_the_list_is_grouped_by_cli(homes):
     raw = PROFILE["btw"]["cli_providers"]
     assert [
-        p["id"]
-        for p in coding_cli.cli_global_config.providers_for_cli(raw, "claude_code")
+        p["id"] for p in cli_global_config.providers_for_cli(raw, "claude_code")
     ] == ["gw"]
-    assert [
-        p["id"] for p in coding_cli.cli_global_config.providers_for_cli(raw, "codex")
-    ] == ["gw", "scoped"]
+    assert [p["id"] for p in cli_global_config.providers_for_cli(raw, "codex")] == [
+        "gw",
+        "scoped",
+    ]
 
 
 def test_a_state_never_carries_a_credential(homes):
-    cli_global_config = coding_cli.cli_global_config
     cli_global_config.apply_provider(
         "claude_code",
         {"id": "gw", "base_url": "https://gw.example", "api_key": "sk-secret"},
@@ -82,7 +82,6 @@ def test_a_state_never_carries_a_credential(homes):
 
 
 def test_current_is_decided_by_the_endpoint_not_the_key(homes):
-    cli_global_config = coding_cli.cli_global_config
     cli_global_config.apply_provider(
         "claude_code", {"id": "gw", "base_url": "https://gw.example", "api_key": "sk"}
     )

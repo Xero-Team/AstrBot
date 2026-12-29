@@ -12,11 +12,12 @@ is saved through the config profile the same way any other setting is.  Only
 the switch touches a file outside AstrBot's data directory.
 """
 
-from typing import Any, NoReturn
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from fastapi import APIRouter, Depends, Request
 
-from astrbot.core.agent.btw import cli_global_config
 from astrbot.core.auth.models import Resource
 from astrbot.dashboard.responses import ApiError, ok
 from astrbot.dashboard.schemas import CodingCliSwitchRequest
@@ -26,6 +27,9 @@ from .auth import (
     require_resource_action,
     require_scope,
 )
+
+if TYPE_CHECKING:
+    from astrbot.core.agent.btw import cli_global_config
 
 router = APIRouter(tags=["Coding CLI"])
 
@@ -69,6 +73,8 @@ def _raise(exc: Exception) -> NoReturn:
 
 def _state(cli: str) -> dict[str, Any]:
     """Serialize one CLI's state without ever naming a stored credential."""
+    from astrbot.core.agent.btw import cli_global_config
+
     state = cli_global_config.read_state(cli)
     return {
         "cli": cli,
@@ -97,6 +103,8 @@ def _is_current(provider: dict, state: cli_global_config.ManagedFile) -> bool:
 
 def _cli_payload(cli: str, raw: Any) -> dict[str, Any]:
     """One CLI's file state plus the providers it can be switched to."""
+    from astrbot.core.agent.btw import cli_global_config
+
     state = cli_global_config.read_state(cli)
     return {
         **_state(cli),
@@ -118,6 +126,8 @@ def _cli_payload(cli: str, raw: Any) -> dict[str, Any]:
 
 def _provider_for(cli: str, config: Any, provider_id: str) -> dict:
     """Return the named provider from the profile's list, or refuse."""
+    from astrbot.core.agent.btw import cli_global_config
+
     btw = config.get("btw", {}) if isinstance(config, dict) else {}
     raw = btw.get("cli_providers") if isinstance(btw, dict) else None
     provider = cli_global_config.select_provider(raw, provider_id)
@@ -155,6 +165,8 @@ async def get_global_config(
     auth: AuthContext = Depends(require_coding_cli_scope),
 ):
     """Report each CLI's own configuration and the providers it can use."""
+    from astrbot.core.agent.btw import cli_global_config
+
     await authorize_coding_cli_read(request, auth)
     btw = _config_of(request).get("btw", {})
     raw = btw.get("cli_providers") if isinstance(btw, dict) else None
@@ -175,6 +187,8 @@ async def switch_provider(
     auth: AuthContext = Depends(require_coding_cli_scope),
 ):
     """Make one configured provider the CLI's default on this host."""
+    from astrbot.core.agent.btw import cli_global_config
+
     await authorize_coding_cli_write(request, auth)
     provider = _provider_for(payload.cli, _config_of(request), payload.provider_id)
     try:
@@ -191,6 +205,8 @@ async def remove_global_config(
     auth: AuthContext = Depends(require_coding_cli_scope),
 ):
     """Take AstrBot's configuration back out of the CLI's own file."""
+    from astrbot.core.agent.btw import cli_global_config
+
     await authorize_coding_cli_write(request, auth)
     if cli not in cli_global_config.CODING_GLOBAL_AGENT_TYPES:
         raise ApiError(f"Unknown coding agent type: {cli!r}")

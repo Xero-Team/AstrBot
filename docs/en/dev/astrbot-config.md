@@ -360,7 +360,7 @@ The work executor requires `btw.work_loop.enabled`, which defaults to `false`. T
 
 Detached work acknowledges receipt before execution and returns results through the current response-decoration and delivery stages, including reply content checks. Inbound stages are not rerun. WebChat keeps the original request identifier open through the final result; acknowledgement does not end the request. Temporary event files remain available to the worker and are released on completion, failure, or cancellation. Replacing or removing a profile cancels its owned work; runtime shutdown also reclaims it.
 
-`GET /api/v1/btw/work-sessions` requires a Dashboard session. Developer API keys cannot read this route. Select a profile with `config_id`. Request `summary=true` to keep progress and counts with an empty `recent_events` list. To expand a run, query with `config_id` and `session_id`. The default response includes up to 50 recent events per delegation.
+`GET /api/v1/btw/work-sessions` requires a Dashboard session. Developer API keys cannot read this route. Select a profile with `config_id`. The route applies the `btw.enabled` profile gate used by the agent path: a BTW-disabled profile returns an empty session list without reading the registry. Request `summary=true` to keep progress and counts with an empty `recent_events` list. To expand a run, query with `config_id` and `session_id`. The default response includes up to 50 recent events per delegation.
 
 ## The work loop's read-only boundary and delegation
 

@@ -30,6 +30,7 @@ from astrbot.core.agent.run_state import (
     ACK_DELIVERY_RECEIPT_EXTRA,
     ACK_HISTORY_PROJECTION_EXTRA,
     WORK_FAILED_EXTRA,
+    stop_requested,
 )
 from astrbot.core.assistant_history import (
     AssistantHistoryCommitter,
@@ -493,6 +494,7 @@ class InternalAgentSubStage:
             session_lock = self.ctx.execution_context.session_lock_manager.acquire_lock(
                 lock_key,
                 max_pending=pending_limit,
+                should_abort=lambda: stop_requested(event),
             )
 
             async with AsyncExitStack() as stack:
@@ -503,6 +505,13 @@ class InternalAgentSubStage:
                     logger.debug("Skipped new Agent turn: session queue is full")
                     return
                 logger.debug("acquired session lock for llm request")
+                if stop_requested(event):
+                    logger.debug(
+                        "Skipped Agent turn: request stopped while waiting for "
+                        "the session lock. umo=%s",
+                        event.unified_msg_origin,
+                    )
+                    return
                 current_config = self._profile_config(event)
                 llm_disabled = not current_config.get("provider_settings", {}).get(
                     "enable", True

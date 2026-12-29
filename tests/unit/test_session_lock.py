@@ -591,6 +591,74 @@ class TestBoundedPending:
         assert session_id not in state._lock_count
 
     @pytest.mark.asyncio
+    async def test_stopped_waiters_do_not_consume_pending_slots(self):
+        manager = SessionLockManager()
+        session_id = "stopped-pending-session"
+        active_acquired = asyncio.Event()
+        release_active = asyncio.Event()
+        stopped_labels: set[str] = set()
+        events: list[str] = []
+
+        async def run(label: str, *, hold: bool = False) -> None:
+            def should_abort() -> bool:
+                return label in stopped_labels
+
+            async with manager.acquire_lock(
+                session_id,
+                max_pending=1,
+                should_abort=should_abort,
+            ):
+                if should_abort():
+                    return
+                events.append(f"{label}-start")
+                if hold:
+                    active_acquired.set()
+                    await release_active.wait()
+                events.append(f"{label}-end")
+
+        holder = asyncio.create_task(run("holder", hold=True))
+        await asyncio.wait_for(active_acquired.wait(), timeout=1)
+        state = manager._get_loop_manager()
+
+        stopped_labels.add("prestopped")
+        pre_stopped_waiter = asyncio.create_task(run("prestopped"))
+        stopped_waiter = asyncio.create_task(run("stopped"))
+        for _ in range(100):
+            if state._lock_count.get(session_id, 0) == 3:
+                break
+            await asyncio.sleep(0)
+        assert state._lock_count[session_id] == 3
+
+        stopped_labels.add("stopped")
+        live_waiter = asyncio.create_task(run("live"))
+        for _ in range(100):
+            if state._lock_count.get(session_id, 0) == 4:
+                break
+            await asyncio.sleep(0)
+        assert state._lock_count[session_id] == 4
+
+        with pytest.raises(asyncio.QueueFull):
+            async with manager.acquire_lock(
+                session_id,
+                max_pending=1,
+                should_abort=lambda: False,
+            ):
+                pass
+
+        release_active.set()
+        await asyncio.gather(
+            holder,
+            pre_stopped_waiter,
+            stopped_waiter,
+            live_waiter,
+        )
+
+        assert events == ["holder-start", "holder-end", "live-start", "live-end"]
+        assert session_id not in state._locks
+        assert session_id not in state._lock_count
+        assert session_id not in state._waiters
+
+    @pytest.mark.asyncio
     async def test_max_pending_zero_allows_only_the_active_holder(self):
         manager = SessionLockManager()
         session_id = "zero-pending-session"

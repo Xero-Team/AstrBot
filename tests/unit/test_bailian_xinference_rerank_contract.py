@@ -82,16 +82,38 @@ class _BailianClient:
             raise self.close_error
 
 
-class _XinferenceModel:
-    def __init__(self, response: object | BaseException) -> None:
-        self.response = response
+class _XinferenceResponse:
+    def __init__(self, status: int, payload: object) -> None:
+        self.status = status
+        self.payload = payload
 
-    async def rerank(
-        self, _documents: list[str], _query: str, _top_n: int | None
-    ) -> object:
+    async def json(self) -> object:
+        return self.payload
+
+
+class _XinferenceSession:
+    def __init__(self, response: object | BaseException, status: int) -> None:
+        self.response = response
+        self.status = status
+        self.posts: list[tuple[str, dict, dict]] = []
+
+    def post(self, url: str, *, json: dict, headers: dict[str, str]) -> _Request:
+        self.posts.append((url, json, headers))
         if isinstance(self.response, BaseException):
-            raise self.response
-        return self.response
+            return _Request(self.response)
+        return _Request(_XinferenceResponse(self.status, self.response))
+
+
+class _XinferenceModel:
+    def __init__(
+        self,
+        response: object | BaseException,
+        *,
+        status: int = 200,
+        auth_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.auth_headers = auth_headers or {}
+        self.session = _XinferenceSession(response, status)
 
 
 class _XinferenceClient:
@@ -130,6 +152,7 @@ def _xinference_provider(
     provider.client = client
     provider.model = model
     provider.model_uid = "rerank-model"
+    provider.base_url = "https://rerank.example.test"
     return provider
 
 
@@ -209,16 +232,61 @@ async def test_bailian_terminate_sanitizes_close_failure_and_drops_client(
 
 
 @pytest.mark.asyncio
+async def test_xinference_rerank_posts_request_with_model_and_auth_headers() -> None:
+    model = _XinferenceModel(
+        {"results": [{"index": 0, "relevance_score": 0.6}]},
+        auth_headers={"Authorization": "Bearer token"},
+    )
+    provider = _xinference_provider(_XinferenceClient({}), model)
+
+    result = await provider.rerank("query", ["document"], top_n=1)
+
+    assert [(item.index, item.relevance_score) for item in result] == [(0, 0.6)]
+    assert model.session.posts == [
+        (
+            "https://rerank.example.test/v1/rerank",
+            {
+                "model": "rerank-model",
+                "documents": ["document"],
+                "query": "query",
+                "top_n": 1,
+                "max_chunks_per_doc": None,
+                "return_documents": None,
+                "return_len": None,
+                "kwargs": "{}",
+            },
+            {"Authorization": "Bearer token"},
+        )
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 402, 403])
+async def test_xinference_preserves_http_status_for_auth_errors(status, caplog) -> None:
+    provider = _xinference_provider(
+        _XinferenceClient({}),
+        _XinferenceModel({"detail": _SENSITIVE_ERROR}, status=status),
+    )
+
+    with caplog.at_level(logging.ERROR, logger="astrbot"):
+        with pytest.raises(RuntimeError) as caught:
+            await provider.rerank("query", ["document"])
+
+    assert caught.value.status_code == status
+    _assert_no_sensitive_values(caught.value, caplog.text)
+
+
+@pytest.mark.asyncio
 async def test_xinference_hides_model_errors_from_logs(caplog) -> None:
     provider = _xinference_provider(
         _XinferenceClient({}), _XinferenceModel(RuntimeError(_SENSITIVE_ERROR))
     )
 
     with caplog.at_level(logging.ERROR, logger="astrbot"):
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError) as caught:
             await provider.rerank("query", ["document"])
 
-    _assert_no_sensitive_values(caplog.text)
+    _assert_no_sensitive_values(caught.value, caplog.text)
 
 
 @pytest.mark.asyncio

@@ -242,16 +242,27 @@ class RetrievalManager:
         )
         return cooldown
 
-    def _record_rerank_success(self, provider_id: str) -> None:
-        """Clear cooldown state when a rerank provider succeeds again.
+    def _record_rerank_success(
+        self,
+        provider_id: str,
+        probe_state: _RerankCooldownState | None,
+    ) -> None:
+        """Clear cooldown state when an eligible cooldown probe succeeds.
 
         Args:
             provider_id: Resolved rerank provider identifier.
+            probe_state: Cooldown state observed before the request began, or None
+                when no cooldown was active. A concurrent auth failure records a
+                new state object, so the success no longer clears the circuit.
         """
-        if self._rerank_cooldowns.pop(provider_id, None) is not None:
-            logger.info(
-                f"Rerank provider '{provider_id}' recovered after cooldown probe; re-enabling rerank."
-            )
+        if self._rerank_cooldowns.get(provider_id) is not probe_state:
+            return
+        if probe_state is None:
+            return
+        self._rerank_cooldowns.pop(provider_id)
+        logger.info(
+            f"Rerank provider '{provider_id}' recovered after cooldown probe; re-enabling rerank."
+        )
 
     def _build_kb_options(
         self,
@@ -351,6 +362,7 @@ class RetrievalManager:
                 f"(~{int(remaining)}s remaining); skipping rerank and using fused results."
             )
             return retrieval_results
+        probe_state = self._rerank_cooldowns.get(provider_id)
         try:
             reranked = await self._rerank(
                 query=query,
@@ -358,7 +370,7 @@ class RetrievalManager:
                 top_k=top_m_final,
                 rerank_provider=first_rerank,
             )
-            self._record_rerank_success(provider_id)
+            self._record_rerank_success(provider_id, probe_state)
             return reranked
         except Exception as e:
             status_code = _extract_http_status(e)

@@ -451,7 +451,9 @@ class RepoZipUpdator:
             shutil.move(update_item_path, target_root_path)
 
         try:
-            logger.debug(f"Delete temporary update files: {zip_path} and {update_root_path}")
+            logger.debug(
+                f"Delete temporary update files: {zip_path} and {update_root_path}"
+            )
             shutil.rmtree(update_root_path, onerror=on_error)
             os.remove(zip_path)
         except Exception:

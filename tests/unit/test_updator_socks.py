@@ -249,7 +249,6 @@ class _FakeZipArchive:
         return b""
 
 
-
 def _build_fake_archive_entries(archive_root: str) -> list[str]:
     return [
         archive_root,

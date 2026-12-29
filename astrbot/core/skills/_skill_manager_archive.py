@@ -200,9 +200,7 @@ class SkillManagerArchiveMixin:
                             )
                             self.set_skill_active(skill_name, True)
                     except BaseException:
-                        for skill_name, prev in reversed(
-                            list(previous_config.items())
-                        ):
+                        for skill_name, prev in reversed(list(previous_config.items())):
                             try:
                                 config = self._load_config()
                                 skills_config = config.setdefault("skills", {})

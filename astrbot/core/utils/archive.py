@@ -132,7 +132,7 @@ def read_zip_member_bytes(
 
 def safe_extract_zip(
     zf: zipfile.ZipFile,
-    dest_dir: Path | None,
+    dest_dir: Path,
     *,
     entry_filter: Callable[[str], bool] | None = None,
     rename_root: tuple[str, str] | None = None,
@@ -140,7 +140,7 @@ def safe_extract_zip(
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
 ) -> None:
-    """Preflight-validate all ZIP entries and extract (or verify if dest_dir is None)."""
+    """Preflight-validate all ZIP entries and extract them under dest_dir."""
     members = zf.infolist()
     if len(members) > max_entries:
         raise ValueError(f"Archive contains too many entries ({len(members)}).")
@@ -192,39 +192,29 @@ def safe_extract_zip(
 
         plan.append((member, parts, is_dir))
 
-    if dest_dir is not None and (dest_dir.is_symlink() or dest_dir.is_junction()):
+    if dest_dir.is_symlink() or dest_dir.is_junction():
         raise ValueError(f"Refusing to extract into symlink/junction: {dest_dir}")
-    dest_root = dest_dir.resolve() if dest_dir is not None else None
-    if dest_root is not None:
-        dest_root.mkdir(parents=True, exist_ok=True)
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
 
     total_read = 0
     for member, rel_parts, is_dir in plan:
-        target: Path | None = None
-        if dest_root is not None:
-            cur = dest_root
-            for part in rel_parts:
-                cur = cur / part
-                if cur.is_symlink() or cur.is_junction():
-                    raise ValueError(
-                        f"Refusing to write through symlink/junction: {cur}"
-                    )
-            if not cur.resolve().is_relative_to(dest_root):
-                raise ValueError(
-                    f"Archive path escapes root directory: {member.filename}"
-                )
-            if is_dir:
-                cur.mkdir(parents=True, exist_ok=True)
-                continue
-            cur.parent.mkdir(parents=True, exist_ok=True)
-            target = cur
-        elif is_dir:
+        cur = dest_root
+        for part in rel_parts:
+            cur = cur / part
+            if cur.is_symlink() or cur.is_junction():
+                raise ValueError(f"Refusing to write through symlink/junction: {cur}")
+        if not cur.resolve().is_relative_to(dest_root):
+            raise ValueError(f"Archive path escapes root directory: {member.filename}")
+        if is_dir:
+            cur.mkdir(parents=True, exist_ok=True)
             continue
+        cur.parent.mkdir(parents=True, exist_ok=True)
+        target = cur
 
         file_read = 0
         with zf.open(member, "r") as src:
-            dst = open(target, "wb") if target is not None else None
-            try:
+            with open(target, "wb") as dst:
                 while chunk := src.read(_CHUNK_SIZE):
                     file_read += len(chunk)
                     total_read += len(chunk)
@@ -232,28 +222,7 @@ def safe_extract_zip(
                         raise ValueError(
                             f"Archive exceeded size limit at: {member.filename}"
                         )
-                    if dst is not None:
-                        dst.write(chunk)
-            finally:
-                if dst is not None:
-                    dst.close()
-
-
-def verify_zip_archive(
-    zf: zipfile.ZipFile,
-    *,
-    max_entries: int = DEFAULT_MAX_ENTRIES,
-    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
-    max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
-) -> None:
-    """Validate archive structure, size bounds, and CRC32 without writing to disk."""
-    safe_extract_zip(
-        zf,
-        None,
-        max_entries=max_entries,
-        max_file_bytes=max_file_bytes,
-        max_total_bytes=max_total_bytes,
-    )
+                    dst.write(chunk)
 
 
 def _has_rollback_error(

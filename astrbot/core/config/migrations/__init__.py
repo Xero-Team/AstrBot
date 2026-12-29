@@ -256,19 +256,23 @@ def _migrate_removed_runner_compression_options(conf: dict) -> bool:
 
 
 def _migrate_removed_gemini_thinking_budget(conf: dict) -> bool:
-    """Drop the retired Gemini 2.x thinking-budget key from saved providers."""
-    providers = conf.get("provider")
-    if not isinstance(providers, list):
-        return False
+    """Drop the retired Gemini 2.x thinking-budget key from saved providers.
 
+    Google Gemini settings live on provider source entries, while explicit
+    provider entries can carry the same key, so both lists are cleaned.
+    """
     changed = False
-    for provider in providers:
-        if not isinstance(provider, dict):
+    for key in ("provider", "provider_sources"):
+        entries = conf.get(key)
+        if not isinstance(entries, list):
             continue
-        thinking = provider.get("gm_thinking_config")
-        if isinstance(thinking, dict) and "budget" in thinking:
-            thinking.pop("budget")
-            changed = True
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            thinking = entry.get("gm_thinking_config")
+            if isinstance(thinking, dict) and "budget" in thinking:
+                thinking.pop("budget")
+                changed = True
     return changed
 
 

@@ -24,6 +24,36 @@ def test_wecom_crypto_uses_secrets(monkeypatch: pytest.MonkeyPatch):
     randbelow.assert_called_once_with(prpcrypt.RANDOM_RANGE)
 
 
+def test_wecom_signature_mismatch_logs_warning_without_signature(
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+):
+    """Signature mismatches must be observable in logs without leaking the value."""
+    import base64
+    import json
+    import logging
+
+    from astrbot.core.platform.sources.wecom_ai_bot import WXBizJsonMsgCrypt
+
+    encoding_key = base64.b64encode(b"0" * 32).decode().rstrip("=")
+    crypt = WXBizJsonMsgCrypt.WXBizJsonMsgCrypt("token", encoding_key, "receive")
+
+    with caplog.at_level(logging.WARNING, logger="astrbot"):
+        ret, content = crypt.DecryptMsg(
+            json.dumps({"encrypt": "payload"}),
+            "wrong-signature",
+            "1700000000",
+            "nonce",
+        )
+
+    assert ret == WXBizJsonMsgCrypt.ierror.WXBizMsgCrypt_ValidateSignature_Error
+    assert content is None
+    captured = capsys.readouterr()
+    assert "signature" not in captured.out
+    assert "signature" not in captured.err
+    assert any("signature mismatch" in record.getMessage() for record in caplog.records)
+
+
 def test_wecomai_utils_uses_secrets(monkeypatch: pytest.MonkeyPatch):
     """Test that wecomai_utils uses secrets module for random string generation."""
     from astrbot.core.platform.sources.wecom_ai_bot import wecomai_utils

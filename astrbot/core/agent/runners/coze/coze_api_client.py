@@ -8,6 +8,7 @@ from typing import Any
 import aiohttp
 
 from astrbot import logger
+from astrbot.core.utils.error_redaction import redact_sensitive_text
 from astrbot.core.utils.proxy_route import (
     ProxyRoute,
     aiohttp_request_proxy,
@@ -275,7 +276,7 @@ if __name__ == "__main__":
             with open("README.md", "rb") as f:
                 file_data = f.read()
             file_id = await client.upload_file(file_data)
-            print(f"Uploaded file_id: {file_id}")
+            logger.info("Uploaded file_id: %s", redact_sensitive_text(str(file_id)))
             async for event in client.chat_messages(
                 bot_id=bot_id,
                 user_id="test_user",
@@ -294,7 +295,7 @@ if __name__ == "__main__":
                 ],
                 stream=True,
             ):
-                print(f"Event: {event}")
+                logger.debug("Event: %s", redact_sensitive_text(str(event)))
 
         finally:
             await client.close()

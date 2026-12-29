@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
+from astrbot import logger
+
 from .filter import HandlerFilter
 from .star import PluginRegistry
 
@@ -40,7 +42,7 @@ class HandlerRegistry[T: "StarHandlerMetadata"]:
 
     def _print_handlers(self) -> None:
         for handler in self._handlers:
-            print(handler.handler_full_name)
+            logger.debug("Registered handler: %s", handler.handler_full_name)
 
     def get_handlers_by_event_type(
         self,

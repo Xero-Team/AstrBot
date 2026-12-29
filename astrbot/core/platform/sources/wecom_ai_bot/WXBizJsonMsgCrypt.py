@@ -9,7 +9,6 @@
 import base64
 import hashlib
 import json
-import logging
 import secrets
 import socket
 import struct
@@ -18,6 +17,9 @@ from typing import NoReturn
 
 # PyCryptodome is required by the upstream AES protocol implementation here.
 from Crypto.Cipher import AES  # noqa: S413  # nosec B413
+
+from astrbot import logger
+from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 
 from . import ierror
 
@@ -60,7 +62,7 @@ class SHA1:
             return ierror.WXBizMsgCrypt_OK, sha.hexdigest()
 
         except Exception as e:
-            print(e)
+            logger.debug("[WeCom] signature calculation failed: %s", safe_error("", e))
             return ierror.WXBizMsgCrypt_ComputeSignature_Error, None
 
 
@@ -84,7 +86,7 @@ class JsonParse:
             json_dict = json.loads(jsontext)
             return ierror.WXBizMsgCrypt_OK, json_dict["encrypt"]
         except Exception as e:
-            print(e)
+            logger.debug("[WeCom] message JSON parse failed: %s", safe_error("", e))
             return ierror.WXBizMsgCrypt_ParseJson_Error, None
 
     def generate(self, encrypt, signature, timestamp, nonce):
@@ -177,8 +179,7 @@ class Prpcrypt:
             # 使用BASE64对加密后的字符串进行编码
             return ierror.WXBizMsgCrypt_OK, base64.b64encode(ciphertext)
         except Exception as e:
-            logger = logging.getLogger("astrbot")
-            logger.error(e)
+            logger.error("[WeCom] message encryption failed: %s", safe_error("", e))
             return ierror.WXBizMsgCrypt_EncryptAES_Error, None
 
     def decrypt(self, text, receiveid):
@@ -191,7 +192,7 @@ class Prpcrypt:
             # 使用BASE64对密文进行解码，然后AES-CBC解密
             plain_text = cryptor.decrypt(base64.b64decode(text))
         except Exception as e:
-            print(e)
+            logger.debug("[WeCom] message decryption failed: %s", safe_error("", e))
             return ierror.WXBizMsgCrypt_DecryptAES_Error, None
         try:
             pad = plain_text[-1]
@@ -204,10 +205,16 @@ class Prpcrypt:
             json_content = content[4 : json_len + 4].decode("utf-8")
             from_receiveid = content[json_len + 4 :].decode("utf-8")
         except Exception as e:
-            print(e)
+            logger.debug(
+                "[WeCom] decrypted message parse failed: %s", safe_error("", e)
+            )
             return ierror.WXBizMsgCrypt_IllegalBuffer, None
         if from_receiveid != receiveid:
-            print("receiveid not match", receiveid, from_receiveid)
+            logger.warning(
+                "[WeCom] receiveid mismatch: expected=%s actual=%s",
+                redact_sensitive_text(str(receiveid)),
+                redact_sensitive_text(str(from_receiveid)),
+            )
             return ierror.WXBizMsgCrypt_ValidateCorpid_Error, None
         return 0, json_content
 
@@ -291,8 +298,7 @@ class WXBizJsonMsgCrypt:
         if ret != 0:
             return ret, None
         if not signature == sMsgSignature:
-            print("signature not match")
-            print(signature)
+            logger.warning("[WeCom] message signature mismatch")
             return ierror.WXBizMsgCrypt_ValidateSignature_Error, None
         pc = Prpcrypt(self.key)
         ret, json_content = pc.decrypt(encrypt, self.m_sReceiveId)

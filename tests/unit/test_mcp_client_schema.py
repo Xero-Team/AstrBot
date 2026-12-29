@@ -21,6 +21,7 @@ from astrbot.core.agent.mcp_client import (
     MCPToolNameAllocator,
     _normalize_mcp_input_schema,
 )
+from astrbot.core.agent.mcp_wire_types import mcp_dependency_error
 from astrbot.core.agent.tool import get_tool_id
 from astrbot.core.tools.function_tool_manager import FunctionToolManager
 
@@ -507,7 +508,7 @@ async def test_catalog_subscription_limit_does_not_reconnect_healthy_client():
 
 @pytest.mark.parametrize("version", ["3.0.0", "1.9.0"])
 def test_mcp_dependency_error_rejects_unsupported_major(version):
-    message = mcp_client_module._mcp_dependency_error(version)
+    message = mcp_dependency_error(version)
 
     assert message is not None
     assert f"mcp {version}" in message
@@ -515,11 +516,11 @@ def test_mcp_dependency_error_rejects_unsupported_major(version):
 
 
 def test_mcp_dependency_error_accepts_supported_major():
-    assert mcp_client_module._mcp_dependency_error("2.3.0") is None
+    assert mcp_dependency_error("2.3.0") is None
 
 
 def test_mcp_dependency_error_reports_missing_distribution():
-    message = mcp_client_module._mcp_dependency_error(None)
+    message = mcp_dependency_error(None)
 
     assert message is not None
     assert "not installed" in message
@@ -559,7 +560,7 @@ async def test_connect_to_server_rejects_unsupported_mcp_major(monkeypatch, vers
     monkeypatch.setattr(
         mcp_client_module,
         "_MCP_DEPENDENCY_ERROR",
-        mcp_client_module._mcp_dependency_error(version),
+        mcp_dependency_error(version),
     )
     client = mcp_client_module.MCPClient()
 

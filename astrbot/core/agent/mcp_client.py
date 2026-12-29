@@ -28,11 +28,10 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.log_pipe import LogPipe
 
-from .mcp_wire_types import MCP_DEPENDENCY_ERROR, mcp_dependency_error
+from .mcp_wire_types import MCP_DEPENDENCY_ERROR
 from .tool import FunctionTool
 
 _MCP_DEPENDENCY_ERROR = MCP_DEPENDENCY_ERROR
-_mcp_dependency_error = mcp_dependency_error
 
 if TYPE_CHECKING:
     from mcp import Client

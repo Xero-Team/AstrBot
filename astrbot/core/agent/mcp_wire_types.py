@@ -15,6 +15,17 @@ from packaging.version import Version
 
 _MCP_INSTALL_HINT = 'pip install "mcp>=2.4.1,<3"'
 
+__all__ = [
+    "MCP_DEPENDENCY_ERROR",
+    "BlobResourceContents",
+    "CallToolResult",
+    "EmbeddedResource",
+    "ImageContent",
+    "TextContent",
+    "TextResourceContents",
+    "mcp_dependency_error",
+]
+
 
 def mcp_dependency_error(version: str | None) -> str | None:
     """Return the unsupported-dependency diagnostic for an installed mcp version.

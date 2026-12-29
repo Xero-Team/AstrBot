@@ -24,6 +24,7 @@ from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import Group, MessageMember
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import group_member_lookup_over_cap
+from astrbot.core.platform.group_lookup import assemble_group
 from astrbot.core.platform.message_limits import (
     MessageLimitUnit,
     PlatformTextLimit,
@@ -365,40 +366,42 @@ class SlackMessageEvent(AstrMessageEvent):
         Returns:
             Enriched channel information, or a basic group if lookup fails.
         """
-        channel_id = group_id or self.get_group_id()
-        if not channel_id:
-            return None
+        return await assemble_group(
+            self,
+            group_id,
+            fetch=self._fetch_group,
+            failure_label="Slack channel info lookup",
+        )
 
-        group = Group.from_inbound(self.message_obj.group, channel_id)
+    async def _fetch_group(self, group: Group, channel_id: str) -> Group:
+        channel_info = await self.web_client.conversations_info(
+            channel=channel_id,
+            include_num_members=True,
+        )
+        channel_data = cast(dict, channel_info["channel"])
+        group.group_name = channel_data.get("name") or group.group_name
+        group.member_count = channel_data.get("num_members")
 
-        try:
-            channel_info = await self.web_client.conversations_info(
-                channel=channel_id,
-                include_num_members=True,
-            )
-            channel_data = cast(dict, channel_info["channel"])
-            group.group_name = channel_data.get("name") or group.group_name
-            group.member_count = channel_data.get("num_members")
-        except Exception as exc:
-            logger.debug(
-                "Slack channel info lookup failed for %s: %s",
-                channel_id,
-                safe_error("", exc),
-            )
+        member_ids = await self._collect_member_ids(channel_id)
+        if member_ids is None:
+            group.members = None
             return group
+        members = await self._build_members(member_ids)
+        group.members = members
+        group.member_count = group.member_count or len(members)
+        return group
 
+    async def _collect_member_ids(self, channel_id: str) -> list[str] | None:
         member_ids: list[str] = []
         cursor: str | None = None
         page_count = 0
-        members_incomplete = False
         try:
             while True:
                 if group_member_lookup_over_cap(
                     pages=page_count + 1,
                     members=len(member_ids),
                 ):
-                    members_incomplete = True
-                    break
+                    return None
                 members_response = await self.web_client.conversations_members(
                     channel=str(channel_id),
                     cursor=cursor,
@@ -411,26 +414,21 @@ class SlackMessageEvent(AstrMessageEvent):
                     pages=page_count,
                     members=len(member_ids) + len(page_ids),
                 ):
-                    members_incomplete = True
-                    break
+                    return None
                 member_ids.extend(page_ids)
                 response_metadata = members_response.get("response_metadata") or {}
                 cursor = str(response_metadata.get("next_cursor") or "")
                 if not cursor:
-                    break
+                    return member_ids
         except Exception as exc:
             logger.debug(
                 "Slack channel member lookup failed for %s: %s",
                 channel_id,
                 safe_error("", exc),
             )
-            group.members = None
-            return group
+            return None
 
-        if members_incomplete:
-            group.members = None
-            return group
-
+    async def _build_members(self, member_ids: list[str]) -> list[MessageMember]:
         unique_member_ids = list(dict.fromkeys(member_ids))
         members: list[MessageMember] = []
         for offset in range(0, len(unique_member_ids), 20):
@@ -461,7 +459,4 @@ class SlackMessageEvent(AstrMessageEvent):
                         nickname=nickname,
                     ),
                 )
-
-        group.members = members
-        group.member_count = group.member_count or len(members)
-        return group
+        return members

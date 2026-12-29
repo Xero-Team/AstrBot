@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from astrbot import logger
 from astrbot.core.exceptions import KnowledgeBaseUploadError
 from astrbot.core.provider.provider import Provider as LLMProvider
+from astrbot.core.utils.error_redaction import safe_error
 
 from .chunking.base import BaseChunker
 from .chunking.recursive import RecursiveCharacterChunker
@@ -102,18 +103,18 @@ Text chunk to process:
             user_prompt = base_prompt + format_reminder
         except Exception as exc:
             last_error = exc
-            last_reason = str(exc)
+            last_reason = "清洗模型调用失败"
             logger.warning(
                 "  - LLM call failed on attempt %d/%d. Error: %s",
                 attempt + 1,
                 total_attempts,
-                exc,
+                safe_error("", exc),
             )
 
     logger.error(
         "  - Failed to process chunk after %d attempts (%s).",
         total_attempts,
-        last_reason,
+        safe_error("", last_error) if last_error is not None else last_reason,
     )
     user_message = (
         f"内容清洗失败：文本块在 {total_attempts} 次尝试后仍未获得有效清洗结果"
@@ -320,12 +321,15 @@ async def clean_and_rechunk_content(
         logger.error(
             "使用 Provider '%s' 清洗内容失败: %s. URL=%s",
             cleaning_provider_id,
-            exc,
+            safe_error("", exc),
             url,
         )
         raise KnowledgeBaseUploadError(
             stage="cleaning",
-            user_message=f"使用 Provider '{cleaning_provider_id}' 清洗内容失败: {exc}",
+            user_message=(
+                f"使用 Provider '{cleaning_provider_id}' 清洗内容失败，"
+                "请检查清洗模型配置后重试。"
+            ),
         ) from exc
 
 

@@ -140,6 +140,13 @@ def test_openrouter_ignores_reasoning_details_on_stream_chunks():
             {"type": "ephemeral", "ttl": "1h"},
         ),
         ("anthropic/claude-sonnet-4", None, {"cache_control": None}, None),
+        (
+            "anthropic/claude-sonnet-4",
+            None,
+            {"model": "openai/gpt-4o"},
+            {"type": "ephemeral"},
+        ),
+        ("openai/gpt-4o", None, {"model": "anthropic/claude-sonnet-4"}, None),
     ],
 )
 async def test_openrouter_anthropic_cache_control_overrides(

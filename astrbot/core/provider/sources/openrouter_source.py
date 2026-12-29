@@ -37,10 +37,7 @@ class ProviderOpenRouter(ProviderOpenAIChatCompletions):
             extra_body: Additional provider-specific request arguments.
         """
         super()._apply_provider_specific_request_overrides(payloads, extra_body)
-        effective_model = self._resolve_replay_model(
-            payloads.get("model"),
-            extra_body=extra_body,
-        ).lower()
+        effective_model = str(payloads.get("model") or self.get_model()).lower()
         if effective_model.startswith("anthropic/"):
             if "cache_control" in extra_body:
                 if extra_body["cache_control"] is None:

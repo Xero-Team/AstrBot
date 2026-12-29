@@ -11,11 +11,14 @@ def test_btw_sdk_enable_check_does_not_construct_runtime(tmp_path: Path) -> None
 import os
 import pathlib
 import sys
+from astrbot.api import btw_enabled
 from astrbot.api import btw_work_loop_enabled
 from astrbot.api import btw_work_latest_status
 from astrbot.core.agent.btw import runtime_registry
 assert callable(btw_work_latest_status)
 assert runtime_registry._managers == {}
+assert btw_enabled({'btw': {'enabled': True}})
+assert not btw_enabled({'btw': {'enabled': False}})
 assert btw_work_loop_enabled({'btw': {'enabled': True, 'work_loop': {'enabled': True}}})
 assert not btw_work_loop_enabled(None)
 assert 'astrbot.core.agent.btw.work_loop' not in sys.modules

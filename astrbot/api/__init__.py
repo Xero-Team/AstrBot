@@ -16,6 +16,9 @@ if TYPE_CHECKING:
         submit_work_task as btw_submit_work_task,
     )
     from astrbot.core.agent.loop_policy import (
+        is_btw_enabled as btw_enabled,
+    )
+    from astrbot.core.agent.loop_policy import (
         is_work_loop_enabled as btw_work_loop_enabled,
     )
     from astrbot.core.agent.tool import FunctionTool, ToolSet
@@ -34,6 +37,10 @@ if TYPE_CHECKING:
     from astrbot.core.utils.error_redaction import safe_error
 
 _EXPORTS = {
+    "btw_enabled": (
+        "astrbot.core.agent.loop_policy",
+        "is_btw_enabled",
+    ),
     "btw_work_latest_status": (
         "astrbot.core.agent.btw.runtime_registry",
         "latest_status",
@@ -145,6 +152,7 @@ __all__ = [
     "Subject",
     "ToolSet",
     "agent",
+    "btw_enabled",
     "btw_submit_work_task",
     "btw_work_loop_enabled",
     "btw_work_latest_status",

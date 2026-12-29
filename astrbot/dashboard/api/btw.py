@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, Request
 
+from astrbot.core.agent.loop_policy import is_btw_enabled
 from astrbot.dashboard.responses import ApiError, ok
 from astrbot.dashboard.services.btw_service import BtwService
 
@@ -28,6 +29,19 @@ async def get_service(request: Request) -> BtwService:
     return request.app.state.services.btw
 
 
+def _profile_btw_enabled(request: Request, config_id: str | None) -> bool:
+    """Return whether the requested profile, or any profile, enables BTW."""
+    services = getattr(request.app.state, "services", None)
+    profiles = getattr(services, "config_profiles", None)
+    acm = getattr(profiles, "acm", None)
+    configs = getattr(acm, "confs", None)
+    if not isinstance(configs, dict):
+        return False
+    if config_id:
+        return is_btw_enabled(configs.get(config_id))
+    return any(is_btw_enabled(config) for config in configs.values())
+
+
 @router.get("/btw/work-sessions")
 async def list_work_sessions(
     request: Request,
@@ -39,10 +53,13 @@ async def list_work_sessions(
 ):
     """List active and retained BTW work sessions with delegation progress."""
     config_id = config_id or request.headers.get("X-AstrBot-Config-Id")
+    config_id = config_id.strip() if config_id else None
+    if not _profile_btw_enabled(request, config_id):
+        return ok({"sessions": []})
     return ok(
         {
             "sessions": await service.list_work_sessions(
-                config_id=config_id.strip() if config_id else None,
+                config_id=config_id,
                 session_id=session_id,
                 summary=summary,
             )

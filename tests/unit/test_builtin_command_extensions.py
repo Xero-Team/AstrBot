@@ -197,7 +197,12 @@ async def test_work_submit_requires_both_loop_switches(config):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("task", ["", "status", " STATUS "])
 async def test_work_empty_and_status_remainders_query_status(task):
-    command = WorkCommands(SimpleNamespace(i18n=FakeI18n()))
+    command = WorkCommands(
+        SimpleNamespace(
+            i18n=FakeI18n(),
+            config=SimpleNamespace(get=lambda **_: {"btw": {"enabled": True}}),
+        )
+    )
     event = DummyEvent(message_str="work " + task)
     await command.handle(event, task)
     assert _plain_text(event.result) == "No BTW work task has run in this session."

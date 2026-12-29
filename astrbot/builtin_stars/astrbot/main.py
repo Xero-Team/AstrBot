@@ -8,6 +8,10 @@ from astrbot.api import star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.platform import MessageType
 from astrbot.api.provider import ProviderRequest
+from astrbot.core.pipeline.turn_router import (
+    llm_access_from_config,
+    longest_prefix_match,
+)
 
 from .group_chat_context import GroupChatContext
 from .i18n import MESSAGES
@@ -61,28 +65,32 @@ class Main(star.Star):
             if not p_settings.get("empty_mention_waiting", True):
                 return
 
-            is_command_prefix_only = (
-                isinstance(messages[0], Comp.Plain)
-                and messages[0].text.strip() in command_prefixes
-            )
-            if not is_command_prefix_only:
+            first_message = messages[0]
+            if not isinstance(first_message, Comp.Plain):
+                return
+            bare_prefix = first_message.text.strip()
+            if bare_prefix not in command_prefixes:
                 return
 
-            llm_access = cfg.get("llm_access") or {}
-            mode = llm_access.get(
-                "private" if event.is_private_chat() else "group",
-                "prefix",
-            )
-            if mode not in {"open", "prefix", "off"}:
-                mode = "prefix"
+            access = llm_access_from_config(cfg)
+            mode = access.private if event.is_private_chat() else access.group
             if mode == "off":
                 return
+            # A bare command prefix only greets when the active LLM access
+            # policy admits it; in prefix mode it must also be an LLM prefix.
+            wake_prefix_matches = (
+                mode == "open"
+                or longest_prefix_match(bare_prefix, access.prefixes) is not None
+            )
 
             messages_i18n = MESSAGES.get(
                 await self.context.get_locale(event.unified_msg_origin),
                 MESSAGES["zh-CN"],
             )
-            should_reply = p_settings.get("empty_mention_waiting_need_reply", True)
+            should_reply = (
+                bool(p_settings.get("empty_mention_waiting_need_reply", True))
+                and wake_prefix_matches
+            )
             prepare_group_context = (
                 should_reply
                 and self.group_chat_context is not None

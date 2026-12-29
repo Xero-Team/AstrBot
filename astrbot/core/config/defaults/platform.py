@@ -253,11 +253,11 @@ PLATFORM_SETTINGS_ITEMS = {
     },
     "empty_mention_waiting": {
         "type": "bool",
-        "hint": "启用后，当消息内容只有指令前缀（例如单独一个 /）时，会等待该用户 60 秒内的下一条消息，并把它当作显式对准内置 AI。单独的前缀不会当成空提示词发给模型。空 @ 不会触发等待。llm_access 为 off 时不等待、不请求模型。",
+        "hint": "启用后，当消息内容只有指令前缀（例如单独一个 /）时，会等待该用户 60 秒内的下一条消息，并把它当作显式对准内置 AI。单独的前缀不会当成空提示词发给模型。空 @ 不会触发等待。llm_access 为 off 时不等待、不请求模型；llm_access 为 prefix 时，只有该前缀同时命中 llm_access.prefixes 才会发送礼貌询问，否则只等待。",
     },
     "empty_mention_waiting_need_reply": {
         "type": "bool",
-        "hint": "在上面一个配置项中，如果启用了触发等待，启用此项后，机器人会使用 LLM 生成一条回复。否则，将不回复而只是等待。",
+        "hint": "在上面一个配置项中，如果启用了触发等待，启用此项后，机器人会使用 LLM 生成一条回复（受 llm_access 前缀策略约束）。否则，将不回复而只是等待。",
     },
     "ignore_bot_self_message": {
         "type": "bool",

@@ -1284,7 +1284,7 @@
         },
         "empty_mention_waiting": {
           "description": "Wait after a prefix-only message",
-          "hint": "After a message that only contains a command prefix, stay awake for one minute to wait for the next message."
+          "hint": "After a message that only contains a command prefix, stay awake for one minute to wait for the next message. A lone prefix is never sent to the model as an empty prompt; llm_access decides the courtesy greeting: off skips both the wait and model call, prefix greets only when the bare prefix matches llm_access.prefixes, and open greets without that check."
         },
         "onebot_forward": {
           "expand_on_ingress": {

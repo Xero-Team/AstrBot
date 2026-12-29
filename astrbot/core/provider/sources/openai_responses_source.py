@@ -10,9 +10,10 @@ import copy
 import hashlib
 import json
 import random
+import re
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
@@ -32,6 +33,7 @@ from astrbot.core.agent.llm_types import (
 from astrbot.core.agent.message import ContentPart, Message, ProviderMessageState
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.exceptions import ProviderResponseError, ToolCallArgumentError
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.provider.provider import Provider
 from astrbot.core.utils.media_utils import resolve_media_ref_to_base64_data
 from astrbot.core.utils.network_utils import create_proxy_client
@@ -174,6 +176,19 @@ def _merge_responses_stream_event(
 class ProviderOpenAIResponses(Provider):
     """Provider for the public OpenAI Responses API."""
 
+    _REJECTION = re.compile(
+        r"unsupported|not\s+supported|does\s+not\s+support|unknown|unrecognized|"
+        r"unexpected|extra|disallowed|forbidden|not\s+allowed|not\s+permitted",
+        re.IGNORECASE,
+    )
+    # Match the parameter name in prose, excluding fields in echoed request bodies.
+    _KEY_NAME = r"['\"`]?prompt_cache_key['\"`]?(?![a-z0-9_]|['\"`]?\s*:)"
+    _UNSUPPORTED_CACHE_KEY = re.compile(
+        rf"(?:{_REJECTION.pattern})(?:[:\s]+[a-z_]+){{0,4}}[:\s]+{_KEY_NAME}"
+        rf"|(?<![a-z0-9_]){_KEY_NAME}(?:[:\s]+[a-z_]+){{0,4}}\s+(?:{_REJECTION.pattern})",
+        re.IGNORECASE,
+    )
+
     def __init__(self, provider_config: dict, provider_settings: dict) -> None:
         super().__init__(provider_config, provider_settings)
         self.api_keys = list(self.get_keys())
@@ -209,6 +224,7 @@ class ProviderOpenAIResponses(Provider):
                 **client_options,
             )
         self.set_model(provider_config.get("model", "unknown"))
+        self._unsupported_cache_key_models: set[str] = set()
         self._validate_config()
 
     def _request_extra_headers(self) -> dict[str, str] | None:
@@ -1097,6 +1113,95 @@ class ProviderOpenAIResponses(Provider):
                     pending.cancel()
             await asyncio.gather(task, abort, return_exceptions=True)
 
+    def _build_prompt_cache_key(
+        self,
+        payloads: dict[str, Any],
+        extra_body: dict[str, Any],
+        conversation_id: str | None,
+    ) -> str:
+        """Build a stable hashed prompt_cache_key without leaking raw identifiers."""
+        if not conversation_id:
+            session = getattr(current_message_event.get(), "agent_session", None)
+            session_id = getattr(session, "session_id", None)
+            if isinstance(session_id, str):
+                conversation_id = session_id.strip()
+
+        if conversation_id:
+            seed = f"conv:{conversation_id}"
+        else:
+            provider = self.provider_config.get("id") or self.get_model()
+            prefix = extra_body.get("instructions") or payloads.get("instructions")
+            items = payloads.get("input")
+            if not prefix and isinstance(items, list):
+                roles = {"system", "developer"}
+                for item in items:
+                    if isinstance(item, dict) and item.get("role") in roles:
+                        prefix = item.get("content")
+                        break
+            if isinstance(prefix, (dict, list)):
+                prefix = json.dumps(
+                    prefix, sort_keys=True, ensure_ascii=False, default=str
+                )
+            else:
+                prefix = str(prefix) if prefix else ""
+            seed = f"provider:{provider}:{prefix}"
+
+        return hashlib.sha256(f"astrbot-responses:{seed}".encode()).hexdigest()[:32]
+
+    @classmethod
+    def _is_unsupported_prompt_cache_key_error(cls, exc: Exception) -> bool:
+        """Return whether an upstream HTTP 400/422 error rejected prompt_cache_key."""
+        status = getattr(exc, "status_code", None)
+        if not isinstance(status, int) or isinstance(status, bool):
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status not in (400, 422):
+            return False
+
+        body = getattr(exc, "body", None)
+        if isinstance(body, dict):
+            detail = body.get("detail")
+            if isinstance(detail, list) and detail:
+                return any(
+                    cls._REJECTION.search(f"{e.get('type', '')} {e.get('msg', '')}")
+                    for e in detail
+                    if isinstance(e, dict)
+                    and isinstance(e.get("loc"), (list, tuple))
+                    and tuple(e["loc"])
+                    in (("body", "prompt_cache_key"), ("prompt_cache_key",))
+                )
+            err = body.get("error")
+            if not isinstance(err, dict):
+                err = body
+            if err.get("param") is not None:
+                reason = f"{err.get('code', '')} {err.get('message', '')}"
+                return err["param"] == "prompt_cache_key" and bool(
+                    cls._REJECTION.search(reason)
+                )
+            if isinstance(err.get("message"), str):
+                return bool(cls._UNSUPPORTED_CACHE_KEY.search(err["message"]))
+
+        return bool(cls._UNSUPPORTED_CACHE_KEY.search(str(exc)))
+
+    def _response_request_headers(
+        self, client: Any, conversation_id: str | None
+    ) -> dict[str, str]:
+        """Build request headers and pin the selected client credentials."""
+        headers = dict(
+            extra_headers_kwargs(self._request_extra_headers(), conversation_id).get(
+                "extra_headers", {}
+            )
+        )
+        api_key = getattr(client, "api_key", None)
+        if isinstance(api_key, str) and api_key:
+            custom = getattr(self, "custom_headers", None) or {}
+            configured = {key.lower(): value for key, value in custom.items()}
+            existing = {key.lower() for key in headers}
+            if isinstance(client, AsyncAzureOpenAI) and "api-key" not in existing:
+                headers["api-key"] = configured.get("api-key", api_key)
+            if "authorization" not in configured and "authorization" not in existing:
+                headers["Authorization"] = f"Bearer {api_key}"
+        return headers
+
     @asynccontextmanager
     async def _create(
         self,
@@ -1109,21 +1214,87 @@ class ProviderOpenAIResponses(Provider):
         model: str,
         streaming: bool = False,
     ) -> AsyncIterator[tuple[Any, ChatAttempt]]:
-        async with chat_request(
-            self,
-            "OpenAI Responses",
-            model,
-            lambda: self._await_abortable(
-                client.responses.create(
-                    **options,
-                    **self._request_extra_headers_kwargs(conversation_id),
+        conversation_id = (
+            conversation_id.strip() or None
+            if isinstance(conversation_id, str)
+            else None
+        )
+        request_options = dict(options)
+        extra_body_value = request_options.get("extra_body")
+        extra_body: dict[str, Any] = (
+            dict(extra_body_value) if isinstance(extra_body_value, dict) else {}
+        )
+
+        cache_field = "prompt_cache_key"
+        opted_out = False
+        if cache_field in extra_body:
+            if extra_body[cache_field] is None:
+                del extra_body[cache_field]
+                request_options.pop(cache_field, None)
+                opted_out = True
+            else:
+                request_options.pop(cache_field, None)
+        elif cache_field in request_options and request_options[cache_field] is None:
+            del request_options[cache_field]
+            opted_out = True
+        if extra_body:
+            request_options["extra_body"] = extra_body
+        else:
+            request_options.pop("extra_body", None)
+
+        unsupported = getattr(self, "_unsupported_cache_key_models", None)
+        if unsupported is None:
+            unsupported = set()
+            self._unsupported_cache_key_models = unsupported
+        request_model = extra_body.get("model") or request_options.get("model") or model
+        auto_key = (
+            self.provider_config.get("responses_state_mode", "stateless") == "stateless"
+            and not opted_out
+            and cache_field not in request_options
+            and cache_field not in extra_body
+            and request_model not in unsupported
+        )
+        if auto_key:
+            request_options[cache_field] = self._build_prompt_cache_key(
+                request_options, extra_body, conversation_id
+            )
+
+        headers = self._response_request_headers(client, conversation_id)
+
+        def request_kwargs() -> dict[str, Any]:
+            kwargs = dict(request_options)
+            if headers:
+                kwargs["extra_headers"] = headers
+            return kwargs
+
+        def open_request() -> Any:
+            return chat_request(
+                self,
+                "OpenAI Responses",
+                model,
+                lambda: self._await_abortable(
+                    client.responses.create(**request_kwargs()),
+                    abort_signal,
                 ),
-                abort_signal,
-            ),
-            conversation_id=conversation_id,
-            max_attempts=retries,
-            streaming=streaming,
-        ) as result:
+                conversation_id=conversation_id,
+                max_attempts=retries,
+                streaming=streaming,
+            )
+
+        async with AsyncExitStack() as stack:
+            try:
+                result = await stack.enter_async_context(open_request())
+            except Exception as exc:
+                if not auto_key or not self._is_unsupported_prompt_cache_key_error(exc):
+                    raise
+                unsupported.add(request_model)
+                request_options.pop(cache_field, None)
+                logger.warning(
+                    "Responses endpoint rejected prompt_cache_key for model %s; "
+                    "retrying without cache routing",
+                    request_model,
+                )
+                result = await stack.enter_async_context(open_request())
             yield result
 
     async def _prepare_state_continuation(

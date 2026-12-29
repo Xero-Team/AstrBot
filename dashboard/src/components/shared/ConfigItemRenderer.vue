@@ -104,6 +104,7 @@
     </template>
     <template v-else-if="itemMeta?._special === 'local_permission_matrix'">
       <LocalPermissionMatrix
+        :default-blocklist="defaultShellBlocklist"
         :model-value="modelValue as OptionalRecord"
         @update:model-value="emitUpdate"
         class="config-field config-field--full-width"
@@ -453,6 +454,12 @@ const emit = defineEmits([
   'get-embedding-dim',
   'open-fullscreen',
 ]);
+const defaultShellBlocklist = computed<OptionalStringArray>(() => {
+  const value = props.itemMeta?.default_shell_blocklist;
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+    ? value
+    : undefined;
+});
 const { t } = useI18n();
 const { getRaw } = useModuleI18n('features/config-metadata');
 const { configValue } = usePluginI18n();

@@ -71,6 +71,18 @@ class LocalPermissionPolicy:
         return self.sandbox.filesystem_scope
 
     @property
+    def shell_command_mode(self) -> str:
+        """Return how newly started Shell commands are filtered."""
+        return self.sandbox.shell_command_mode
+
+    @property
+    def shell_commands(self) -> tuple[str, ...]:
+        """Return the active role's Shell blocklist or allowlist."""
+        if self.sandbox.shell_command_mode == "allowlist":
+            return self.sandbox.shell_command_allowlist
+        return self.sandbox.shell_command_blocklist
+
+    @property
     def network(self) -> LocalNetworkPolicy:
         """Return the resolved network policy."""
         return self.sandbox.network

@@ -61,7 +61,7 @@ The local Shell tool also runs with this workspace as its current working direct
 
 `local` mode does not mount remote upload/download or browser automation tools.
 
-The local Shell tool includes basic blocking for dangerous commands such as `rm -rf`, `sudo`, `shutdown`, `reboot`, and `kill -9`. This is not a complete security sandbox and should not be treated as one.
+Each role has a Shell command filter in the local permission table. **Blocklist** (the default) blocks commands containing any listed pattern as a case-insensitive substring, ignoring repeated whitespace; an empty list blocks nothing. **Allowlist** allows only exact, case-sensitive command lines; an empty list blocks all Shell commands. **Unrestricted** disables filtering. Filter edits apply to commands started after saving without invalidating existing sessions. Invalid saved filter values fail closed. This filter is not a complete security sandbox and should not be treated as one.
 
 ### Permission Model
 
@@ -101,6 +101,9 @@ Each role stores this shape under `provider_settings.computer_use_local_permissi
 {
   "allow_execution": true,
   "filesystem_scope": "workspace",
+  "shell_command_mode": "blocklist",
+  "shell_command_blocklist": ["rm -rf", "sudo", "shutdown"],
+  "shell_command_allowlist": [],
   "network": {
     "mode": "allowlist",
     "allowed_domains": ["example.com", "*.example.org:8443"],
@@ -119,7 +122,7 @@ Each role stores this shape under `provider_settings.computer_use_local_permissi
 }
 ```
 
-`filesystem_scope=none` forces execution off and network off. Execution off forces network off. Network mode `off` forces socket mode `deny` with no allowed paths. The old flat `allow_network` key is migrated once, then never read at runtime. A legacy `allow_network=true` becomes `unrestricted` with both address flags enabled so its previous reachability is preserved; `false` or a missing value becomes `off`.
+`filesystem_scope=none` forces execution off and network off. Execution off forces network off. Network mode `off` forces socket mode `deny` with no allowed paths. `shell_command_mode` selects `blocklist`, `allowlist`, or `none`; both lists are kept when switching modes so the other mode's entries survive. The old flat `allow_network` key is migrated once, then never read at runtime. A legacy `allow_network=true` becomes `unrestricted` with both address flags enabled so its previous reachability is preserved; `false` or a missing value becomes `off`.
 
 ### Network policy
 

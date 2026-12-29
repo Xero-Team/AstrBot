@@ -19,6 +19,9 @@
         <tr>
           <th scope="col">{{ tm('role') }}</th>
           <th scope="col" class="text-center">{{ tm('execution') }}</th>
+          <th scope="col" class="shell-column text-center">
+            {{ tm('shellCommands') }}
+          </th>
           <th scope="col" class="text-center">{{ tm('network') }}</th>
           <th scope="col" class="text-center">{{ tm('filesystem') }}</th>
         </tr>
@@ -26,7 +29,7 @@
       <tbody>
         <tr v-for="role in roles" :key="role" :aria-label="tm(`roles.${role}`)">
           <th scope="row">{{ tm(`roles.${role}`) }}</th>
-          <td>
+          <td :data-label="tm('execution')">
             <div class="execution-cell">
               <v-checkbox-btn
                 :model-value="policy(role, false).allow_execution"
@@ -97,7 +100,32 @@
               </span>
             </div>
           </td>
-          <td>
+          <td :data-label="tm('shellCommands')">
+            <div class="shell-controls">
+              <v-select
+                class="shell-select"
+                :model-value="shellFilters[role].mode"
+                :items="shellModes"
+                :aria-label="`${tm(`roles.${role}`)} · ${tm('shellCommands')}`"
+                variant="outlined"
+                density="compact"
+                hide-details
+                @update:model-value="updateShellMode(role, $event)"
+              />
+              <ListConfigItem
+                v-if="shellFilters[role].mode !== 'none'"
+                :key="shellFilters[role].mode"
+                button-only
+                :disabled="!shellFilters[role].entries"
+                :button-text="tm('shellEdit')"
+                :model-value="shellFilters[role].entries"
+                :dialog-title="shellFilters[role].title"
+                :dialog-hint="tm(`shellHints.${shellFilters[role].mode}`)"
+                @update:model-value="updateShellList(role, $event)"
+              />
+            </div>
+          </td>
+          <td :data-label="tm('network')">
             <div class="network-cell">
               <v-select
                 :model-value="policy(role).network.mode"
@@ -132,7 +160,7 @@
               </v-btn>
             </div>
           </td>
-          <td>
+          <td :data-label="tm('filesystem')">
             <div class="filesystem-cell">
               <v-select
                 :model-value="policy(role, false).filesystem_scope"
@@ -167,6 +195,48 @@
         </tr>
       </tbody>
     </v-table>
+
+    <template v-for="role in roles" :key="role">
+      <v-alert
+        v-if="shellFilters[role].invalid"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="isolation-alert"
+      >
+        {{ tm('shellFallback', { role: tm(`roles.${role}`) }) }}
+      </v-alert>
+      <v-alert
+        v-for="list in shellFilters[role].invalidInactiveLists"
+        :key="list.key"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="isolation-alert"
+      >
+        <div class="d-flex align-center flex-wrap ga-2">
+          {{
+            tm('invalidInactiveList', {
+              role: tm(`roles.${role}`),
+              mode: tm(`shellModes.${list.mode}`),
+            })
+          }}
+          <ListConfigItem
+            button-only
+            :button-text="tm('shellEdit')"
+            :model-value="list.entries"
+            :dialog-title="
+              tm('shellTitle', {
+                role: tm(`roles.${role}`),
+                mode: tm(`shellModes.${list.mode}`),
+              })
+            "
+            :dialog-hint="tm(`shellHints.${list.mode}`)"
+            @update:model-value="updateShellInactiveList(role, list.key, $event)"
+          />
+        </div>
+      </v-alert>
+    </template>
 
     <v-alert
       v-if="isolationUnavailable"
@@ -433,6 +503,7 @@ import type { PropType } from 'vue';
 import { useModuleI18n } from '@/i18n/composables';
 import { statsApi } from '@/api/v1';
 import type { RuntimeInfo } from '@/api/v1';
+import ListConfigItem from './ListConfigItem.vue';
 import {
   MAX_DOMAIN_RULES,
   MAX_PATH_RULES,
@@ -450,8 +521,27 @@ type PermissionRole = 'member' | 'admin';
 type PermissionModelValue = Partial<
   Record<PermissionRole, Partial<PermissionPolicy>>
 >;
+type ShellFilterMode = 'blocklist' | 'allowlist' | 'none';
+type ShellListKey = 'shell_command_blocklist' | 'shell_command_allowlist';
+interface ShellFilterState {
+  mode: ShellFilterMode;
+  key: ShellListKey;
+  invalid: boolean;
+  repairs: Partial<Record<ShellListKey, string[]>>;
+  invalidInactiveLists: {
+    key: ShellListKey;
+    mode: 'blocklist' | 'allowlist';
+    entries: string[];
+  }[];
+  entries: string[];
+  title: string;
+}
 
 const props = defineProps({
+  defaultBlocklist: {
+    type: Array as PropType<string[]>,
+    default: () => [],
+  },
   modelValue: {
     type: Object as PropType<PermissionModelValue>,
     default: () => ({}),
@@ -490,6 +580,78 @@ const draft = reactive<{
 });
 const roles: PermissionRole[] = ['member', 'admin'];
 const defaults = computed(() => localPermissionDefaults);
+const shellModeValues: ShellFilterMode[] = ['blocklist', 'allowlist', 'none'];
+const shellModes = computed(() =>
+  shellModeValues.map((value) => ({
+    title: tm(`shellModes.${value}`),
+    value,
+  })),
+);
+const shellFilters = computed<Record<PermissionRole, ShellFilterState>>(() => {
+  const result = {} as Record<PermissionRole, ShellFilterState>;
+  for (const role of roles) {
+    const current = policy(role, false);
+    const selected = current.shell_command_mode ?? 'blocklist';
+    const listDefaults: Record<'blocklist' | 'allowlist', string[]> = {
+      blocklist: props.defaultBlocklist ?? [],
+      allowlist: [],
+    };
+    const validMode = (shellModeValues as string[]).includes(selected);
+    const repairs: Partial<Record<ShellListKey, string[]>> = {};
+    const invalidInactiveLists: ShellFilterState['invalidInactiveLists'] = [];
+    for (const name of ['blocklist', 'allowlist'] as const) {
+      const key = `shell_command_${name}` as ShellListKey;
+      const list = current[key];
+      if (list === undefined) continue;
+      const entries = Array.isArray(list)
+        ? list.filter(
+            (item): item is string =>
+              typeof item === 'string' && item.trim().length > 0,
+          )
+        : [];
+      if (Array.isArray(list) && entries.length === list.length) continue;
+      if (name === selected || (!validMode && name === 'blocklist')) {
+        repairs[key] = listDefaults[name];
+      } else {
+        invalidInactiveLists.push({
+          key,
+          mode: name,
+          entries: entries.length ? entries : listDefaults[name],
+        });
+      }
+    }
+    const selectedKey = `shell_command_${selected}` as ShellListKey;
+    const invalid = !validMode || selectedKey in repairs;
+    const mode: ShellFilterMode = invalid
+      ? 'blocklist'
+      : (selected as ShellFilterMode);
+    const key = `shell_command_${mode}` as ShellListKey;
+    const activeList = current[key];
+    let entries: string[];
+    if (invalid) {
+      entries = listDefaults.blocklist;
+    } else if (Array.isArray(activeList)) {
+      entries = activeList as string[];
+    } else if (mode === 'none') {
+      entries = [];
+    } else {
+      entries = listDefaults[mode];
+    }
+    result[role] = {
+      mode,
+      key,
+      invalid,
+      repairs,
+      invalidInactiveLists,
+      entries,
+      title: tm('shellTitle', {
+        role: tm(`roles.${role}`),
+        mode: tm(`shellModes.${mode}`),
+      }),
+    };
+  }
+  return result;
+});
 
 const platform = computed(() => runtime.value?.os || '');
 const isLinux = computed(() => platform.value === 'linux');
@@ -634,9 +796,13 @@ function updatePermission(
     props.modelValue?.[role],
     defaults.value[role],
   );
+  // Repair malformed Shell lists only when the user confirms a filter change.
+  const repairs =
+    'shell_command_mode' in changes ? shellFilters.value[role].repairs : {};
   const updated = normalizePolicy(
     {
       ...current,
+      ...repairs,
       ...changes,
       network: { ...current.network, ...(changes.network || {}) },
       filesystem: { ...current.filesystem, ...(changes.filesystem || {}) },
@@ -677,6 +843,35 @@ function updatePermission(
     ...(props.modelValue || {}),
     [role]: updated,
   });
+}
+
+function shellListChanges(
+  key: ShellListKey,
+  entries: string[],
+): Partial<PermissionPolicy> {
+  return key === 'shell_command_blocklist'
+    ? { shell_command_blocklist: entries }
+    : { shell_command_allowlist: entries };
+}
+
+function updateShellMode(role: PermissionRole, mode: string): void {
+  updatePermission(role, { shell_command_mode: mode });
+}
+
+function updateShellList(role: PermissionRole, entries: string[]): void {
+  const filter = shellFilters.value[role];
+  updatePermission(role, {
+    shell_command_mode: filter.mode,
+    ...shellListChanges(filter.key, entries),
+  });
+}
+
+function updateShellInactiveList(
+  role: PermissionRole,
+  key: ShellListKey,
+  entries: string[],
+): void {
+  updatePermission(role, shellListChanges(key, entries));
 }
 
 function fillDraft(role: PermissionRole): void {
@@ -885,6 +1080,7 @@ const memberHasElevatedAccess = computed(() => {
 
 <style scoped>
 .local-permission-matrix {
+  container-type: inline-size;
   display: grid;
   gap: 12px;
   width: 100%;
@@ -898,6 +1094,54 @@ const memberHasElevatedAccess = computed(() => {
 }
 .permission-table :deep(table) {
   table-layout: fixed;
+}
+.permission-table :deep(.v-table__wrapper :is(th, td)) {
+  padding: 8px 6px;
+  overflow-wrap: break-word;
+  text-align: center;
+}
+.permission-table :deep(thead th) {
+  background: rgba(var(--v-theme-on-surface), 0.035);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+.permission-table :deep(th:first-child) {
+  width: 19%;
+  text-align: left;
+}
+.permission-table .shell-column {
+  width: 28%;
+}
+.permission-table :deep(thead th:last-child) {
+  width: 23%;
+}
+.shell-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.shell-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.permission-table :deep(.v-select .v-field) {
+  --v-field-padding-start: 8px;
+  --v-field-padding-end: 0px;
+}
+.permission-table :deep(.v-select .v-field--appended) {
+  padding-inline-end: 4px;
+}
+.permission-table :deep(.v-select .v-select__menu-icon) {
+  margin-inline-start: 0;
+}
+.permission-table :deep(.v-select__selection-text) {
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  letter-spacing: normal;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 .execution-cell,
 .network-cell,
@@ -974,5 +1218,39 @@ const memberHasElevatedAccess = computed(() => {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+@container (max-width: 615px) {
+  .permission-table thead {
+    display: none;
+  }
+
+  .permission-table tbody tr {
+    display: grid;
+  }
+
+  .permission-table :deep(.v-table__wrapper th) {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    background: rgba(var(--v-theme-on-surface), 0.035);
+  }
+
+  .permission-table :deep(.v-table__wrapper td) {
+    display: grid;
+    grid-template-columns: 1fr minmax(0, 64%);
+    align-items: center;
+    gap: 8px;
+    height: auto;
+    text-align: left;
+  }
+
+  .permission-table td::before {
+    content: attr(data-label);
+  }
+
+  .shell-controls {
+    gap: 8px;
+  }
 }
 </style>

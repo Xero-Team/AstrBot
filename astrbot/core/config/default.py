@@ -5,6 +5,9 @@ from __future__ import annotations
 import os
 
 from astrbot import __version__
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
+    DEFAULT_SHELL_BLOCKLIST,
+)
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from .defaults import assemble_config_metadata_2, assemble_config_metadata_3
@@ -23,6 +26,7 @@ __all__ = [
     "CONFIG_METADATA_3_SYSTEM",
     "DB_PATH",
     "DEFAULT_CONFIG",
+    "DEFAULT_SHELL_BLOCKLIST",
     "DEFAULT_VALUE_MAP",
     "JEV_SYSTEMONE_TEMPLATE",
     "LEGACY_DB_PATH",

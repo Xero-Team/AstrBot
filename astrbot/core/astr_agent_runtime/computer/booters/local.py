@@ -26,6 +26,9 @@ from astrbot.core.astr_agent_runtime.computer.file_read_utils import (
     read_local_text_range_sync,
 )
 from astrbot.core.astr_agent_runtime.computer.local_file_security import read_fd_at
+from astrbot.core.astr_agent_runtime.computer.local_policy import (
+    DEFAULT_SHELL_BLOCKLIST,
+)
 from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
     SandboxProcess,
     SandboxProxyEndpoint,
@@ -48,33 +51,36 @@ from ..olayer import FileSystemComponent, PythonComponent, ShellComponent
 from .base import ComputerBooter
 from .search_file_util import _truncate_long_lines
 
-_BLOCKED_COMMAND_PATTERNS = [
-    re.compile(r"(^|[;&|() ])rm(?:\.exe)?\s+-[a-z-]*r[a-z-]*(?:\s|$)"),
-    re.compile(r"(^|[;&|() ])mkfs(?:\.[a-z0-9_+-]+)?(?:\s|$)"),
-    re.compile(r"(^|[;&|() ])dd\s+if="),
-    re.compile(r"(^|[;&|() ])(?:shutdown|reboot|poweroff|halt)(?:\s|$)"),
-    re.compile(r"(^|[;&|() ])sudo(?:\s|$)"),
-    re.compile(r"(^|[;&|() ])kill\s+-9(?:\s|$)"),
-    re.compile(r"(^|[;&|() ])killall(?:\s|$)"),
-]
+_DEFAULT_COMMANDS = tuple(DEFAULT_SHELL_BLOCKLIST)
 _LOCAL_SANDBOX_MAX_OUTPUT_BYTES = 10 * 1024 * 1024
 _SEARCH_FALLBACK_TIMEOUT_SECONDS = 30
 _SEARCH_FALLBACK_MAX_FILES = 4000
 _SEARCH_FALLBACK_MAX_FILE_BYTES = 256 * 1024
 
 
-def _is_safe_command(command: str) -> bool:
-    """Return whether the command passes the unsandboxed UX blocklist.
+def _is_safe_command(
+    command: str,
+    mode: str = "blocklist",
+    commands: tuple[str, ...] = _DEFAULT_COMMANDS,
+) -> bool:
+    """Return whether the command passes the configured Shell filter.
 
     This is not a security boundary. Host isolation comes from the OS sandbox
     when ``sandboxed=True``.
     """
-    normalized_command = re.sub(r"\s+", " ", command.strip().lower())
-    if ":(){:|:&};:" in normalized_command:
+    if mode == "none":
+        return True
+    if mode == "allowlist":
+        return command in commands
+    if mode != "blocklist":
         return False
-    return not any(
-        pattern.search(normalized_command) for pattern in _BLOCKED_COMMAND_PATTERNS
-    )
+    normalized_command = re.sub(r"\s+", " ", command.strip().lower())
+    cmd = f" {normalized_command} "
+    for item in commands:
+        pattern = item.lower()
+        if DEFAULT_SHELL_BLOCKLIST.get(pattern, pattern) in cmd:
+            return False
+    return True
 
 
 def _multi_link_search_error(
@@ -358,8 +364,11 @@ class LocalShellComponent(ShellComponent):
         timeout_seconds: int | None = 300,
         shell: bool = True,
         background: bool = False,
+        *,
+        command_mode: str = "blocklist",
+        commands: tuple[str, ...] = _DEFAULT_COMMANDS,
     ) -> dict[str, Any]:
-        if not _is_safe_command(command):
+        if not _is_safe_command(command, command_mode, commands):
             raise PermissionError("Blocked unsafe shell command.")
 
         def _run() -> dict[str, Any]:
@@ -473,10 +482,12 @@ class LocalShellComponent(ShellComponent):
         creator_is_admin: bool = False,
         spec: SandboxSpec | None = None,
         permission_check: Callable[[], bool] | None = None,
+        command_mode: str = "blocklist",
+        commands: tuple[str, ...] = _DEFAULT_COMMANDS,
     ) -> dict[str, Any]:  # noqa: ASYNC109
         """Start a runtime-owned interactive shell session."""
         sandboxed = spec is not None
-        if not sandboxed and not _is_safe_command(command):
+        if not sandboxed and not _is_safe_command(command, command_mode, commands):
             raise PermissionError("Blocked unsafe shell command.")
         if not 0 <= yield_time_ms <= 300_000:
             raise ValueError("yield_time_ms must be between 0 and 300000")

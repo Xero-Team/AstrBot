@@ -88,10 +88,87 @@ def test_local_permission_defaults_are_platform_independent() -> None:
     defaults = get_local_permission_defaults()
     assert defaults["member"]["filesystem_scope"] == "workspace"
     assert defaults["member"]["network"]["mode"] == "off"
+    assert defaults["member"]["shell_command_mode"] == "blocklist"
+    assert defaults["member"]["shell_command_allowlist"] == []
+    assert "rm -rf" in defaults["member"]["shell_command_blocklist"]
     assert defaults["admin"]["filesystem_scope"] == "host"
     assert defaults["admin"]["network"]["mode"] == "unrestricted"
     assert defaults["admin"]["network"]["allow_private_network"] is True
     assert defaults["admin"]["unix_sockets"]["mode"] == "allow_all"
+
+
+@pytest.mark.asyncio
+async def test_local_shell_filters_resolve_per_role(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
+        lambda: {"status": "detected"},
+    )
+    permissions = {
+        "member": {
+            **_role_policy(allow_execution=True, scope="host", mode="off"),
+            "shell_command_mode": "allowlist",
+            "shell_command_allowlist": [" echo example "],
+        },
+        "admin": {
+            **_role_policy(
+                allow_execution=True,
+                scope="host",
+                mode="unrestricted",
+                private=True,
+                loopback=True,
+                socket_mode="allow_all",
+            ),
+            "shell_command_blocklist": ["EXAMPLE"],
+            "shell_command_allowlist": ["unused"],
+        },
+    }
+    member_context = _make_context(effective_role=Role.MEMBER, permissions=permissions)
+    admin_context = _make_context(
+        effective_role=Role.INSTANCE_OPERATOR, permissions=permissions
+    )
+    await resolve_local_permission_role(member_context)
+    await resolve_local_permission_role(admin_context)
+    member = get_local_permission_policy(member_context)
+    admin = get_local_permission_policy(admin_context)
+    assert member.shell_command_mode == "allowlist"
+    assert member.shell_commands == ("echo example",)
+    assert admin.shell_command_mode == "blocklist"
+    assert admin.shell_commands == ("EXAMPLE",)
+    assert admin.requires_sandbox is False
+
+
+@pytest.mark.asyncio
+async def test_invalid_shell_filter_fails_closed(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
+        lambda: {"status": "detected"},
+    )
+    for invalid in (
+        {"shell_command_mode": "invalid"},
+        {"shell_command_allowlist": ["pwd", " "]},
+        {"shell_command_blocklist": "rm -rf"},
+    ):
+        context = _make_context(
+            effective_role=Role.INSTANCE_OPERATOR,
+            permissions={
+                "admin": {
+                    **_role_policy(
+                        allow_execution=True,
+                        scope="host",
+                        mode="unrestricted",
+                        private=True,
+                        loopback=True,
+                        socket_mode="allow_all",
+                    ),
+                    **invalid,
+                }
+            },
+        )
+        await resolve_local_permission_role(context)
+        policy = get_local_permission_policy(context)
+        assert policy.allow_execution is False
+        assert policy.execution_disabled_reason
+        assert "shell_command" in policy.execution_disabled_reason
 
 
 @pytest.mark.asyncio

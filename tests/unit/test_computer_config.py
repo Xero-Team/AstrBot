@@ -116,6 +116,38 @@ class TestLogComputerConfigChanges:
         assert "deny_read" in logged
 
     @patch("astrbot.dashboard.services.config_service.logger")
+    def test_logs_shell_filter_changes_without_contents(self, mock_logger) -> None:
+        old = {
+            "provider_settings": {
+                "computer_use_local_permissions": {
+                    "admin": {
+                        "shell_command_mode": "blocklist",
+                        "shell_command_blocklist": ["old-secret"],
+                    }
+                }
+            }
+        }
+        new = {
+            "provider_settings": {
+                "computer_use_local_permissions": {
+                    "admin": {
+                        "shell_command_mode": "allowlist",
+                        "shell_command_blocklist": ["old-secret", "new-secret"],
+                    }
+                }
+            }
+        }
+
+        _log_computer_config_changes(old, new)
+
+        logged = str(mock_logger.info.call_args_list)
+        assert "shell_command_mode" in logged
+        assert "allowlist" in logged
+        assert "shell_command_blocklist" in logged
+        assert "old-secret" not in logged
+        assert "new-secret" not in logged
+
+    @patch("astrbot.dashboard.services.config_service.logger")
     def test_logging_sanitizes_untrusted_policy_values(self, mock_logger) -> None:
         old = {"provider_settings": {}}
         new = {
@@ -176,6 +208,9 @@ class TestLogComputerConfigChanges:
         policy = data["provider_settings"]["computer_use_local_permissions"]["member"]
         assert policy["network"]["allowed_domains"] == []
         assert policy["network"]["denied_domains"] == ["blocked.example"]
+        assert policy["shell_command_mode"] == "blocklist"
+        assert "rm -rf" in policy["shell_command_blocklist"]
+        assert policy["shell_command_allowlist"] == []
 
     def test_validation_rejects_unknown_keys_and_linux_socket_paths(
         self, tmp_path
@@ -204,3 +239,24 @@ class TestLogComputerConfigChanges:
         assert "Unknown Local permission key" in joined
         if sys.platform != "darwin":
             assert "supported only on macOS" in joined
+
+    def test_validation_rejects_invalid_shell_filters(self) -> None:
+        data = {
+            "provider_settings": {
+                "computer_use_local_permissions": {
+                    "member": {
+                        "allow_execution": True,
+                        "filesystem_scope": "workspace",
+                        "shell_command_mode": "invalid",
+                        "shell_command_blocklist": ["rm -rf", " "],
+                        "shell_command_allowlist": "pwd",
+                    }
+                }
+            }
+        }
+        errors: list[str] = []
+        _validate_local_permissions(data, errors)
+        joined = "\n".join(errors)
+        assert "shell_command_mode" in joined
+        assert "shell_command_blocklist" in joined
+        assert "shell_command_allowlist" in joined

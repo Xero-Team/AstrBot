@@ -18,6 +18,7 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
 from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
 from astrbot.core.astr_agent_runtime.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
 from astrbot.core.auth.models import Role
+from astrbot.core.config.default import DEFAULT_SHELL_BLOCKLIST
 from astrbot.core.tools import function_tool_manager as ftm
 from astrbot.core.tools.function_tool_manager import FunctionToolManager
 from astrbot.core.tools.web_search_router import WebFetchTool, WebSearchTool
@@ -408,6 +409,7 @@ def _local_shell_tool_context(
     tmp_path,
     *,
     network_mode: str,
+    admin_extra: dict | None = None,
 ):
     monkeypatch.setattr(
         "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_process_sandbox_status",
@@ -438,6 +440,7 @@ def _local_shell_tool_context(
                         },
                         "filesystem": {"deny_read": [], "deny_write": []},
                         "unix_sockets": {"mode": "deny", "allowed_paths": []},
+                        **(admin_extra or {}),
                     }
                 },
             }
@@ -492,6 +495,9 @@ async def test_execute_shell_reports_network_policy_only_on_failure(
     success = json.loads(
         await ExecuteShellTool().call(context, command="echo done", timeout=10)
     )
+    exec_kwargs = LocalShellComponent.exec_managed.await_args.kwargs
+    assert exec_kwargs["command_mode"] == "blocklist"
+    assert exec_kwargs["commands"] == tuple(DEFAULT_SHELL_BLOCKLIST)
     policy = get_local_permission_policy(context)
     assert policy.requires_sandbox
     notice = policy.network_notice
@@ -506,6 +512,56 @@ async def test_execute_shell_reports_network_policy_only_on_failure(
     )
     error = await ExecuteShellTool().call(context, command="echo done", timeout=10)
     assert error == f"Error executing command: boom\n{notice}"
+
+
+@pytest.mark.asyncio
+async def test_execute_shell_passes_role_shell_filter(monkeypatch, tmp_path):
+    context, _ = _local_shell_tool_context(
+        monkeypatch,
+        tmp_path,
+        network_mode="off",
+        admin_extra={
+            "shell_command_mode": "allowlist",
+            "shell_command_allowlist": ["echo allowed"],
+        },
+    )
+    result = {
+        "session_id": "sh_test",
+        "status": "completed",
+        "exit_code": 0,
+        "stdout": "allowed",
+        "stderr": "",
+        "cursor": 1,
+        "has_more": False,
+        "session_closed": True,
+    }
+    monkeypatch.setattr(
+        LocalShellComponent, "exec_managed", AsyncMock(return_value=result)
+    )
+
+    await ExecuteShellTool().call(context, command="echo allowed", timeout=10)
+
+    exec_kwargs = LocalShellComponent.exec_managed.await_args.kwargs
+    assert exec_kwargs["command_mode"] == "allowlist"
+    assert exec_kwargs["commands"] == ("echo allowed",)
+
+
+@pytest.mark.asyncio
+async def test_execute_shell_invalid_filter_fails_closed(monkeypatch, tmp_path):
+    context, _ = _local_shell_tool_context(
+        monkeypatch,
+        tmp_path,
+        network_mode="off",
+        admin_extra={"shell_command_mode": "invalid"},
+    )
+    exec_mock = AsyncMock()
+    monkeypatch.setattr(LocalShellComponent, "exec_managed", exec_mock)
+
+    error = await ExecuteShellTool().call(context, command="echo done", timeout=10)
+
+    assert "invalid" in error.lower()
+    assert "shell_command_mode" in error
+    exec_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio

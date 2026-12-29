@@ -778,6 +778,11 @@ _LOCAL_SOCKET_MODE_LOG_VALUES = {
     "deny": "deny",
     "allow_all": "allow_all",
 }
+_LOCAL_SHELL_MODE_LOG_VALUES = {
+    "blocklist": "blocklist",
+    "allowlist": "allowlist",
+    "none": "none",
+}
 _COMPUTER_RUNTIME_LOG_VALUES = {
     "none": "none",
     "local": "local",
@@ -818,6 +823,16 @@ def _local_policy_log_signature(role_policy: object) -> dict[str, object]:
         "allow_execution": _safe_log_bool(role_policy.get("allow_execution")),
         "filesystem_scope": _safe_log_choice(
             role_policy.get("filesystem_scope"), _LOCAL_SCOPE_LOG_VALUES
+        ),
+        "shell_command_mode": _safe_log_choice(
+            role_policy.get("shell_command_mode", "blocklist"),
+            _LOCAL_SHELL_MODE_LOG_VALUES,
+        ),
+        "shell_command_blocklist": _safe_log_count(
+            role_policy.get("shell_command_blocklist")
+        ),
+        "shell_command_allowlist": _safe_log_count(
+            role_policy.get("shell_command_allowlist")
         ),
         "network_mode": _safe_log_choice(
             network.get("mode"), _LOCAL_NETWORK_MODE_LOG_VALUES

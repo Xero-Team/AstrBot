@@ -57,12 +57,21 @@ class KnowledgeBaseTaskStore(Protocol):
     """Operations for durable Dashboard knowledge-base task state."""
 
     async def create_knowledge_base_task(
-        self, *, task_id: str, operation_kind: str, kb_id: str
+        self,
+        *,
+        task_id: str,
+        operation_kind: str,
+        kb_id: str,
+        files: list[str] | None = None,
     ) -> KnowledgeBaseTask: ...
 
     async def get_knowledge_base_task(
         self, task_id: str
     ) -> KnowledgeBaseTask | None: ...
+
+    async def list_active_knowledge_base_tasks(
+        self, *, kb_id: str
+    ) -> list[KnowledgeBaseTask]: ...
 
     async def update_knowledge_base_task(
         self,

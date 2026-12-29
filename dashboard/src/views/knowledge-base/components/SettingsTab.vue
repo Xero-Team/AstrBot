@@ -173,7 +173,7 @@
 
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue';
-import { knowledgeApi, providerApi } from '@/api/v1';
+import { knowledgeApi, providerApi, type OpenConfig } from '@/api/v1';
 import { useModuleI18n } from '@/i18n/composables';
 import { useToast } from '@/utils/toast';
 import type { ToastColor } from '@/stores/toast';
@@ -205,7 +205,9 @@ const props = defineProps<{
   kb: KnowledgeBaseSettings;
 }>();
 
-const emit = defineEmits(['updated']);
+const emit = defineEmits<{
+  (event: 'updated', saved: OpenConfig): void;
+}>();
 
 // 状态
 const saving = ref(false);
@@ -318,7 +320,7 @@ const saveSettings = async () => {
 
     if (response.data.status === 'ok') {
       showSnackbar(t('settings.saveSuccess'));
-      emit('updated');
+      emit('updated', response.data.data);
     } else {
       showSnackbar(response.data.message || t('settings.saveFailed'), 'error');
     }

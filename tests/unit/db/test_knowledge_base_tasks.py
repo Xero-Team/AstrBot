@@ -14,8 +14,10 @@ async def test_knowledge_base_task_store_round_trip_and_interruption(
         task_id="task-pending",
         operation_kind="upload",
         kb_id="kb-1",
+        files=["a.md", "b.pdf"],
     )
     assert created.status == "pending"
+    assert created.files == ["a.md", "b.pdf"]
     updated = await temp_db.update_knowledge_base_task(
         task_id="task-pending",
         status="processing",
@@ -31,6 +33,7 @@ async def test_knowledge_base_task_store_round_trip_and_interruption(
     )
 
     assert await temp_db.interrupt_active_knowledge_base_tasks() == 1
+    assert await temp_db.list_active_knowledge_base_tasks(kb_id="kb-1") == []
     interrupted = await temp_db.get_knowledge_base_task("task-pending")
     completed = await temp_db.get_knowledge_base_task("task-completed")
     assert interrupted is not None
@@ -39,6 +42,40 @@ async def test_knowledge_base_task_store_round_trip_and_interruption(
     assert completed is not None
     assert completed.status == "completed"
     assert completed.result == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_list_active_knowledge_base_tasks_filters_kb_and_status(
+    temp_db: SQLiteDatabase,
+):
+    for task_id, kb_id in (
+        ("kb1-active", "kb-1"),
+        ("kb2-active", "kb-2"),
+        ("kb1-done", "kb-1"),
+    ):
+        await temp_db.create_knowledge_base_task(
+            task_id=task_id,
+            operation_kind="upload",
+            kb_id=kb_id,
+            files=[f"{task_id}.md"],
+        )
+    await temp_db.update_knowledge_base_task(
+        task_id="kb1-active",
+        status="processing",
+        progress={"status": "processing", "file_name": "kb1-active.md"},
+    )
+    await temp_db.update_knowledge_base_task(
+        task_id="kb1-done", status="completed", result={"success_count": 1}
+    )
+
+    active = await temp_db.list_active_knowledge_base_tasks(kb_id="kb-1")
+
+    assert [task.task_id for task in active] == ["kb1-active"]
+    assert active[0].files == ["kb1-active.md"]
+    assert active[0].progress == {
+        "status": "processing",
+        "file_name": "kb1-active.md",
+    }
 
 
 @pytest.mark.asyncio

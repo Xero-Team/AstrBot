@@ -80,6 +80,21 @@ async def _add_cron_interval_columns(conn: AsyncConnection) -> None:
             )
 
 
+async def _add_knowledge_base_task_files(conn: AsyncConnection) -> None:
+    """Add the ordered file list column to ``knowledge_base_tasks``.
+
+    ``create_all`` does not alter existing tables, so a store created before
+    this revision keeps its original ``knowledge_base_tasks`` columns. The
+    step is conditional because a fresh store already has the column.
+    """
+    result = await conn.exec_driver_sql("PRAGMA table_info(knowledge_base_tasks)")
+    columns = {str(row["name"]) for row in result.mappings()}
+    if "files" not in columns:
+        await conn.exec_driver_sql(
+            "ALTER TABLE knowledge_base_tasks ADD COLUMN files JSON",
+        )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create current schema", _initial_schema),
     Migration(2, "add conversation shares", _add_conversation_shares),
@@ -87,4 +102,5 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(4, "add UMO sender names", _add_umo_senders),
     Migration(5, "add chat request statistics", _add_chat_request_stats),
     Migration(6, "add cron interval scheduling columns", _add_cron_interval_columns),
+    Migration(7, "add knowledge base task file lists", _add_knowledge_base_task_files),
 )

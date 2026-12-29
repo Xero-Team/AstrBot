@@ -67,6 +67,7 @@ async def test_task_lifecycle_marks_prior_active_tasks_interrupted_on_first_acce
     assert result == {
         "task_id": "interrupted-task",
         "status": "interrupted",
+        "kb_id": "kb-1",
         "error": "Knowledge base task interrupted",
     }
 
@@ -847,6 +848,7 @@ async def test_get_upload_progress_returns_state_specific_fields():
     assert await service.get_upload_progress("processing-task") == {
         "task_id": "processing-task",
         "status": "processing",
+        "kb_id": "kb-1",
         "progress": {
             "status": "processing",
             "stage": "embedding",
@@ -857,13 +859,82 @@ async def test_get_upload_progress_returns_state_specific_fields():
     assert await service.get_upload_progress("completed-task") == {
         "task_id": "completed-task",
         "status": "completed",
+        "kb_id": "kb-1",
         "result": {"uploaded": [{"doc_id": "doc-1"}]},
     }
     assert await service.get_upload_progress("failed-task") == {
         "task_id": "failed-task",
         "status": "failed",
+        "kb_id": "kb-1",
         "error": "network error",
     }
+
+
+@pytest.mark.asyncio
+async def test_list_upload_tasks_filters_active_tasks_by_knowledge_base():
+    service = _make_service()
+    await service.init_task(
+        "kb1-active",
+        operation_kind="upload",
+        kb_id="kb-1",
+        files=["a.md", "b.pdf"],
+    )
+    await service.update_progress(
+        "kb1-active",
+        status="processing",
+        file_index=0,
+        file_name="a.md",
+        stage="embedding",
+        current=3,
+        total=6,
+    )
+    await service.init_task(
+        "kb2-active",
+        operation_kind="upload",
+        kb_id="kb-2",
+        files=["other.txt"],
+    )
+    await service.init_task(
+        "kb1-done",
+        operation_kind="upload",
+        kb_id="kb-1",
+        files=["done.txt"],
+    )
+    await service.set_task_result(
+        "kb1-done",
+        "completed",
+        result={"success_count": 1, "failed_count": 0},
+    )
+
+    result = await service.list_upload_tasks("kb-1")
+
+    assert result == {
+        "items": [
+            {
+                "task_id": "kb1-active",
+                "status": "processing",
+                "kb_id": "kb-1",
+                "files": ["a.md", "b.pdf"],
+                "progress": {
+                    "status": "processing",
+                    "file_index": 0,
+                    "file_name": "a.md",
+                    "stage": "embedding",
+                    "current": 3,
+                    "total": 6,
+                },
+            }
+        ]
+    }
+    assert (await service.get_upload_progress("kb1-done"))["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_list_upload_tasks_rejects_missing_knowledge_base_id():
+    service = _make_service()
+
+    with pytest.raises(KnowledgeBaseServiceError, match="缺少参数 kb_id"):
+        await service.list_upload_tasks(None)
 
 
 @pytest.mark.asyncio

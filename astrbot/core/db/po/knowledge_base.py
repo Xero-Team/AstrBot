@@ -17,6 +17,7 @@ class KnowledgeBaseTask(SQLModel, table=True):
     task_id: str = Field(max_length=64, nullable=False, unique=True, index=True)
     operation_kind: str = Field(max_length=32, nullable=False, index=True)
     kb_id: str = Field(max_length=64, nullable=False, index=True)
+    files: list[str] | None = Field(default=None, sa_type=JSON)
     status: str = Field(default="pending", max_length=32, nullable=False, index=True)
     progress: dict = Field(default_factory=dict, sa_type=JSON)
     result: dict | None = Field(default=None, sa_type=JSON)

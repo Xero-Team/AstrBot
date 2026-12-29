@@ -1409,8 +1409,7 @@ async def test_responses_content_filter_and_stream_max_output_tokens():
     )
     provider = _configured_provider({}, client)
     responses = [
-        item
-        async for item in provider.text_chat_stream(prompt="hi", func_tool=tools)
+        item async for item in provider.text_chat_stream(prompt="hi", func_tool=tools)
     ]
     assert responses[-1].finish_reason == "length"
     assert responses[-1].tools_call_args == [{}]

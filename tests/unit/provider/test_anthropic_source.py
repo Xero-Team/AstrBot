@@ -276,9 +276,7 @@ def _build_anthropic_tool_sse(
             },
         }
     ]
-    for i, (partial_json, closed, start_input, tool_id, tool_name) in enumerate(
-        blocks
-    ):
+    for i, (partial_json, closed, start_input, tool_id, tool_name) in enumerate(blocks):
         events.append(
             {
                 "type": "content_block_start",
@@ -323,9 +321,7 @@ def _build_anthropic_tool_sse(
     ).encode()
 
 
-def _make_sse_anthropic_provider(
-    monkeypatch, body: bytes
-) -> ProviderAnthropic:
+def _make_sse_anthropic_provider(monkeypatch, body: bytes) -> ProviderAnthropic:
     assert sdk_httpx is not None
     transport = sdk_httpx.MockTransport(
         lambda request: sdk_httpx.Response(

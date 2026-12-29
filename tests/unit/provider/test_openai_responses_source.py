@@ -978,6 +978,7 @@ async def test_state_continuation_restores_stored_call_ids_for_duplicate_history
     ]
     state_data = {
         "context_fingerprint": provider._fingerprint(history_prefix),
+        "replay_origin": provider.get_replay_origin(),
         "output_items": [
             {
                 "type": "function_call",
@@ -1050,6 +1051,7 @@ async def test_state_continuation_falls_back_when_matching_calls_are_ambiguous(
         model="gpt-test",
         data={
             "context_fingerprint": provider._fingerprint(history_prefix),
+            "replay_origin": provider.get_replay_origin(),
             "response_id": "resp_prev",
             "conversation_id": "conv_1",
             "output_items": [
@@ -1124,6 +1126,7 @@ async def test_state_continuation_falls_back_when_edited_call_no_longer_matches_
         model="gpt-test",
         data={
             "context_fingerprint": provider._fingerprint(history_prefix),
+            "replay_origin": provider.get_replay_origin(),
             "response_id": "resp_prev",
             "conversation_id": "conv_1",
             "output_items": [
@@ -1186,6 +1189,7 @@ async def test_state_continuation_falls_back_when_stored_call_ids_are_duplicated
         model="gpt-test",
         data={
             "context_fingerprint": provider._fingerprint(history_prefix),
+            "replay_origin": provider.get_replay_origin(),
             "response_id": "resp_prev",
             "conversation_id": "conv_1",
             "output_items": [

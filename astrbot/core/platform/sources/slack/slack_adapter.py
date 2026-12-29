@@ -224,8 +224,8 @@ class SlackAdapter(Platform):
             for component in abm.message:
                 if isinstance(component, Plain):
                     abm.message_str += component.text
-            if not abm.message_str.strip() and message_text:
-                abm.message.extend(self._parse_text_components(message_text))
+            if not abm.message and message_text:
+                abm.message = self._parse_text_components(message_text)
                 abm.message_str = "".join(
                     component.text
                     for component in abm.message
@@ -360,7 +360,12 @@ class SlackAdapter(Platform):
                                 if user_id:
                                     # 将之前的文本内容先添加到组件中
                                     text_content = "".join(text_parts)
-                                    if text_content.strip():
+                                    # Keep internal whitespace-only gaps between
+                                    # mentions; outer whitespace stays trimmed.
+                                    if text_content.strip() or (
+                                        text_content
+                                        and len(message_components) > component_start
+                                    ):
                                         message_components.append(
                                             Plain(text=text_content),
                                         )

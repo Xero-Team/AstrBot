@@ -110,15 +110,14 @@
           :title="tm('workspace.empty')"
         />
       </v-list>
-      <!-- eslint-disable vue/no-v-html -- highlightedContent is sanitized by DOMPurify. -->
-      <div
+      <SanitizedHtml
         v-if="
           workspacePreview && !workspacePreview.binary && highlightedContent
         "
         class="workspace-preview"
-        v-html="highlightedContent"
-      ></div>
-      <!-- eslint-enable vue/no-v-html -->
+        :html="highlightedContent"
+        profile="shiki"
+      />
       <pre
         v-else-if="workspacePreview && !workspacePreview.binary"
         class="workspace-preview"
@@ -135,11 +134,11 @@
 </template>
 
 <script setup lang="ts">
-import DOMPurify from 'dompurify';
 import { onMounted, ref, watch } from 'vue';
 import { useTheme } from 'vuetify';
 import type * as Shiki from '@/utils/shiki';
 import { useModuleI18n } from '@/i18n/composables';
+import SanitizedHtml from '@/components/shared/SanitizedHtml.vue';
 import { chatApi } from '@/api/v1/chat';
 import type { Project } from '@/components/chat/ProjectList.vue';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
@@ -207,13 +206,11 @@ async function updateHighlightedContent() {
     ) {
       return;
     }
-    highlightedContent.value = DOMPurify.sanitize(
-      shiki.renderShikiCode(
-        highlighter,
-        content,
-        language,
-        theme.global.current.value.dark ? 'dark' : 'light',
-      ),
+    highlightedContent.value = shiki.renderShikiCode(
+      highlighter,
+      content,
+      language,
+      theme.global.current.value.dark ? 'dark' : 'light',
     );
   } catch (error) {
     console.warn('Failed to highlight workspace file', error);

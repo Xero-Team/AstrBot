@@ -2,9 +2,10 @@
 import { ref, watch, computed, onUnmounted } from 'vue';
 import { useTheme } from 'vuetify';
 import MarkdownIt from 'markdown-it';
-import DOMPurify from 'dompurify';
 import { pluginApi, statsApi } from '@/api/v1';
 import { useI18n } from '@/i18n/composables';
+import SanitizedHtml from '@/components/shared/SanitizedHtml.vue';
+import { sanitizeHtml } from '@/utils/sanitize';
 import { safeHttpUrl } from '@/utils/safeUrl';
 import { scrollToAnchorWithin } from '@/utils/anchorScroll';
 import { copyToClipboard } from '@/utils/clipboard';
@@ -64,109 +65,6 @@ const scrollContainer = ref<HTMLElement | null>(null);
 const renderedHtml = ref('');
 const isDark = computed(() => theme.global.current.value.dark);
 
-const MARKDOWN_SANITIZE_OPTIONS = {
-  ALLOWED_TAGS: [
-    'h1',
-    'h2',
-    'h3',
-    'h4',
-    'h5',
-    'h6',
-    'p',
-    'br',
-    'hr',
-    'ul',
-    'ol',
-    'li',
-    'blockquote',
-    'pre',
-    'code',
-    'a',
-    'img',
-    'table',
-    'thead',
-    'tbody',
-    'tr',
-    'th',
-    'td',
-    'strong',
-    'em',
-    'del',
-    's',
-    'details',
-    'summary',
-    'div',
-    'span',
-    'input',
-    'button',
-    'svg',
-    'rect',
-    'path',
-    'polyline',
-  ],
-  ALLOWED_ATTR: [
-    'href',
-    'src',
-    'alt',
-    'title',
-    'class',
-    'id',
-    'target',
-    'rel',
-    'type',
-    'checked',
-    'disabled',
-    'open',
-    'align',
-    'width',
-    'height',
-    'viewBox',
-    'fill',
-    'stroke',
-    'stroke-width',
-    'points',
-    'd',
-    'x',
-    'y',
-    'rx',
-    'ry',
-    'data-code-block-index',
-  ],
-};
-
-const CODE_BLOCK_SANITIZE_OPTIONS = {
-  ALLOWED_TAGS: [
-    'div',
-    'span',
-    'button',
-    'svg',
-    'rect',
-    'path',
-    'polyline',
-    'pre',
-    'code',
-  ],
-  ALLOWED_ATTR: [
-    'class',
-    'title',
-    'type',
-    'width',
-    'height',
-    'viewBox',
-    'fill',
-    'stroke',
-    'stroke-width',
-    'points',
-    'd',
-    'x',
-    'y',
-    'rx',
-    'ry',
-    'style',
-    'tabindex',
-  ],
-};
-
 function slugifyHeading(
   text: string | null | undefined,
   slugCounts: Map<string, number>,
@@ -192,7 +90,7 @@ onUnmounted(() => {
 });
 
 function sanitizeHighlightedBlock(html: string) {
-  return DOMPurify.sanitize(html, CODE_BLOCK_SANITIZE_OPTIONS);
+  return sanitizeHtml(html, 'readmeCodeBlock');
 }
 
 async function updateRenderedHtml() {
@@ -247,7 +145,7 @@ async function updateRenderedHtml() {
 
   const rawHtml = md.renderer.render(tokens, md.options, env);
 
-  const cleanHtml = DOMPurify.sanitize(rawHtml, MARKDOWN_SANITIZE_OPTIONS);
+  const cleanHtml = sanitizeHtml(rawHtml, 'readme');
 
   const tempDiv = document.createElement('div');
   tempDiv.innerHTML = cleanHtml;
@@ -492,14 +390,13 @@ const showActionArea = computed(() => {
           <p class="text-body-1 text-center">{{ modeConfig.loading }}</p>
         </div>
 
-        <!-- eslint-disable vue/no-v-html -- renderedHtml is sanitized by DOMPurify. -->
-        <div
+        <SanitizedHtml
           v-else-if="renderedHtml"
           class="markdown-body"
+          :html="renderedHtml"
+          profile="readme"
           @click="handleContainerClick"
-          v-html="renderedHtml"
-        ></div>
-        <!-- eslint-enable vue/no-v-html -->
+        />
 
         <div
           v-else-if="error"

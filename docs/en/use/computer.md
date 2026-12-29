@@ -74,7 +74,7 @@ In the local permission table, open the **File access scope** menu to read each 
 > - **Local MCP (stdio):** AstrBot starts the server as a child process in its local environment.
 > - **Remote MCP (Streamable HTTP or SSE):** AstrBot connects to an existing server. The tools run in that server's environment, which may be on another machine.
 >
-> Switching to a **third-party sandbox** isolates only Agent Computer Use tools. It does **not** automatically isolate plugin handlers or MCP servers.
+> This fork provides only the **local** runtime for Agent Computer Use. It does **not** automatically isolate plugin handlers or MCP servers.
 >
 > Under **Extensions → Handlers → Function Tools**, disable plugin and MCP tools you do not need and restrict who can use each remaining tool. These permissions control who can call a tool, not which files it can access.
 

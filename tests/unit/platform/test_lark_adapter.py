@@ -1055,6 +1055,7 @@ async def test_lark_streaming_card_returns_platform_send_result():
     event.message_obj = SimpleNamespace(message_id="msg-1")
     event._metrics = None
     event._has_send_oper = False
+    event._send_locks = None
     event._create_streaming_card = AsyncMock(return_value="card-1")
     event._send_card_message = AsyncMock(return_value=True)
     event._update_streaming_text = AsyncMock(return_value=True)
@@ -1081,6 +1082,7 @@ async def test_lark_streaming_sends_non_plain_components():
     event.message_obj = SimpleNamespace(message_id="msg-1")
     event._metrics = None
     event._has_send_oper = False
+    event._send_locks = None
     event._send_reply = AsyncMock()
 
     async def generator():

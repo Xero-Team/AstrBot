@@ -1,14 +1,34 @@
 """Path-level occupancy for exclusive public command names."""
 
+from __future__ import annotations
+
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Protocol
 
-from .catalog import (
-    CommandCatalog,
+from .registrations import (
     CommandCatalogRegistration,
     CommandGroupRegistration,
 )
+
+
+class _CatalogEntryView(Protocol):
+    @property
+    def handler_id(self) -> str: ...
+
+
+class _CatalogView(Protocol):
+    @property
+    def commands(
+        self,
+    ) -> Mapping[tuple[str, ...], tuple[_CatalogEntryView, ...]]: ...
+
+    @property
+    def groups(self) -> frozenset[tuple[str, ...]]: ...
+
+    @property
+    def group_owners(self) -> Mapping[tuple[str, ...], str]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +42,7 @@ class OccupancyConflict:
 LLM_PREFIX_OCCUPIED = "llm_prefix_occupied"
 
 
-def collect_command_roots(catalog: CommandCatalog) -> dict[str, str]:
+def collect_command_roots(catalog: _CatalogView) -> dict[str, str]:
     """Map command-root tokens to one occupying handler id.
 
     Args:

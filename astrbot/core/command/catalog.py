@@ -8,6 +8,7 @@ from .models import (
     CommandResolutionKind,
     SourceSpan,
 )
+from .registrations import CommandCatalogRegistration, CommandGroupRegistration
 from .schema import CommandSchema
 
 
@@ -18,22 +19,6 @@ class CommandCatalogEntry:
     schema: CommandSchema
     path: tuple[str, ...]
     filter_ref: Any = None
-
-
-@dataclass(frozen=True, slots=True)
-class CommandCatalogRegistration:
-    handler_id: str
-    handler: Any
-    schema: CommandSchema
-    paths: tuple[tuple[str, ...], ...]
-    filter_ref: Any = None
-
-
-@dataclass(frozen=True, slots=True)
-class CommandGroupRegistration:
-    paths: tuple[tuple[str, ...], ...]
-    handler_id: str = ""
-    handler: Any = None
 
 
 class CommandCatalog:

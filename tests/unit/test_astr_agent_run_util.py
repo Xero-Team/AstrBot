@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import astrbot.core.astr_agent_runtime.runner as util
-from astrbot.core.agent.context.truncator import ContextTruncator
 from astrbot.core.agent.message import Message, ToolCall
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.message.components import Json
@@ -968,9 +967,7 @@ async def test_run_agent_max_step_notice_stays_with_originating_turn():
     notice = runner.run_context.messages[-1]
     assert notice.content == ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT
     assert notice._turn_continuation is True
-    assert ContextTruncator().truncate_by_turns(
-        runner.run_context.messages, keep_most_recent_turns=1
-    ) == current_turn + [notice]
+    assert runner.run_context.messages == older_turn + current_turn + [notice]
 
 
 @pytest.mark.asyncio

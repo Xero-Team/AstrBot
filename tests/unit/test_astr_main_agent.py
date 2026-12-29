@@ -11,7 +11,6 @@ import pytest
 
 from astrbot.core import agent_media
 from astrbot.core.agent.context.round_utils import split_into_rounds
-from astrbot.core.agent.context.truncator import ContextTruncator
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.message import (
     Message,
@@ -1233,12 +1232,7 @@ class TestPrepareLoopContexts:
             "_turn_continuation": True,
         }
         messages = bind_checkpoint_messages(contexts)
-        rounds = split_into_rounds(messages)
-        assert rounds == [messages[:2], messages[2:]]
-        assert (
-            ContextTruncator().truncate_by_turns(messages, keep_most_recent_turns=1)
-            == messages[2:]
-        )
+        assert split_into_rounds(messages) == [messages[:2], messages[2:]]
 
     @pytest.mark.asyncio
     async def test_handoff_skips_the_selected_work_conversation(

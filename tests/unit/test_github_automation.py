@@ -553,8 +553,12 @@ def test_policy_docs_openapi_and_dependency_coupling():
     dev_patch = (
         '@@ -90,3 +90,4 @@\n [dependency-groups]\n-dev = ["a"]\n+dev = ["a", "b"]\n'
     )
+    rubric_patch = '@@ -150,3 +150,4 @@\n [tool.ruff.lint]\n-select = ["E"]\n+select = ["E", "S"]\n'
     assert policy.pyproject_runtime_deps_changed(runtime_patch)
     assert not policy.pyproject_runtime_deps_changed(dev_patch)
+    assert policy.pyproject_dependencies_changed(runtime_patch)
+    assert policy.pyproject_dependencies_changed(dev_patch)
+    assert not policy.pyproject_dependencies_changed(rubric_patch)
 
     report = policy.Report()
     files = [
@@ -575,10 +579,24 @@ def test_policy_docs_openapi_and_dependency_coupling():
     assert report.count("error") == 0
     report = policy.Report()
     policy.check_dependencies(
+        [
+            {"filename": "pyproject.toml", "patch": dev_patch},
+        ],
+        report,
+    )
+    assert report.count("error") == 1
+    report = policy.Report()
+    policy.check_dependencies(
         [{"filename": "pyproject.toml", "patch": runtime_patch}],
         report,
     )
     assert report.count("error") == 2
+    report = policy.Report()
+    policy.check_dependencies(
+        [{"filename": "pyproject.toml", "patch": rubric_patch}],
+        report,
+    )
+    assert report.count("error") == 0
 
 
 def test_policy_ai_review_requires_current_head():

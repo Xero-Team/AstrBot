@@ -19,7 +19,12 @@ from openai.types.completion_usage import CompletionUsage
 import astrbot.core.message.components as Comp
 from astrbot import logger
 from astrbot.core.agent.history_sanitizer import IMAGE_HISTORY_PLACEHOLDER
-from astrbot.core.agent.llm_types import LLMResponse, TokenUsage, ToolCallsResult
+from astrbot.core.agent.llm_types import (
+    LLMResponse,
+    TokenUsage,
+    ToolCallsResult,
+    parse_tool_call_arguments,
+)
 from astrbot.core.agent.message import (
     AudioURLPart,
     ContentPart,
@@ -30,8 +35,8 @@ from astrbot.core.agent.message import (
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.exceptions import (
     EmptyModelOutputError,
-    MalformedToolCallError,
     ProviderResponseError,
+    ToolCallArgumentError,
 )
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.provider.provider import Provider
@@ -1213,16 +1218,17 @@ class ProviderOpenAIChatCompletions(Provider):
                 if _y:
                     yield llm_response
 
+        if tools is not None and state.calls and state.finish_reason is None:
+            raise ToolCallArgumentError(
+                "OpenAI stream ended without finish_reason while emitting tool "
+                "calls; tool execution was skipped."
+            )
         try:
             final_completion = state.completion()
         except Exception as e:
             raise RuntimeError(
                 "Unable to construct OpenAI Chat Completions stream result"
             ) from e
-        if state.finish_reason in {"length", "max_tokens", "content_filter"}:
-            # The accumulated response is cut off, so its tool calls are incomplete;
-            # keep the text produced so far and let the parser validate the finish reason.
-            tools = None
         replay_origin = self.get_replay_origin(
             model=payloads.get("model"),
             extra_body=extra_body,
@@ -1391,6 +1397,13 @@ class ProviderOpenAIChatCompletions(Provider):
                 f"OpenAI completion has no choices. response_id={completion.id}"
             )
         choice = completion.choices[0]
+        llm_response.finish_reason = choice.finish_reason
+
+        # Content filter takes precedence over tool-call argument validation.
+        if choice.finish_reason == "content_filter":
+            raise ProviderResponseError(
+                "OpenAI completion was blocked by content filtering."
+            )
 
         # parse the text completion
         if choice.message.content is not None:
@@ -1424,6 +1437,9 @@ class ProviderOpenAIChatCompletions(Provider):
             func_name_ls = []
             tool_call_ids = []
             tool_call_extra_content_dict = {}
+            tool_call_errors: dict[str, str] = {}
+            seen_call_ids: set[str] = set()
+            has_ambiguous_ids = False
             for tool_call in choice.message.tool_calls:
                 if isinstance(tool_call, str):
                     # workaround for #1359
@@ -1435,19 +1451,18 @@ class ProviderOpenAIChatCompletions(Provider):
 
                 if tool_call.type == "function":
                     # workaround for #1454
-                    if isinstance(tool_call.function.arguments, str):
-                        try:
-                            args = json.loads(tool_call.function.arguments)
-                        except json.JSONDecodeError as e:
-                            raise MalformedToolCallError(
-                                "OpenAI returned malformed function arguments "
-                                f"for tool {tool_call.function.name!r} (call {tool_call.id!r})."
-                            ) from e
+                    args, arg_err = parse_tool_call_arguments(
+                        tool_call.function.arguments
+                    )
+                    raw_id = tool_call.id
+                    stripped_id = raw_id.strip() if isinstance(raw_id, str) else ""
+                    if not stripped_id or stripped_id in seen_call_ids:
+                        has_ambiguous_ids = True
                     else:
-                        args = tool_call.function.arguments
-                    # Some API may return None for tools with no parameters
-                    if args is None:
-                        args = {}
+                        seen_call_ids.add(stripped_id)
+                    if arg_err is not None:
+                        error_key = raw_id if isinstance(raw_id, str) else ""
+                        tool_call_errors[error_key] = arg_err
                     args_ls.append(args)
                     func_name_ls.append(tool_call.function.name)
                     tool_call_ids.append(tool_call.id)
@@ -1468,18 +1483,20 @@ class ProviderOpenAIChatCompletions(Provider):
                             }
                         tool_call_extra_content_dict[tool_call.id] = extra_content
 
+            if (tool_call_errors or llm_response.is_truncated) and has_ambiguous_ids:
+                raise ToolCallArgumentError(
+                    "OpenAI returned truncated or invalid tool calls with empty or "
+                    "duplicate tool call IDs; tool execution was skipped."
+                )
+
             llm_response.role = "tool"
             llm_response.tools_call_args = args_ls
             llm_response.tools_call_name = func_name_ls
             llm_response.tools_call_ids = tool_call_ids
             llm_response.tools_call_extra_content = tool_call_extra_content_dict
+            llm_response.tools_call_errors = tool_call_errors
         # specially handle finish reason
-        llm_response.finish_reason = choice.finish_reason
         llm_response.refusal = getattr(choice.message, "refusal", None)
-        if choice.finish_reason == "content_filter":
-            raise ProviderResponseError(
-                "OpenAI completion was blocked by content filtering."
-            )
         if choice.finish_reason in {"length", "max_tokens"}:
             llm_response.incomplete_details = {"reason": "max_output_tokens"}
         has_text_output = bool((llm_response.completion_text or "").strip())
@@ -1706,6 +1723,8 @@ class ProviderOpenAIChatCompletions(Provider):
         image_fallback_used: bool = False,
     ) -> tuple:
         """处理API错误并尝试恢复"""
+        if isinstance(e, (ToolCallArgumentError, EmptyModelOutputError)):
+            raise e
         # An overflow message can mention tool support or token counts containing "429".
         if "context length" in str(e).lower():
             raise e

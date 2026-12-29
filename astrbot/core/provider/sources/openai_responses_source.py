@@ -26,10 +26,11 @@ from astrbot.core.agent.llm_types import (
     LLMSource,
     TokenUsage,
     ToolCallsResult,
+    parse_tool_call_arguments,
 )
 from astrbot.core.agent.message import ContentPart, Message, ProviderMessageState
 from astrbot.core.agent.tool import ToolSet
-from astrbot.core.exceptions import MalformedToolCallError, ProviderResponseError
+from astrbot.core.exceptions import ProviderResponseError, ToolCallArgumentError
 from astrbot.core.provider.provider import Provider
 from astrbot.core.utils.media_utils import resolve_media_ref_to_base64_data
 from astrbot.core.utils.network_utils import create_proxy_client
@@ -157,10 +158,10 @@ def _merge_responses_stream_event(
                 is_chunk=True,
             )
         ]
-    if event_type == "response.completed":
+    if event_type in {"response.completed", "response.incomplete", "response.failed"}:
         state.final = event_response
         return []
-    if event_type in {"response.failed", "response.incomplete", "error"}:
+    if event_type == "error":
         raise ProviderResponseError(
             f"OpenAI Responses stream event {event_type}: "
             f"{_value(event, 'error') or _value(event, 'response')}"
@@ -808,30 +809,58 @@ class ProviderOpenAIResponses(Provider):
         args: list[dict] = []
         names: list[str] = []
         ids: list[str] = []
+        tool_call_errors: dict[str, str] = {}
         citations: list[LLMCitation] = []
         sources: list[LLMSource] = []
         output = _value(response, "output", []) or []
+        status = _value(response, "status")
+        incomplete_details = _value(response, "incomplete_details")
+        incomplete_reason = _value(incomplete_details, "reason")
+        if status in {"failed", "cancelled"}:
+            error = _value(response, "error")
+            raise ProviderResponseError(
+                f"OpenAI Responses ended with status={status}: {error or 'unknown error'}"
+            )
+        if incomplete_reason == "content_filter":
+            raise ProviderResponseError(
+                "OpenAI Responses was blocked by content filtering."
+            )
+        finish_reason = (
+            "length"
+            if status == "incomplete" and incomplete_reason == "max_output_tokens"
+            else (str(status) if status is not None else None)
+        )
+        is_truncated = finish_reason in {"length", "max_tokens"}
+        seen_call_ids: set[str] = set()
+        has_ambiguous_ids = False
         for item in output:
             kind = _value(item, "type")
             if kind == "function_call":
-                raw_args = _value(item, "arguments", "{}")
-                try:
-                    parsed = (
-                        json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                raw_call_id = _value(item, "call_id", None)
+                call_id = raw_call_id if isinstance(raw_call_id, str) else ""
+                stripped_id = call_id.strip()
+                if not stripped_id or stripped_id in seen_call_ids:
+                    has_ambiguous_ids = True
+                else:
+                    seen_call_ids.add(stripped_id)
+                tool_name = str(_value(item, "name", ""))
+                item_status = _value(item, "status")
+                parsed_arguments, arg_err = parse_tool_call_arguments(
+                    _value(item, "arguments", None)
+                )
+                if arg_err is not None:
+                    tool_call_errors[call_id] = arg_err
+                if (
+                    item_status in {"incomplete", "in_progress"}
+                    and call_id not in tool_call_errors
+                ):
+                    tool_call_errors[call_id] = (
+                        f"Tool call is unfinished (status={item_status})."
                     )
-                except json.JSONDecodeError as exc:
-                    raise MalformedToolCallError(
-                        "Responses returned malformed function arguments"
-                    ) from exc
-                if parsed is None:
-                    parsed = {}
-                if not isinstance(parsed, dict):
-                    raise MalformedToolCallError(
-                        "Responses function arguments must be a JSON object"
-                    )
-                args.append(parsed)
-                names.append(_value(item, "name", ""))
-                ids.append(_value(item, "call_id", ""))
+                    parsed_arguments = {}
+                args.append(parsed_arguments)
+                names.append(tool_name)
+                ids.append(call_id)
             if kind == "reasoning":
                 for summary in _value(item, "summary", []) or []:
                     reasoning.append(_value(summary, "text", ""))
@@ -876,11 +905,10 @@ class ProviderOpenAIResponses(Provider):
                                 end_index=_value(annotation, "end_index"),
                             )
                         )
-        status = _value(response, "status")
-        if status in {"failed", "cancelled"}:
-            error = _value(response, "error")
-            raise ProviderResponseError(
-                f"OpenAI Responses ended with status={status}: {error or 'unknown error'}"
+        if (tool_call_errors or is_truncated) and has_ambiguous_ids:
+            raise ToolCallArgumentError(
+                "OpenAI Responses returned truncated or invalid tool calls with "
+                "empty or duplicate tool call IDs; tool execution was skipped."
             )
         usage = self._extract_response_usage(response)
         state_model = requested_model or _value(response, "model")
@@ -901,12 +929,13 @@ class ProviderOpenAIResponses(Provider):
             tools_call_args=args,
             tools_call_name=names,
             tools_call_ids=ids,
+            tools_call_errors=tool_call_errors,
             reasoning_content="\n".join(reasoning) or None,
             raw_completion=response,
             id=_value(response, "id"),
             usage=usage or TokenUsage(),
-            finish_reason=status,
-            incomplete_details=_value(response, "incomplete_details"),
+            finish_reason=finish_reason,
+            incomplete_details=incomplete_details,
             refusal="".join(refusal) or None,
             citations=self._dedupe(citations, lambda item: item.url),
             sources=self._dedupe(sources, lambda item: item.url),
@@ -919,11 +948,6 @@ class ProviderOpenAIResponses(Provider):
             ),
         )
         if status == "incomplete":
-            reason = _value(_value(response, "incomplete_details"), "reason")
-            if reason == "content_filter":
-                raise ProviderResponseError(
-                    "OpenAI Responses was blocked by content filtering."
-                )
             if not (
                 result.completion_text
                 or result.reasoning_content

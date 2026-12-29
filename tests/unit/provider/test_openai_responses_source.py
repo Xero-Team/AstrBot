@@ -1270,3 +1270,148 @@ async def test_responses_origin_gates_stateless_replay_and_retry_model():
             "content": [{"type": "input_text", "text": "hello"}],
         }
     ]
+
+
+def _function_call_response(
+    output: list[SimpleNamespace],
+    *,
+    status: str = "completed",
+    incomplete_details: SimpleNamespace | None = None,
+):
+    return SimpleNamespace(
+        id="resp_args",
+        model="gpt-test",
+        status=status,
+        incomplete_details=incomplete_details,
+        usage=None,
+        output=output,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "item_status", "incomplete_reason", "expected_finish", "error_match"),
+    [
+        (
+            '{"id":',
+            "completed",
+            "max_output_tokens",
+            "length",
+            "Invalid JSON arguments",
+        ),
+        ("{}", "completed", "max_output_tokens", "length", None),
+        ("{}", "incomplete", None, "completed", "unfinished"),
+        ("{}", "in_progress", None, "completed", "unfinished"),
+        ('{"id":', "completed", None, "completed", "Invalid JSON arguments"),
+        ("[1]", "completed", None, "completed", "JSON object"),
+        ("", "completed", None, "completed", None),
+    ],
+)
+async def test_responses_surfaces_incomplete_and_malformed_function_calls(
+    arguments, item_status, incomplete_reason, expected_finish, error_match
+):
+    provider = _provider()
+    output = [
+        SimpleNamespace(
+            id="fc_1",
+            type="function_call",
+            call_id="call_1",
+            name="customer_support_lookup",
+            arguments=arguments,
+            status=item_status,
+        )
+    ]
+    overrides = {}
+    if incomplete_reason:
+        overrides = {
+            "status": "incomplete",
+            "incomplete_details": SimpleNamespace(reason=incomplete_reason),
+        }
+    resp = provider._parse(_function_call_response(output, **overrides))
+    assert resp.finish_reason == expected_finish
+    assert resp.tools_call_args == [{}]
+    if error_match is None:
+        assert resp.tools_call_errors == {}
+    else:
+        assert error_match in resp.tools_call_errors["call_1"]
+        assert "raw=" not in resp.tools_call_errors["call_1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [(None, '{"bad":')],
+        [("", '{"bad":')],
+        [("call_1", '{"ok": true}'), ("call_1", '{"bad":')],
+    ],
+)
+async def test_responses_rejects_ambiguous_ids_with_invalid_function_calls(calls):
+    from astrbot.core.exceptions import ToolCallArgumentError
+
+    provider = _provider()
+    output = [
+        SimpleNamespace(
+            id=f"fc_{idx}",
+            type="function_call",
+            call_id=call_id,
+            name="customer_support_lookup",
+            arguments=args,
+            status="completed",
+        )
+        for idx, (call_id, args) in enumerate(calls, start=1)
+    ]
+    with pytest.raises(ToolCallArgumentError, match="empty or duplicate"):
+        provider._parse(_function_call_response(output))
+
+
+@pytest.mark.asyncio
+async def test_responses_content_filter_and_stream_max_output_tokens():
+    from astrbot.core.agent.tool import FunctionTool, ToolSet
+
+    provider = _configured_provider({}, _ResponsesClient(_EventStream([])))
+    tools = ToolSet(
+        [
+            FunctionTool(
+                name="customer_support_lookup",
+                description="Lookup.",
+                parameters={"type": "object", "properties": {}},
+            )
+        ]
+    )
+    with pytest.raises(ProviderResponseError, match="content filter"):
+        provider._parse(
+            _function_call_response(
+                [],
+                status="incomplete",
+                incomplete_details=SimpleNamespace(reason="content_filter"),
+            )
+        )
+
+    incomplete_response = _function_call_response(
+        [
+            SimpleNamespace(
+                id="fc_1",
+                type="function_call",
+                call_id="call_1",
+                name="customer_support_lookup",
+                arguments='{"id":',
+                status="incomplete",
+            )
+        ],
+        status="incomplete",
+        incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+    )
+    client = _ResponsesClient(
+        _EventStream(
+            [SimpleNamespace(type="response.incomplete", response=incomplete_response)]
+        )
+    )
+    provider = _configured_provider({}, client)
+    responses = [
+        item
+        async for item in provider.text_chat_stream(prompt="hi", func_tool=tools)
+    ]
+    assert responses[-1].finish_reason == "length"
+    assert responses[-1].tools_call_args == [{}]
+    assert "Invalid JSON arguments" in responses[-1].tools_call_errors["call_1"]

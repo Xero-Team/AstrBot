@@ -1,10 +1,13 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from astrbot.core.exceptions import KnowledgeBaseUploadError
 from astrbot.core.knowledge_base._kb_helper_cleaning import (
     RateLimiter,
     _extract_repaired_chunks,
+    clean_and_rechunk_content,
     repair_and_translate_chunk_with_retry,
 )
 
@@ -18,33 +21,62 @@ def test_malformed_repair_output_is_not_treated_as_discard():
     ]
 
 
+def test_cleaning_tags_reject_residual_and_nested_markers():
+    assert (
+        _extract_repaired_chunks("prefix <repaired_text>cleaned</repaired_text> suffix")
+        is None
+    )
+    assert (
+        _extract_repaired_chunks(
+            "<repaired_text>outer <repaired_text>inner</repaired_text></repaired_text>"
+        )
+        is None
+    )
+    assert (
+        _extract_repaired_chunks(
+            "<repaired_text>cleaned</repaired_text> <discard_chunk />"
+        )
+        is None
+    )
+    assert _extract_repaired_chunks(
+        "<repaired_text>first</repaired_text><repaired_text>second</repaired_text>"
+    ) == ["first", "second"]
+
+
 class _RepairProvider:
     def __init__(self, responses: list[str | None]) -> None:
         self.responses = responses
         self.calls = 0
         self.retry_limits: list[int | None] = []
+        self.prompts: list[str] = []
 
     async def text_chat(self, *, prompt, system_prompt, request_max_retries=None):
-        _ = prompt, system_prompt
+        _ = system_prompt
         response = self.responses[min(self.calls, len(self.responses) - 1)]
         self.calls += 1
         self.retry_limits.append(request_max_retries)
+        self.prompts.append(prompt)
         return SimpleNamespace(completion_text=response)
 
 
 @pytest.mark.asyncio
-async def test_malformed_reply_retries_then_returns_the_original_chunk():
+async def test_malformed_reply_retries_then_fails_fast():
     provider = _RepairProvider(["malformed", "still malformed"])
 
-    result = await repair_and_translate_chunk_with_retry(
-        "original chunk",
-        provider,
-        RateLimiter(0),
-        max_retries=1,
-    )
+    with pytest.raises(KnowledgeBaseUploadError) as exc_info:
+        await repair_and_translate_chunk_with_retry(
+            "original chunk",
+            provider,
+            RateLimiter(0),
+            max_retries=1,
+        )
 
-    assert result == ["original chunk"]
+    assert exc_info.value.stage == "cleaning"
+    assert "2 次尝试" in str(exc_info.value)
     assert provider.calls == 2
+    assert provider.retry_limits == [1, 1]
+    assert "FORMAT ERROR" not in provider.prompts[0]
+    assert "FORMAT ERROR" in provider.prompts[1]
 
 
 @pytest.mark.asyncio
@@ -64,13 +96,7 @@ async def test_malformed_reply_then_valid_reply_uses_the_valid_repair():
 
 
 @pytest.mark.asyncio
-async def test_clean_and_rechunk_fallbacks_forward_chunk_parameters():
-    from unittest.mock import AsyncMock, MagicMock
-
-    from astrbot.core.knowledge_base._kb_helper_cleaning import (
-        clean_and_rechunk_content,
-    )
-
+async def test_clean_and_rechunk_fails_fast_without_provider_or_on_error():
     chunker = MagicMock()
     chunker.chunk = AsyncMock(return_value=["chunk"])
 
@@ -93,15 +119,14 @@ async def test_clean_and_rechunk_fallbacks_forward_chunk_parameters():
             "astrbot.core.knowledge_base._kb_helper_cleaning.get_cleaning_provider",
             AsyncMock(side_effect=RuntimeError("provider unavailable")),
         )
-        assert await clean_and_rechunk_content(
-            **common, cleaning_provider_id="cleaner"
-        ) == ["chunk"]
+        with pytest.raises(KnowledgeBaseUploadError) as exc_info:
+            await clean_and_rechunk_content(**common, cleaning_provider_id="cleaner")
+        assert exc_info.value.stage == "cleaning"
+        assert "cleaner" in str(exc_info.value)
 
-    assert await clean_and_rechunk_content(**common, cleaning_provider_id=None) == [
-        "chunk"
-    ]
+    with pytest.raises(KnowledgeBaseUploadError) as exc_info:
+        await clean_and_rechunk_content(**common, cleaning_provider_id=None)
+    assert exc_info.value.stage == "cleaning"
+    assert "清洗模型 Provider" in str(exc_info.value)
 
-    assert chunker.chunk.await_args_list == [
-        (("raw",), {"chunk_size": 128, "chunk_overlap": 16}),
-        (("raw",), {"chunk_size": 128, "chunk_overlap": 16}),
-    ]
+    chunker.chunk.assert_not_awaited()

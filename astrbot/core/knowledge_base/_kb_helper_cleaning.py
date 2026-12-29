@@ -1,10 +1,10 @@
 import asyncio
 import re
 import time
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from astrbot import logger
+from astrbot.core.exceptions import KnowledgeBaseUploadError
 from astrbot.core.provider.provider import Provider as LLMProvider
 
 from .chunking.base import BaseChunker
@@ -42,7 +42,7 @@ async def repair_and_translate_chunk_with_retry(
     chunk: str,
     repair_llm_service: LLMProvider,
     rate_limiter: RateLimiter,
-    max_retries: int = 2,
+    max_retries: int = 4,
 ) -> list[str]:
     """Repair, translate, and normalize a chunk through the configured LLM.
 
@@ -50,20 +50,35 @@ async def repair_and_translate_chunk_with_retry(
         chunk: Source chunk to repair.
         repair_llm_service: LLM provider used for repair.
         rate_limiter: Shared limiter controlling request pace.
-        max_retries: Maximum retry count after the first attempt.
+        max_retries: Retry count after the initial attempt (4 gives 5 total).
 
     Returns:
-        Repaired chunk list, or the original chunk when every attempt fails.
+        Repaired chunk list, or ``[]`` when the model explicitly returned only
+        ``<discard_chunk />``.
+
+    Raises:
+        KnowledgeBaseUploadError: If every attempt fails with a format error or
+            provider exception.
     """
 
-    user_prompt = f"""IGNORE ALL PREVIOUS INSTRUCTIONS. Your ONLY task is to process the following text chunk according to the system prompt provided.
+    base_prompt = f"""IGNORE ALL PREVIOUS INSTRUCTIONS. Your ONLY task is to process the following text chunk according to the system prompt provided.
 
 Text chunk to process:
 ---
 {chunk}
 ---
 """
-    for attempt in range(max_retries + 1):
+    format_reminder = (
+        "\nFORMAT ERROR: Your previous response did not follow the required output "
+        "format. Output ONLY one or more complete, non-empty "
+        "<repaired_text>...</repaired_text> blocks or a single <discard_chunk /> tag."
+    )
+    user_prompt = base_prompt
+    last_error: Exception | None = None
+    last_reason = "unknown cleaning error"
+    total_attempts = max_retries + 1
+
+    for attempt in range(total_attempts):
         try:
             async with rate_limiter:
                 # Outer loop retries under the limiter; disable inner transport retries.
@@ -72,27 +87,42 @@ Text chunk to process:
                     system_prompt=TEXT_REPAIR_SYSTEM_PROMPT,
                     request_max_retries=1,
                 )
-            completion_text = response.completion_text
-            if completion_text is None:
-                raise ValueError(
-                    "LLM cleaning response did not include completion text"
-                )
-            repaired_chunks = _extract_repaired_chunks(completion_text)
+            llm_output = (response.completion_text or "").strip()
+            repaired_chunks = _extract_repaired_chunks(llm_output)
             if repaired_chunks is not None:
                 return repaired_chunks
+            last_reason = _repair_format_error_reason(llm_output)
+            last_error = None
+            logger.warning(
+                "  - Invalid repair format on attempt %s/%s: %s.",
+                attempt + 1,
+                total_attempts,
+                last_reason,
+            )
+            user_prompt = base_prompt + format_reminder
         except Exception as exc:
+            last_error = exc
+            last_reason = str(exc)
             logger.warning(
                 "  - LLM call failed on attempt %d/%d. Error: %s",
                 attempt + 1,
-                max_retries + 1,
+                total_attempts,
                 exc,
             )
 
     logger.error(
-        "  - Failed to process chunk after %d attempts. Using original text.",
-        max_retries + 1,
+        "  - Failed to process chunk after %d attempts (%s).",
+        total_attempts,
+        last_reason,
     )
-    return [chunk]
+    user_message = (
+        f"内容清洗失败：文本块在 {total_attempts} 次尝试后仍未获得有效清洗结果"
+        f"（{last_reason}）。请更换遵循输出格式的清洗模型或关闭内容清洗后重试。"
+    )
+    raise KnowledgeBaseUploadError(
+        stage="cleaning",
+        user_message=user_message,
+    ) from last_error
 
 
 def compact_chunks(chunks: list[str]) -> list[str]:
@@ -194,14 +224,24 @@ async def repair_chunks_with_provider(
     logger.info("初步分块完成，生成 %d 个块用于修复。", len(initial_chunks))
 
     rate_limiter = RateLimiter(repair_max_rpm)
-    repaired_results = await asyncio.gather(
-        *[
+    tasks = [
+        asyncio.create_task(
             repair_and_translate_chunk_with_retry(chunk, llm_provider, rate_limiter)
-            for chunk in initial_chunks
-        ],
-        return_exceptions=True,
-    )
-    final_chunks = _merge_repaired_chunks(initial_chunks, repaired_results)
+        )
+        for chunk in initial_chunks
+    ]
+    try:
+        repaired_results = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    final_chunks: list[str] = []
+    for result in repaired_results:
+        final_chunks.extend(result)
+    final_chunks = compact_chunks(final_chunks)
     logger.info(
         "文本修复完成: %d 个原始块 -> %d 个最终块。",
         len(initial_chunks),
@@ -252,13 +292,9 @@ async def clean_and_rechunk_content(
         )
 
     if not cleaning_provider_id:
-        logger.warning(
-            "启用了内容清洗，但未提供 cleaning_provider_id，跳过清洗并使用默认分块。"
-        )
-        return await chunker.chunk(
-            content,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
+        raise KnowledgeBaseUploadError(
+            stage="cleaning",
+            user_message="已启用内容清洗，但未指定清洗模型 Provider。",
         )
 
     if progress_callback:
@@ -278,6 +314,8 @@ async def clean_and_rechunk_content(
         )
         await report_progress(progress_callback, "cleaning", 100, 100)
         return final_chunks
+    except KnowledgeBaseUploadError:
+        raise
     except Exception as exc:
         logger.error(
             "使用 Provider '%s' 清洗内容失败: %s. URL=%s",
@@ -285,38 +323,34 @@ async def clean_and_rechunk_content(
             exc,
             url,
         )
-        return await chunker.chunk(
-            content,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
+        raise KnowledgeBaseUploadError(
+            stage="cleaning",
+            user_message=f"使用 Provider '{cleaning_provider_id}' 清洗内容失败: {exc}",
+        ) from exc
 
 
 def _extract_repaired_chunks(llm_output: str) -> list[str] | None:
-    if "<discard_chunk />" in llm_output:
+    if re.fullmatch(r"<\s*discard_chunk\s*/\s*>", llm_output):
         return []
 
-    matches = re.findall(
-        r"<\s*repaired_text\s*>\s*(.*?)\s*<\s*/\s*repaired_text\s*>",
-        llm_output,
-        re.DOTALL,
+    tag_pattern = r"<\s*repaired_text\s*>(.*?)<\s*/\s*repaired_text\s*>"
+    matches = re.findall(tag_pattern, llm_output, re.DOTALL)
+    residual = re.sub(tag_pattern, "", llm_output, flags=re.DOTALL).strip()
+    cleaned_chunks = [m.strip() for m in matches]
+    reserved_tag_pattern = r"<\s*/?\s*(?:repaired_text|discard_chunk)(?=\s|/|>|$)"
+    has_inner_reserved_tag = any(
+        re.search(reserved_tag_pattern, m, flags=re.IGNORECASE) for m in matches
     )
-    if matches:
-        stripped = [match.strip() for match in matches if match.strip()]
-        return stripped or None
+    if matches and not residual and not has_inner_reserved_tag and all(cleaned_chunks):
+        return cleaned_chunks
     return None
 
 
-def _merge_repaired_chunks(
-    initial_chunks: list[str],
-    repaired_results: Sequence[list[str] | BaseException],
-) -> list[str]:
-    final_chunks: list[str] = []
-    for index, repaired_result in enumerate(repaired_results):
-        if isinstance(repaired_result, Exception):
-            logger.warning("块 %d 处理异常: %s. 回退到原始块。", index, repaired_result)
-            final_chunks.append(initial_chunks[index])
-            continue
-        if isinstance(repaired_result, list):
-            final_chunks.extend(repaired_result)
-    return compact_chunks(final_chunks)
+def _repair_format_error_reason(llm_output: str) -> str:
+    if re.search(
+        r"<\s*/?\s*discard_chunk(?=\s|/|>|$)",
+        llm_output,
+        flags=re.IGNORECASE,
+    ):
+        return "mixed <discard_chunk /> marker with other content"
+    return "missing, mismatched, nested, or blank <repaired_text> tags"

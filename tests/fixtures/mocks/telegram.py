@@ -10,15 +10,35 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 
-class MockTelegramNetworkError(Exception):
+class MockTelegramError(Exception):
+    """Mock telegram.error.TelegramError used in tests."""
+
+
+class MockTelegramNetworkError(MockTelegramError):
     """Mock telegram.error.NetworkError used in tests."""
 
 
-class MockTelegramForbidden(Exception):
+class MockTelegramTimedOut(MockTelegramNetworkError):
+    """Mock telegram.error.TimedOut used in tests."""
+
+
+class MockTelegramConflict(MockTelegramError):
+    """Mock telegram.error.Conflict used in tests."""
+
+
+class MockTelegramRetryAfter(MockTelegramError):
+    """Mock telegram.error.RetryAfter used in tests."""
+
+    def __init__(self, retry_after: int = 1):
+        super().__init__(f"Retry in {retry_after}s")
+        self.retry_after = retry_after
+
+
+class MockTelegramForbidden(MockTelegramError):
     """Mock telegram.error.Forbidden used in tests."""
 
 
-class MockTelegramInvalidToken(Exception):
+class MockTelegramInvalidToken(MockTelegramError):
     """Mock telegram.error.InvalidToken used in tests."""
 
 
@@ -43,10 +63,14 @@ def create_mock_telegram_modules():
     mock_telegram.constants.ChatAction.UPLOAD_DOCUMENT = "upload_document"
     mock_telegram.constants.ChatAction.UPLOAD_PHOTO = "upload_photo"
     mock_telegram.error = MagicMock()
+    mock_telegram.error.TelegramError = MockTelegramError
     mock_telegram.error.BadRequest = Exception
+    mock_telegram.error.Conflict = MockTelegramConflict
     mock_telegram.error.Forbidden = MockTelegramForbidden
     mock_telegram.error.InvalidToken = MockTelegramInvalidToken
     mock_telegram.error.NetworkError = MockTelegramNetworkError
+    mock_telegram.error.RetryAfter = MockTelegramRetryAfter
+    mock_telegram.error.TimedOut = MockTelegramTimedOut
     mock_telegram.ReactionTypeCustomEmoji = MagicMock
     mock_telegram.ReactionTypeEmoji = MagicMock
     mock_telegram.InputFile = MagicMock()
@@ -148,6 +172,7 @@ class MockTelegramBuilder:
         bot.send_message_draft = AsyncMock()
         bot.answer_callback_query = AsyncMock()
         bot.get_chat_member = AsyncMock()
+        bot.shutdown = AsyncMock()
         return bot
 
     @staticmethod
@@ -166,6 +191,8 @@ class MockTelegramBuilder:
         app.updater.start_polling = MagicMock(return_value=NoopAwaitable())
         app.updater.stop = AsyncMock()
         app.updater.running = False
+        app.update_queue = MagicMock()
+        app.update_queue.put = AsyncMock()
         return app
 
     @staticmethod

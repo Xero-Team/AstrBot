@@ -5,11 +5,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from astrbot.core.skills._skill_inventory import (
-    _normalize_archive_entry_names,
-    _validate_archive_paths,
-)
 from astrbot.core.skills.skill_manager import SkillManager
+from astrbot.core.utils.archive import normalize_zip_entry
 
 PROPERTY_SETTINGS = settings(
     database=None,
@@ -33,10 +30,9 @@ _UNICODE_COMPONENT = st.one_of(
 def test_skill_archive_path_validation_normalizes_safe_backslashes(
     component: str,
 ) -> None:
-    names = _normalize_archive_entry_names([f"{component}\\nested\\SKILL.md"])
+    name = normalize_zip_entry(f"{component}\\nested\\SKILL.md")
 
-    assert names == [f"{component}/nested/SKILL.md"]
-    _validate_archive_paths(names)
+    assert name == f"{component}/nested/SKILL.md"
 
 
 @PROPERTY_SETTINGS
@@ -59,9 +55,8 @@ def test_skill_archive_path_validation_rejects_cross_platform_escape_forms(
     )
 
     for unsafe_name in unsafe_names:
-        names = _normalize_archive_entry_names([unsafe_name])
         with pytest.raises(ValueError):
-            _validate_archive_paths(names)
+            normalize_zip_entry(unsafe_name)
 
 
 def test_install_skill_from_zip_uses_normalized_unicode_backslash_paths(
@@ -70,18 +65,12 @@ def test_install_skill_from_zip_uses_normalized_unicode_backslash_paths(
 ) -> None:
     data_root = tmp_path / "data"
     skills_root = tmp_path / "skills"
-    temp_root = tmp_path / "temp"
     archive_path = tmp_path / "portable-skill.zip"
     data_root.mkdir()
-    temp_root.mkdir()
 
     monkeypatch.setattr(
         "astrbot.core.skills.skill_manager.get_astrbot_data_path",
         lambda: str(data_root),
-    )
-    monkeypatch.setattr(
-        "astrbot.core.skills._skill_manager_archive.get_astrbot_temp_path",
-        lambda: str(temp_root),
     )
     with zipfile.ZipFile(archive_path, "w") as archive:
         archive.writestr("工程\\SKILL.md", "# Unicode skill\n")

@@ -1,18 +1,23 @@
 import os
 import re
-import shutil
-import tempfile
 import zipfile
 from pathlib import Path
 
 import yaml
 
 from astrbot import logger
+from astrbot.core.utils.archive import (
+    normalize_zip_entry,
+    read_zip_member_bytes,
+    replace_dir_with_rollback,
+    safe_extract_zip,
+    staging_dir,
+)
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_plugin_path,
     get_astrbot_system_tmp_path,
 )
-from astrbot.core.utils.io import ensure_dir, extract_zip_safely, remove_dir
+from astrbot.core.utils.io import ensure_dir
 from astrbot.core.utils.outbound_http import PLUGIN_DOWNLOAD_URL
 
 from ..star.star import StarMetadata
@@ -20,6 +25,7 @@ from ..zip_updator import RepoZipUpdator
 
 PLUGIN_METADATA_FILENAME = "metadata.yaml"
 PLUGIN_METADATA_REQUIRED_FIELDS = ("name", "desc", "version", "author")
+PLUGIN_METADATA_MAX_BYTES = 1024 * 1024
 
 
 class PluginUpdator(RepoZipUpdator):
@@ -182,35 +188,21 @@ class PluginUpdator(RepoZipUpdator):
                 self.unzip_file(archive_path, staged_path)
                 return staged_path
 
-            staging_root = tempfile.mkdtemp(
-                dir=self.plugin_store_path,
-                prefix=".plugin-update-",
-            )
-            try:
-                extracted_path = os.path.join(
-                    staging_root, os.path.basename(plugin_path)
-                )
+            ensure_dir(self.plugin_store_path)
+            with staging_dir(
+                Path(self.plugin_store_path),
+                ".plugin-update-",
+                backup_name="previous-plugin",
+            ) as (staging_root, backup_plugin):
+                extracted_path = str(staging_root / os.path.basename(plugin_path))
                 self.unzip_file(archive_path, extracted_path)
-                backup_path = os.path.join(staging_root, ".previous")
-                if os.path.exists(plugin_path):
-                    os.replace(plugin_path, backup_path)
-                try:
-                    os.replace(extracted_path, plugin_path)
-                except Exception:
-                    if os.path.exists(backup_path) and not os.path.exists(plugin_path):
-                        os.replace(backup_path, plugin_path)
-                    raise
-                if os.path.exists(backup_path):
-                    try:
-                        remove_dir(backup_path)
-                    except Exception:
-                        logger.warning(
-                            "删除插件更新备份失败: %s",
-                            backup_path,
-                            exc_info=True,
-                        )
-            finally:
-                shutil.rmtree(staging_root, ignore_errors=True)
+                with replace_dir_with_rollback(
+                    Path(extracted_path),
+                    Path(plugin_path),
+                    backup_dir=backup_plugin,
+                    label=f"Plugin '{plugin.name}'",
+                ):
+                    pass
             return plugin_path
         finally:
             try:
@@ -312,8 +304,22 @@ class PluginUpdator(RepoZipUpdator):
                     )
 
                 try:
-                    metadata_text = z.read(metadata_entry).decode("utf-8")
-                    metadata = yaml.safe_load(metadata_text)
+                    members = [m for m in z.infolist() if m.filename == metadata_entry]
+                    if len(members) != 1:
+                        raise ValueError(f"{metadata_entry} 存在重复条目。")
+                    normalize_zip_entry(members[0])
+                    try:
+                        raw_bytes = read_zip_member_bytes(
+                            z,
+                            members[0],
+                            max_bytes=PLUGIN_METADATA_MAX_BYTES,
+                            label=metadata_entry,
+                        )
+                    except ValueError as exc:
+                        if "exceeds size limit" in str(exc):
+                            raise ValueError(f"{metadata_entry} 超过 1MB。") from exc
+                        raise
+                    metadata = yaml.safe_load(raw_bytes.decode("utf-8"))
                 except UnicodeDecodeError as exc:
                     raise ValueError(f"{metadata_entry} 必须使用 UTF-8 编码。") from exc
                 except yaml.YAMLError as exc:
@@ -362,18 +368,17 @@ class PluginUpdator(RepoZipUpdator):
             update_dir = self._resolve_archive_root_dir(z.namelist())
             root_parts = update_dir.replace("\\", "/").split("/")
             archive_root = root_parts[0]
+            rename_root: tuple[str, str] | None = None
             match = re.fullmatch(r"(.+)-([0-9a-fA-F]{40})", archive_root)
             if match and all(
                 name == archive_root or name.startswith(archive_root + "/")
                 for name in z.namelist()
             ):
                 # Shorten the temporary repository directory before extraction so
-                # Windows MAX_PATH is not exceeded. Keep orig_filename intact for
-                # ZIP local-header validation.
+                # Windows MAX_PATH is not exceeded.
                 short_root = f"{match[1]}-{match[2][:8]}"
-                for member in z.infolist():
-                    member.filename = short_root + member.filename[len(archive_root) :]
+                rename_root = (archive_root, short_root)
                 update_dir = str(Path(short_root).joinpath(*root_parts[1:]))
-            extract_zip_safely(z, target_dir, archive_label="plugin archive")
+            safe_extract_zip(z, Path(target_dir), rename_root=rename_root)
 
         self._finalize_extracted_archive(zip_path, target_dir, update_dir)

@@ -4,9 +4,18 @@ import os
 import re
 import shutil
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from astrbot import logger
+from astrbot.core.utils.archive import (
+    DEFAULT_MAX_ENTRIES,
+    normalize_zip_entry,
+    path_lock,
+    replace_dir_with_rollback,
+    safe_extract_zip,
+    staging_dir,
+)
 from astrbot.core.utils.io import ensure_dir, on_error
 from astrbot.core.utils.outbound_http import (
     JSON_FETCH,
@@ -328,44 +337,75 @@ class RepoZipUpdator:
         raise ValueError("无效的 GitHub URL")
 
     def unzip_file(self, zip_path: str, target_dir: str) -> None:
-        """解压缩文件, 并将压缩包内**第一个**文件夹内的文件移动到 target_dir"""
+        """Extract an archive into staging and transactionally replace top-level items."""
         ensure_dir(target_dir)
-        with zipfile.ZipFile(zip_path, "r") as z:
-            update_dir = self._resolve_archive_root_dir(z.namelist())
-            z.extractall(target_dir)
-        logger.debug(f"解压文件完成: {zip_path}")
+        target_root = Path(target_dir).resolve()
+        with path_lock(target_root), zipfile.ZipFile(zip_path, "r") as z:
+            entries = z.namelist()
+            update_dir = self._resolve_archive_root_dir(entries)
+            with staging_dir(
+                target_root, ".astrbot-extract-", backup_name="backups"
+            ) as (staging_root, backups_dir):
+                payload_dir = staging_root / "payload"
+                safe_extract_zip(z, payload_dir)
+                logger.debug(f"Finished extracting archive: {zip_path}")
+                source_root = payload_dir / update_dir if update_dir else payload_dir
+                items = sorted(source_root.iterdir(), key=lambda p: p.name)
+                for item in items:
+                    target_item = target_root / item.name
+                    if target_item.is_symlink() or target_item.is_junction():
+                        raise ValueError(
+                            f"Refusing to overwrite symlink/junction: {target_item}"
+                        )
+                    if target_item.exists() and target_item.is_dir() != item.is_dir():
+                        raise ValueError(
+                            f"Archive entry type conflicts with existing path: {item.name}"
+                        )
+                with ExitStack() as stack:
+                    for item in items:
+                        stack.enter_context(
+                            replace_dir_with_rollback(
+                                item,
+                                target_root / item.name,
+                                backup_dir=backups_dir / item.name,
+                                label=f"Archive entry '{item.name}'",
+                            )
+                        )
 
-        self._finalize_extracted_archive(zip_path, target_dir, update_dir)
+        try:
+            os.remove(zip_path)
+        except Exception:
+            logger.warning(
+                f"Failed to delete the update file; delete it manually: {zip_path}"
+            )
 
     @staticmethod
     def _resolve_archive_root_dir(entries: list[str]) -> str:
-        normalized_entries = [os.path.normpath(entry) for entry in entries]
-        portable_entries = [entry.replace("\\", "/") for entry in normalized_entries]
-        root_candidates: list[str] = []
+        if len(entries) > DEFAULT_MAX_ENTRIES:
+            raise ValueError(f"Archive contains too many entries ({len(entries)}).")
+        portable = [
+            (raw, norm) for raw in entries if (norm := normalize_zip_entry(raw))
+        ]
+        parent_dirs: set[str] = set()
+        for _, norm in portable:
+            while norm := norm.rpartition("/")[0]:
+                parent_dirs.add(norm)
 
-        for raw_entry, normalized_entry, portable_entry in zip(
-            entries, normalized_entries, portable_entries
-        ):
-            if normalized_entry == ".":
-                continue
-
-            has_children = any(
-                other_entry != portable_entry
-                and other_entry.startswith(f"{portable_entry}/")
-                for other_entry in portable_entries
-            )
-            if raw_entry.endswith(("/", "\\")) or has_children:
-                root_candidates.append(normalized_entry)
-                continue
-
-            parent_portable, _, _ = portable_entry.rpartition("/")
-            if not parent_portable:
+        candidates: list[list[str]] = []
+        for raw, norm in portable:
+            if raw.endswith(("/", "\\")) or norm in parent_dirs:
+                candidates.append(norm.split("/"))
+            elif parent := norm.rpartition("/")[0]:
+                candidates.append(parent.split("/"))
+            else:
                 return ""
-            root_candidates.append(parent_portable.replace("/", os.sep))
 
-        if not root_candidates:
-            return ""
-        return os.path.commonpath(root_candidates)
+        common: list[str] = []
+        for level in zip(*candidates):
+            if len(set(level)) != 1:
+                break
+            common.append(level[0])
+        return os.sep.join(common)
 
     def _finalize_extracted_archive(
         self,
@@ -388,7 +428,9 @@ class RepoZipUpdator:
             try:
                 os.remove(zip_path)
             except Exception:
-                logger.warning(f"删除更新文件失败，可以手动删除 {zip_path}")
+                logger.warning(
+                    f"Failed to delete the update file; delete it manually: {zip_path}"
+                )
             return
 
         update_root_path = _join_under_root(target_root_path, update_dir)
@@ -397,6 +439,10 @@ class RepoZipUpdator:
         for f in files:
             update_item_path = _join_under_root(update_root_path, f)
             target_item_path = _join_under_root(target_root_path, f)
+            if target_item_path == target_root_path:
+                raise ValueError("path escapes root directory")
+            if os.path.islink(update_item_path) or os.path.islink(target_item_path):
+                raise ValueError(f"Unsafe archive entry: {f}")
             if os.path.isdir(update_item_path):
                 if os.path.exists(target_item_path):
                     shutil.rmtree(target_item_path, onerror=on_error)
@@ -405,12 +451,12 @@ class RepoZipUpdator:
             shutil.move(update_item_path, target_root_path)
 
         try:
-            logger.debug(f"删除临时更新文件: {zip_path} 和 {update_root_path}")
+            logger.debug(f"Delete temporary update files: {zip_path} and {update_root_path}")
             shutil.rmtree(update_root_path, onerror=on_error)
             os.remove(zip_path)
         except Exception:
             logger.warning(
-                f"删除更新文件失败，可以手动删除 {zip_path} 和 {update_root_path}"
+                f"Failed to delete update files; delete them manually: {zip_path} and {update_root_path}"
             )
 
     def format_name(self, name: str) -> str:

@@ -1,6 +1,5 @@
 import os
 import re
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -46,67 +45,13 @@ def _is_ignored_zip_entry(name: str) -> bool:
     parts = PurePosixPath(name).parts
     if not parts:
         return True
-    return parts[0] == "__MACOSX"
+    return parts[0] == "__MACOSX" or parts[-1] == ".DS_Store"
 
 
 def _normalize_skill_markdown_path(skill_dir: Path) -> Path | None:
     """Return the canonical `SKILL.md` path for a skill directory."""
     canonical = skill_dir / "SKILL.md"
     return canonical if canonical.exists() else None
-
-
-def _get_archive_names(
-    zf: zipfile.ZipFile,
-) -> tuple[list[str], list[str], bool]:
-    """Normalize ZIP entry names and detect root-mode archives."""
-    names = _normalize_archive_entry_names(zf.namelist())
-    file_names = [name for name in names if not name.endswith("/")]
-    if not file_names:
-        raise ValueError("Zip archive is empty.")
-    return names, file_names, _has_root_skill_markdown(file_names)
-
-
-def _normalize_archive_entry_names(names: list[str]) -> list[str]:
-    return [
-        name
-        for name in (entry.replace("\\", "/") for entry in names)
-        if name and not _is_ignored_zip_entry(name)
-    ]
-
-
-def _has_root_skill_markdown(file_names: list[str]) -> bool:
-    return any(
-        len(parts := PurePosixPath(name).parts) == 1 and parts[0] == "SKILL.md"
-        for name in file_names
-    )
-
-
-def _normalize_archive_skill_name(skill_name_hint: str | None) -> str | None:
-    """Validate and normalize an optional skill name override."""
-    if skill_name_hint is None:
-        return None
-
-    archive_skill_name = _normalize_skill_name(skill_name_hint)
-    if archive_skill_name and not _SKILL_NAME_RE.fullmatch(archive_skill_name):
-        raise ValueError("Invalid skill name.")
-    return archive_skill_name
-
-
-def _validate_archive_paths(names: list[str]) -> None:
-    """Reject ZIP entries with unsafe paths."""
-    for name in names:
-        if _CONTROL_CHARS_RE.search(name):
-            raise ValueError("Zip archive contains control characters in paths.")
-        if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
-            raise ValueError("Zip archive contains absolute paths.")
-        parts = PurePosixPath(name).parts
-        if ".." in parts:
-            raise ValueError("Zip archive contains invalid relative paths.")
-
-
-def _get_archive_top_dirs(file_names: list[str]) -> set[str]:
-    """Return top-level directories referenced by ZIP file entries."""
-    return {PurePosixPath(name).parts[0] for name in file_names if name.strip()}
 
 
 @dataclass
@@ -209,12 +154,3 @@ def _render_skill_prompt_description(skill: SkillInfo) -> str:
         return description
     sanitized = _sanitize_prompt_description(description)
     return sanitized or "Read SKILL.md for details."
-
-
-def _normalize_archive_skill_dir_name(dir_name: str) -> str | None:
-    if dir_name in {".", "..", ""}:
-        return None
-    normalized_name = _normalize_skill_name(dir_name)
-    if not _SKILL_NAME_RE.fullmatch(normalized_name):
-        return None
-    return normalized_name

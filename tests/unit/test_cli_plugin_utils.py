@@ -155,7 +155,9 @@ def test_get_git_repo_rejects_zip_path_traversal(monkeypatch, tmp_path):
         lambda url, proxy=None: url,
     )
 
-    with pytest.raises(click.ClickException, match="Unsafe plugin archive path"):
+    with pytest.raises(
+        click.ClickException, match="Archive path escapes root directory"
+    ):
         get_git_repo("https://github.com/example/repo", tmp_path / "repo")
 
     assert not (tmp_path / "escape.txt").exists()

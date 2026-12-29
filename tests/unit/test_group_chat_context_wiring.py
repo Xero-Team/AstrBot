@@ -508,6 +508,61 @@ async def test_prefix_only_wait_skips_when_private_llm_off():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_private", "llm_access", "expected_wait", "expected_request"),
+    [
+        # Matching LLM prefix greets.
+        (False, {"group": "prefix", "prefixes": ["/"]}, True, True),
+        # The command prefix is not an LLM prefix: wait, but do not greet.
+        (False, {"group": "prefix", "prefixes": ["chat"]}, True, False),
+        # Open mode greets regardless of the configured prefixes.
+        (False, {"group": "open", "prefixes": ["chat"]}, True, True),
+        # Off mode neither waits nor greets.
+        (False, {"group": "off", "prefixes": ["/"]}, False, False),
+        (True, {"private": "prefix", "prefixes": ["/"]}, True, True),
+        (True, {"private": "prefix", "prefixes": ["chat"]}, True, False),
+        (True, {"private": "open", "prefixes": ["chat"]}, True, True),
+        (True, {"private": "off", "prefixes": ["/"]}, False, False),
+    ],
+)
+async def test_empty_mention_greeting_follows_llm_access_policy(
+    is_private,
+    llm_access,
+    expected_wait,
+    expected_request,
+):
+    main = _make_empty_mention_main()
+    main.context.config.get.return_value = {
+        "platform_settings": {
+            "empty_mention_waiting": True,
+            "empty_mention_waiting_need_reply": True,
+        },
+        "command_prefixes": ["/"],
+        "llm_access": llm_access,
+    }
+    event = MagicMock()
+    event.unified_msg_origin = "aiocqhttp:GroupMessage:group"
+    event.get_messages.return_value = [Plain("/")]
+    event.is_private_chat.return_value = is_private
+    event.get_self_id.return_value = "bot"
+    event.get_platform_id.return_value = "aiocqhttp"
+    event.request_llm = MagicMock(return_value="llm")
+
+    results = [item async for item in main.handle_empty_mention(event)]
+
+    if expected_request:
+        assert results == ["llm"]
+        event.request_llm.assert_called_once()
+    else:
+        assert results == []
+        event.request_llm.assert_not_called()
+    if expected_wait:
+        main.context.messages.start_wait.assert_called_once()
+    else:
+        main.context.messages.start_wait.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_command_prefix_only_still_waits_without_synthesizing_mention():
     main = _make_empty_mention_main()
     waiter_holder: dict[str, object] = {}

@@ -312,6 +312,7 @@
     </v-snackbar>
 
     <DashboardTwoFactorDialog
+      v-if="configSavePendingPostData"
       v-model="configSave2faDialogVisible"
       :error-message="configSave2faError"
       :saving="configSave2faSaving"
@@ -484,6 +485,8 @@ const revisionConflict = ref(false);
 const profileSaving = ref(false);
 let profileRevision = '';
 let loadSequence = 0;
+let configListId = 0;
+let codeEditorLoadId: number | null = null;
 const metadata = ref<OpenConfig>({});
 const save_message_snack = ref(false);
 const save_message = ref('');
@@ -784,15 +787,18 @@ function configDisplayName(
 }
 
 async function getConfigInfoList(targetConfigId?: string | null) {
+  const loadId = loadSequence;
+  const listId = ++configListId;
   try {
     const res = await configProfileApi.list();
+    if (listId !== configListId) return;
     const payload = asRecord(res.data.data);
     const items = Array.isArray(payload?.info_list) ? payload.info_list : [];
     configInfoList.value = items
       .map(normalizeConfigInfo)
       .filter((item): item is ConfigInfoItem => item !== null);
 
-    if (!targetConfigId) {
+    if (loadId !== loadSequence || !targetConfigId) {
       return;
     }
 
@@ -804,10 +810,24 @@ async function getConfigInfoList(targetConfigId?: string | null) {
       return;
     }
 
+    // Preserve an unsaved draft and the currently edited profile on menu
+    // refresh; switching still goes through the unsaved-changes guard.
+    if (
+      fetched.value &&
+      hasUnsavedChanges.value &&
+      configInfoList.value.some((item) => item.id === selectedConfigID.value)
+    ) {
+      if (activeItem.id !== selectedConfigID.value) {
+        await onConfigSelect(activeItem.id);
+      }
+      return;
+    }
+
     selectedConfigID.value = activeItem.id;
     currentConfigId.value = activeItem.id;
     await getConfig(activeItem.id);
   } catch {
+    if (listId !== configListId || loadId !== loadSequence) return;
     showSnack(messages.value.loadError, 'error');
   }
 }
@@ -817,6 +837,9 @@ async function getConfig(targetConfigId?: string | null) {
   const targetKey = isSystemConfig.value
     ? 'system'
     : targetConfigId || selectedConfigID.value || '';
+  resetConfigSave2fa();
+  codeEditorDialog.value = false;
+  codeEditorLoadId = null;
   const wasLoaded = fetched.value;
   fetched.value = false;
 
@@ -923,9 +946,7 @@ async function saveAstrbotConfig(
 
     const responseData = asRecord(res.data.data);
     if (res.status === 409 && responseData?.revision_conflict === true) {
-      configSave2faDialogVisible.value = false;
-      configSavePendingPostData.value = null;
-      configSavePendingHeaders.value = {};
+      resetConfigSave2fa();
       revisionConflict.value = true;
       return { success: false };
     }
@@ -953,10 +974,7 @@ async function saveAstrbotConfig(
         return { success: false };
       }
       profileRevision = nextRevision;
-      configSavePendingPostData.value = null;
-      configSavePendingHeaders.value = {};
-      configSave2faDialogVisible.value = false;
-      configSave2faError.value = '';
+      resetConfigSave2fa();
       lastSavedConfigSnapshot.value = getConfigSnapshot(postData.config);
       showSnack(res.data.message || messages.value.saveSuccess, 'success');
       return { success: !hasUnsavedChanges.value };
@@ -975,6 +993,7 @@ async function handleConfigSave2faConfirm(payload: string) {
     return;
   }
 
+  const loadId = loadSequence;
   configSave2faSaving.value = true;
   configSave2faError.value = '';
   try {
@@ -987,7 +1006,7 @@ async function handleConfigSave2faConfirm(payload: string) {
       false,
     );
   } finally {
-    configSave2faSaving.value = false;
+    if (loadId === loadSequence) configSave2faSaving.value = false;
   }
 }
 
@@ -1007,10 +1026,16 @@ function handleConfigSave2faCancel() {
     // ignore parse errors
   }
 
+  resetConfigSave2fa();
+}
+
+function resetConfigSave2fa() {
   configSavePendingPostData.value = null;
   configSavePendingHeaders.value = {};
-  configSave2faError.value = '';
   configSave2faDialogVisible.value = false;
+  configSave2faSaving.value = false;
+  configSave2faError.value = '';
+  configSave2faRotationHint.value = '';
 }
 
 function getConfigSaveRotationHint(postData: ConfigPostData) {
@@ -1024,6 +1049,7 @@ function getConfigSaveRotationHint(postData: ConfigPostData) {
 }
 
 function configToString() {
+  codeEditorLoadId = loadSequence;
   syncingConfigString.value = true;
   config_data_str.value = JSON.stringify(config_data.value, null, 2);
   config_data_has_changed.value = false;
@@ -1033,6 +1059,7 @@ function configToString() {
 }
 
 function applyStrConfig() {
+  if (codeEditorLoadId !== loadSequence) return;
   try {
     config_data.value = JSON.parse(config_data_str.value) as OpenConfig;
     config_data_has_changed.value = false;
@@ -1098,25 +1125,28 @@ async function onConfigSelect(value: unknown) {
     return;
   }
 
-  const prevConfigId = isSystemConfig.value
-    ? 'default'
-    : currentConfigId.value || selectedConfigID.value || 'default';
+  if (!fetched.value) {
+    selectedConfigID.value = nextConfigId;
+    await getConfig(nextConfigId);
+    return;
+  }
+
+  const loadId = loadSequence;
   const saveAndSwitch = await openUnsavedChangesDialog(
     tm('unsavedChangesWarning.switchConfig'),
   );
-  if (saveAndSwitch === 'close') {
+  if (loadId !== loadSequence || saveAndSwitch === 'close') {
     return;
   }
   if (saveAndSwitch) {
-    const currentSelectedId = selectedConfigID.value;
-    selectedConfigID.value = prevConfigId;
     const result = await updateConfig();
-    selectedConfigID.value = currentSelectedId;
-    if (result?.success) {
-      selectedConfigID.value = nextConfigId;
-      await getConfig(nextConfigId);
+    if (
+      loadId !== loadSequence ||
+      !result?.success ||
+      hasUnsavedChanges.value
+    ) {
+      return;
     }
-    return;
   }
 
   selectedConfigID.value = nextConfigId;
@@ -1237,7 +1267,9 @@ async function deleteConfig(configId: string) {
     if (res.data.status === 'ok') {
       showSnack(res.data.message || messages.value.saveSuccess, 'success');
       cancelConfigForm();
-      await getConfigInfoList('default');
+      await getConfigInfoList(
+        configId === selectedConfigID.value ? 'default' : null,
+      );
       return;
     }
 
@@ -1259,7 +1291,7 @@ async function updateConfigInfo(configName: string) {
     );
     if (res.data.status === 'ok') {
       showSnack(res.data.message || messages.value.saveSuccess, 'success');
-      await getConfigInfoList(editingConfigId.value);
+      await getConfigInfoList();
       cancelConfigForm();
       return;
     }

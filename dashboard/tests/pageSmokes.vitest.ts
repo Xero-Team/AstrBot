@@ -101,7 +101,10 @@ vi.mock('@/components/config/UnsavedChangesConfirmDialog.vue', () => ({
 
 vi.mock('@/components/shared/DashboardTwoFactorDialog.vue', () => ({
   default: {
-    template: '<div class="two-factor-dialog-stub"></div>',
+    props: ['modelValue', 'errorMessage', 'saving', 'rotationHint'],
+    emits: ['update:modelValue', 'confirm', 'cancel'],
+    template:
+      '<div class="two-factor-dialog-stub" :data-open="String(modelValue)"></div>',
   },
 }));
 
@@ -360,6 +363,162 @@ describe('page smoke tests', () => {
     expect(vm.config_data.btw).toEqual({ enabled: true });
     expect(wrapper.text()).toContain('This profile changed elsewhere');
     expect(testState.systemConfigGetMock).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('keeps an unsaved profile draft when the profile list refreshes', async () => {
+    const wrapper = mountWithVuetify(ConfigPage);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      config_data: Record<string, unknown>;
+      selectedConfigID: string | null;
+      getConfigInfoList: (id?: string | null) => Promise<void>;
+    };
+    vm.config_data.btw = { enabled: true };
+    const loadsBefore = testState.configProfileGetMock.mock.calls.length;
+
+    await vm.getConfigInfoList('default');
+    await flushPromises();
+
+    expect(vm.selectedConfigID).toBe('default');
+    expect(vm.config_data.btw).toEqual({ enabled: true });
+    expect(testState.configProfileGetMock).toHaveBeenCalledTimes(loadsBefore);
+    wrapper.unmount();
+  });
+
+  it('saves the edited profile before switching to another profile', async () => {
+    testState.configProfileListMock.mockResolvedValue({
+      data: {
+        data: {
+          info_list: [
+            { id: 'default', name: 'Default Config' },
+            { id: 'second', name: 'Second Config' },
+          ],
+        },
+      },
+    });
+    testState.configProfileGetMock.mockImplementation((id: string) =>
+      Promise.resolve({
+        data: {
+          status: 'ok',
+          data: {
+            revision: id === 'second' ? 's1' : 'r1',
+            config: { provider: { model: id } },
+            metadata: {},
+          },
+        },
+      }),
+    );
+
+    const wrapper = mountWithVuetify(ConfigPage);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      config_data: Record<string, unknown>;
+      selectedConfigID: string | null;
+      onConfigSelect: (value: string) => Promise<void>;
+    };
+    vm.config_data.btw = { enabled: true };
+
+    await vm.onConfigSelect('second');
+    await flushPromises();
+
+    expect(testState.configProfileUpdateMock).toHaveBeenLastCalledWith(
+      'default',
+      expect.objectContaining({ btw: { enabled: true } }),
+      expect.objectContaining({ headers: { 'X-Config-Revision': 'r1' } }),
+    );
+    expect(vm.selectedConfigID).toBe('second');
+    expect((vm.config_data.provider as { model: string }).model).toBe('second');
+    wrapper.unmount();
+  });
+
+  it('clears a stale save two-factor prompt when another profile loads', async () => {
+    testState.configProfileListMock.mockResolvedValue({
+      data: {
+        data: {
+          info_list: [
+            { id: 'default', name: 'Default Config' },
+            { id: 'second', name: 'Second Config' },
+          ],
+        },
+      },
+    });
+    testState.configProfileGetMock.mockImplementation((id: string) =>
+      Promise.resolve({
+        data: {
+          status: 'ok',
+          data: {
+            revision: 'r1',
+            config: { provider: { model: id } },
+            metadata: {},
+          },
+        },
+      }),
+    );
+    testState.configProfileUpdateMock.mockResolvedValueOnce({
+      status: 401,
+      data: { status: 'error', data: { totp_required: true } },
+    });
+
+    const wrapper = mountWithVuetify(ConfigPage);
+    await flushPromises();
+    await wrapper
+      .get('button[aria-label="Save Configuration"]')
+      .trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.two-factor-dialog-stub').exists()).toBe(true);
+
+    const vm = wrapper.vm as unknown as {
+      onConfigSelect: (value: string) => Promise<void>;
+    };
+    await vm.onConfigSelect('second');
+    await flushPromises();
+
+    expect(wrapper.find('.two-factor-dialog-stub').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('ignores a JSON editor draft opened for a previous profile', async () => {
+    testState.configProfileListMock.mockResolvedValue({
+      data: {
+        data: {
+          info_list: [
+            { id: 'default', name: 'Default Config' },
+            { id: 'second', name: 'Second Config' },
+          ],
+        },
+      },
+    });
+    testState.configProfileGetMock.mockImplementation((id: string) =>
+      Promise.resolve({
+        data: {
+          status: 'ok',
+          data: {
+            revision: 'r1',
+            config: { provider: { model: id } },
+            metadata: {},
+          },
+        },
+      }),
+    );
+
+    const wrapper = mountWithVuetify(ConfigPage);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      config_data: Record<string, unknown>;
+      config_data_str: string;
+      configToString: () => void;
+      applyStrConfig: () => void;
+      onConfigSelect: (value: string) => Promise<void>;
+    };
+    vm.configToString();
+
+    await vm.onConfigSelect('second');
+    await flushPromises();
+    vm.config_data_str = JSON.stringify({ provider: { model: 'stale' } });
+    vm.applyStrConfig();
+
+    expect((vm.config_data.provider as { model: string }).model).toBe('second');
     wrapper.unmount();
   });
 

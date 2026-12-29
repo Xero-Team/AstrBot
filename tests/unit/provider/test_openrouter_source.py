@@ -1,3 +1,4 @@
+import pytest
 from openai.types.chat.chat_completion import ChatCompletion
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 
@@ -8,6 +9,18 @@ def _make_provider() -> ProviderOpenRouter:
     provider = ProviderOpenRouter.__new__(ProviderOpenRouter)
     provider.reasoning_key = "reasoning"
     return provider
+
+
+def _make_configured_provider(**overrides: object) -> ProviderOpenRouter:
+    config = {
+        "id": "or-test",
+        "type": "openrouter_chat_completion",
+        "model": "anthropic/claude-sonnet-4",
+        "key": ["sk-or"],
+        "api_base": "https://openrouter.ai/api/v1",
+    }
+    config.update(overrides)
+    return ProviderOpenRouter(provider_config=config, provider_settings={})
 
 
 def _completion(message: dict) -> ChatCompletion:
@@ -111,3 +124,44 @@ def test_openrouter_ignores_reasoning_details_on_stream_chunks():
     )
 
     assert provider._extract_reasoning_content(chunk) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_model", "call_model", "custom_extra_body", "expected_cache"),
+    [
+        ("anthropic/claude-sonnet-4", None, None, {"type": "ephemeral"}),
+        ("openai/gpt-4o", "anthropic/claude-sonnet-4", None, {"type": "ephemeral"}),
+        ("openai/gpt-4o", None, None, None),
+        (
+            "anthropic/claude-sonnet-4",
+            None,
+            {"cache_control": {"type": "ephemeral", "ttl": "1h"}},
+            {"type": "ephemeral", "ttl": "1h"},
+        ),
+        ("anthropic/claude-sonnet-4", None, {"cache_control": None}, None),
+    ],
+)
+async def test_openrouter_anthropic_cache_control_overrides(
+    base_model,
+    call_model,
+    custom_extra_body,
+    expected_cache,
+):
+    overrides = {"model": base_model}
+    if custom_extra_body is not None:
+        overrides["custom_extra_body"] = custom_extra_body
+    provider = _make_configured_provider(**overrides)
+    try:
+        payloads = {
+            "model": call_model or base_model,
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        extra_body = provider._normalize_request_payload(payloads)
+    finally:
+        await provider.terminate()
+
+    if expected_cache is None:
+        assert "cache_control" not in extra_body
+    else:
+        assert extra_body["cache_control"] == expected_cache

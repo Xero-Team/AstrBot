@@ -190,11 +190,21 @@ make test-blocking
 Python function coverage for the `astrbot` package is gated at 99% via
 `scripts/check_function_coverage.py` in the coverage CI job. Typing-only
 `@overload` signatures and stub bodies are excluded from that denominator.
+`pyproject.toml` `fail_under = 65` is the legacy low-water line for that job;
+99% function coverage is the enforced Python gate.
 Dashboard Vitest gates `src/**/*.ts` in `dashboard/vitest.config.ts` at 95%
-functions, 93% lines, and 92% statements, excluding generated OpenAPI,
-`main.ts`, `views/`, router/plugin wiring, the Monaco and Shiki loaders, and the
-listed chat composables. Vue SFC smoke tests stay under `dashboard/tests/` but
-are not in that denominator because v8 counts template closures.
+functions, 93% lines, and 92% statements. The exclusion list in
+`dashboard/vitest.config.ts` is an intentional policy decision, not an
+accidental waiver: generated OpenAPI, declarations, `main.ts`, all
+`src/views/**`, `src/router/index.ts`, `src/plugins/**`, the eight listed chat
+composables (`useMessages.ts`, `messagesTypes.ts`, `messageContent.ts`,
+`messageRecordMutations.ts`, `messageHistory.ts`, `chatRequestFlags.ts`,
+`chatStreamReader.ts`, `useProviderSources.ts`), and the Monaco/Shiki loaders
+are intentionally ungated because they are page/wiring/loader surfaces covered
+by smoke, build, and manual checks instead of line thresholds. Changing that
+list requires updating this policy paragraph and the comment beside the
+exclusion list. Vue SFC smoke tests stay under `dashboard/tests/` but are not
+in that denominator because v8 counts template closures.
 
 Tests use `pytest-asyncio` in `strict` mode; mark async tests explicitly.
 `testpaths` covers `tests/` and `docs/tests/`. `tests/conftest.py` sets test-mode

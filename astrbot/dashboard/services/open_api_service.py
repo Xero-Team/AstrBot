@@ -29,6 +29,7 @@ from astrbot.core.webchat.result_reducer import (
 )
 from astrbot.core.webchat.run_coordinator import (
     DuplicateWebChatRunError,
+    WebChatRun,
     WebChatRunCoordinator,
 )
 from astrbot.dashboard.responses import INTERNAL_SERVER_ERROR_MESSAGE
@@ -515,40 +516,6 @@ class OpenApiService:
 
         run = None
 
-        async def save_reply(*, final: bool):
-            """Save received output to the turn's existing history record."""
-            if (
-                run is not None
-                and self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
-                    run.back_queue
-                )
-            ):
-                return None
-            if not (message_accumulator.has_content() or native_refs or agent_stats):
-                return None
-            parts = message_accumulator.build_message_parts(final=final)
-            try:
-                extracted_refs = chat_bridge.extract_web_search_refs(
-                    collect_plain_text_from_message_parts(parts),
-                    parts,
-                )
-            except Exception as exc:
-                logger.error(
-                    "Open API WS failed to extract web search refs: %s",
-                    safe_error("", exc),
-                )
-                extracted_refs = {}
-            saved_refs = merge_webchat_refs(extracted_refs, native_refs)
-            record = await chat_bridge.save_bot_message(
-                session_id,
-                parts,
-                agent_stats,
-                saved_refs,
-                record=message_accumulator.record,
-            )
-            message_accumulator.record = record
-            return record
-
         try:
             try:
                 run = self.webchat_run_coordinator.create_run(
@@ -611,49 +578,28 @@ class OpenApiService:
                     chain_type = result.get("chain_type")
 
                     if chain_type == "agent_stats":
-                        try:
-                            parsed = json.loads(result_text)
-                        except TypeError, ValueError:
-                            continue
-                        agent_stats = parsed if isinstance(parsed, dict) else {}
-                        await send_json({"type": "agent_stats", "data": agent_stats})
+                        stats = await self._send_open_api_agent_stats(
+                            result_text, send_json
+                        )
+                        if stats is not None:
+                            agent_stats = stats
                         continue
 
                     if msg_type == "refs":
-                        native = result.get("data")
-                        if isinstance(native, dict):
-                            native_refs = merge_webchat_refs(native_refs, native)
-                        await send_json(result)
+                        native_refs = await self._send_open_api_refs_frame(
+                            result, native_refs, send_json
+                        )
                         continue
 
-                    if msg_type == "plain":
-                        result = accumulate_plain_result_data(
-                            message_accumulator,
-                            result,
-                            result_text,
-                            chain_type=chain_type,
-                            streaming=streaming,
-                        )
-                    elif msg_type == "break":
-                        message_accumulator.end_plain_segment()
-                    elif msg_type == "error":
-                        error = (
-                            result_text
-                            if isinstance(result_text, dict)
-                            else {"code": "agent_error", "message": str(result_text)}
-                        )
-                        message_accumulator.add_part({**error, "type": "error"})
-                    elif msg_type in {"image", "record", "file", "video"}:
-                        await self._add_open_api_attachment(
-                            chat_bridge=chat_bridge,
-                            message_accumulator=message_accumulator,
-                            msg_type=msg_type,
-                            result_text=result_text,
-                        )
-                    elif msg_type == "follow_up_captured" and isinstance(
-                        result_text, dict
-                    ):
-                        result_text.pop("_target_turn_id", None)
+                    result = await self._apply_open_api_result_frame(
+                        chat_bridge=chat_bridge,
+                        message_accumulator=message_accumulator,
+                        result=result,
+                        result_text=result_text,
+                        msg_type=msg_type,
+                        streaming=streaming,
+                        chain_type=chain_type,
+                    )
 
                     final = msg_type == "end"
                     if not final:
@@ -663,7 +609,15 @@ class OpenApiService:
                         (msg_type == "complete" or not streaming)
                         and chain_type not in ("tool_call", "tool_call_result")
                     ):
-                        saved_record = await save_reply(final=final)
+                        saved_record = await self._save_open_api_reply(
+                            chat_bridge=chat_bridge,
+                            session_id=session_id,
+                            message_accumulator=message_accumulator,
+                            agent_stats=agent_stats,
+                            native_refs=native_refs,
+                            run=run,
+                            final=final,
+                        )
                     if final:
                         finalized = True
                         await send_json(result)
@@ -688,18 +642,15 @@ class OpenApiService:
                 logger.error("Open API WS chat failed: %s", safe_error("", exc))
                 stream_error = exc
         finally:
-            try:
-                if not finalized:
-                    try:
-                        await save_reply(final=True)
-                    except Exception as exc:
-                        logger.error(
-                            "Failed to finalize Open API WS history: %s",
-                            safe_error("", exc),
-                        )
-            finally:
-                if run is not None:
-                    await self.webchat_run_coordinator.close_run(run)
+            await self._finalize_open_api_ws_run(
+                chat_bridge=chat_bridge,
+                session_id=session_id,
+                message_accumulator=message_accumulator,
+                agent_stats=agent_stats,
+                native_refs=native_refs,
+                run=run,
+                finalized=finalized,
+            )
         if stream_error is not None:
             await send_error("Failed to process message", "PROCESSING_ERROR")
         if not finalized:
@@ -711,6 +662,188 @@ class OpenApiService:
                     "message_id": client_message_id,
                 }
             )
+
+    async def _finalize_open_api_ws_run(
+        self,
+        *,
+        chat_bridge: OpenApiWebSocketChatBridge,
+        session_id: str,
+        message_accumulator: BotMessageAccumulator,
+        agent_stats: dict,
+        native_refs: dict,
+        run: WebChatRun | None,
+        finalized: bool,
+    ) -> None:
+        """Persist pending Open API WS history and close the request-scoped run."""
+        try:
+            if not finalized:
+                try:
+                    await self._save_open_api_reply(
+                        chat_bridge=chat_bridge,
+                        session_id=session_id,
+                        message_accumulator=message_accumulator,
+                        agent_stats=agent_stats,
+                        native_refs=native_refs,
+                        run=run,
+                        final=True,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "Failed to finalize Open API WS history: %s",
+                        safe_error("", exc),
+                    )
+        finally:
+            if run is not None:
+                await self.webchat_run_coordinator.close_run(run)
+
+    async def _save_open_api_reply(
+        self,
+        *,
+        chat_bridge: OpenApiWebSocketChatBridge,
+        session_id: str,
+        message_accumulator: BotMessageAccumulator,
+        agent_stats: dict,
+        native_refs: dict,
+        run: WebChatRun | None,
+        final: bool,
+    ) -> Any:
+        """Save received output to the turn's existing history record.
+
+        Args:
+            chat_bridge: WebSocket chat bridge bound to the API caller.
+            session_id: Session receiving the reply.
+            message_accumulator: Accumulator holding the streamed reply parts.
+            agent_stats: Latest agent statistics frame for the run.
+            native_refs: Provider-native references accumulated for the run.
+            run: Request-scoped run, or None before the run was created.
+            final: Whether pending tool calls should be marked interrupted.
+
+        Returns:
+            The saved history record, or None when nothing was persisted.
+        """
+        if (
+            run is not None
+            and self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
+                run.back_queue
+            )
+        ):
+            return None
+        if not (message_accumulator.has_content() or native_refs or agent_stats):
+            return None
+        parts = message_accumulator.build_message_parts(final=final)
+        try:
+            extracted_refs = chat_bridge.extract_web_search_refs(
+                collect_plain_text_from_message_parts(parts),
+                parts,
+            )
+        except Exception as exc:
+            logger.error(
+                "Open API WS failed to extract web search refs: %s",
+                safe_error("", exc),
+            )
+            extracted_refs = {}
+        saved_refs = merge_webchat_refs(extracted_refs, native_refs)
+        record = await chat_bridge.save_bot_message(
+            session_id,
+            parts,
+            agent_stats,
+            saved_refs,
+            record=message_accumulator.record,
+        )
+        message_accumulator.record = record
+        return record
+
+    async def _send_open_api_agent_stats(
+        self, result_text: Any, send_json: SendJson
+    ) -> dict | None:
+        """Publish one agent_stats frame and return the parsed statistics.
+
+        Args:
+            result_text: Raw frame payload to parse as JSON.
+            send_json: Callback forwarding frames to the API client.
+
+        Returns:
+            Parsed statistics, or None when the payload could not be parsed.
+        """
+        try:
+            parsed = json.loads(result_text)
+        except TypeError, ValueError:
+            return None
+        agent_stats = parsed if isinstance(parsed, dict) else {}
+        await send_json({"type": "agent_stats", "data": agent_stats})
+        return agent_stats
+
+    async def _send_open_api_refs_frame(
+        self, result: dict, native_refs: dict, send_json: SendJson
+    ) -> dict:
+        """Merge and forward one refs frame.
+
+        Args:
+            result: Ref frame carrying provider-native references.
+            native_refs: References accumulated for this run so far.
+            send_json: Callback forwarding frames to the API client.
+
+        Returns:
+            The accumulated provider-native references.
+        """
+        native = result.get("data")
+        if isinstance(native, dict):
+            native_refs = merge_webchat_refs(native_refs, native)
+        await send_json(result)
+        return native_refs
+
+    async def _apply_open_api_result_frame(
+        self,
+        *,
+        chat_bridge: OpenApiWebSocketChatBridge,
+        message_accumulator: BotMessageAccumulator,
+        result: dict,
+        result_text: Any,
+        msg_type: str | None,
+        streaming: bool,
+        chain_type: str | None,
+    ) -> dict:
+        """Apply one non-terminal runner frame to the API reply accumulator.
+
+        Args:
+            chat_bridge: WebSocket chat bridge bound to the API caller.
+            message_accumulator: Accumulator holding the streamed reply parts.
+            result: Runner frame being processed.
+            result_text: Frame data payload.
+            msg_type: Frame message type.
+            streaming: Whether the frame belongs to a streaming segment.
+            chain_type: Frame chain type.
+
+        Returns:
+            The possibly updated frame.
+        """
+        if msg_type == "plain":
+            return accumulate_plain_result_data(
+                message_accumulator,
+                result,
+                result_text,
+                chain_type=chain_type,
+                streaming=streaming,
+            )
+        if msg_type == "break":
+            message_accumulator.end_plain_segment()
+        elif msg_type == "error":
+            error = (
+                result_text
+                if isinstance(result_text, dict)
+                else {"code": "agent_error", "message": str(result_text)}
+            )
+            message_accumulator.add_part({**error, "type": "error"})
+        elif msg_type in {"image", "record", "file", "video"}:
+            await self._add_open_api_attachment(
+                chat_bridge=chat_bridge,
+                message_accumulator=message_accumulator,
+                msg_type=msg_type,
+                result_text=result_text,
+            )
+        elif msg_type == "follow_up_captured" and isinstance(result_text, dict):
+            result_text.pop("_target_turn_id", None)
+        return result
 
     async def _add_open_api_attachment(
         self,

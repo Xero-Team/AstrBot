@@ -96,6 +96,245 @@ def _build_observability(runtime: CoreRuntime) -> Observability:
     return observability
 
 
+async def _save_profile_config(
+    runtime: CoreRuntime,
+    core_control: CoreControl,
+    profile_id: str,
+    next_config: dict,
+) -> None:
+    """Persist and reload one core configuration profile."""
+    profile_config = runtime.astrbot_config_mgr.confs[profile_id]
+    previous = copy.deepcopy(dict(profile_config))
+    committed = await save_config_async(
+        next_config,
+        profile_config,
+        is_core=True,
+    )
+    if not committed:
+        raise RuntimeError("Configuration save was superseded")
+    try:
+        await core_control.reload_pipeline_scheduler(profile_id)
+    except Exception as exc:
+        try:
+            await save_config_async(
+                previous,
+                profile_config,
+                is_core=True,
+            )
+            await core_control.reload_pipeline_scheduler(profile_id)
+        except Exception:
+            logger.error("Failed to restore config profile after reload failure")
+        raise RuntimeError("Configuration reload failed") from exc
+
+
+async def _save_mcp_config(runtime: CoreRuntime, next_config: dict) -> None:
+    """Validate, persist, and reconnect configured MCP servers."""
+    servers = next_config.get("mcpServers")
+    if not isinstance(servers, dict):
+        raise ValueError("MCP configuration must contain an object mcpServers")
+    for server_config in servers.values():
+        if not isinstance(server_config, dict):
+            raise ValueError("MCP server configuration is invalid")
+        try:
+            validate_mcp_server_config(server_config)
+        except ValueError as exc:
+            raise ValueError("MCP server configuration is invalid") from exc
+    tool_manager = runtime.catalogs.tools
+    previous = tool_manager.load_mcp_config()
+    if not tool_manager.save_mcp_config(next_config):
+        raise ValueError("MCP configuration was not saved")
+    try:
+        await tool_manager.disable_mcp_server()
+        for name, server_config in servers.items():
+            if server_config.get("active", True) and not server_config.get("auth_ref"):
+                await tool_manager.enable_mcp_server(
+                    name, server_config, timeout_seconds=30
+                )
+    except Exception as exc:
+        # Restore both persisted and live state before reporting failure.
+        tool_manager.save_mcp_config(previous)
+        try:
+            await tool_manager.disable_mcp_server()
+            old_servers = previous.get("mcpServers", {})
+            if isinstance(old_servers, dict):
+                for name, server_config in old_servers.items():
+                    if (
+                        isinstance(server_config, dict)
+                        and server_config.get("active", True)
+                        and not server_config.get("auth_ref")
+                    ):
+                        await tool_manager.enable_mcp_server(
+                            name, server_config, timeout_seconds=30
+                        )
+        except Exception:
+            logger.error("Failed to restore MCP runtime after configuration error")
+        raise RuntimeError("MCP configuration reload failed") from exc
+
+
+async def _save_default_config(
+    runtime: CoreRuntime, core_control: CoreControl, next_config: dict
+) -> None:
+    """Persist and reload the default managed Dashboard configuration."""
+    previous = copy.deepcopy(dict(runtime.astrbot_config))
+    committed = await save_config_async(
+        next_config, runtime.astrbot_config, is_core=True
+    )
+    if not committed:
+        raise RuntimeError("Configuration save was superseded")
+    try:
+        await core_control.reload_pipeline_scheduler("default")
+    except Exception:
+        try:
+            await save_config_async(
+                previous,
+                runtime.astrbot_config,
+                is_core=True,
+            )
+            await core_control.reload_pipeline_scheduler("default")
+        except Exception:
+            logger.error("Failed to roll back managed Dashboard configuration")
+        raise
+
+
+async def _save_managed_core_config(
+    *,
+    runtime: CoreRuntime,
+    core_control: CoreControl,
+    config_files_service: ConfigFileService,
+    managed_config_lock: asyncio.Lock,
+    relative_path: str,
+    next_config: dict,
+) -> None:
+    """Persist one Dashboard-edited managed configuration file."""
+    if relative_path.casefold().startswith("config/"):
+        filename = Path(relative_path).name
+        profile_id = next(
+            (
+                config_id
+                for config_id, config in runtime.astrbot_config_mgr.confs.items()
+                if Path(config.config_path).name == filename
+            ),
+            None,
+        )
+        if profile_id is not None:
+            await _save_profile_config(runtime, core_control, profile_id, next_config)
+        else:
+            await config_files_service.save_plugin_configs(
+                next_config,
+                Path(relative_path).stem,
+            )
+        return
+    if relative_path != "cmd_config.json":
+        if relative_path != "mcp_server.json":
+            raise ValueError("Managed configuration is unavailable")
+        await _save_mcp_config(runtime, next_config)
+        return
+    async with managed_config_lock:
+        await _save_default_config(runtime, core_control, next_config)
+
+
+def _register_exception_handlers(app: FastAPI) -> None:
+    """Install the Dashboard's structured error response handlers."""
+
+    @app.exception_handler(ApiError)
+    async def api_error_handler(_request: Request, exc: ApiError):
+        return JSONResponse(
+            error(exc.message, exc.data),
+            status_code=exc.status_code,
+        )
+
+    @app.exception_handler(DashboardValidationError)
+    async def dashboard_validation_error_handler(
+        _request: Request,
+        exc: DashboardValidationError,
+    ):
+        return JSONResponse(error(str(exc)), status_code=400)
+
+    @app.exception_handler(ValueError)
+    async def value_error_handler(_request: Request, exc: ValueError):
+        return internal_error_response(
+            logger,
+            "Unhandled dashboard API value error",
+            exc,
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error_handler(_request: Request, exc: StarletteHTTPException):
+        if isinstance(exc.detail, str):
+            return JSONResponse(
+                error(exc.detail),
+                status_code=exc.status_code,
+                headers=exc.headers,
+            )
+        return JSONResponse(
+            error("Request failed"),
+            status_code=exc.status_code,
+            headers=exc.headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_error_handler(
+        _request: Request,
+        _exc: RequestValidationError,
+    ):
+        return JSONResponse(error("Invalid request payload"), status_code=422)
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, exc: Exception):
+        return internal_error_response(
+            logger,
+            "Unhandled dashboard API exception",
+            exc,
+        )
+
+
+def _install_openapi(app: FastAPI) -> None:
+    """Generate the OpenAPI schema with the Dashboard security schemes."""
+
+    def dashboard_openapi():
+        if app.openapi_schema is not None:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title,
+            version=app.version,
+            routes=app.routes,
+        )
+        security_schemes = schema.setdefault("components", {}).setdefault(
+            "securitySchemes",
+            {},
+        )
+        security_schemes["DashboardBearerAuth"] = {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "Dashboard session JWT",
+        }
+        security_schemes["DashboardCookieAuth"] = {
+            "type": "apiKey",
+            "in": "cookie",
+            "name": DASHBOARD_JWT_COOKIE_NAME,
+        }
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = dashboard_openapi
+
+
+def _register_shutdown_handler(
+    app: FastAPI,
+    plugin_page_sessions: PluginPageSessionService,
+    plugin_file_tickets: PluginFileTicketService,
+) -> None:
+    """Shut down Dashboard-owned services when the ASGI app stops."""
+
+    async def shutdown_plugin_dashboard_services() -> None:
+        await app.state.services.knowledge_bases.shutdown()
+        await app.state.services.backups.shutdown()
+        await plugin_page_sessions.shutdown()
+        await plugin_file_tickets.shutdown()
+
+    app.router.add_event_handler("shutdown", shutdown_plugin_dashboard_services)
+
+
 def create_dashboard_asgi_app(
     *,
     runtime: CoreRuntime,
@@ -148,115 +387,14 @@ def create_dashboard_asgi_app(
     )
 
     async def save_managed_core_config(relative_path: str, next_config: dict) -> None:
-        if relative_path.casefold().startswith("config/"):
-            filename = Path(relative_path).name
-            profile_id = next(
-                (
-                    config_id
-                    for config_id, config in runtime.astrbot_config_mgr.confs.items()
-                    if Path(config.config_path).name == filename
-                ),
-                None,
-            )
-            if profile_id is not None:
-                profile_config = runtime.astrbot_config_mgr.confs[profile_id]
-                previous = copy.deepcopy(dict(profile_config))
-                committed = await save_config_async(
-                    next_config,
-                    profile_config,
-                    is_core=True,
-                )
-                if not committed:
-                    raise RuntimeError("Configuration save was superseded")
-                try:
-                    await core_control.reload_pipeline_scheduler(profile_id)
-                except Exception as exc:
-                    try:
-                        await save_config_async(
-                            previous,
-                            profile_config,
-                            is_core=True,
-                        )
-                        await core_control.reload_pipeline_scheduler(profile_id)
-                    except Exception:
-                        logger.error(
-                            "Failed to restore config profile after reload failure"
-                        )
-                    raise RuntimeError("Configuration reload failed") from exc
-                return
-            await config_files_service.save_plugin_configs(
-                next_config,
-                Path(relative_path).stem,
-            )
-            return
-        if relative_path != "cmd_config.json":
-            if relative_path != "mcp_server.json":
-                raise ValueError("Managed configuration is unavailable")
-            servers = next_config.get("mcpServers")
-            if not isinstance(servers, dict):
-                raise ValueError("MCP configuration must contain an object mcpServers")
-            for server_config in servers.values():
-                if not isinstance(server_config, dict):
-                    raise ValueError("MCP server configuration is invalid")
-                try:
-                    validate_mcp_server_config(server_config)
-                except ValueError as exc:
-                    raise ValueError("MCP server configuration is invalid") from exc
-            tool_manager = runtime.catalogs.tools
-            previous = tool_manager.load_mcp_config()
-            if not tool_manager.save_mcp_config(next_config):
-                raise ValueError("MCP configuration was not saved")
-            try:
-                await tool_manager.disable_mcp_server()
-                for name, server_config in servers.items():
-                    if server_config.get("active", True) and not server_config.get(
-                        "auth_ref"
-                    ):
-                        await tool_manager.enable_mcp_server(
-                            name, server_config, timeout_seconds=30
-                        )
-            except Exception as exc:
-                # Restore both persisted and live state before reporting failure.
-                tool_manager.save_mcp_config(previous)
-                try:
-                    await tool_manager.disable_mcp_server()
-                    old_servers = previous.get("mcpServers", {})
-                    if isinstance(old_servers, dict):
-                        for name, server_config in old_servers.items():
-                            if (
-                                isinstance(server_config, dict)
-                                and server_config.get("active", True)
-                                and not server_config.get("auth_ref")
-                            ):
-                                await tool_manager.enable_mcp_server(
-                                    name, server_config, timeout_seconds=30
-                                )
-                except Exception:
-                    logger.error(
-                        "Failed to restore MCP runtime after configuration error"
-                    )
-                raise RuntimeError("MCP configuration reload failed") from exc
-            return
-        async with managed_config_lock:
-            previous = copy.deepcopy(dict(runtime.astrbot_config))
-            committed = await save_config_async(
-                next_config, runtime.astrbot_config, is_core=True
-            )
-            if not committed:
-                raise RuntimeError("Configuration save was superseded")
-            try:
-                await core_control.reload_pipeline_scheduler("default")
-            except Exception:
-                try:
-                    await save_config_async(
-                        previous,
-                        runtime.astrbot_config,
-                        is_core=True,
-                    )
-                    await core_control.reload_pipeline_scheduler("default")
-                except Exception:
-                    logger.error("Failed to roll back managed Dashboard configuration")
-                raise
+        await _save_managed_core_config(
+            runtime=runtime,
+            core_control=core_control,
+            config_files_service=config_files_service,
+            managed_config_lock=managed_config_lock,
+            relative_path=relative_path,
+            next_config=next_config,
+        )
 
     computer_runtime_info = detect_local_runtime_info(probe=True)
     app.state.services = SimpleNamespace(
@@ -433,56 +571,7 @@ def create_dashboard_asgi_app(
         ),
     )
 
-    @app.exception_handler(ApiError)
-    async def api_error_handler(_request: Request, exc: ApiError):
-        return JSONResponse(
-            error(exc.message, exc.data),
-            status_code=exc.status_code,
-        )
-
-    @app.exception_handler(DashboardValidationError)
-    async def dashboard_validation_error_handler(
-        _request: Request,
-        exc: DashboardValidationError,
-    ):
-        return JSONResponse(error(str(exc)), status_code=400)
-
-    @app.exception_handler(ValueError)
-    async def value_error_handler(_request: Request, exc: ValueError):
-        return internal_error_response(
-            logger,
-            "Unhandled dashboard API value error",
-            exc,
-        )
-
-    @app.exception_handler(StarletteHTTPException)
-    async def http_error_handler(_request: Request, exc: StarletteHTTPException):
-        if isinstance(exc.detail, str):
-            return JSONResponse(
-                error(exc.detail),
-                status_code=exc.status_code,
-                headers=exc.headers,
-            )
-        return JSONResponse(
-            error("Request failed"),
-            status_code=exc.status_code,
-            headers=exc.headers,
-        )
-
-    @app.exception_handler(RequestValidationError)
-    async def request_validation_error_handler(
-        _request: Request,
-        _exc: RequestValidationError,
-    ):
-        return JSONResponse(error("Invalid request payload"), status_code=422)
-
-    @app.exception_handler(Exception)
-    async def unhandled_exception_handler(_request: Request, exc: Exception):
-        return internal_error_response(
-            logger,
-            "Unhandled dashboard API exception",
-            exc,
-        )
+    _register_exception_handlers(app)
 
     app.include_router(health_router)
     app.include_router(observability_router)
@@ -491,38 +580,6 @@ def create_dashboard_asgi_app(
     app.include_router(plugin_files_router)
     app.include_router(static_files_router)
 
-    def dashboard_openapi():
-        if app.openapi_schema is not None:
-            return app.openapi_schema
-        schema = get_openapi(
-            title=app.title,
-            version=app.version,
-            routes=app.routes,
-        )
-        security_schemes = schema.setdefault("components", {}).setdefault(
-            "securitySchemes",
-            {},
-        )
-        security_schemes["DashboardBearerAuth"] = {
-            "type": "http",
-            "scheme": "bearer",
-            "bearerFormat": "Dashboard session JWT",
-        }
-        security_schemes["DashboardCookieAuth"] = {
-            "type": "apiKey",
-            "in": "cookie",
-            "name": DASHBOARD_JWT_COOKIE_NAME,
-        }
-        app.openapi_schema = schema
-        return schema
-
-    app.openapi = dashboard_openapi
-
-    async def shutdown_plugin_dashboard_services() -> None:
-        await app.state.services.knowledge_bases.shutdown()
-        await app.state.services.backups.shutdown()
-        await plugin_page_sessions.shutdown()
-        await plugin_file_tickets.shutdown()
-
-    app.router.add_event_handler("shutdown", shutdown_plugin_dashboard_services)
+    _install_openapi(app)
+    _register_shutdown_handler(app, plugin_page_sessions, plugin_file_tickets)
     return app

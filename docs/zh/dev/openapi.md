@@ -52,7 +52,7 @@ X-API-Key: abk_xxx
 
 如果 API Key 未包含目标接口所需 scope，请求会返回 `403 Insufficient API key scope`。
 
-`config` 是较大的管理 scope。创建 API Key 时如果包含 `config`，AstrBot 会同时授予该 Key `config`、`bot` 和 `provider` 访问权限。WebUI 的勾选逻辑也会体现这个依赖关系：选中 `config` 会同时选中 `bot` 和 `provider`；取消选中 `bot` 或 `provider` 时，会同步取消 `config`。
+`config` 是较大的管理 scope。创建 API Key 时如果包含 `config`，AstrBot 会同时授予该 Key `config`、`bot` 和 `provider` 访问权限。WebUI 的勾选逻辑也会体现这个依赖关系：选中 `config` 会同时选中 `bot` 和 `provider`；取消选中 `bot` 或 `provider` 时，会同步取消 `config`。配置响应会对 Dashboard 凭据进行脱敏。API Key 不能修改 `dashboard` 设置：向 `system-config` 或 `config-profiles` 发送会改动任意 `dashboard` 字段的 `PUT` 请求会返回 `403`，未改动或仅回传脱敏值则会保留服务端已存储的状态。
 
 当前开发者 API Key 支持 13 个基础 scope。`/api/v1/skills/*` 接口使用单数 `skill` scope，不使用复数 `skills`。
 

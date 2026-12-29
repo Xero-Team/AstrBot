@@ -52,7 +52,7 @@ When creating an API Key, you can configure `scopes`. Each scope controls the ra
 
 If the API Key does not include the required scope for the target endpoint, the request will return `403 Insufficient API key scope`.
 
-`config` is a broad management scope. When an API key is created with `config`, AstrBot grants the key `config`, `bot`, and `provider` access together. The WebUI mirrors this dependency: selecting `config` selects `bot` and `provider`; deselecting `bot` or `provider` removes `config`.
+`config` is a broad management scope. When an API key is created with `config`, AstrBot grants the key `config`, `bot`, and `provider` access together. The WebUI mirrors this dependency: selecting `config` selects `bot` and `provider`; deselecting `bot` or `provider` removes `config`. Configuration responses redact Dashboard credentials. API keys cannot modify `dashboard` settings: a `PUT` to `system-config` or `config-profiles` that changes any `dashboard` field returns `403`, while unchanged or redacted dashboard values keep the stored server state.
 
 Developer API keys support the 13 baseline scopes. Use the singular `skill` scope for `/api/v1/skills/*` endpoints.
 

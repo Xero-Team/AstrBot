@@ -1956,6 +1956,110 @@ async def test_jwt_profile_update_restores_preserved_dashboard_fields(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_totp_profile_update_keeps_concurrent_preserved_dashboard_rotation(
+    tmp_path,
+):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    current["dashboard"]["pbkdf2_password"] = "old-password-hash"
+    current["dashboard"]["totp"] = {
+        "enable": True,
+        "secret": "totp-secret",
+        "recovery_code_hash": "recovery-hash",
+    }
+    assert await current.save_config_async()
+
+    async def verify_and_rotate(*_args, **_kwargs):
+        current["dashboard"]["pbkdf2_password"] = "rotated-password-hash"
+        assert await current.save_config_async()
+        return True
+
+    state = SimpleNamespace(
+        verify_configured_2fa_code=AsyncMock(side_effect=verify_and_rotate),
+        clear_all=AsyncMock(),
+    )
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}, default_conf=current),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        state,
+    )
+    profile = service.get_profile("default")
+    assert (
+        profile["config"]["dashboard"]["pbkdf2_password"]
+        == config_service.REDACTED_SECRET_PLACEHOLDER
+    )
+    profile["config"]["dashboard"]["totp"] = {
+        "enable": False,
+        "secret": "",
+        "recovery_code_hash": "",
+    }
+
+    await service.update_profile(
+        "default",
+        profile["config"],
+        subject="dashboard-session:one",
+        two_factor_code="123456",
+    )
+
+    stored = AstrBotConfig._load_config_dict(str(path))["dashboard"]
+    assert stored["pbkdf2_password"] == "rotated-password-hash"
+    assert stored["totp"]["enable"] is False
+
+
+@pytest.mark.asyncio
+async def test_totp_profile_update_rejects_stale_revision_after_rotation(
+    tmp_path,
+):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    current["dashboard"]["pbkdf2_password"] = "old-password-hash"
+    current["dashboard"]["totp"] = {
+        "enable": True,
+        "secret": "totp-secret",
+        "recovery_code_hash": "recovery-hash",
+    }
+    assert await current.save_config_async()
+
+    async def verify_and_rotate(*_args, **_kwargs):
+        current["dashboard"]["pbkdf2_password"] = "rotated-password-hash"
+        assert await current.save_config_async()
+        return True
+
+    state = SimpleNamespace(
+        verify_configured_2fa_code=AsyncMock(side_effect=verify_and_rotate),
+        clear_all=AsyncMock(),
+    )
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}, default_conf=current),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        state,
+    )
+    profile = service.get_profile("default")
+    profile["config"]["dashboard"]["totp"] = {
+        "enable": False,
+        "secret": "",
+        "recovery_code_hash": "",
+    }
+
+    with pytest.raises(ApiError) as exc_info:
+        await service.update_profile(
+            "default",
+            profile["config"],
+            subject="dashboard-session:one",
+            two_factor_code="123456",
+            expected_revision=profile["revision"],
+            allow_dashboard_edit=True,
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.data == {"revision_conflict": True}
+    stored = AstrBotConfig._load_config_dict(str(path))["dashboard"]
+    assert stored["pbkdf2_password"] == "rotated-password-hash"
+
+
+@pytest.mark.asyncio
 async def test_create_profile_blanks_dashboard_secrets_and_disables_totp():
     create_conf = AsyncMock(return_value="new-profile")
     service = config_service.ConfigProfileService(

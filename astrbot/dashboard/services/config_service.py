@@ -1269,6 +1269,13 @@ class ConfigProfileService:
                 data=occupancy_error,
             )
 
+        current_config = self.acm.confs[config_id]
+        _restore_preserved_dashboard_fields(
+            config,
+            current_config,
+            allow_dashboard_edit=allow_dashboard_edit,
+        )
+
         saved_revision = None
         if expected_revision is None:
             _require_config_save_commit(

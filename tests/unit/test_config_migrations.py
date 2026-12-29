@@ -488,6 +488,15 @@ def test_revision_ten_drops_retired_gemini_thinking_budget():
             {"id": "openai", "type": "openai_chat_completions"},
             "not-a-provider",
         ],
+        "provider_sources": [
+            {
+                "id": "google_gemini",
+                "type": "googlegenai_chat_completion",
+                "gm_thinking_config": {"budget": None, "level": "AUTO"},
+            },
+            {"id": "openai", "type": "openai_chat_completions"},
+            "not-a-source",
+        ],
     }
 
     assert migrate_config_dict(conf) is True
@@ -496,6 +505,12 @@ def test_revision_ten_drops_retired_gemini_thinking_budget():
     assert conf["provider"][1]["gm_thinking_config"] == {"level": "AUTO"}
     assert conf["provider"][2] == {"id": "openai", "type": "openai_chat_completions"}
     assert conf["provider"][3] == "not-a-provider"
+    assert conf["provider_sources"][0]["gm_thinking_config"] == {"level": "AUTO"}
+    assert conf["provider_sources"][1] == {
+        "id": "openai",
+        "type": "openai_chat_completions",
+    }
+    assert conf["provider_sources"][2] == "not-a-source"
     snapshot = json.dumps(conf, sort_keys=True)
     assert migrate_config_dict(conf) is False
     assert json.dumps(conf, sort_keys=True) == snapshot
@@ -514,6 +529,13 @@ def test_config_load_persists_removed_gemini_thinking_budget(tmp_path):
                         "gm_thinking_config": {"budget": 128, "level": "HIGH"},
                     }
                 ],
+                "provider_sources": [
+                    {
+                        "id": "google_gemini",
+                        "type": "googlegenai_chat_completion",
+                        "gm_thinking_config": {"budget": 128, "level": "AUTO"},
+                    }
+                ],
             }
         ),
         encoding="utf-8",
@@ -524,3 +546,4 @@ def test_config_load_persists_removed_gemini_thinking_budget(tmp_path):
     stored = json.loads(config_path.read_text(encoding="utf-8-sig"))
     assert stored["schema_revision"] == CONFIG_SCHEMA_REVISION
     assert stored["provider"][0]["gm_thinking_config"] == {"level": "HIGH"}
+    assert stored["provider_sources"][0]["gm_thinking_config"] == {"level": "AUTO"}

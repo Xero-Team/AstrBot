@@ -79,7 +79,7 @@ def _account_state(
 
 
 @pytest.mark.asyncio
-async def test_save_account_state_restores_persisted_state_when_superseded():
+async def test_save_account_state_persists_through_callback():
     persisted_state = _account_state(
         token="persisted-token",
         account_id="persisted-account",
@@ -93,9 +93,7 @@ async def test_save_account_state_restores_persisted_state_when_superseded():
         **persisted_state,
     }
     adapter = _make_adapter(platform_config)
-    runtime_config = RuntimeConfig(platform_config, committed=False)
-    adapter.runtime_config = runtime_config
-
+    adapter.persist_state = AsyncMock(return_value=True)
     adapter.token = "candidate-token"
     adapter.account_id = "candidate-account"
     adapter._sync_buf = "candidate-sync"
@@ -106,20 +104,22 @@ async def test_save_account_state_restores_persisted_state_when_superseded():
 
     await adapter._save_account_state()
 
-    runtime_config.save_config_async.assert_awaited_once()
-    assert {key: platform_config[key] for key in persisted_state} == persisted_state
-    assert adapter.token == "persisted-token"
-    assert adapter.account_id == "persisted-account"
-    assert adapter._sync_buf == "persisted-sync"
-    assert adapter.base_url == "https://persisted.example"
-    assert adapter._context_tokens == {"persisted-user": "persisted-context"}
+    expected_state = _account_state(
+        token="candidate-token",
+        account_id="candidate-account",
+        sync_buf="candidate-sync",
+        base_url="https://candidate.example",
+        context_tokens={"candidate-user": "candidate-context"},
+    )
+    adapter.persist_state.assert_awaited_once_with(expected_state)
+    assert {key: adapter.config[key] for key in expected_state} == expected_state
     assert adapter._context_tokens_dirty is False
-    assert adapter.client.token == "persisted-token"
-    assert adapter.client.base_url == "https://persisted.example"
+    assert adapter.client.token == "candidate-token"
+    assert adapter.client.base_url == "https://candidate.example"
 
 
 @pytest.mark.asyncio
-async def test_save_account_state_keeps_newer_runtime_state_when_superseded():
+async def test_save_account_state_reloads_live_state_when_persist_rejected():
     persisted_state = _account_state(
         token="persisted-token",
         account_id="persisted-account",
@@ -142,17 +142,18 @@ async def test_save_account_state_keeps_newer_runtime_state_when_superseded():
     adapter = _make_adapter(platform_config)
     runtime_config = RuntimeConfig(platform_config, committed=False)
 
-    async def superseded_save() -> bool:
+    async def superseded_save(_state) -> bool:
         platform_config.update(newer_state)
         return False
 
-    runtime_config.save_config_async.side_effect = superseded_save
+    adapter.persist_state = superseded_save
     adapter.runtime_config = runtime_config
     adapter.token = "candidate-token"
     adapter.account_id = "candidate-account"
     adapter._sync_buf = "candidate-sync"
     adapter.base_url = "https://candidate.example"
     adapter._context_tokens = {"candidate-user": "candidate-context"}
+    adapter._context_tokens_dirty = True
 
     await adapter._save_account_state()
 
@@ -162,27 +163,14 @@ async def test_save_account_state_keeps_newer_runtime_state_when_superseded():
     assert adapter._sync_buf == "newer-sync"
     assert adapter.base_url == "https://newer.example"
     assert adapter._context_tokens == {"newer-user": "newer-context"}
+    assert adapter._context_tokens_dirty is True
     assert adapter.client.token == "newer-token"
     assert adapter.client.base_url == "https://newer.example"
 
 
 @pytest.mark.asyncio
-async def test_save_account_state_syncs_adapter_after_successful_commit():
-    persisted_state = _account_state(
-        token="persisted-token",
-        account_id="persisted-account",
-        sync_buf="persisted-sync",
-        base_url="https://persisted.example",
-        context_tokens={"persisted-user": "persisted-context"},
-    )
-    platform_config = {
-        "id": "weixin-oc-test",
-        "type": "weixin_oc",
-        **persisted_state,
-    }
-    adapter = _make_adapter(platform_config)
-    runtime_config = RuntimeConfig(platform_config, committed=True)
-    adapter.runtime_config = runtime_config
+async def test_save_account_state_without_manager_keeps_dirty_flag():
+    adapter = _make_adapter({"id": "weixin-oc-test", "type": "weixin_oc"})
     adapter.token = "candidate-token"
     adapter.account_id = "candidate-account"
     adapter._sync_buf = "candidate-sync"
@@ -193,21 +181,11 @@ async def test_save_account_state_syncs_adapter_after_successful_commit():
 
     await adapter._save_account_state()
 
-    expected_state = _account_state(
-        token="candidate-token",
-        account_id="candidate-account",
-        sync_buf="candidate-sync",
-        base_url="https://candidate.example",
-        context_tokens={"candidate-user": "candidate-context"},
-    )
-    runtime_config.save_config_async.assert_awaited_once()
-    assert {key: platform_config[key] for key in expected_state} == expected_state
-    assert adapter.token == "candidate-token"
-    assert adapter.account_id == "candidate-account"
-    assert adapter._sync_buf == "candidate-sync"
-    assert adapter.base_url == "https://candidate.example"
-    assert adapter._context_tokens == {"candidate-user": "candidate-context"}
-    assert adapter._context_tokens_dirty is False
+    assert adapter.config["weixin_oc_token"] == "candidate-token"
+    assert adapter.config["weixin_oc_context_tokens"] == {
+        "candidate-user": "candidate-context"
+    }
+    assert adapter._context_tokens_dirty is True
     assert adapter.client.token == "candidate-token"
     assert adapter.client.base_url == "https://candidate.example"
 

@@ -58,6 +58,11 @@ CLI 没有远程监听快捷参数。远程访问仍需设置 `dashboard.host` �
 uv run main.py --reset-password
 ```
 
+也可以只为本次启动设置环境变量 `ASTRBOT_RESET_DASHBOARD_PASSWORD=1`。`astrbot run` 和 `python main.py` 都支持这种方式。通过 WebUI 重启时不会再次重置密码。
+
+> [!WARNING]
+> 如果在 Shell 或容器配置中长期保留这个变量，每次从外部启动 AstrBot 都会再次重置密码。重置后请从启动环境中移除它。
+
 ## 本地文转图浏览器
 
 启用 T2I 或插件 HTML 渲染前执行一次：

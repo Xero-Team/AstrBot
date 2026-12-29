@@ -552,7 +552,7 @@ class TestAstrBotCoreLifecycleInitialize:
         mock_log_broker,
         mock_db,
     ):
-        """A database failure must not leak SharedPreferences' scheduler."""
+        """A database failure must stop the factory-owned preferences store."""
         cleanup_order: list[str] = []
 
         async def fail_database_initialize() -> None:

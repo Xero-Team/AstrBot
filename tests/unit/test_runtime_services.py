@@ -56,7 +56,7 @@ def _section_after_heading(markdown: str, heading: str) -> str:
 async def test_factory_does_not_start_preferences_before_other_resources(
     monkeypatch, tmp_path
 ):
-    """A failed factory call must not leak SharedPreferences' scheduler."""
+    """A failed factory call must not construct the preferences store."""
 
     config = MagicMock()
     config.get.return_value = ""

@@ -85,13 +85,12 @@ class ProcessRebooter:
                 os.environ.pop(key, None)
 
     def _build_reboot_argv(self, executable: str) -> list[str]:
+        args = [arg for arg in sys.argv[1:] if arg != "--reset-password"]
         if os.environ.get("ASTRBOT_CLI") == "1":
-            args = sys.argv[1:]
             return [executable, "-m", "astrbot.cli.__main__", *args]
         if getattr(sys, "frozen", False):
-            args = self._build_frozen_reboot_args()
-            return [executable, *args]
-        return [executable, *sys.argv]
+            return [executable, *self._build_frozen_reboot_args()]
+        return [executable, sys.argv[0], *args]
 
     @staticmethod
     def _exec_reboot(executable: str, argv: list[str]) -> None:

@@ -15,6 +15,16 @@ from ..entities import ProviderType, RerankResult
 from ..provider import RerankProvider
 from ..register import register_provider_adapter
 
+_REQUEST_ERROR = "Xinference rerank request failed"
+
+
+class _RerankHTTPError(RuntimeError):
+    """Sanitized rerank failure that preserves the HTTP status code."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(_REQUEST_ERROR)
+        self.status_code = status_code
+
 
 @register_provider_adapter(
     "xinference_rerank",
@@ -91,19 +101,62 @@ class XinferenceRerankProvider(RerankProvider):
             )
             await self.terminate()
 
+    async def _request_rerank(
+        self,
+        query: str,
+        documents: list[str],
+        top_n: int | None,
+    ) -> object:
+        model = self.model
+        if model is None:
+            raise RuntimeError("Xinference rerank model is not initialized")
+        session = model.session
+        if session is None:
+            raise RuntimeError(_REQUEST_ERROR)
+        request_body = {
+            "model": self.model_uid,
+            "documents": cast(list[str | dict[str, Any]], documents),
+            "query": query,
+            "top_n": top_n,
+            "max_chunks_per_doc": None,
+            "return_documents": None,
+            "return_len": None,
+            "kwargs": "{}",
+        }
+        try:
+            async with session.post(
+                f"{self.base_url}/v1/rerank",
+                json=request_body,
+                headers=model.auth_headers,
+            ) as response:
+                status = getattr(response, "status", 200)
+                if not isinstance(status, int):
+                    logger.error(
+                        "Xinference rerank HTTP request returned an invalid status"
+                    )
+                    raise RuntimeError(_REQUEST_ERROR)
+                if status != 200:
+                    logger.error(
+                        "Xinference rerank HTTP request failed with status %d",
+                        status,
+                    )
+                    raise _RerankHTTPError(status)
+                return await response.json()
+        except asyncio.CancelledError:
+            raise
+        except _RerankHTTPError:
+            raise
+        except Exception as exc:
+            logger.error("Xinference rerank request failed: %s", type(exc).__name__)
+            raise RuntimeError(_REQUEST_ERROR) from None
+
     async def rerank(
         self,
         query: str,
         documents: list[str],
         top_n: int | None = None,
     ) -> list[RerankResult]:
-        if not self.model:
-            raise RuntimeError("Xinference rerank model is not initialized")
-        response = await self.model.rerank(
-            cast(list[str | dict[str, Any]], documents),
-            query,
-            top_n,
-        )
+        response = await self._request_rerank(query, documents, top_n)
         if not isinstance(response, Mapping):
             logger.warning("Xinference rerank returned an invalid response")
             return []

@@ -367,11 +367,16 @@ def test_retrieval_manager_extracts_nested_http_status():
 
 
 class _AdapterResponse:
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, payload: dict | None = None) -> None:
         self.status = status
+        self.payload = (
+            payload
+            if payload is not None
+            else {"detail": "api_key=adapter-secret Bearer adapter-token"}
+        )
 
     async def json(self) -> dict:
-        return {"detail": "api_key=adapter-secret Bearer adapter-token"}
+        return self.payload
 
 
 class _AdapterRequest:
@@ -386,14 +391,15 @@ class _AdapterRequest:
 
 
 class _AdapterClient:
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, payload: dict | None = None) -> None:
         self.status = status
+        self.payload = payload
         self.closed = False
         self.posts = 0
 
-    def post(self, _url: str, *, json: dict) -> _AdapterRequest:
+    def post(self, _url: str, *, json: dict, **_kwargs: object) -> _AdapterRequest:
         self.posts += 1
-        return _AdapterRequest(_AdapterResponse(self.status))
+        return _AdapterRequest(_AdapterResponse(self.status, self.payload))
 
 
 def _make_nvidia_provider(client: _AdapterClient):
@@ -423,18 +429,33 @@ def _make_vllm_provider(client: _AdapterClient):
     return provider
 
 
+def _make_xinference_provider(client: _AdapterClient):
+    from astrbot.core.provider.sources.xinference_rerank_source import (
+        XinferenceRerankProvider,
+    )
+
+    provider = XinferenceRerankProvider.__new__(XinferenceRerankProvider)
+    provider.base_url = "https://rerank.example.test"
+    provider.model_uid = "test-reranker"
+    provider.model = SimpleNamespace(session=client, auth_headers={})
+    return provider
+
+
+_ADAPTER_PROVIDER_FACTORIES = {
+    "nvidia": _make_nvidia_provider,
+    "vllm": _make_vllm_provider,
+    "xinference": _make_xinference_provider,
+}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 402, 403])
-@pytest.mark.parametrize("adapter", ["nvidia", "vllm"])
+@pytest.mark.parametrize("adapter", ["nvidia", "vllm", "xinference"])
 async def test_builtin_rerank_adapters_preserve_auth_status_for_cooldown(
     adapter, status, caplog
 ):
     client = _AdapterClient(status)
-    provider = (
-        _make_nvidia_provider(client)
-        if adapter == "nvidia"
-        else _make_vllm_provider(client)
-    )
+    provider = _ADAPTER_PROVIDER_FACTORIES[adapter](client)
     manager = _make_retrieval_manager()
     kb_helper = _make_kb_helper(
         kb_id="kb-1",
@@ -457,6 +478,50 @@ async def test_builtin_rerank_adapters_preserve_auth_status_for_cooldown(
     assert manager._rerank_cooldowns[f"{adapter}-rerank"].status_code == status
     assert "adapter-secret" not in caplog.text
     assert "adapter-token" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 402, 403])
+async def test_xinference_rerank_cooldown_recovers_after_provider_reload(status):
+    client = _AdapterClient(status)
+    provider = _make_xinference_provider(client)
+    manager = _make_retrieval_manager()
+    kb_helper = _make_kb_helper(
+        kb_id="kb-1",
+        kb_name="Knowledge Base 1",
+        rerank_provider=provider,
+        rerank_provider_id="xinference-rerank",
+    )
+
+    for _ in range(2):
+        results = await manager.retrieve(
+            query="test query",
+            kb_ids=["kb-1"],
+            kb_id_helper_map={"kb-1": kb_helper},
+            top_m_final=2,
+        )
+        assert [result.doc_id for result in results] == ["doc-1"]
+
+    assert client.posts == 1
+    assert manager._rerank_cooldowns["xinference-rerank"].status_code == status
+
+    replacement_client = _AdapterClient(
+        200, payload={"results": [{"index": 0, "relevance_score": 0.9}]}
+    )
+    replacement = _make_xinference_provider(replacement_client)
+    kb_helper.get_rp.return_value = replacement
+
+    results = await manager.retrieve(
+        query="test query",
+        kb_ids=["kb-1"],
+        kb_id_helper_map={"kb-1": kb_helper},
+        top_m_final=2,
+    )
+
+    assert [result.doc_id for result in results] == ["doc-1"]
+    assert results[0].score == 0.9
+    assert replacement_client.posts == 1
+    assert "xinference-rerank" not in manager._rerank_cooldowns
 
 
 @pytest.mark.asyncio

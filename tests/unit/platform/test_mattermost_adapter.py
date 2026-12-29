@@ -559,6 +559,34 @@ async def test_mattermost_event_get_group_returns_none_without_channel_id():
 
 
 @pytest.mark.asyncio
+async def test_mattermost_event_get_group_keeps_basic_group_when_channel_lookup_fails():
+    event = _build_event()
+    event._client.get_channel = AsyncMock(side_effect=RuntimeError("channel missing"))
+
+    group = await event.get_group()
+
+    assert group == Group(group_id="channel-1")
+    event._client.get_channel_stats.assert_not_awaited()
+    event._client.get_channel_members.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mattermost_event_get_group_omits_members_when_member_lookup_fails():
+    event = _build_event()
+    event._client.get_channel_members = AsyncMock(
+        side_effect=RuntimeError("member lookup failed"),
+    )
+
+    group = await event.get_group()
+
+    assert group is not None
+    assert group.group_name == "Town Square"
+    assert group.member_count == 1
+    assert group.members is None
+    event._client.get_users_by_ids.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_mattermost_event_send_streaming_fallback_flushes_remaining_plain_text():
     event = _build_event()
     event.send = AsyncMock()

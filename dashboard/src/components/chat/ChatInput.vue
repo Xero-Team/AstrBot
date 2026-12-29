@@ -569,6 +569,7 @@ import {
   rankSuggestionCommands,
 } from './commandSuggestion';
 import type { SuggestionCommand } from './commandSuggestion';
+import { logger } from '@/utils/logger';
 
 interface StagedFileInfo {
   attachment_id: string;
@@ -1049,7 +1050,7 @@ async function fetchCommands() {
     }
   } catch (err) {
     // 静默失败，不影响聊天功能
-    console.warn('Failed to fetch commands for suggestion:', err);
+    logger.warn('Failed to fetch commands for suggestion:', err);
   } finally {
     commandSuggestionLoading.value = false;
   }

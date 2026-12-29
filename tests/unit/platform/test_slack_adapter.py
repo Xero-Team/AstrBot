@@ -555,6 +555,70 @@ async def test_slack_convert_message_keeps_mention_separator_text():
     assert render_mention_body(event, []) == ("@U1 @U2 please help", None)
 
 
+def test_slack_parse_blocks_keeps_whitespace_separator_between_mentions():
+    adapter = _build_adapter()
+
+    components = adapter._parse_blocks(
+        [
+            {
+                "type": "rich_text",
+                "elements": [
+                    {
+                        "type": "rich_text_section",
+                        "elements": [
+                            {"type": "user", "user_id": "U1"},
+                            {"type": "text", "text": " "},
+                            {"type": "user", "user_id": "U2"},
+                            {"type": "text", "text": " please help"},
+                        ],
+                    }
+                ],
+            }
+        ]
+    )
+
+    assert [type(component) for component in components] == [
+        Comp.Mention,
+        Comp.Plain,
+        Comp.Mention,
+        Comp.Plain,
+    ]
+    assert components[0].target == "U1"
+    assert components[1].text == " "
+    assert components[2].target == "U2"
+    assert components[3].text == " please help"
+
+
+@pytest.mark.asyncio
+async def test_slack_convert_message_keeps_mention_only_blocks_without_duplication():
+    adapter = _build_adapter()
+    adapter.bot_self_id = "B1"
+
+    result = await adapter.convert_message(
+        {
+            "user": "U1",
+            "channel": "C2",
+            "text": "<@U2>",
+            "blocks": [
+                {
+                    "type": "rich_text",
+                    "elements": [
+                        {
+                            "type": "rich_text_section",
+                            "elements": [{"type": "user", "user_id": "U2"}],
+                        }
+                    ],
+                }
+            ],
+            "client_msg_id": "msg-mention-only",
+        }
+    )
+
+    assert [type(component) for component in result.message] == [Comp.Mention]
+    assert result.message[0].target == "U2"
+    assert result.message_str == ""
+
+
 def test_slack_parse_blocks_handles_rich_text_lists_and_markdown_sections():
     adapter = _build_adapter()
 

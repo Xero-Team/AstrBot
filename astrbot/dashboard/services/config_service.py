@@ -2396,15 +2396,6 @@ class ProviderConfigService:
                 return source
         return None
 
-    async def _reload_providers_for_source(self, source_id: str) -> None:
-        await self._reload_providers(
-            [
-                provider
-                for provider in list(self.config.get("provider", []))
-                if provider.get("provider_source_id") == source_id
-            ]
-        )
-
     def _move_providers_to_source(
         self,
         providers: list[dict],

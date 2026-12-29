@@ -1,0 +1,10 @@
+{
+  "extends": "./pyrightconfig.quality.json",
+  "typeCheckingMode": "strict",
+  "include": [
+    "astrbot/core/command",
+    "astrbot/core/webchat/message_parts.py",
+    "astrbot/dashboard/schemas.py"
+  ],
+  "exclude": ["dashboard", "node_modules", "dist", "data", "tests"]
+}

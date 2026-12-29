@@ -5,6 +5,7 @@ import { useModuleI18n } from '@/i18n/composables';
 import matrixIcon from '@/assets/images/platform_logos/matrix.svg?no-inline';
 import mattermostIcon from '@/assets/images/platform_logos/mattermost.svg?no-inline';
 import { docsHref } from '@/utils/docsHref';
+import { logger } from '@/utils/logger';
 
 // Platform display names live in the extension locale bundle so the plugin card
 // shows the same wording as the platform templates in the "create bot" dialog.
@@ -160,7 +161,7 @@ export async function ensurePlatformLogosLoaded(force = false): Promise<void> {
       }
       setPlatformLogoTokens(tokens, { replace: true });
     } catch (error) {
-      console.warn('Failed to load platform logos:', error);
+      logger.warn('Failed to load platform logos:', error);
     } finally {
       platformLogosLoading = null;
     }

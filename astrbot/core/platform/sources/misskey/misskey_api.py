@@ -4,6 +4,7 @@ import random
 import tempfile
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
@@ -90,9 +91,9 @@ class StreamingClient:
                             logger.warning(
                                 f"[Misskey WebSocket] 重新订阅 {channel_type} 失败: {e}",
                             )
-                except Exception:
-                    # Disconnect is best-effort while handling an error.
-                    pass
+                except Exception as e:
+                    # Resubscription is best-effort after a reconnect.
+                    logger.warning(f"[Misskey WebSocket] 重新订阅频道失败: {e}")
             return True
 
         except Exception as e:
@@ -173,37 +174,29 @@ class StreamingClient:
         except websockets.exceptions.ConnectionClosedError as e:
             logger.warning(f"[Misskey WebSocket] 连接意外关闭: {e}")
             self.is_connected = False
-            try:
-                await self.disconnect()
-            except Exception:
+            with suppress(Exception):
                 # Disconnect is best-effort while handling an error.
-                pass
+                await self.disconnect()
         except websockets.exceptions.ConnectionClosed as e:
             logger.warning(
                 f"[Misskey WebSocket] 连接已关闭 (代码: {e.code}, 原因: {e.reason})",
             )
             self.is_connected = False
-            try:
-                await self.disconnect()
-            except Exception:
+            with suppress(Exception):
                 # Disconnect is best-effort while handling an error.
-                pass
+                await self.disconnect()
         except websockets.exceptions.InvalidHandshake as e:
             logger.error(f"[Misskey WebSocket] 握手失败: {e}")
             self.is_connected = False
-            try:
-                await self.disconnect()
-            except Exception:
+            with suppress(Exception):
                 # Disconnect is best-effort while handling an error.
-                pass
+                await self.disconnect()
         except Exception as e:
             logger.error(f"[Misskey WebSocket] 监听消息失败: {e}")
             self.is_connected = False
-            try:
-                await self.disconnect()
-            except Exception:
+            with suppress(Exception):
                 # Disconnect is best-effort while handling an error.
-                pass
+                await self.disconnect()
         finally:
             handler_tasks = list(self._handler_tasks)
             if handler_tasks:
@@ -809,11 +802,9 @@ class MisskeyAPI:
                     logger.debug(f"[Misskey API] 本地上传成功: {result.get('id')}")
                     return result
                 finally:
-                    try:
-                        os.unlink(tmp_path)
-                    except Exception:
+                    with suppress(OSError):
                         # A stale temporary file is harmless.
-                        pass
+                        os.unlink(tmp_path)
         except Exception as e:
             logger.error(f"[Misskey API] 本地上传失败: {e}")
 
@@ -896,54 +887,6 @@ class MisskeyAPI:
             return result["notifications"]
         logger.warning(f"[Misskey API] 提及通知响应格式异常: {type(result)}")
         return []
-
-    async def send_message_with_media(
-        self,
-        message_type: str,
-        target_id: str,
-        text: str | None = None,
-        media_urls: list[str] | None = None,
-        local_files: list[str] | None = None,
-        **kwargs,
-    ) -> dict[str, Any]:
-        """通用消息发送函数：统一处理文本+媒体发送
-
-        Args:
-            message_type: 消息类型 ('chat', 'room', 'note')
-            target_id: 目标ID (用户ID/房间ID/频道ID等)
-            text: 文本内容
-            media_urls: 媒体文件URL列表
-            local_files: 本地文件路径列表
-            **kwargs: 其他参数（如visibility等）
-
-        Returns:
-            发送结果字典
-
-        Raises:
-            APIError: 参数错误或发送失败
-
-        """
-        if not text and not media_urls and not local_files:
-            raise APIError("消息内容不能为空：需要文本或媒体文件")
-
-        file_ids = []
-
-        # 处理远程媒体文件
-        if media_urls:
-            file_ids.extend(await self._process_media_urls(media_urls))
-
-        # 处理本地文件
-        if local_files:
-            file_ids.extend(await self._process_local_files(local_files))
-
-        # 根据消息类型发送
-        return await self._dispatch_message(
-            message_type,
-            target_id,
-            text,
-            file_ids,
-            **kwargs,
-        )
 
     async def _process_media_urls(self, urls: list[str]) -> list[str]:
         """处理远程媒体文件URL列表，返回文件ID列表"""

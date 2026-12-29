@@ -12,11 +12,11 @@ class CommandGroupFilter(HandlerFilter):
     def __init__(
         self,
         group_name: str,
-        alias: set | None = None,
+        alias: set[str] | None = None,
         parent_group: CommandGroupFilter | None = None,
     ) -> None:
         self.group_name = group_name
-        self.alias = alias if alias else set()
+        self.alias: set[str] = alias if alias else set()
         self._original_group_name = group_name
         self.sub_command_filters: list[CommandFilter | CommandGroupFilter] = []
         self.custom_filter_list: list[CustomFilter] = []

@@ -38,6 +38,7 @@ import BaseFolderItemSelector from '@/components/folder/BaseFolderItemSelector.v
 import PromptForm from './PromptForm.vue';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import type { FolderTreeNode, SelectableItem } from '@/components/folder/types';
+import { logger } from '@/utils/logger';
 
 interface PromptApiRecord {
   prompt_id: string;
@@ -216,7 +217,7 @@ function openEditPrompt(item: SelectableItem) {
 
 // 提示词保存成功（创建或编辑）
 async function handlePromptSaved(message: string) {
-  console.log('提示词保存成功:', message);
+  logger.log('提示词保存成功:', message);
   const savedPromptId = editingPrompt.value?.prompt_id || '';
   showPromptDialog.value = false;
   editingPrompt.value = null;

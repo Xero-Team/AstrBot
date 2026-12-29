@@ -1,7 +1,9 @@
 import asyncio
+import copy
 import traceback
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import TypeVar, cast
 
 from astrbot import logger
@@ -32,7 +34,7 @@ from .contracts.onebot import (
 from .discovery import discover_platform_adapter
 from .message_protocol import MessageDeliveryCapabilities, MessageEnvelope
 from .message_session import MessageSession
-from .platform import Platform, PlatformStatus
+from .platform import Platform, PlatformStatus, StatefulPlatform
 from .send_result import PlatformSendResult
 
 
@@ -130,6 +132,31 @@ class PlatformManager:
         if typing_signal is not None:
             adapter.typing_signal = typing_signal
         return adapter
+
+    async def _persist_platform_state(
+        self, config: dict, client_id: str, state: Mapping[str, object]
+    ) -> bool:
+        current = self._inst_map.get(config["id"])
+        if current is None or current["inst"].client_self_id != client_id:
+            return False
+        # A dashboard edit can replace the entry before the old adapter stops.
+        if not any(row is config for row in self.astrbot_config.get("platform", [])):
+            return False
+        previous = {key: copy.deepcopy(config[key]) for key in state if key in config}
+        attempted = copy.deepcopy(dict(state))
+        config.update(attempted)
+        committed = False
+        try:
+            committed = await self.astrbot_config.save_config_async()
+        finally:
+            if not committed:
+                for key, previous_value in previous.items():
+                    if config.get(key) == attempted[key]:
+                        config[key] = previous_value
+                for key in attempted:
+                    if key not in previous and config.get(key) == attempted[key]:
+                        config.pop(key, None)
+        return committed
 
     def _is_valid_platform_id(self, platform_id: str | None) -> bool:
         if not platform_id:
@@ -407,6 +434,10 @@ class PlatformManager:
             return
         inst = self._create_platform_instance(cls_type, platform_config)
         self._configure_platform_instance(inst)
+        if isinstance(inst, StatefulPlatform):
+            inst.persist_state = partial(
+                self._persist_platform_state, platform_config, inst.client_self_id
+            )
         self._inst_map[platform_config["id"]] = {
             "inst": inst,
             "client_id": inst.client_self_id,

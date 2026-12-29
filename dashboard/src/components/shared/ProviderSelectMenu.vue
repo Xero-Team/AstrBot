@@ -474,8 +474,9 @@ import { useProviderModelConfigDialog } from '@/composables/useProviderModelConf
 import {
   formatContextLimit,
   providerCapabilityBadges,
+  providerConfigRecords,
+  type ProviderConfigRecord,
   type ProviderModelMetadata,
-  type ProviderMetadataSource,
 } from '@/utils/providerMetadata';
 
 const ProviderChatCompletionPanel = defineAsyncComponent(
@@ -488,18 +489,7 @@ const AstrBotConfig = defineAsyncComponent(
   () => import('@/components/shared/AstrBotConfig.vue'),
 );
 
-interface ProviderConfig extends ProviderMetadataSource {
-  id: string;
-  model?: string;
-  type?: string;
-  provider_type?: string;
-  provider_source_id?: string;
-  enable?: boolean;
-  api_base?: string;
-  embedding_api_base?: string;
-  rerank_api_base?: string;
-  gemini_tts_api_base?: string;
-}
+type ProviderConfig = ProviderConfigRecord;
 
 const props = withDefaults(
   defineProps<{
@@ -736,9 +726,9 @@ async function loadProviderConfigs(force = false) {
         string,
         ProviderModelMetadata
       >;
-      providerConfigs.value = (
-        (response.data.data || []) as unknown as ProviderConfig[]
-      ).filter((provider) => provider.enable !== false);
+      providerConfigs.value = providerConfigRecords(response.data.data).filter(
+        (provider) => provider.enable !== false,
+      );
       providersLoaded.value = true;
       if (
         selectedSourceId.value &&

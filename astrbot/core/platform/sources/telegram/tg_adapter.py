@@ -53,6 +53,7 @@ from astrbot.core.platform.register import register_platform_adapter
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.star_handler import EventType
+from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.proxy_route import (
     destination_host_from_url,
     resolve_proxy_route,
@@ -109,18 +110,53 @@ def _telegram_message(update: Update) -> Message | None:
     return None
 
 
-def _telegram_member_status(raw_message: object) -> str | None:
+def _telegram_location_component(
+    location: object,
+    *,
+    title: str | None = None,
+    address: str | None = None,
+) -> Comp.Location | None:
+    latitude = getattr(location, "latitude", None)
+    longitude = getattr(location, "longitude", None)
+    if isinstance(latitude, bool) or not isinstance(latitude, (int, float)):
+        return None
+    if isinstance(longitude, bool) or not isinstance(longitude, (int, float)):
+        return None
+    return Comp.Location(
+        lat=float(latitude),
+        lon=float(longitude),
+        title=title or "",
+        content=address or "",
+    )
+
+
+def _telegram_member_role(status: object) -> str:
+    value = str(getattr(status, "value", status) or "").strip().lower()
+    return {
+        "creator": "owner",
+        "group_owner": "owner",
+        "owner": "owner",
+        "administrator": "admin",
+        "admin": "admin",
+        "restricted": "member",
+        "member": "member",
+    }.get(value, "unknown")
+
+
+def _telegram_member_target(raw_message: object) -> tuple[int, int] | None:
+    """Extract the group chat and sender ids for a member-role lookup."""
     if raw_message is None:
         return None
-    for attr in ("chat_member", "my_chat_member"):
-        change = getattr(raw_message, attr, None)
-        new_member = (
-            getattr(change, "new_chat_member", None) if change is not None else None
-        )
-        status = getattr(new_member, "status", None)
-        if status is not None:
-            return str(getattr(status, "value", status))
-    return None
+    telegram_message = _telegram_message(cast(Update, raw_message))
+    if telegram_message is None:
+        return None
+    chat = getattr(telegram_message, "chat", None)
+    from_user = getattr(telegram_message, "from_user", None)
+    chat_id = getattr(chat, "id", None)
+    user_id = getattr(from_user, "id", None)
+    if type(chat_id) is not int or type(user_id) is not int:
+        return None
+    return chat_id, user_id
 
 
 class _TelegramPollingRequest(HTTPXRequest):
@@ -195,6 +231,8 @@ class TelegramPlatformAdapter(Platform):
     _MEDIA_GROUP_MAX_ITEMS = 10
     _MEDIA_GROUP_PROCESS_TIMEOUT = 60.0
     _UPDATE_REPLAY_CACHE_SIZE = 4096
+    _MEMBER_ROLE_CACHE_MAX_SIZE = 4096
+    _MEMBER_ROLE_TTL_SECONDS = 300.0
     _CALLBACK_BINDING_MAX_SIZE = 2048
     _CALLBACK_DEFAULT_TTL = 300.0
     _CALLBACK_MAX_TTL = 3600.0
@@ -280,6 +318,9 @@ class TelegramPlatformAdapter(Platform):
             OrderedDict()
         )
         self._forum_topic_names: dict[tuple[str, int | None], str] = {}
+        self._member_roles: OrderedDict[tuple[int, int], tuple[float, str]] = (
+            OrderedDict()
+        )
         self._build_application()
 
         # Media groups own their asyncio tasks. Command menu refresh intentionally
@@ -500,15 +541,19 @@ class TelegramPlatformAdapter(Platform):
                     button = item
                 elif isinstance(item, Mapping):
                     try:
-                        button = TelegramButton(item["text"], item["value"])
+                        button = TelegramButton(
+                            item["text"],
+                            value=item.get("value"),
+                            url=item.get("url"),
+                        )
                     except (KeyError, TypeError, ValueError) as exc:
                         raise OneBotActionValidationError(
-                            "Telegram buttons require text and value",
+                            "Telegram buttons require text and one of value or url",
                             action="send_interactive",
                         ) from exc
                 else:
                     raise OneBotActionValidationError(
-                        "Telegram buttons require text and value",
+                        "Telegram buttons require text and one of value or url",
                         action="send_interactive",
                     )
                 normalized_row.append(button)
@@ -658,6 +703,14 @@ class TelegramPlatformAdapter(Platform):
         for row in rows:
             keyboard_row: list[InlineKeyboardButton] = []
             for button in row:
+                if button.value is None:
+                    keyboard_row.append(
+                        InlineKeyboardButton(
+                            text=button.text,
+                            url=str(button.url),
+                        )
+                    )
+                    continue
                 token = self._new_callback_token()
                 if len(token.encode("utf-8")) > TELEGRAM_CALLBACK_DATA_LIMIT:
                     raise OneBotActionValidationError(
@@ -748,10 +801,13 @@ class TelegramPlatformAdapter(Platform):
         *,
         callback_id: str,
         text: str | None = None,
+        show_alert: bool = False,
     ) -> bool:
         payload: dict[str, Any] = {"callback_query_id": callback_id}
         if text:
             payload["text"] = text
+        if show_alert:
+            payload["show_alert"] = True
         try:
             await self.client.answer_callback_query(**payload)
         except asyncio.CancelledError:
@@ -1545,6 +1601,26 @@ class TelegramPlatformAdapter(Platform):
                 )
             )
             message.message.append(video)
+        elif telegram_message.venue:
+            venue = telegram_message.venue
+            location = getattr(venue, "location", None) or telegram_message.location
+            component = _telegram_location_component(
+                location,
+                title=getattr(venue, "title", None),
+                address=getattr(venue, "address", None),
+            )
+            if component is not None:
+                message.message.append(component)
+        elif telegram_message.location:
+            component = _telegram_location_component(telegram_message.location)
+            if component is not None:
+                message.message.append(component)
+        elif telegram_message.dice:
+            dice = telegram_message.dice
+            if isinstance(getattr(dice, "emoji", None), str) and isinstance(
+                getattr(dice, "value", None), int
+            ):
+                message.message.append(Comp.Dice())
         return True
 
     async def convert_message(
@@ -1900,17 +1976,56 @@ class TelegramPlatformAdapter(Platform):
             limiter=getattr(self, "_delivery_limiter", None),
         )
         if not event.is_private_chat():
-            status = _telegram_member_status(getattr(message, "raw_message", None))
-            if status == "restricted":
-                status = "member"
-            event.set_platform_member_role(
-                status if status is not None else "unknown",
-                source="adapter",
-            )
+            event.set_platform_member_role("unknown", source="adapter")
         return event
 
     async def handle_msg(self, message: AstrBotMessage) -> None:
-        self.commit_event(self.create_event(message))
+        event = self.create_event(message)
+        if not event.is_private_chat():
+            target = _telegram_member_target(getattr(message, "raw_message", None))
+            if target is not None:
+                role = await self._resolve_member_role(*target)
+                event.set_platform_member_role(
+                    role,
+                    source="adapter",
+                    ttl_seconds=int(self._MEMBER_ROLE_TTL_SECONDS),
+                )
+        self.commit_event(event)
+
+    async def _resolve_member_role(self, chat_id: int, user_id: int) -> str:
+        cache = getattr(self, "_member_roles", None)
+        if cache is None:
+            cache = OrderedDict()
+            self._member_roles = cache
+        key = (chat_id, user_id)
+        now = time.monotonic()
+        cached = cache.get(key)
+        if cached is not None:
+            expires_at, role = cached
+            if expires_at > now:
+                cache.move_to_end(key)
+                return role
+            cache.pop(key, None)
+        try:
+            member = await self.client.get_chat_member(
+                chat_id=chat_id,
+                user_id=user_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug(
+                "[Telegram] get_chat_member failed for chat %s: %s",
+                chat_id,
+                safe_error("", exc),
+            )
+            return "unknown"
+        role = _telegram_member_role(getattr(member, "status", None))
+        cache[key] = (now + self._MEMBER_ROLE_TTL_SECONDS, role)
+        cache.move_to_end(key)
+        while len(cache) > self._MEMBER_ROLE_CACHE_MAX_SIZE:
+            cache.popitem(last=False)
+        return role
 
     async def terminate(self) -> None:
         try:

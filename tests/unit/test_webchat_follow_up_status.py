@@ -152,6 +152,31 @@ async def test_default_reply_segmentation(reply: str, expected: list[str]):
 
 
 @pytest.mark.asyncio
+async def test_segmented_reply_with_multiple_capture_groups():
+    queue_manager = WebChatQueueManager()
+    event = _event("regex-groups", queue_manager)
+    event.set_result(
+        MessageEventResult()
+        .message("1、收到。2、你呢？还有一条")
+        .set_result_content_type(ResultContentType.LLM_RESULT)
+    )
+    context = _segmented_reply_context()
+    # The optional list marker belongs to the match but neither capture.
+    context.astrbot_config["platform_settings"]["segmented_reply"]["regex"] = (
+        r"(?:\d+、)?([^。！？]+)([。！？]|$)"
+    )
+    decorate = ResultDecorateStage()
+    await decorate.initialize(context)
+
+    async for _ in decorate.process(event):
+        pass
+
+    result = event.get_result()
+    assert result is not None
+    assert result.chain == [Plain("1、收到"), Plain("2、你呢？"), Plain("还有一条")]
+
+
+@pytest.mark.asyncio
 async def test_nonstream_reasoning_is_delivered_once_before_the_reply():
     queue_manager = WebChatQueueManager()
     event = _event("reasoning-request", queue_manager)

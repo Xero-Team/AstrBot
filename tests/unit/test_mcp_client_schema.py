@@ -1,5 +1,8 @@
 import copy
+import subprocess
+import sys
 from contextlib import AsyncExitStack
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,8 +21,71 @@ from astrbot.core.agent.mcp_client import (
     MCPToolNameAllocator,
     _normalize_mcp_input_schema,
 )
+from astrbot.core.agent.mcp_wire_types import mcp_dependency_error
 from astrbot.core.agent.tool import get_tool_id
 from astrbot.core.tools.function_tool_manager import FunctionToolManager
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_MCP_GATE_PROBE = """
+import asyncio
+import importlib.metadata
+import sys
+
+installed_version = {installed_version!r}
+expected = {expected!r}
+
+
+class _BlockMCP:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in {{"mcp", "mcp_types"}} or fullname.startswith(
+            ("mcp.", "mcp_types.")
+        ):
+            raise ModuleNotFoundError(f"blocked {{fullname}}")
+        return None
+
+
+sys.meta_path.insert(0, _BlockMCP())
+
+_original_version = importlib.metadata.version
+
+
+def _fake_version(name):
+    if name != "mcp":
+        return _original_version(name)
+    if installed_version is None:
+        raise importlib.metadata.PackageNotFoundError(name)
+    return installed_version
+
+
+importlib.metadata.version = _fake_version
+
+from astrbot.core.agent import mcp_client
+from astrbot.core.agent.mcp_wire_types import CallToolResult
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+from astrbot.dashboard.services.tools_service import ToolsService
+
+assert ToolLoopAgentRunner is not None
+assert FunctionToolExecutor is not None
+assert ToolsService is not None
+assert CallToolResult(content=[]).content == []
+assert mcp_client._MCP_DEPENDENCY_ERROR is not None
+assert expected in mcp_client._MCP_DEPENDENCY_ERROR
+
+try:
+    asyncio.run(
+        mcp_client.MCPClient().connect_to_server(
+            {{"command": "python"}}, "demo_server"
+        )
+    )
+except RuntimeError as exc:
+    assert expected in str(exc), str(exc)
+else:
+    raise AssertionError("connect_to_server did not raise the dependency gate")
+
+print("GATE_OK")
+"""
 
 
 class TestNormalizeMcpInputSchema:
@@ -442,22 +508,50 @@ async def test_catalog_subscription_limit_does_not_reconnect_healthy_client():
 
 @pytest.mark.parametrize("version", ["3.0.0", "1.9.0"])
 def test_mcp_dependency_error_rejects_unsupported_major(version):
-    message = mcp_client_module._mcp_dependency_error(version)
+    message = mcp_dependency_error(version)
 
     assert message is not None
     assert f"mcp {version}" in message
-    assert "mcp>=2.2.0,<3" in message
+    assert "mcp>=2.4.1,<3" in message
 
 
 def test_mcp_dependency_error_accepts_supported_major():
-    assert mcp_client_module._mcp_dependency_error("2.3.0") is None
+    assert mcp_dependency_error("2.3.0") is None
 
 
 def test_mcp_dependency_error_reports_missing_distribution():
-    message = mcp_client_module._mcp_dependency_error(None)
+    message = mcp_dependency_error(None)
 
     assert message is not None
     assert "not installed" in message
+
+
+@pytest.mark.parametrize(
+    ("installed_version", "expected"),
+    [
+        (None, "MCP Python SDK is not installed"),
+        ("1.9.0", "Unsupported MCP SDK version: mcp 1.9.0 is installed"),
+    ],
+)
+def test_unsupported_mcp_distribution_keeps_gate_importable(
+    installed_version, expected
+):
+    script = _MCP_GATE_PROBE.format(
+        installed_version=installed_version,
+        expected=expected,
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "GATE_OK" in result.stdout
 
 
 @pytest.mark.parametrize("version", ["3.0.0", "1.9.0"])
@@ -466,7 +560,7 @@ async def test_connect_to_server_rejects_unsupported_mcp_major(monkeypatch, vers
     monkeypatch.setattr(
         mcp_client_module,
         "_MCP_DEPENDENCY_ERROR",
-        mcp_client_module._mcp_dependency_error(version),
+        mcp_dependency_error(version),
     )
     client = mcp_client_module.MCPClient()
 

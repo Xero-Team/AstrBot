@@ -15,6 +15,8 @@ Open AstrBot Dashboard, click `Bots` in the left sidebar, click `+ Create Bot`, 
 - Bot Token: Token obtained after creating an App in Discord (see below)
 - Discord Proxy Address: If you need to use a proxy to access Discord, you can enter the proxy address here (optional)
 - Auto-register Plugin Commands as Discord Slash Commands: When checked, AstrBot automatically registers commands from installed plugins as Discord slash commands. Native AstrBot command groups become Discord subcommands, while string, integer, number, boolean, Enum, and Literal parameters from the command schema become named Discord options. Plugin lifecycle changes and command enablement, rename, or alias updates from Dashboard immediately rebuild slash commands. Discord supports at most a root command, a subcommand group, and a subcommand, so deeper AstrBot command groups are not registered. Commands that exceed Discord resource limits or use invalid option names fall back to one raw argument field.
+- Discord Activity Name: Optional status name displayed by the bot; leave empty to omit.
+- Allow Bot Messages: Optional; when enabled, AstrBot receives messages from other Discord bots (disabled by default).
 
 ## Native Slash Commands
 

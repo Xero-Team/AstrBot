@@ -419,10 +419,11 @@ class _FakeAnthropicStream:
 class _FakeAnthropicMessages:
     def __init__(self):
         self.create_calls = []
-        self.stream_calls = []
 
     async def create(self, **kwargs):
         self.create_calls.append(kwargs)
+        if kwargs.get("stream"):
+            return _FakeAnthropicStream(**kwargs)
         return Message(
             id="msg_fake",
             content=[TextBlock(type="text", text="Hello")],
@@ -433,10 +434,6 @@ class _FakeAnthropicMessages:
             type="message",
             usage=Usage(input_tokens=10, output_tokens=5),
         )
-
-    def stream(self, **kwargs):
-        self.stream_calls.append(kwargs)
-        return _FakeAnthropicStream(**kwargs)
 
 
 class _FakeAnthropicModels:
@@ -515,7 +512,9 @@ async def test_opencode_go_messages_stream_extra_headers(monkeypatch):
     provider = _make_go_messages(monkeypatch)
     async for _ in provider.text_chat_stream(prompt="hello", session_id="umo-1"):
         pass
-    assert provider.client.messages.stream_calls[0]["extra_headers"] == {
+    stream_call = provider.client.messages.create_calls[0]
+    assert stream_call["stream"] is True
+    assert stream_call["extra_headers"] == {
         "x-opencode-session": _hashed_session("umo-1"),
     }
 

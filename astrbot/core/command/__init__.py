@@ -2,9 +2,7 @@ from .binder import CommandBinder
 from .catalog import (
     CommandCatalog,
     CommandCatalogEntry,
-    CommandCatalogRegistration,
     CommandCatalogStore,
-    CommandGroupRegistration,
     build_command_catalog,
 )
 from .diagnostics import (
@@ -27,6 +25,10 @@ from .models import (
     SourceSpan,
     WordFragment,
     WordFragmentKind,
+)
+from .registrations import (
+    CommandCatalogRegistration,
+    CommandGroupRegistration,
 )
 from .schema import (
     CommandOptionSpec,

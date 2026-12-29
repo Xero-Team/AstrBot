@@ -135,7 +135,9 @@ export function validateDomainRule(rule: string): string | null {
       return 'Malformed IPv6 address rule.';
     }
   } else if ((rule.match(/:/g) || []).length === 1) {
-    [host, port] = rule.split(':');
+    const separator = rule.indexOf(':');
+    host = rule.slice(0, separator);
+    port = rule.slice(separator + 1);
   } else if ((rule.match(/:/g) || []).length > 1) {
     return isValidIpv6Literal(rule) ? null : 'Malformed IPv6 address rule.';
   }
@@ -230,7 +232,7 @@ export function validatePathRule(
   }
   let stripped = normalized;
   for (const match of normalized.matchAll(/\[([^\]]*)\]/g)) {
-    const content = match[1];
+    const content = match[1] ?? '';
     if (content.includes('[')) {
       return 'Filesystem glob rules contain nested `[`.';
     }

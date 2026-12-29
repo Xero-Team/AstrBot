@@ -111,10 +111,7 @@ import { useCommandActions } from '@/components/extension/componentPanel/composa
 import { useCommandFilters } from '@/components/extension/componentPanel/composables/useCommandFilters';
 import { useComponentData } from '@/components/extension/componentPanel/composables/useComponentData';
 import { useToolActions } from '@/components/extension/componentPanel/composables/useToolActions';
-import {
-  collectFolderAndChildrenIds,
-  useFolderManager,
-} from '@/components/folder/useFolderManager';
+import { collectFolderAndChildrenIds } from '@/components/folder/useFolderManager';
 import { useAuthStore } from '@/stores/auth';
 import { useCommonStore } from '@/stores/common';
 import { usePromptStore } from '@/stores/promptStore';
@@ -871,20 +868,6 @@ describe('coverage closeout', () => {
     api.toolApi.setParallelEnabled.mockRejectedValue(new Error('exec'));
     await tools.toggleParallelExecution(true, 'ok', 'err');
 
-    const manager = useFolderManager({
-      rootFolderName: 'Root',
-      operations: {
-        loadFolderTree: vi.fn().mockResolvedValue([]),
-        loadSubFolders: vi.fn().mockResolvedValue([]),
-        createFolder: vi.fn(),
-        updateFolder: vi.fn(),
-        deleteFolder: vi.fn(),
-      },
-    });
-    expect(manager.currentFolderName.value).toBe('Root');
-    manager.toggleFolderExpansion('child');
-    manager.toggleFolderExpansion('child');
-    expect(manager.expandedFolderIds.value).toEqual([]);
     const tree = [
       {
         folder_id: 'root',

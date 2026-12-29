@@ -53,11 +53,17 @@ class RuntimeServices:
     authorization: AuthorizationService | None = None
 
 
-async def create_runtime_services() -> RuntimeServices:
-    """Create runtime services after the process environment has been prepared."""
+async def create_runtime_services(*, reset_password: bool = False) -> RuntimeServices:
+    """Create runtime services after the process environment has been prepared.
+
+    Args:
+        reset_password: Rotate the stored dashboard password before startup.
+    """
     db: SQLiteDatabase | None = None
     try:
         config = AstrBotConfig()
+        if reset_password:
+            config.reset_dashboard_password()
         # configure_logger adjusts settings; GetLogger installs the output bridge.
         runtime_logger = LogManager.GetLogger("astrbot")
         LogManager.configure_logger(runtime_logger, config)
@@ -81,9 +87,8 @@ async def create_runtime_services() -> RuntimeServices:
         metrics = MetricsRuntime(db)
         totp_runtime_state = TotpRuntimeState()
 
-        # SharedPreferences starts a scheduler in its constructor.  Construct it
-        # only after the other factory steps that can fail, so a failed factory
-        # call never leaves an otherwise-unowned scheduler thread behind.
+        # Construct SharedPreferences after the other factory steps so a failed
+        # factory call never leaves an otherwise-unowned store behind.
         preferences = SharedPreferences(db_helper=db)
         return RuntimeServices(
             config=config,

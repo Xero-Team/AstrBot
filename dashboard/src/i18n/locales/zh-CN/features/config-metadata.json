@@ -449,6 +449,8 @@
         },
         "runtimeUnknown": "运行环境信息不可用。",
         "memberWarning": "普通成员已获得联网或整个环境访问权限。",
+        "mcpPluginScopeNotice": "“文件访问范围”只限制 AstrBot 内置的本地文件工具和代码执行工具。插件在 AstrBot 中运行，本地 MCP 服务器（stdio）以子进程运行，远端 MCP 工具（Streamable HTTP 或 SSE）在服务器上执行。本分支的“使用电脑能力”只提供本地运行环境，不会自动隔离插件或 MCP 服务器。",
+        "mcpPluginScopeNoticeAction": "请在“插件 → 管理行为 → 函数工具”中禁用不需要的插件和 MCP 工具，并逐一限制其余工具的调用权限。",
         "executionInactive": "未生效",
         "executionInactiveHelp": "查看未生效原因",
         "executionBlocked": "{role}已开启代码执行，但当前无法满足所配置的隔离限制。原因：{reason}",
@@ -464,7 +466,7 @@
           },
           "close": "关闭",
           "windowsSetupHint": "请保存配置并重启 AstrBot；如出现管理员授权提示，请允许以完成沙盒初始化。",
-          "isolationUnavailableNotice": "{reason}「工作区」的文件读写限制仍生效，但工作区代码执行与联网限制暂不可用。如需隔离执行，请配置本地隔离环境后重启 AstrBot，或改用第三方沙箱环境。",
+          "isolationUnavailableNotice": "{reason}「工作区」的文件读写限制仍生效，但工作区代码执行与联网限制暂不可用。如需隔离执行，请配置本地隔离环境后重启 AstrBot。",
           "errorDetails": "查看诊断详情",
           "setupHint": {
             "missing": "安装 {dependency} 以获得完整的本地隔离功能。",
@@ -1069,11 +1071,11 @@
       },
       "telegram_delivery_max_retries": {
         "description": "Telegram 限流最大重试次数",
-        "hint": "幂等的草稿、编辑和状态请求遇到 RetryAfter 时的最大重试次数，默认 2 次。普通发送和媒体不会自动重试。"
+        "hint": "幂等的草稿、编辑和状态请求遇到 RetryAfter 或临时网络错误时的最大重试次数，默认 2 次。普通发送和媒体不会自动重试。"
       },
       "telegram_delivery_retry_budget": {
         "description": "Telegram 限流重试预算",
-        "hint": "幂等请求处理 RetryAfter 的最长总等待时间，单位为秒，默认 10 秒。"
+        "hint": "幂等请求处理 RetryAfter 或临时网络错误的最长总等待时间，单位为秒，默认 10 秒。"
       },
       "telegram_file_base_url": {
         "description": "Telegram 文件 API 基础 URL",
@@ -1276,7 +1278,7 @@
         },
         "empty_mention_waiting": {
           "description": "只打指令前缀是否触发等待",
-          "hint": "当发送一条只有指令前缀的消息时，是否在接下来的 1 分钟内保持唤醒状态等待用户的第二条消息。"
+          "hint": "当发送一条只有指令前缀的消息时，是否在接下来的 1 分钟内保持唤醒状态等待用户的第二条消息。单独的前缀不会当成空提示词发给模型；llm_access 为 off 时不等待也不请求模型，为 prefix 时只有该前缀同时命中 llm_access.prefixes 才会发送礼貌询问，为 open 时不做前缀检查直接问候。"
         },
         "onebot_forward": {
           "expand_on_ingress": {

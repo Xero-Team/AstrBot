@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -189,10 +190,15 @@ def check_openapi(paths: list[str], report: Report) -> None:
         report.error("openapi", f"{OPENAPI_PUBLIC} changed without {OPENAPI_SPEC}")
 
 
-def pyproject_runtime_deps_changed(patch: str) -> bool:
-    """Return whether a pyproject.toml patch touches runtime dependencies."""
-    if not patch:
-        return False
+def _iter_changed_pyproject_lines(patch: str) -> Iterator[tuple[str, str]]:
+    """Yield ``(section, changed line)`` pairs from a pyproject.toml patch.
+
+    Args:
+        patch: Unified diff hunk text for pyproject.toml.
+
+    Yields:
+        The section header in effect and the stripped added or removed line.
+    """
     section = ""
     for line in patch.splitlines():
         if line.startswith("@@"):
@@ -204,10 +210,32 @@ def pyproject_runtime_deps_changed(patch: str) -> bool:
             continue
         if not line.startswith(("+", "-")) or line.startswith(("+++", "---")):
             continue
+        yield section, stripped
+
+
+def pyproject_runtime_deps_changed(patch: str) -> bool:
+    """Return whether a pyproject.toml patch touches runtime dependencies."""
+    for section, stripped in _iter_changed_pyproject_lines(patch):
         if section == "[project]" and re.search(r"\bdependencies\s*=\s*\[", stripped):
             return True
         if (
             section.startswith("[project.optional-dependencies]")
+            and stripped
+            and not stripped.startswith("#")
+        ):
+            return True
+    return False
+
+
+def pyproject_dependencies_changed(patch: str) -> bool:
+    """Return whether a pyproject.toml patch touches dependency declarations."""
+    for section, stripped in _iter_changed_pyproject_lines(patch):
+        if section == "[project]" and re.search(r"\bdependencies\s*=\s*\[", stripped):
+            return True
+        if (
+            section.startswith(
+                ("[project.optional-dependencies]", "[dependency-groups]")
+            )
             and stripped
             and not stripped.startswith("#")
         ):
@@ -222,9 +250,12 @@ def check_dependencies(files: list[dict[str, Any]], report: Report) -> None:
     }
     if "pyproject.toml" not in changed:
         return
-    if "uv.lock" not in changed:
-        report.error("dependencies", "pyproject.toml changes must update uv.lock")
-    if pyproject_runtime_deps_changed(changed["pyproject.toml"]):
+    patch = changed["pyproject.toml"]
+    if pyproject_dependencies_changed(patch) and "uv.lock" not in changed:
+        report.error(
+            "dependencies", "dependency changes in pyproject.toml must update uv.lock"
+        )
+    if pyproject_runtime_deps_changed(patch):
         if "requirements.txt" not in changed:
             report.error(
                 "dependencies",

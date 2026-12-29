@@ -57,12 +57,14 @@ export const knowledgeApi = {
     );
   },
   uploadDocument(kbId: string, formData: FormData) {
+    // Generated schema only models a single `file` field while the endpoint
+    // accepts repeated `file*` multipart fields, so the dynamic form record is
+    // passed through as-is.
+    const body = generatedFormData(formData) as KnowledgeDocumentUploadRequest;
     return typed<OpenConfig>(
       openApiV1.uploadKnowledgeDocument({
         path: { kb_id: kbId },
-        body: generatedFormData(
-          formData,
-        ) as unknown as KnowledgeDocumentUploadRequest,
+        body,
       }),
     );
   },

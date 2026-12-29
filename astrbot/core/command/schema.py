@@ -5,7 +5,7 @@ import typing
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 from .diagnostics import CommandDiagnostic, CommandError, CommandErrorCode
 from .models import SourceSpan
@@ -117,14 +117,15 @@ def _unwrap_annotated(annotation: Any) -> tuple[Any, CommandOptionSpec | None]:
 
 def _compile_type(
     name: str, annotation: Any, default: Any
-) -> tuple[Any, str, bool, tuple[Any, ...], type]:
+) -> tuple[Any, str, bool, tuple[Any, ...], type[Any]]:
     optional = False
     literals: tuple[Any, ...] = ()
+    value_type: Any
     if annotation is inspect.Parameter.empty:
         value_type = (
             str
             if default is inspect.Parameter.empty or default is None
-            else type(default)
+            else cast(type[Any], type(default))
         )
     else:
         value_type = annotation
@@ -145,10 +146,10 @@ def _compile_type(
             type(item) not in (str, int, float, bool) for item in literals
         ):
             raise _schema_error(f"parameter '{name}' has unsupported Literal values")
-        literal_types = {type(item) for item in literals}
+        literal_types: set[type[Any]] = {type(item) for item in literals}
         if len(literal_types) != 1:
             raise _schema_error(f"parameter '{name}' must use one Literal value type")
-        value_type = type(literals[0])
+        value_type = cast(type[Any], type(literals[0]))
         display = "Literal[" + ", ".join(repr(item) for item in literals) + "]"
         return value_type, display, optional, literals, value_type
 
@@ -159,7 +160,7 @@ def _compile_type(
         members = tuple(value_type)
         if not members:
             raise _schema_error(f"parameter '{name}' cannot use an empty Enum")
-        member_types = {type(member.value) for member in members}
+        member_types: set[type[Any]] = {type(member.value) for member in members}
         if len(member_types) != 1:
             raise _schema_error(f"parameter '{name}' must use one Enum value type")
         input_type = member_types.pop()

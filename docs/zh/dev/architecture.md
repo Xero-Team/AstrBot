@@ -192,7 +192,9 @@ Mixin 通过带类型的 `store_session(self)` 助手获取会话，不直接持
 
 `/work <任务内容>` 有意使用贪婪文本参数，而非动词子命令，作为工作循环的显式入口。它仍使用原生指令 schema、`session.read` 授权和 `builtin_commands:work` 标识。内置 handler 通过延迟加载的 `astrbot.api.btw_work_loop_enabled` 查询启用状态，并将同一事件继续交给 `ProcessStage` 与 `ConversationLoop`。
 
-空参数的 `/work` 与 `/work status` 通过 `astrbot.api.btw_work_latest_status` 查询最新任务。`ProcessStage` 完成初始化后按配置 ID 注册会话管理器，关闭时仅移除属于自身的注册。查询同时限定事件的配置和 UMO，不回退到其他配置，也不跨重载持久化。
+空参数的 `/work` 与 `/work status` 通过 `astrbot.api.btw_work_latest_snapshot` 查询最新任务，查询前先按事件配置检查 `astrbot.api.btw_enabled`。Dashboard 的工作会话路由在读取注册表前使用同一配置门控。`ProcessStage` 完成初始化后按配置 ID 注册会话管理器，关闭时仅移除属于自身的注册。查询同时限定事件的配置和 UMO，不回退到其他配置，也不跨重载持久化。
+
+默认关闭的 BTW 包不会进入未启用 BTW 的启动与 Dashboard 装配路径：导入内置指令模块或 Dashboard API 路由都不会加载 `astrbot.core.agent.btw*`。指令与路由代码在配置门控通过后才解析 BTW，与默认 Agent 路径保持一致。
 
 核心 Agent 运行时位于 `astrbot/core/agent/`，主 Agent 的组装位于 `astrbot/core/astr_agent_runtime/main_agent/` 包，共享媒体辅助函数位于 `astrbot/core/agent_media.py`。Provider 抽象位于 `astrbot/core/provider/`；OpenAI、Anthropic、Gemini 等具体实现位于 `provider/sources/`，并通过 `provider_modules.py` 延迟注册。Dify、Coze、DashScope 和 DeerFlow 属于 `astrbot/core/agent/runners/` 下的外部 Agent Runner，不是普通模型 Provider。
 
@@ -349,7 +351,7 @@ guest:<id>
 
 API Key 只认显式 capability，运行时不再把 `*` 或 `NULL` scope 扩权。历史 `NULL` 按冻结的 `DEFAULT_API_KEY_SCOPES` 解释，但高风险动作对 API Key 一律拒绝。API Key 不能访问 `system` scope，也不能进入数据文件管理器。capability 写入由 `ApiKeyStore.upsert_capability()` 独占，作用域键在持久化前归一化为非空 sentinel。完整 Dashboard 授权契约在 `openspec/openapi-v1.yaml`；公开 `docs/public/openapi.json` 只包含 API Key 面向路径。授权表的当前状态与审计分离见[主 SQLite 库](#主-sqlite-库)。
 
-平台成员事实只从入站载荷归一化：NapCat/aiocqhttp 使用群消息 `sender.role`；Discord 使用消息上的 `guild.owner_id` 与 `administrator`；Telegram 仅在已带 `status` 时映射；Misskey 仅在房间 owner 匹配时映射。Lark、DingTalk、Kook、Slack、Mattermost、Satori 保持 `member`/`unknown`。QQ 官方、微信公众号、企业微信、个微、Line 和 WebChat 不从平台事实提升。
+平台成员事实只从入站载荷归一化：NapCat/aiocqhttp 使用群消息 `sender.role`；Discord 使用消息上的 `guild.owner_id` 与 `administrator`；Telegram 通过有界 300 秒缓存调用 `get_chat_member` 解析群消息发送者；Misskey 仅在房间 owner 匹配时映射。Lark、DingTalk、Kook、Slack、Mattermost、Satori 保持 `member`/`unknown`。QQ 官方、微信公众号、企业微信、个微、Line 和 WebChat 不从平台事实提升。
 
 使用说明见 [授权管理](/use/authorization)。插件过滤器示例见[接收消息事件](/dev/star/guides/listen-message-event#权限与动作)。
 

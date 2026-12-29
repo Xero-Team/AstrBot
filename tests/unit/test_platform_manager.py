@@ -12,6 +12,7 @@ from astrbot.core.platform import Platform, PlatformMetadata, discovery
 from astrbot.core.platform.catalog import PlatformAdapterDescriptor, PlatformCatalog
 from astrbot.core.platform.manager import PlatformManager
 from astrbot.core.platform.message_session import MessageSession
+from astrbot.core.platform.platform import StatefulPlatform
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.star.star import PluginRegistry
 from astrbot.core.star.star_handler import HandlerRegistry
@@ -1600,3 +1601,96 @@ async def test_task_wrapper_marks_platform_stopped_on_normal_return():
     await manager._task_wrapper(asyncio.create_task(_finish()), platform)
 
     assert platform.status is PlatformStatus.STOPPED
+
+
+class _StatefulFakeAdapter(StatefulPlatform[dict[str, object]]):
+    def __init__(
+        self,
+        platform_config: dict,
+        platform_settings: dict,
+        event_queue: asyncio.Queue,
+    ) -> None:
+        super().__init__(platform_config, event_queue)
+        del platform_settings
+
+    async def _run(self) -> None:
+        return None
+
+    def run(self) -> Coroutine[Any, Any, None]:
+        return self._run()
+
+    def meta(self) -> PlatformMetadata:
+        return PlatformMetadata(
+            name="stateful-fake",
+            description="stateful fake",
+            id=self.config.get("id", "stateful-fake"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_stateful_platform_state_persistence_rejects_replaced_owners(
+    monkeypatch,
+):
+    account = {
+        "enable": True,
+        "id": "weixin-test",
+        "type": "stateful-fake",
+        "weixin_oc_token": "old-token",
+    }
+    other = {"enable": True, "id": "other", "type": "stateful-fake"}
+    config = _ConfigWithAsyncSave(
+        {"platform": [other, account], "platform_settings": {}}
+    )
+    manager = PlatformManager(
+        config,
+        asyncio.Queue(),
+        WebChatQueueManager(),
+        PlatformCatalog(),
+        *_make_registries(),
+        metrics=_make_metrics(),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.platform.manager.discover_platform_adapter",
+        lambda _adapter_type, _catalog: _StatefulFakeAdapter,
+    )
+    monkeypatch.setattr(manager, "_start_platform_task", MagicMock())
+
+    await manager.load_platform(account)
+    adapter = manager._inst_map["weixin-test"]["inst"]
+    assert isinstance(adapter, _StatefulFakeAdapter)
+    assert adapter.persist_state is not None
+
+    assert await adapter.persist_state({"weixin_oc_token": "new-token"}) is True
+    assert account["weixin_oc_token"] == "new-token"
+    config.save_config_async.assert_awaited_once_with()
+
+    # A failed save reverts the keys this write still owns.
+    async def fail_save() -> bool:
+        return False
+
+    config.save_config_async.side_effect = fail_save
+    assert await adapter.persist_state({"weixin_oc_token": "rejected-token"}) is False
+    assert account["weixin_oc_token"] == "new-token"
+
+    # A reloaded adapter revokes the old instance's write access.
+    replacement = _StatefulFakeAdapter(account, {}, asyncio.Queue())
+    manager._inst_map["weixin-test"] = {
+        "inst": replacement,
+        "client_id": replacement.client_self_id,
+    }
+    config.save_config_async.side_effect = None
+    config.save_config_async.reset_mock()
+    assert await adapter.persist_state({"weixin_oc_token": "stale-token"}) is False
+    assert account["weixin_oc_token"] == "new-token"
+    config.save_config_async.assert_not_awaited()
+
+    # Dashboard updates replace the config row before terminating the old adapter.
+    manager._inst_map["weixin-test"] = {
+        "inst": adapter,
+        "client_id": adapter.client_self_id,
+    }
+    replacement_row = {**account, "weixin_oc_token": "dashboard-token"}
+    config["platform"][1] = replacement_row
+    assert await adapter.persist_state({"weixin_oc_token": "stale-token"}) is False
+    assert replacement_row["weixin_oc_token"] == "dashboard-token"
+    config.save_config_async.assert_not_awaited()

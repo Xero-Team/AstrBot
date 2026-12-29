@@ -619,6 +619,20 @@ DEFAULT_AGENT_PATHS = (
     ROOT / "astrbot" / "core" / "tools" / "work_tools.py",
 )
 
+STARTUP_ASSEMBLY_MODULES = (
+    "astrbot.builtin_stars.builtin_commands.main",
+    "astrbot.dashboard.api.router",
+)
+
+STARTUP_ASSEMBLY_PATHS = (
+    ROOT / "astrbot" / "builtin_stars" / "builtin_commands" / "main.py",
+    ROOT / "astrbot" / "builtin_stars" / "builtin_commands" / "commands" / "work.py",
+    ROOT / "astrbot" / "dashboard" / "api" / "router.py",
+    ROOT / "astrbot" / "dashboard" / "api" / "btw.py",
+    ROOT / "astrbot" / "dashboard" / "api" / "coding_cli.py",
+    ROOT / "astrbot" / "dashboard" / "services" / "btw_service.py",
+)
+
 
 def _is_type_checking_guard(test: ast.expr) -> bool:
     """Return whether an ``if`` test is the standard TYPE_CHECKING guard."""
@@ -726,6 +740,37 @@ def test_importing_the_default_agent_does_not_load_btw() -> None:
             "for module in modules: importlib.import_module(module)",
             "from astrbot.core.tools.function_tool_manager import FunctionToolManager",
             "FunctionToolManager().iter_builtin_tools()",
+            "loaded = [",
+            "    name",
+            "    for name in sys.modules",
+            "    if name == 'astrbot.core.agent.btw'",
+            "    or name.startswith('astrbot.core.agent.btw.')",
+            "]",
+            "assert not loaded, loaded",
+            "",
+        ]
+    )
+    subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True)
+
+
+def test_startup_assembly_does_not_import_btw_at_module_scope() -> None:
+    """The opt-in BTW package stays off the startup and Dashboard import path."""
+    for path in STARTUP_ASSEMBLY_PATHS:
+        imports = _module_scope_imports(path)
+        assert not any(
+            _is_module_or_child(module, "astrbot.core.agent.btw") for module in imports
+        ), path.relative_to(ROOT)
+
+
+def test_importing_startup_assembly_does_not_load_btw() -> None:
+    """A BTW-disabled process imports commands and assembles Dashboard routes."""
+    code = "\n".join(
+        [
+            "import importlib",
+            "import sys",
+            f"modules = {STARTUP_ASSEMBLY_MODULES!r}",
+            "for module in modules: importlib.import_module(module)",
+            "importlib.import_module('astrbot.dashboard.api.router').build_api_router()",
             "loaded = [",
             "    name",
             "    for name in sys.modules",

@@ -3,12 +3,12 @@ import io
 import os
 from dataclasses import replace
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
 
 from pydantic import Field
 from pydantic.dataclasses import dataclass
 
 import astrbot.core.message.components as Comp
+from astrbot import logger
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
@@ -185,7 +185,8 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                     if ws_candidate.is_file() and ws_candidate.is_relative_to(ws_path):
                         return str(ws_candidate), False
                 except Exception:
-                    pass
+                    # A workspace lookup failure falls through to host paths.
+                    logger.debug("Workspace path lookup failed", exc_info=True)
         else:
             local_candidate = Path(path).expanduser().resolve(strict=False)
             if local_candidate.is_file():
@@ -247,8 +248,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
             return Comp.Record.fromURL(url=url)
         if component_type == "video":
             return Comp.Video.fromURL(url=url)
-        name = os.path.basename(unquote(urlsplit(url).path)) or "file"
-        return Comp.File(name=name, url=url)
+        return Comp.File.fromURL(url=url)
 
     async def call(
         self, context: ContextWrapper[AstrAgentContext], **kwargs

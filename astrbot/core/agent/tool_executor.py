@@ -1,8 +1,7 @@
 from collections.abc import AsyncGenerator
 from typing import Any
 
-import mcp
-
+from .mcp_wire_types import CallToolResult
 from .run_context import ContextWrapper
 from .tool import FunctionTool
 
@@ -14,4 +13,4 @@ class BaseFunctionToolExecutor[TContext]:
         tool: FunctionTool,
         run_context: ContextWrapper[TContext],
         **tool_args: Any,
-    ) -> AsyncGenerator[Any | mcp.types.CallToolResult]: ...
+    ) -> AsyncGenerator[Any | CallToolResult]: ...

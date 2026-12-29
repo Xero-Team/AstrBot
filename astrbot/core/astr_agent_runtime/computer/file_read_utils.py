@@ -9,9 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-import mcp
-
 from astrbot.core.agent.context.token_counter import EstimateTokenCounter
+from astrbot.core.agent.mcp_wire_types import CallToolResult, ImageContent
 from astrbot.core.agent.message import Message
 from astrbot.core.agent.tool import ToolExecResult
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
@@ -819,9 +818,9 @@ async def read_file_tool_result(
         compressed_base64_data = str(compressed_payload.get("base64", "") or "")
         if not compressed_base64_data:
             return "Error reading file: compressed image payload is empty."
-        return mcp.types.CallToolResult(
+        return CallToolResult(
             content=[
-                mcp.types.ImageContent(
+                ImageContent(
                     type="image",
                     data=compressed_base64_data,
                     mime_type=str(

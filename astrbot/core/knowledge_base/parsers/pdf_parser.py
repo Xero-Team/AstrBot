@@ -6,6 +6,7 @@
 import io
 from typing import TYPE_CHECKING
 
+from astrbot import logger
 from astrbot.core.knowledge_base.parsers.base import (
     BaseParser,
     MediaItem,
@@ -124,7 +125,11 @@ class PDFParser(BaseParser):
                 media_items.extend(page_media_items)
             except Exception:
                 # 页面处理失败不影响其他页面
-                pass
+                logger.debug(
+                    "Failed to extract media from PDF page %s",
+                    page_num,
+                    exc_info=True,
+                )
 
         full_text = "\n\n".join(text_parts)
         return ParseResult(text=full_text, media=media_items)

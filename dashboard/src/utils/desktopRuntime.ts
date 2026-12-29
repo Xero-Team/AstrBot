@@ -1,3 +1,4 @@
+import { logger } from '@/utils/logger';
 export type DesktopRuntimeInfo = {
   bridge: Window['astrbotDesktop'] | undefined;
   hasDesktopRuntimeProbe: boolean;
@@ -21,10 +22,7 @@ export async function getDesktopRuntimeInfo(): Promise<DesktopRuntimeInfo> {
       isDesktopRuntime =
         isDesktopRuntime || Boolean(await bridge.isDesktopRuntime());
     } catch (error) {
-      console.warn(
-        '[desktop-runtime] Failed to detect desktop runtime.',
-        error,
-      );
+      logger.warn('[desktop-runtime] Failed to detect desktop runtime.', error);
     }
   }
 

@@ -10,8 +10,6 @@ from contextlib import aclosing
 from copy import copy
 from dataclasses import replace
 
-import mcp
-
 from astrbot import logger
 from astrbot.core.agent.handoff import HandoffTool
 from astrbot.core.agent.llm_types import ProviderRequest
@@ -25,6 +23,7 @@ from astrbot.core.agent.loop_policy import (
     work_loop_is_read_only,
 )
 from astrbot.core.agent.mcp_client import MCPTool
+from astrbot.core.agent.mcp_wire_types import CallToolResult, TextContent
 from astrbot.core.agent.message import Message
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolSet
@@ -233,19 +232,17 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             **kwargs: 函数调用的参数。
 
         Returns:
-            AsyncGenerator[None | mcp.types.CallToolResult, None]
+            AsyncGenerator[None | CallToolResult, None]
 
         """
         if permission_error := await cls._authorize_execution(tool, run_context):
-            yield mcp.types.CallToolResult(
-                content=[mcp.types.TextContent(type="text", text=permission_error)]
+            yield CallToolResult(
+                content=[TextContent(type="text", text=permission_error)]
             )
             return
 
         if blocked := cls._loop_policy_error(tool, run_context):
-            yield mcp.types.CallToolResult(
-                content=[mcp.types.TextContent(type="text", text=blocked)]
-            )
+            yield CallToolResult(content=[TextContent(type="text", text=blocked)])
             return
 
         if isinstance(tool, HandoffTool):
@@ -301,11 +298,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 name=f"background_tool:{tool.name}",
             )
             registry.register_background_task(event, task)
-            text_content = mcp.types.TextContent(
+            text_content = TextContent(
                 type="text",
                 text=f"Background task submitted. task_id={task_id}",
             )
-            yield mcp.types.CallToolResult(content=[text_content])
+            yield CallToolResult(content=[text_content])
 
             return
         else:
@@ -554,9 +551,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             tool_call_timeout=run_context.tool_call_timeout,
             stream=stream,
         )
-        yield mcp.types.CallToolResult(
+        yield CallToolResult(
             content=[
-                mcp.types.TextContent(
+                TextContent(
                     type="text",
                     text=llm_resp.completion_text or "",
                 )
@@ -607,7 +604,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         )
         registry.register_background_task(event, task)
 
-        text_content = mcp.types.TextContent(
+        text_content = TextContent(
             type="text",
             text=(
                 f"Background task dedicated to subagent '{tool.agent.name}' submitted. task_id={task_id}. "
@@ -615,7 +612,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 f"You will be notified when it finishes."
             ),
         )
-        yield mcp.types.CallToolResult(content=[text_content])
+        yield CallToolResult(content=[text_content])
 
     @classmethod
     async def _do_handoff_background(
@@ -639,9 +636,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 image_urls_prepared=True,
                 **tool_args,
             ):
-                if isinstance(r, mcp.types.CallToolResult):
+                if isinstance(r, CallToolResult):
                     for content in r.content:
-                        if isinstance(content, mcp.types.TextContent):
+                        if isinstance(content, TextContent):
                             result_text += content.text + "\n"
         except Exception as e:
             result_text = (
@@ -680,9 +677,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 tool, run_context, tool_call_timeout=3600, **tool_args
             ):
                 # collect results, currently we just collect the text results
-                if isinstance(r, mcp.types.CallToolResult):
+                if isinstance(r, CallToolResult):
                     for content in r.content:
-                        if isinstance(content, mcp.types.TextContent):
+                        if isinstance(content, TextContent):
                             result_text += content.text + "\n"
         except Exception as e:
             result_text = (
@@ -957,14 +954,14 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                             timeout=effective_timeout,
                         )
                     if resp is not None:
-                        if isinstance(resp, mcp.types.CallToolResult):
+                        if isinstance(resp, CallToolResult):
                             yield resp
                         else:
-                            text_content = mcp.types.TextContent(
+                            text_content = TextContent(
                                 type="text",
                                 text=str(resp),
                             )
-                            yield mcp.types.CallToolResult(content=[text_content])
+                            yield CallToolResult(content=[text_content])
                     else:
                         # Tools may send a direct message and return ``None``.  If
                         # they did not produce a direct result either, still emit a
@@ -987,11 +984,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                                         safe_error("", e),
                                     )
                         if not direct_result_sent:
-                            yield mcp.types.CallToolResult(
+                            yield CallToolResult(
                                 content=[
-                                    mcp.types.TextContent(
-                                        type="text", text="工具没有返回内容"
-                                    )
+                                    TextContent(type="text", text="工具没有返回内容")
                                 ]
                             )
                 except TimeoutError:

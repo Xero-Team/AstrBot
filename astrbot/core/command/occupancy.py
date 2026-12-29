@@ -1,10 +1,34 @@
 """Path-level occupancy for exclusive public command names."""
 
+from __future__ import annotations
+
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Protocol
 
-from .catalog import CommandCatalogRegistration, CommandGroupRegistration
+from .registrations import (
+    CommandCatalogRegistration,
+    CommandGroupRegistration,
+)
+
+
+class _CatalogEntryView(Protocol):
+    @property
+    def handler_id(self) -> str: ...
+
+
+class _CatalogView(Protocol):
+    @property
+    def commands(
+        self,
+    ) -> Mapping[tuple[str, ...], tuple[_CatalogEntryView, ...]]: ...
+
+    @property
+    def groups(self) -> frozenset[tuple[str, ...]]: ...
+
+    @property
+    def group_owners(self) -> Mapping[tuple[str, ...], str]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +42,7 @@ class OccupancyConflict:
 LLM_PREFIX_OCCUPIED = "llm_prefix_occupied"
 
 
-def collect_command_roots(catalog) -> dict[str, str]:
+def collect_command_roots(catalog: _CatalogView) -> dict[str, str]:
     """Map command-root tokens to one occupying handler id.
 
     Args:
@@ -41,10 +65,10 @@ def collect_command_roots(catalog) -> dict[str, str]:
 def llm_prefix_conflict(
     prefixes: list[str] | tuple[str, ...],
     command_prefixes: list[str] | tuple[str, ...],
-    command_roots: dict[str, str],
+    command_roots: Mapping[str, str],
     *,
     config_id: str,
-) -> dict | None:
+) -> dict[str, str] | None:
     """Return a conflict payload when an LLM prefix occupies a command root.
 
     Args:

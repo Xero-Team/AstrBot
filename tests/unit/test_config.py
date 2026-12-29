@@ -474,10 +474,10 @@ class TestAstrBotConfigLoad:
         assert first["dashboard"]["pbkdf2_password"] == stored_pbkdf2_password
         assert second["dashboard"]["pbkdf2_password"] == stored_pbkdf2_password
 
-    def test_reset_dashboard_password_env_rotates_existing_password(
+    def test_reset_dashboard_password_rotates_existing_password(
         self, temp_config_path, monkeypatch
     ):
-        """Test startup reset flag rotates an already configured dashboard password."""
+        """An explicit startup reset rotates an already configured password."""
         old_password = "OldPassword123"
         default_config = {
             "dashboard": {
@@ -505,12 +505,19 @@ class TestAstrBotConfigLoad:
             config_path=temp_config_path,
             default_config=default_config,
         )
+        # An ordinary configuration load ignores and preserves the launch flag.
+        assert os.environ["ASTRBOT_RESET_DASHBOARD_PASSWORD"] == "1"
+        assert verify_dashboard_password(
+            config["dashboard"]["pbkdf2_password"], old_password
+        )
+        assert getattr(config, "_generated_dashboard_password", None) is None
+
+        config.reset_dashboard_password()
         generated_password = getattr(config, "_generated_dashboard_password", None)
 
         assert isinstance(generated_password, str)
         assert config["dashboard"]["password_change_required"] is True
         assert config["dashboard"]["password_storage_upgraded"] is True
-        assert "ASTRBOT_RESET_DASHBOARD_PASSWORD" not in os.environ
         assert verify_dashboard_password(
             config["dashboard"]["pbkdf2_password"], generated_password
         )
@@ -518,6 +525,51 @@ class TestAstrBotConfigLoad:
             config["dashboard"]["pbkdf2_password"], old_password
         )
         assert config["dashboard"]["password"] == ""
+
+        reloaded = AstrBotConfig(
+            config_path=temp_config_path,
+            default_config=default_config,
+        )
+        assert verify_dashboard_password(
+            reloaded["dashboard"]["pbkdf2_password"], generated_password
+        )
+
+    def test_reset_dashboard_password_reuses_first_deploy_password(
+        self, temp_config_path, monkeypatch
+    ):
+        """A first deployment keeps the password generated during config load."""
+        default_config = {
+            "dashboard": {
+                "username": "astrbot",
+                "password": "",
+                "pbkdf2_password": "",
+            },
+        }
+        monkeypatch.setenv("ASTRBOT_DASHBOARD_INITIAL_PASSWORD", "OriginalPassword123")
+        config = AstrBotConfig(
+            config_path=temp_config_path,
+            default_config=default_config,
+        )
+        monkeypatch.setenv(
+            "ASTRBOT_DASHBOARD_INITIAL_PASSWORD", "ReplacementPassword123"
+        )
+
+        config.reset_dashboard_password()
+
+        assert config._generated_dashboard_password == "OriginalPassword123"
+        assert verify_dashboard_password(
+            config["dashboard"]["pbkdf2_password"], "OriginalPassword123"
+        )
+
+        second = AstrBotConfig(
+            config_path=temp_config_path,
+            default_config=default_config,
+        )
+        second.reset_dashboard_password()
+        assert second._generated_dashboard_password == "ReplacementPassword123"
+        assert verify_dashboard_password(
+            second["dashboard"]["pbkdf2_password"], "ReplacementPassword123"
+        )
 
     def test_legacy_md5_config_is_rotated_to_generated_pbkdf2(self, temp_config_path):
         """Test an MD5-only config is rotated to a generated PBKDF2 password."""

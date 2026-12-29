@@ -191,6 +191,15 @@
       {{ tm('memberWarning') }}
     </v-alert>
     <v-alert
+      type="info"
+      variant="tonal"
+      density="compact"
+      class="isolation-alert"
+    >
+      <div>{{ tm('mcpPluginScopeNotice') }}</div>
+      <div class="mt-2 text-body-2">{{ tm('mcpPluginScopeNoticeAction') }}</div>
+    </v-alert>
+    <v-alert
       v-if="hasNativePolicy"
       type="warning"
       variant="tonal"
@@ -383,6 +392,7 @@ import {
   isNativePolicy,
   requiresSandbox,
 } from '@/utils/localPermissionRules';
+import { logger } from '@/utils/logger';
 
 export const localPermissionDefaults: Record<
   'member' | 'admin',
@@ -590,7 +600,7 @@ onMounted(async () => {
     const response = await statsApi.version();
     runtime.value = response.data?.data?.runtime ?? null;
   } catch (error) {
-    console.warn('Failed to load runtime information:', error);
+    logger.warn('Failed to load runtime information:', error);
   } finally {
     runtimeLoading.value = false;
   }

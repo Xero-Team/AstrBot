@@ -422,30 +422,6 @@ class DocumentStorage:
             )
             return {row[0] for row in result.fetchall() if row[0]}
 
-    async def update_document_by_doc_id(self, doc_id: str, new_text: str) -> None:
-        """Update a document by its doc_id.
-
-        Args:
-            doc_id (str): The doc_id.
-            new_text (str): The new text to update the document with.
-
-        """
-        assert self.engine is not None, "Database connection is not initialized."
-
-        async with self.get_session() as session, session.begin():
-            query = select(Document).where(col(Document.doc_id) == doc_id)
-            result = await session.execute(query)
-            document = result.scalar_one_or_none()
-
-            if document:
-                if document.id is not None:
-                    await self._delete_fts_row(session, int(document.id), document.text)
-                document.text = new_text
-                document.updated_at = datetime.now()
-                session.add(document)
-                if document.id is not None:
-                    await self._insert_fts_row(session, int(document.id), new_text)
-
     async def delete_documents(self, metadata_filters: dict) -> None:
         """Delete documents by their metadata filters.
 

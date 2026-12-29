@@ -2,14 +2,16 @@
 
 ## Supported Message Types
 
-| Message Type | Receive Support | Send Support | Notes                                     |
-| ------------ | --------------- | ------------ | ----------------------------------------- |
-| Text         | Yes             | Yes          |                                           |
-| Image        | Yes             | Yes          |                                           |
-| Animation    | Yes             | Yes          | GIF/animation media is sent individually. |
-| Voice        | Yes             | Yes          |                                           |
-| Video        | Yes             | Yes          |                                           |
-| File         | Yes             | Yes          |                                           |
+| Message Type | Receive Support | Send Support | Notes                                                                  |
+| ------------ | --------------- | ------------ | ---------------------------------------------------------------------- |
+| Text         | Yes             | Yes          |                                                                        |
+| Image        | Yes             | Yes          |                                                                        |
+| Animation    | Yes             | Yes          | GIF/animation media is sent individually.                              |
+| Voice        | Yes             | Yes          |                                                                        |
+| Video        | Yes             | Yes          |                                                                        |
+| File         | Yes             | Yes          |                                                                        |
+| Location     | Yes             | Yes          | Venues keep their title and address and are sent with `send_venue`.    |
+| Dice         | Yes             | Yes          | Telegram `dice` messages map to the platform-neutral `Dice` component. |
 
 Proactive message push: Supported.
 
@@ -46,6 +48,11 @@ async def ask(self, event: AstrMessageEvent):
 The sending event's actor is the default allowed user. Pass `allowed_user_ids`
 or `allowed_roles` to change that policy. Button values and labels are limited
 to Telegram's 64-byte interaction limits.
+
+A button carries exactly one of `value` or `url`. URL buttons accept `http`,
+`https`, and `tg` targets, are rendered as Telegram inline URL buttons, and do
+not allocate callback tokens or bindings. Callback handlers can display an
+alert through `client.callbacks.answer("Heads up", show_alert=True)`.
 
 ## Update Ingestion
 
@@ -104,13 +111,29 @@ Plugin load, unload, reload, enable, and disable operations immediately request 
 
 Text and media captions preserve emoji, whitespace, and other users' mentions. Mentions of this bot become mention components and are removed from the plain text, including repeated mentions. Invalid entity ranges are ignored without deleting text. Mentions alone do not enable group LLM replies; the configured group access, reply-to-bot, and continuation rules still apply. Telegram `text_mention` entities retain numeric user IDs and UTF-16 offsets. Voice and animation captions and media metadata are preserved. Outbound numeric mentions use `tg://user?id=` links; Telegram has no Bot API token that notifies every group member, so `MentionAll` is ignored for delivery.
 
+## Replies and Media Captions
+
+Outbound replies use Telegram reply parameters with
+`allow_sending_without_reply`, so deleting the original message no longer
+fails delivery; non-numeric reply IDs are ignored. Media captions are capped at
+Telegram's 1024-character limit: the truncated caption is sent with the media
+and any remainder follows immediately as plain text messages.
+
 ## Media Albums
 
 Telegram media albums are collected independently of the native command menu. Disabling command registration or periodic menu refresh does not disable album delivery. AstrBot waits briefly after each album item to collect the rest of the album, but always starts processing at the configured maximum collection deadline even if more items continue to arrive.
 
 To keep the adapter responsive, an instance accepts at most 128 collecting or processing albums at once and at most 10 distinct items in each album. New albums or extra items over those limits are discarded. Processing is limited to 60 seconds; incomplete albums are also discarded when the Telegram adapter restarts or stops. These are internal safety limits, not Dashboard settings.
 
-When sending 2–10 compatible images, AstrBot uses one ordered media group and places a caption on its first item. GIFs, animations, mixed chains, and failed media-group requests fall back to ordered individual sends. Location, contact, poll, dice, paid-media, and live-photo objects remain unsupported until a platform-neutral consumer contract exists.
+When sending 2–10 compatible images, videos, and files, AstrBot uses one
+ordered media group and places a caption on its first item. GIFs and animations
+never join an album; chains containing them fall back to ordered individual
+sends, and a failed media-group request falls back from the failed chunk while
+keeping any already-sent albums. Captions longer than Telegram's media limit
+are truncated and their overflow is sent afterward as ordered text. Location,
+venue, and dice components are supported; contact, poll, paid-media, and
+live-photo objects remain unsupported until a platform-neutral consumer
+contract exists.
 
 ## Streaming Output
 
@@ -124,7 +147,7 @@ In ordinary Bot private chats, AstrBot uses the `sendMessageDraft` API (added in
 
 In group chats, since the `sendMessageDraft` API only supports private chats, AstrBot automatically falls back to the traditional `send_message` + `edit_message_text` approach. Responses longer than Telegram's 4096-character text limit are finalized and sent as ordered messages. If a segment submission fails, AstrBot stops sending and records the accepted prefix, failed fragment, and any remaining buffered text in the delivery receipt. Buffered text is not automatically retried. If the optional Markdown formatting step fails, the accepted plain-text segment remains available and streaming continues.
 
-All Telegram outbound requests share an adapter-owned limiter. `telegram_delivery_global_interval` sets the bot-wide interval and `telegram_delivery_chat_interval` sets the per-chat interval. Drafts, edits, typing actions, and reactions honor `RetryAfter` within `telegram_delivery_retry_budget`, retrying at most `telegram_delivery_max_retries` times. Ordinary messages and media are never retried automatically because a timeout can leave a duplicate message. Superseded draft and streaming preview work is coalesced, and limiter waits remain cancellation-aware.
+All Telegram outbound requests share an adapter-owned limiter. `telegram_delivery_global_interval` sets the bot-wide interval and `telegram_delivery_chat_interval` sets the per-chat interval. Drafts, edits, typing actions, and reactions honor `RetryAfter` and transient network errors within `telegram_delivery_retry_budget`, retrying at most `telegram_delivery_max_retries` times. An edit retried after a timeout that Telegram rejects as "message is not modified" is treated as accepted and streaming continues. Ordinary messages and media are never retried automatically because a timeout can leave a duplicate message. Superseded draft and streaming preview work is coalesced, and limiter waits remain cancellation-aware.
 
 ## Topic Sessions and Routing
 

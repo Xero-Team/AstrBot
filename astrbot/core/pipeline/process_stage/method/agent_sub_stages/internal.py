@@ -5,6 +5,7 @@ from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from copy import deepcopy
 from dataclasses import replace
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from astrbot import logger
@@ -30,6 +31,7 @@ from astrbot.core.agent.run_state import (
     ACK_DELIVERY_RECEIPT_EXTRA,
     ACK_HISTORY_PROJECTION_EXTRA,
     WORK_FAILED_EXTRA,
+    stop_requested,
 )
 from astrbot.core.assistant_history import (
     AssistantHistoryCommitter,
@@ -141,6 +143,15 @@ def _history_merge_fields(
     if checkpoint_id:
         expected_total += 1
     return base_history, unit_start, expected_total
+
+
+class _PreparedAgentTurn(NamedTuple):
+    agent_runner: AgentRunner
+    req: ProviderRequest
+    provider: Any
+    reset_coro: Any | None
+    stream_to_general: bool
+    show_reasoning: bool
 
 
 class InternalAgentSubStage:
@@ -374,6 +385,366 @@ class InternalAgentSubStage:
             return None
         return build_result
 
+    async def _handle_mcp_interaction_response(self, event: AstrMessageEvent) -> bool:
+        """Consume an MCP input interaction answer carried by this event.
+
+        Args:
+            event: Incoming message event.
+
+        Returns:
+            True when the event answered a pending MCP interaction request.
+        """
+        provider_manager = getattr(self.ctx.execution_context, "provider_manager", None)
+        mcp_interactions = getattr(
+            getattr(provider_manager, "tool_manager", None),
+            "mcp_interaction_coordinator",
+            None,
+        )
+        if mcp_interactions is None or not await mcp_interactions.respond_from_event(
+            event
+        ):
+            return False
+        event.set_extra("_mcp_input_response", True)
+        return True
+
+    @staticmethod
+    def _has_llm_request_input(event: AstrMessageEvent) -> bool:
+        """Return whether the event carries input that warrants an LLM request.
+
+        Args:
+            event: Incoming message event.
+
+        Returns:
+            True when the event has an explicit provider request, message text,
+            media, quoted reply, or structured content.
+        """
+        has_provider_request = event.get_extra("provider_request") is not None
+        has_valid_message = bool(event.message_str and event.message_str.strip())
+        has_media_content = any(
+            isinstance(comp, (Image, File, Record, Video))
+            for comp in event.message_obj.message
+        )
+        has_reply = any(isinstance(comp, Reply) for comp in event.message_obj.message)
+        has_structured_content = any(
+            comp.type
+            not in {
+                ComponentType.Plain,
+                ComponentType.Mention,
+                ComponentType.MentionAll,
+            }
+            for comp in event.message_obj.message
+        )
+        return (
+            has_provider_request
+            or has_valid_message
+            or has_media_content
+            or has_reply
+            or has_structured_content
+        )
+
+    def _try_capture_follow_up_ticket(
+        self,
+        event: AstrMessageEvent,
+        *,
+        is_detached_work: bool,
+        follow_up_mode: str,
+    ) -> FollowUpCapture | None:
+        """Capture a mid-generation follow-up ticket when the mode allows it.
+
+        Args:
+            event: Incoming message event.
+            is_detached_work: Whether the event belongs to detached work.
+            follow_up_mode: Profile follow-up mode (``"steer"`` or ``"queue"``).
+
+        Returns:
+            The captured ticket, or ``None`` when capture is not applicable.
+        """
+        return (
+            None
+            if is_detached_work or follow_up_mode == "queue"
+            else self.ctx.execution_context.follow_up_coordinator.try_capture(event)
+        )
+
+    @staticmethod
+    def _announce_consumed_follow_up(
+        event: AstrMessageEvent,
+        capture: FollowUpCapture,
+    ) -> None:
+        """Publish an already-consumed follow-up ticket on the event.
+
+        Args:
+            event: Incoming message event.
+            capture: Captured ticket already marked as consumed.
+
+        Returns:
+            None.
+        """
+        follow_up = {"target_run_id": capture.target_run_id}
+        if capture.target_turn_id and event.get_platform_name() == "webchat":
+            follow_up["_target_turn_id"] = capture.target_turn_id
+        event.set_extra("_follow_up_captured", follow_up)
+        logger.info(
+            "Follow-up ticket already consumed, stopping processing. umo=%s, seq=%s",
+            event.unified_msg_origin,
+            capture.ticket.seq,
+        )
+
+    @staticmethod
+    async def _send_typing_best_effort(event: AstrMessageEvent) -> None:
+        """Request a typing indicator without failing the agent turn.
+
+        Args:
+            event: Incoming message event.
+
+        Returns:
+            None.
+        """
+        try:
+            await event.send_typing()
+        except Exception as exc:
+            logger.warning("send_typing failed: %s", safe_error("", exc))
+
+    async def _llm_disabled_for_event(self, event: AstrMessageEvent) -> bool:
+        """Return whether LLM processing is disabled for this event profile.
+
+        Args:
+            event: Incoming message event.
+
+        Returns:
+            True when the profile disables provider requests or the session
+            service manager rejects the request.
+        """
+        current_config = self._profile_config(event)
+        llm_disabled = not current_config.get("provider_settings", {}).get(
+            "enable", True
+        )
+        session_services = getattr(self, "session_services", None)
+        if not llm_disabled and session_services is not None:
+            llm_disabled = not await session_services.should_process_llm_request(event)
+        return llm_disabled
+
+    @staticmethod
+    async def _enter_turn_contexts(
+        stack: AsyncExitStack,
+        turn_cm: AbstractAsyncContextManager[None],
+        session_lock: Any,
+    ) -> bool:
+        """Enter the concurrent-turn and session-lock contexts.
+
+        Args:
+            stack: Exit stack owning both contexts for the rest of the turn.
+            turn_cm: Concurrent-turn context bound to the outbound gate.
+            session_lock: Session lock context guarding the LLM request.
+
+        Returns:
+            False when the session lock queue is already full.
+        """
+        await stack.enter_async_context(turn_cm)
+        try:
+            await stack.enter_async_context(session_lock)
+        except asyncio.QueueFull:
+            return False
+        return True
+
+    async def _start_agent_turn(
+        self,
+        event: AstrMessageEvent,
+        streaming_response: bool,
+        concurrent: bool,
+        *,
+        is_detached_work: bool,
+    ) -> _PreparedAgentTurn | None:
+        """Build the checked agent runner and attach per-turn request state.
+
+        Args:
+            event: Incoming message event.
+            streaming_response: Whether this turn streams its response.
+            concurrent: Whether the turn is a concurrent group-sender turn.
+            is_detached_work: Whether the event belongs to detached work.
+
+        Returns:
+            The prepared turn state, or ``None`` when the runner cannot be built.
+        """
+        build_result = await self._build_checked_agent_runner(
+            event,
+            streaming_response,
+        )
+        if build_result is None:
+            if is_detached_work:
+                event.set_extra(WORK_FAILED_EXTRA, True)
+            return None
+
+        agent_runner = build_result.agent_runner
+        req = build_result.provider_request
+        history_committer = getattr(
+            self.ctx.execution_context,
+            "assistant_history_committer",
+            _FALLBACK_HISTORY_COMMITTER,
+        )
+        event.set_extra(
+            "_assistant_history_sequence",
+            history_committer.next_sequence(),
+        )
+        provider = build_result.provider
+        if concurrent and req.conversation is not None:
+            event.set_extra(
+                "_history_merge_base",
+                deepcopy(load_sanitized_history(req.conversation.history)),
+            )
+
+        stream_to_general = (
+            self.unsupported_streaming_strategy == "turn_off"
+            and not event.platform_meta.support_streaming_message
+        )
+        show_reasoning = self.show_reasoning
+        enable_reasoning = event.get_extra("enable_reasoning")
+        if enable_reasoning is not None:
+            show_reasoning = bool(enable_reasoning)
+        return _PreparedAgentTurn(
+            agent_runner=agent_runner,
+            req=req,
+            provider=provider,
+            reset_coro=build_result.reset_coro,
+            stream_to_general=stream_to_general,
+            show_reasoning=show_reasoning,
+        )
+
+    async def _before_llm_request(
+        self,
+        event: AstrMessageEvent,
+        req: ProviderRequest,
+        reset_coro: Any | None,
+    ) -> bool:
+        """Run the OnLLMRequestEvent hook before preparing the provider request.
+
+        Args:
+            event: Incoming message event.
+            req: Provider request about to be sent.
+            reset_coro: Pending agent reset coroutine closed when the hook stops.
+
+        Returns:
+            True when a handler stopped request processing.
+        """
+        if await call_event_hook(
+            event,
+            EventType.OnLLMRequestEvent,
+            req,
+            handler_registry=self.ctx.handlers,
+            plugin_registry=self.ctx.plugins,
+        ):
+            if reset_coro:
+                reset_coro.close()
+            return True
+        return False
+
+    async def _apply_prepared_request(
+        self,
+        req: ProviderRequest,
+        provider: Any,
+        reset_coro: Any | None,
+    ) -> None:
+        """Refresh prepared request media, then apply the pending agent reset.
+
+        Args:
+            req: Provider request to refresh.
+            provider: Chat model used to prepare the request.
+            reset_coro: Pending agent reset coroutine, if any.
+
+        Returns:
+            None.
+        """
+        await self._refresh_prepared_request(req, provider)
+
+        # apply reset
+        if reset_coro:
+            await reset_coro
+
+    def _bind_runner_stop_callback(
+        self,
+        event: AstrMessageEvent,
+        agent_runner: AgentRunner,
+    ) -> Any | None:
+        """Register the runner stop callback for the active event.
+
+        Args:
+            event: Incoming message event.
+            agent_runner: Agent runner executing the turn.
+
+        Returns:
+            The registered stop callback, or ``None`` when the runner exposes
+            no stop callback or no active event registry exists.
+        """
+        candidate_stop_callback = getattr(
+            agent_runner,
+            "request_stop",
+            None,
+        )
+        if not callable(candidate_stop_callback):
+            return None
+        registry = getattr(
+            self.ctx.execution_context,
+            "active_event_registry",
+            None,
+        )
+        if registry is None:
+            return None
+        registry.register_agent_stop_callback(event, candidate_stop_callback)
+        return candidate_stop_callback
+
+    @staticmethod
+    def _streaming_finish_result(
+        agent_runner: AgentRunner,
+    ) -> MessageEventResult | None:
+        """Build the terminal streaming result from a finished agent run.
+
+        Args:
+            agent_runner: Agent runner that has completed its turn.
+
+        Returns:
+            The terminal ``STREAMING_FINISH`` result, or ``None`` when the
+            runner has no final LLM response.
+        """
+        final_llm_resp = agent_runner.get_final_llm_resp()
+        if not final_llm_resp:
+            return None
+        if final_llm_resp.completion_text:
+            chain = MessageChain().message(final_llm_resp.completion_text).chain
+        elif final_llm_resp.result_chain:
+            chain = final_llm_resp.result_chain.chain
+        else:
+            chain = MessageChain().chain
+        return MessageEventResult(
+            chain=chain,
+            result_content_type=ResultContentType.STREAMING_FINISH,
+        )
+
+    def _release_runner_registrations(
+        self,
+        event: AstrMessageEvent,
+        agent_runner: AgentRunner,
+        *,
+        runner_registered: bool,
+        runner_stop_callback: Any | None,
+    ) -> None:
+        """Undo follow-up runner and stop-callback registrations for a turn.
+
+        Args:
+            event: Incoming message event.
+            agent_runner: Agent runner that executed the turn.
+            runner_registered: Whether the runner was registered for follow-ups.
+            runner_stop_callback: Registered stop callback, if any.
+
+        Returns:
+            None.
+        """
+        if runner_registered:
+            self._unregister_follow_up_runner(event, agent_runner)
+        if runner_stop_callback is not None:
+            self.ctx.execution_context.active_event_registry.unregister_agent_stop_callback(
+                event,
+                runner_stop_callback,
+            )
+
     async def process(self, event: AstrMessageEvent) -> AsyncGenerator[None]:
         follow_up_capture: FollowUpCapture | None = None
         follow_up_consumed_marked = False
@@ -390,56 +761,19 @@ class InternalAgentSubStage:
                 default=self.streaming_response,
             )
 
-            provider_manager = getattr(
-                self.ctx.execution_context, "provider_manager", None
-            )
-            mcp_interactions = getattr(
-                getattr(provider_manager, "tool_manager", None),
-                "mcp_interaction_coordinator",
-                None,
-            )
-            if (
-                mcp_interactions is not None
-                and await mcp_interactions.respond_from_event(event)
-            ):
-                event.set_extra("_mcp_input_response", True)
+            if await self._handle_mcp_interaction_response(event):
                 return
 
-            has_provider_request = event.get_extra("provider_request") is not None
-            has_valid_message = bool(event.message_str and event.message_str.strip())
-            has_media_content = any(
-                isinstance(comp, (Image, File, Record, Video))
-                for comp in event.message_obj.message
-            )
-            has_reply = any(
-                isinstance(comp, Reply) for comp in event.message_obj.message
-            )
-            has_structured_content = any(
-                comp.type
-                not in {
-                    ComponentType.Plain,
-                    ComponentType.Mention,
-                    ComponentType.MentionAll,
-                }
-                for comp in event.message_obj.message
-            )
-
-            if (
-                not has_provider_request
-                and not has_valid_message
-                and not has_media_content
-                and not has_reply
-                and not has_structured_content
-            ):
+            if not self._has_llm_request_input(event):
                 logger.debug("skip llm request: empty message and no provider_request")
                 return
 
             logger.debug("ready to request llm provider")
             follow_up_mode = self._follow_up_mode(event)
-            follow_up_capture = (
-                None
-                if is_detached_work or follow_up_mode == "queue"
-                else self.ctx.execution_context.follow_up_coordinator.try_capture(event)
+            follow_up_capture = self._try_capture_follow_up_ticket(
+                event,
+                is_detached_work=is_detached_work,
+                follow_up_mode=follow_up_mode,
             )
             if follow_up_capture:
                 (
@@ -449,25 +783,11 @@ class InternalAgentSubStage:
                     follow_up_capture
                 )
                 if follow_up_consumed_marked:
-                    follow_up = {"target_run_id": follow_up_capture.target_run_id}
-                    if (
-                        follow_up_capture.target_turn_id
-                        and event.get_platform_name() == "webchat"
-                    ):
-                        follow_up["_target_turn_id"] = follow_up_capture.target_turn_id
-                    event.set_extra("_follow_up_captured", follow_up)
-                    logger.info(
-                        "Follow-up ticket already consumed, stopping processing. umo=%s, seq=%s",
-                        event.unified_msg_origin,
-                        follow_up_capture.ticket.seq,
-                    )
+                    self._announce_consumed_follow_up(event, follow_up_capture)
                     return
 
-            try:
-                typing_requested = True
-                await event.send_typing()
-            except Exception as exc:
-                logger.warning("send_typing failed: %s", safe_error("", exc))
+            typing_requested = True
+            await self._send_typing_best_effort(event)
             if await call_event_hook(
                 event,
                 EventType.OnWaitingLLMRequestEvent,
@@ -493,111 +813,50 @@ class InternalAgentSubStage:
             session_lock = self.ctx.execution_context.session_lock_manager.acquire_lock(
                 lock_key,
                 max_pending=pending_limit,
+                should_abort=lambda: stop_requested(event),
             )
 
             async with AsyncExitStack() as stack:
-                await stack.enter_async_context(turn_cm)
-                try:
-                    await stack.enter_async_context(session_lock)
-                except asyncio.QueueFull:
+                if not await self._enter_turn_contexts(stack, turn_cm, session_lock):
                     logger.debug("Skipped new Agent turn: session queue is full")
                     return
                 logger.debug("acquired session lock for llm request")
-                current_config = self._profile_config(event)
-                llm_disabled = not current_config.get("provider_settings", {}).get(
-                    "enable", True
-                )
-                session_services = getattr(self, "session_services", None)
-                if not llm_disabled and session_services is not None:
-                    llm_disabled = (
-                        not await session_services.should_process_llm_request(event)
+                if stop_requested(event):
+                    logger.debug(
+                        "Event was stopped while waiting for the session lock; "
+                        "skipping request for %s.",
+                        event.unified_msg_origin,
                     )
-                if llm_disabled:
+                    return
+                if await self._llm_disabled_for_event(event):
                     logger.debug(
                         "LLM was disabled while waiting for the session lock; "
                         "skipping request for %s.",
                         event.unified_msg_origin,
                     )
                     return
-                agent_runner: AgentRunner | None = None
+                turn = await self._start_agent_turn(
+                    event,
+                    streaming_response,
+                    concurrent,
+                    is_detached_work=is_detached_work,
+                )
+                if turn is None:
+                    return
+                agent_runner = turn.agent_runner
+                req = turn.req
+                provider = turn.provider
+                reset_coro = turn.reset_coro
                 runner_registered = False
                 runner_stop_callback = None
                 history_saved = False
                 try:
-                    build_result = await self._build_checked_agent_runner(
-                        event,
-                        streaming_response,
-                    )
-                    if build_result is None:
-                        if is_detached_work:
-                            event.set_extra(WORK_FAILED_EXTRA, True)
+                    if await self._before_llm_request(event, req, reset_coro):
                         return
-
-                    agent_runner = build_result.agent_runner
-                    req = build_result.provider_request
-                    history_committer = getattr(
-                        self.ctx.execution_context,
-                        "assistant_history_committer",
-                        _FALLBACK_HISTORY_COMMITTER,
+                    await self._apply_prepared_request(req, provider, reset_coro)
+                    runner_stop_callback = self._bind_runner_stop_callback(
+                        event, agent_runner
                     )
-                    event.set_extra(
-                        "_assistant_history_sequence",
-                        history_committer.next_sequence(),
-                    )
-                    provider = build_result.provider
-                    reset_coro = build_result.reset_coro
-                    if concurrent and req.conversation is not None:
-                        event.set_extra(
-                            "_history_merge_base",
-                            deepcopy(load_sanitized_history(req.conversation.history)),
-                        )
-
-                    stream_to_general = (
-                        self.unsupported_streaming_strategy == "turn_off"
-                        and not event.platform_meta.support_streaming_message
-                    )
-
-                    show_reasoning = self.show_reasoning
-                    enable_reasoning = event.get_extra("enable_reasoning")
-                    if enable_reasoning is not None:
-                        show_reasoning = bool(enable_reasoning)
-
-                    if await call_event_hook(
-                        event,
-                        EventType.OnLLMRequestEvent,
-                        req,
-                        handler_registry=self.ctx.handlers,
-                        plugin_registry=self.ctx.plugins,
-                    ):
-                        if reset_coro:
-                            reset_coro.close()
-                        return
-
-                    await self._refresh_prepared_request(req, provider)
-
-                    # apply reset
-                    if reset_coro:
-                        await reset_coro
-
-                    candidate_stop_callback = getattr(
-                        agent_runner,
-                        "request_stop",
-                        None,
-                    )
-                    if callable(candidate_stop_callback):
-                        runner_stop_callback = candidate_stop_callback
-                        registry = getattr(
-                            self.ctx.execution_context,
-                            "active_event_registry",
-                            None,
-                        )
-                        if registry is not None:
-                            registry.register_agent_stop_callback(
-                                event,
-                                runner_stop_callback,
-                            )
-                        else:
-                            runner_stop_callback = None
                     if not is_detached_work:
                         self._register_follow_up_runner(event, agent_runner, concurrent)
                         runner_registered = True
@@ -613,7 +872,7 @@ class InternalAgentSubStage:
                         },
                     )
 
-                    if streaming_response and not stream_to_general:
+                    if streaming_response and not turn.stream_to_general:
                         # 流式响应
                         event.set_result(
                             MessageEventResult()
@@ -628,7 +887,7 @@ class InternalAgentSubStage:
                                         self.max_step,
                                         self.show_tool_use,
                                         self.show_tool_call_result,
-                                        show_reasoning=show_reasoning,
+                                        show_reasoning=turn.show_reasoning,
                                         buffer_intermediate_messages=self.buffer_intermediate_messages,
                                     ),
                                     plugin_id=getattr(req, "_plugin_id", None),
@@ -637,23 +896,9 @@ class InternalAgentSubStage:
                         )
                         yield
                         if agent_runner.done():
-                            if final_llm_resp := agent_runner.get_final_llm_resp():
-                                if final_llm_resp.completion_text:
-                                    chain = (
-                                        MessageChain()
-                                        .message(final_llm_resp.completion_text)
-                                        .chain
-                                    )
-                                elif final_llm_resp.result_chain:
-                                    chain = final_llm_resp.result_chain.chain
-                                else:
-                                    chain = MessageChain().chain
-                                event.set_result(
-                                    MessageEventResult(
-                                        chain=chain,
-                                        result_content_type=ResultContentType.STREAMING_FINISH,
-                                    ),
-                                )
+                            finish_result = self._streaming_finish_result(agent_runner)
+                            if finish_result is not None:
+                                event.set_result(finish_result)
                     else:
                         with plugin_scope(getattr(req, "_plugin_id", None)):
                             async for _ in run_agent(
@@ -661,8 +906,8 @@ class InternalAgentSubStage:
                                 self.max_step,
                                 self.show_tool_use,
                                 self.show_tool_call_result,
-                                stream_to_general,
-                                show_reasoning=show_reasoning,
+                                turn.stream_to_general,
+                                show_reasoning=turn.show_reasoning,
                                 buffer_intermediate_messages=self.buffer_intermediate_messages,
                             ):
                                 yield
@@ -674,13 +919,12 @@ class InternalAgentSubStage:
                         history_saved=history_saved,
                     )
                 finally:
-                    if runner_registered and agent_runner is not None:
-                        self._unregister_follow_up_runner(event, agent_runner)
-                    if runner_stop_callback is not None:
-                        self.ctx.execution_context.active_event_registry.unregister_agent_stop_callback(
-                            event,
-                            runner_stop_callback,
-                        )
+                    self._release_runner_registrations(
+                        event,
+                        agent_runner,
+                        runner_registered=runner_registered,
+                        runner_stop_callback=runner_stop_callback,
+                    )
 
         except Exception as e:
             if is_detached_work:

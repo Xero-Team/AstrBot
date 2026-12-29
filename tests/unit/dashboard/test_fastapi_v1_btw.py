@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from astrbot.core.agent.btw import runtime_registry
@@ -16,10 +18,24 @@ def isolated_registry(monkeypatch):
     return runtime_registry
 
 
+def _enable_btw_profile(fake_core_lifecycle, config_id: str) -> None:
+    configs = fake_core_lifecycle.astrbot_config_mgr.confs
+    profile = copy.deepcopy(dict(configs["default"]))
+    profile["btw"] = {"enabled": True}
+    configs[config_id] = profile
+
+
+@pytest.fixture
+def btw_enabled_profile(fake_core_lifecycle):
+    _enable_btw_profile(fake_core_lifecycle, "default")
+    return fake_core_lifecycle
+
+
 @pytest.mark.asyncio
 async def test_the_route_lists_sessions_and_delegation_timelines(
-    asgi_client, isolated_registry
+    asgi_client, isolated_registry, btw_enabled_profile
 ):
+    del btw_enabled_profile
     manager = WorkSessionManager()
     session = await manager.create(
         "webchat:FriendMessage:user",
@@ -91,6 +107,22 @@ async def test_the_route_returns_an_empty_list_without_runtime_sessions(
 
 
 @pytest.mark.asyncio
+async def test_a_disabled_profile_does_not_expose_registered_sessions(
+    asgi_client, isolated_registry
+):
+    manager = WorkSessionManager()
+    await manager.create("webchat:FriendMessage:user", "task")
+    isolated_registry.register("default", manager)
+
+    response = await asgi_client.get(
+        "/api/v1/btw/work-sessions", headers=_jwt_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["sessions"] == []
+
+
+@pytest.mark.asyncio
 async def test_a_chat_scope_api_key_cannot_read_internal_work_sessions(
     asgi_client, fake_db, isolated_registry
 ):
@@ -113,8 +145,10 @@ async def test_a_chat_scope_api_key_cannot_read_internal_work_sessions(
 
 @pytest.mark.asyncio
 async def test_the_route_filters_sessions_by_requested_config(
-    asgi_client, isolated_registry
+    asgi_client, isolated_registry, fake_core_lifecycle
 ):
+    _enable_btw_profile(fake_core_lifecycle, "profile-a")
+    _enable_btw_profile(fake_core_lifecycle, "profile-b")
     manager_a = WorkSessionManager()
     session_a = await manager_a.create("webchat:FriendMessage:a", "task-a")
     manager_b = WorkSessionManager()

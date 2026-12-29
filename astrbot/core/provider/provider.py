@@ -1,8 +1,11 @@
 import abc
 import asyncio
+import hashlib
+import json
 import os
-from collections.abc import AsyncGenerator
-from typing import TYPE_CHECKING, Literal
+from collections.abc import AsyncGenerator, Mapping
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from astrbot import logger
 from astrbot.core.agent.llm_types import LLMResponse, ToolCallsResult
@@ -38,6 +41,68 @@ class _EmbeddingBatchProviderError(RuntimeError):
     """Internal marker for a failed upstream embedding request."""
 
 
+def normalize_replay_endpoint(endpoint: str | None) -> str:
+    """Normalize an endpoint URL into a secret-free replay scope string.
+
+    Removes userinfo, query parameters, fragments, default ports, and trailing
+    path slashes while preserving scheme, host, non-default port, and path.
+
+    Args:
+        endpoint: Raw endpoint URL string, or ``None``.
+
+    Returns:
+        Normalized endpoint string, or an empty string if unset.
+    """
+    raw = (endpoint or "").strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    if not parsed.scheme or not parsed.hostname:
+        return raw.rstrip("/")
+    scheme = parsed.scheme.lower()
+    hostname = parsed.hostname.lower()
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
+    port = parsed.port
+    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
+    netloc = (
+        f"{hostname}:{port}" if port is not None and port != default_port else hostname
+    )
+    path = parsed.path.rstrip("/")
+    return urlunsplit((scheme, netloc, path, "", ""))
+
+
+def build_replay_origin(
+    adapter_type: str,
+    provider_id: str,
+    endpoint: str | None,
+    model: str,
+) -> str:
+    """Build a versioned opaque fingerprint scoping provider replay state.
+
+    Args:
+        adapter_type: Registered adapter type name (or class fallback).
+        provider_id: Configured provider instance identifier.
+        endpoint: Effective API endpoint URL (normalized without secrets).
+        model: Effective wire model identifier.
+
+    Returns:
+        Versioned SHA-256 prefix fingerprint (``v1:<32 hex chars>``).
+    """
+    payload = json.dumps(
+        [
+            adapter_type,
+            provider_id,
+            normalize_replay_endpoint(endpoint),
+            model,
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+    return f"v1:{digest}"
+
+
 class AbstractProvider(abc.ABC):
     """Provider Abstract Class"""
 
@@ -58,6 +123,58 @@ class AbstractProvider(abc.ABC):
     def get_model(self) -> str:
         """Get the current model name"""
         return self.model_name
+
+    def _get_replay_endpoint(self) -> str:
+        """Return the effective endpoint URL used for replay origin scoping."""
+        cfg = getattr(self, "provider_config", None) or {}
+        return str(cfg.get("api_base") or "")
+
+    def _resolve_replay_model(
+        self,
+        model: str | None = None,
+        extra_body: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Resolve the effective wire model identifier for replay origin scoping.
+
+        Precedence matches request dispatch: explicit ``extra_body["model"]``,
+        configured ``custom_extra_body["model"]``, per-call ``model`` argument,
+        then ``self.model_name``.
+        """
+        candidates: list[Any] = []
+        if isinstance(extra_body, Mapping):
+            candidates.append(extra_body.get("model"))
+        cfg = getattr(self, "provider_config", None) or {}
+        custom_extra_body = cfg.get("custom_extra_body")
+        if isinstance(custom_extra_body, Mapping):
+            candidates.append(custom_extra_body.get("model"))
+        candidates.append(model)
+        candidates.append(getattr(self, "model_name", ""))
+        for candidate in candidates:
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+        return ""
+
+    def get_replay_origin(
+        self,
+        *,
+        model: str | None = None,
+        extra_body: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Compute the opaque replay origin fingerprint for this request."""
+        cfg = getattr(self, "provider_config", None) or {}
+        adapter_type = str(cfg.get("type") or type(self).__name__)
+        provider_id = str(cfg.get("id") or "")
+        endpoint = self._get_replay_endpoint()
+        effective_model = self._resolve_replay_model(
+            model=model,
+            extra_body=extra_body,
+        )
+        return build_replay_origin(
+            adapter_type=adapter_type,
+            provider_id=provider_id,
+            endpoint=endpoint,
+            model=effective_model,
+        )
 
     def get_network_route(self, destination_host: str | None = None):
         """Return the explicit proxy route for this provider."""
@@ -360,12 +477,13 @@ class TTSProvider(AbstractProvider):
                         await audio_queue.put((accumulated_text, audio_data))
                     except Exception:
                         # 出错时也要发送 None 结束标记
-                        pass
+                        logger.debug("Streaming TTS synthesis failed", exc_info=True)
                     finally:
                         if audio_path:
                             try:
                                 os.remove(audio_path)
                             except OSError:
+                                # Best-effort cleanup of the temporary TTS audio.
                                 pass
                 # 发送结束标记
                 await audio_queue.put(None)
@@ -390,7 +508,8 @@ class TTSProvider(AbstractProvider):
         # 清理测试文件
         try:
             os.remove(audio_path)
-        except Exception:
+        except OSError:
+            # Best-effort cleanup of the TTS test artifact.
             pass
 
 

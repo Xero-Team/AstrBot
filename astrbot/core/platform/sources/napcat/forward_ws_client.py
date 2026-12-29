@@ -137,6 +137,7 @@ class NapCatForwardWebSocketClient:
                 try:
                     await runner_task
                 except asyncio.CancelledError:
+                    # Cancellation of the runner task is expected on shutdown.
                     pass
                 if self._runner_task is runner_task:
                     self._runner_task = None
@@ -204,6 +205,7 @@ class NapCatForwardWebSocketClient:
                 timeout=self.reconnect_interval_seconds,
             )
         except TimeoutError:
+            # Reconnect delay elapsed without a stop request.
             pass
 
     async def _connect_and_listen(self) -> None:

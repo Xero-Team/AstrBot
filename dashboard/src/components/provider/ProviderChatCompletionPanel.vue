@@ -112,10 +112,6 @@ import { useManualModelDialog } from '@/composables/useManualModelDialog';
 import { useProviderModelConfigDialog } from '@/composables/useProviderModelConfigDialog';
 import { useProviderSources } from '@/composables/useProviderSources';
 
-type ProviderModelConfigDialogOptions = Parameters<
-  typeof useProviderModelConfigDialog
->[0];
-
 const props = defineProps({
   showBorder: {
     type: Boolean,
@@ -211,8 +207,7 @@ const {
   saveEditedProvider,
 } = useProviderModelConfigDialog({
   selectedProviderSource,
-  configSchema:
-    configSchema as unknown as ProviderModelConfigDialogOptions['configSchema'],
+  configSchema,
   buildModelProviderConfig,
   modelAlreadyConfigured,
   loadConfig,

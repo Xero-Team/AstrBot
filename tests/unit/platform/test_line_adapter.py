@@ -355,7 +355,7 @@ async def test_line_send_by_session_skips_push_for_empty_built_messages(monkeypa
         )
 
     adapter.line_api.push_message.assert_not_called()
-    super_send.assert_awaited_once()
+    super_send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

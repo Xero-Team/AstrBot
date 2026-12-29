@@ -223,6 +223,7 @@ class ProviderMiniMaxTTSAPI(TTSProvider):
                 try:
                     os.remove(path)
                 except FileNotFoundError:
+                    # The partial audio was never created or already removed.
                     pass
                 except OSError as exc:
                     logger.warning(

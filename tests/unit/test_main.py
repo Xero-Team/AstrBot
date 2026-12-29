@@ -22,7 +22,7 @@ from astrbot.runtime_instance_lock import (
 )
 from main import (
     DASHBOARD_RESET_PASSWORD_ENV,
-    _apply_startup_env_flags,
+    main,
     run_process,
 )
 
@@ -112,27 +112,53 @@ def test_run_process_exits_1_when_instance_lock_is_held(monkeypatch):
     assert excinfo.value.code == 1
 
 
-def test_apply_startup_env_flags_sets_reset_password_env(monkeypatch):
-    monkeypatch.delenv(DASHBOARD_RESET_PASSWORD_ENV, raising=False)
+@pytest.mark.parametrize(
+    ("flags", "env_reset", "expected"),
+    [
+        (["--reset-password"], "0", True),
+        ([], " On ", True),
+        ([], "false", False),
+    ],
+)
+def test_main_forwards_dashboard_password_reset_once(
+    monkeypatch, flags, env_reset, expected
+):
+    monkeypatch.setenv(DASHBOARD_RESET_PASSWORD_ENV, env_reset)
+    calls = []
 
-    _apply_startup_env_flags(["--webui-dir", "/tmp/webui", "--reset-password"])
+    def fake_run_process(webui_dir=None, *, reset_password=False):
+        calls.append(
+            (
+                webui_dir,
+                reset_password,
+                os.environ.get(DASHBOARD_RESET_PASSWORD_ENV),
+            )
+        )
 
+    monkeypatch.setattr("main.run_process", fake_run_process)
+
+    main(["--webui-dir", "/tmp/webui", *flags])
+
+    assert calls == [("/tmp/webui", expected, None)]
+
+
+def test_main_help_leaves_reset_env_for_a_real_launch(monkeypatch):
+    monkeypatch.setenv(DASHBOARD_RESET_PASSWORD_ENV, "1")
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--reset-password", "--help"])
+
+    assert exit_info.value.code == 0
     assert os.environ[DASHBOARD_RESET_PASSWORD_ENV] == "1"
 
 
-def test_apply_startup_env_flags_ignores_unrelated_args(monkeypatch):
+def test_main_rejects_abbreviated_reset_flag(monkeypatch):
     monkeypatch.delenv(DASHBOARD_RESET_PASSWORD_ENV, raising=False)
 
-    _apply_startup_env_flags(["--webui-dir", "/tmp/webui"])
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--reset"])
 
-    assert DASHBOARD_RESET_PASSWORD_ENV not in os.environ
-
-
-def test_apply_startup_env_flags_does_not_reset_for_help(monkeypatch):
-    monkeypatch.delenv(DASHBOARD_RESET_PASSWORD_ENV, raising=False)
-
-    _apply_startup_env_flags(["--reset-password", "--help"])
-
+    assert exit_info.value.code == 2
     assert DASHBOARD_RESET_PASSWORD_ENV not in os.environ
 
 

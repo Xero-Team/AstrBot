@@ -3,6 +3,7 @@ import { pluginApi } from '@/api/v1';
 import type { ToastColor } from '@/stores/toast';
 import type { PluginSourceItem } from '@/types/extensions';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { logger } from '@/utils/logger';
 
 const SELECTED_SOURCE_STORAGE_KEY = 'selectedPluginSource';
 
@@ -35,7 +36,7 @@ export function usePluginSources(options: UsePluginSourcesOptions) {
         options.toast(res.data.message, 'error');
       }
     } catch (error) {
-      console.warn('Failed to load custom sources:', error);
+      logger.warn('Failed to load custom sources:', error);
       customSources.value = [];
     }
 

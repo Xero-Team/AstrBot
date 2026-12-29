@@ -67,6 +67,17 @@ The local Shell tool includes basic blocking for dangerous commands such as `rm 
 
 In the local permission table, open the **File access scope** menu to read each option's description. **Workspace** restricts access to the session workspace, temporary directories, and skill files. **Entire environment** (formerly **Host files**) allows access to files permitted by the account running AstrBot. In Docker, this means files inside the container and mounted files, not all files on the Docker host. **Disabled** prevents file access through local Computer Use tools. These descriptions now appear under the corresponding menu options instead of below the table. Hover over or tap the question mark after “All files in the environment where AstrBot runs.” for details about account permissions and Docker file access.
 
+> [!IMPORTANT]
+> **File access scope** applies only to AstrBot's built-in local file and code-execution tools. Plugin and MCP tools can access files according to the permissions of the environment where they run:
+>
+> - **Plugins:** After the per-tool permission check, AstrBot calls the plugin's `@filter.llm_tool` handler in AstrBot's Python environment.
+> - **Local MCP (stdio):** AstrBot starts the server as a child process in its local environment.
+> - **Remote MCP (Streamable HTTP or SSE):** AstrBot connects to an existing server. The tools run in that server's environment, which may be on another machine.
+>
+> This fork provides only the **local** runtime for Agent Computer Use. It does **not** automatically isolate plugin handlers or MCP servers.
+>
+> Under **Extensions → Handlers → Function Tools**, disable plugin and MCP tools you do not need and restrict who can use each remaining tool. These permissions control who can call a tool, not which files it can access.
+
 New installations use the same nested defaults on Windows, Linux, and macOS. Members get workspace files without execution, network mode `off`, and Unix socket mode `deny`. Administrators get entire-environment execution, network mode `unrestricted`, both private-network and loopback flags enabled, no filesystem deny rules, and Unix socket mode `allow_all`. Existing saved permissions are preserved, including a member file access scope that was explicitly set to **Disabled**. The legacy Windows member default has the same saved value as a deliberate opt-out, so the fork does not rewrite it during upgrade; choose **Workspace** in the permission table when member file access is wanted.
 
 ### Windows sandbox

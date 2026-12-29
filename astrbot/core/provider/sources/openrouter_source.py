@@ -1,3 +1,5 @@
+from typing import Any
+
 from openai.types.chat.chat_completion import ChatCompletion
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
 
@@ -22,6 +24,26 @@ class ProviderOpenRouter(ProviderOpenAIChatCompletions):
         custom_headers["X-OpenRouter-Categories"] = "general-chat,personal-agent"
         self.client._custom_headers = custom_headers
         self.reasoning_key = "reasoning"
+
+    def _apply_provider_specific_request_overrides(
+        self,
+        payloads: dict[str, Any],
+        extra_body: dict[str, Any],
+    ) -> None:
+        """Apply OpenRouter defaults while preserving explicit user settings.
+
+        Args:
+            payloads: Request payload dictionary.
+            extra_body: Additional provider-specific request arguments.
+        """
+        super()._apply_provider_specific_request_overrides(payloads, extra_body)
+        effective_model = str(payloads.get("model") or self.get_model()).lower()
+        if effective_model.startswith("anthropic/"):
+            if "cache_control" in extra_body:
+                if extra_body["cache_control"] is None:
+                    extra_body.pop("cache_control", None)
+            else:
+                extra_body["cache_control"] = {"type": "ephemeral"}
 
     def _extract_reasoning_content(
         self, completion: ChatCompletion | ChatCompletionChunk

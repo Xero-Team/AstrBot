@@ -5,8 +5,6 @@ from collections import defaultdict
 from copy import deepcopy
 from typing import Any, Literal, TypeVar, overload
 
-from apscheduler.schedulers.background import BackgroundScheduler
-
 from astrbot import logger
 from astrbot.core.db.po import Preference
 from astrbot.core.db.protocols import PreferenceStore
@@ -15,6 +13,7 @@ from .astrbot_path import get_astrbot_data_path
 
 _VT = TypeVar("_VT")
 _MISSING = object()
+_CACHE_CLEAR_INTERVAL = 24 * 60 * 60
 # Preference writes wait rather than drop. Bound the queue so a stuck DB
 # helper cannot grow memory without bound; producers await put().
 _WRITE_QUEUE_MAXSIZE = 1024
@@ -52,15 +51,20 @@ class SharedPreferences:
         self._write_queue: asyncio.Queue[_WriteOperation] | None = None
         self._writer_task: asyncio.Task[None] | None = None
         self._terminated = False
+        self._cache_cleanup: asyncio.TimerHandle | None = None
 
-        self._scheduler = BackgroundScheduler()
-        self._scheduler.add_job(
-            self._clear_temporary_cache, "interval", hours=24, id="clear_sp_temp_cache"
+    def _schedule_cache_cleanup(self, loop: asyncio.AbstractEventLoop) -> None:
+        if self._cache_cleanup is not None:
+            self._cache_cleanup.cancel()
+        self._cache_cleanup = loop.call_later(
+            _CACHE_CLEAR_INTERVAL, self._clear_temporary_cache
         )
-        self._scheduler.start()
 
     def _clear_temporary_cache(self) -> None:
         self.temporary_cache.clear()
+        self._cache_cleanup = asyncio.get_running_loop().call_later(
+            _CACHE_CLEAR_INTERVAL, self._clear_temporary_cache
+        )
 
     async def initialize(self) -> None:
         """Bind persistence to the active event loop without preloading preferences.
@@ -83,12 +87,14 @@ class SharedPreferences:
                 self._loop = loop
                 self._write_queue = asyncio.Queue(maxsize=_WRITE_QUEUE_MAXSIZE)
                 self._writer_task = None
+                self._schedule_cache_cleanup(loop)
                 return
 
             with self._cache_lock:
                 self._cache_initialized = True
             self._loop = loop
             self._write_queue = asyncio.Queue(maxsize=_WRITE_QUEUE_MAXSIZE)
+            self._schedule_cache_cleanup(loop)
 
     def _apply_cache_operation(self, operation: _WriteOperation) -> None:
         """Apply a queued mutation to the in-memory write overlay."""
@@ -206,14 +212,17 @@ class SharedPreferences:
             self.temporary_cache.clear()
 
     async def terminate(self) -> None:
-        """Flush preference writes and stop the runtime-owned cache scheduler."""
+        """Flush preference writes and cancel the runtime-owned cache timer."""
         if self._terminated:
             return
-        if self._cache_initialized:
-            await self.flush()
-        if self._scheduler.running:
-            self._scheduler.shutdown(wait=False)
-        self._terminated = True
+        try:
+            if self._cache_initialized:
+                await self.flush()
+        finally:
+            if self._cache_cleanup is not None:
+                self._cache_cleanup.cancel()
+                self._cache_cleanup = None
+            self._terminated = True
 
     async def get_async(
         self,

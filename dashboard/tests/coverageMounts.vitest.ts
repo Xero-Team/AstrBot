@@ -135,8 +135,6 @@ import KBDetail from '@/views/knowledge-base/KBDetail.vue';
 import DocumentsTab from '@/views/knowledge-base/components/DocumentsTab.vue';
 import T2ITemplateEditor from '@/components/shared/T2ITemplateEditor.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
-import { I18nValidator } from '@/i18n/validator';
-import { I18nLoader } from '@/i18n/loader';
 import BaseFolderTree from '@/components/folder/BaseFolderTree.vue';
 import BaseFolderCard from '@/components/folder/BaseFolderCard.vue';
 import ComponentPanel from '@/components/extension/componentPanel/index.vue';
@@ -408,22 +406,6 @@ describe('high-value coverage mounts', () => {
     const confirm = mountWithVuetify(ConfirmDialog);
     expect(confirm.exists()).toBe(true);
     confirm.unmount();
-  });
-
-  it('covers i18n validator and loader', async () => {
-    const validator = new I18nValidator();
-    const localeData = {
-      'zh-CN': { hello: '你好', nested: { a: '1' } },
-      'en-US': { hello: 'hello' },
-    };
-    const report = validator.generateReport(localeData, ['hello', 'missing']);
-    expect(report.completeness.isValid).toBe(false);
-    expect(report.stats).toBeDefined();
-
-    const loader = new I18nLoader();
-    await loader.preloadEssentials('zh-CN');
-    loader.clearCache('zh-CN');
-    expect(loader.getLoadingStatus().total).toBeGreaterThan(0);
   });
 
   it('mounts remaining high-function views and folder widgets', async () => {

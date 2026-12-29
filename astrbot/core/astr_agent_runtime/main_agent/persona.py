@@ -209,7 +209,8 @@ async def _ensure_prompt_and_skills(
             prompt_toolset=[],
         )
     except Exception:
-        pass
+        # Tracing must not break prompt assembly.
+        logger.debug("Failed to record sel_prompt trace event", exc_info=True)
 
 
 def _apply_llm_safety_mode(

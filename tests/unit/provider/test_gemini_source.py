@@ -1,7 +1,7 @@
 import asyncio
 import base64
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, MagicMock, call
 
 import httpx
 import pytest
@@ -19,7 +19,7 @@ from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunne
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.conversation_models import Conversation
 from astrbot.core.exceptions import EmptyModelOutputError
-from astrbot.core.platform.astr_message_event import current_message_event
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.provider.sources.gemini_source import ProviderGoogleGenAI
 
 
@@ -311,6 +311,7 @@ async def test_gemini_get_models_retries_transient_request_error(monkeypatch):
 @pytest.mark.asyncio
 async def test_gemini_prepare_conversation_handles_tool_calls_and_multimodal_content():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    origin = provider.get_replay_origin()
     thought_signature = base64.b64encode(b"sig-bytes").decode("utf-8")
 
     conversation = await provider._prepare_conversation(
@@ -331,7 +332,13 @@ async def test_gemini_prepare_conversation_handles_tool_calls_and_multimodal_con
                 },
                 {
                     "role": "assistant",
-                    "content": [{"type": "think", "encrypted": thought_signature}],
+                    "content": [
+                        {
+                            "type": "think",
+                            "encrypted": thought_signature,
+                            "replay_origin": origin,
+                        }
+                    ],
                     "tool_calls": [
                         {
                             "function": {
@@ -339,7 +346,10 @@ async def test_gemini_prepare_conversation_handles_tool_calls_and_multimodal_con
                                 "arguments": '{"x": 1}',
                             },
                             "extra_content": {
-                                "google": {"thought_signature": thought_signature}
+                                "google": {
+                                    "thought_signature": thought_signature,
+                                    "replay_origin": origin,
+                                }
                             },
                         }
                     ],
@@ -396,6 +406,7 @@ async def test_gemini_prepare_conversation_resolves_tool_name_from_call_id():
 @pytest.mark.asyncio
 async def test_gemini_prepare_conversation_replays_server_side_parts():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    origin = provider.get_replay_origin()
     code_part = google_types.Part(
         executable_code=google_types.ExecutableCode(
             code="print(1)",
@@ -416,7 +427,10 @@ async def test_gemini_prepare_conversation_replays_server_side_parts():
                             "id": "call-1",
                             "function": {"name": "lookup", "arguments": "{}"},
                             "extra_content": {
-                                "google": {"server_parts": [code_payload]}
+                                "google": {
+                                    "replay_origin": origin,
+                                    "server_parts": [code_payload],
+                                }
                             },
                         }
                     ],
@@ -435,6 +449,7 @@ async def test_gemini_prepare_conversation_replays_server_side_parts():
 @pytest.mark.asyncio
 async def test_prepare_conversation_pairs_reused_ids_and_replays_tool_parts():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    origin = provider.get_replay_origin()
     messages = [{"role": "user", "content": "start"}]
     for name in ("first", "second"):
         messages.extend(
@@ -448,6 +463,7 @@ async def test_prepare_conversation_pairs_reused_ids_and_replays_tool_parts():
                             "function": {"name": name, "arguments": "{}"},
                             "extra_content": {
                                 "google": {
+                                    "replay_origin": origin,
                                     "server_parts": [{"text": "server output"}],
                                     "thought_signature": "c2ln",
                                 }
@@ -500,9 +516,7 @@ async def test_gemini_prepare_conversation_drops_leading_assistant_and_uses_plac
     monkeypatch,
 ):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
-    logger_warning = call  # placeholder for type checkers
-    from unittest.mock import MagicMock
-
+    origin = provider.get_replay_origin()
     logger_warning = MagicMock()
     monkeypatch.setattr(gemini_source_module.logger, "warning", logger_warning)
 
@@ -511,7 +525,13 @@ async def test_gemini_prepare_conversation_drops_leading_assistant_and_uses_plac
             "messages": [
                 {
                     "role": "assistant",
-                    "content": [{"type": "think", "encrypted": "not-base64"}],
+                    "content": [
+                        {
+                            "type": "think",
+                            "encrypted": "not-base64",
+                            "replay_origin": origin,
+                        }
+                    ],
                 },
                 {
                     "role": "assistant",
@@ -657,12 +677,38 @@ def test_gemini_process_content_parts_collects_reasoning_tool_calls_and_images()
     assert llm_response.tools_call_args == [{"value": 1}]
     assert llm_response.tools_call_ids == ["lookup"]
     assert llm_response.tools_call_extra_content == {
-        "lookup": {"google": {"thought_signature": thought_signature}}
+        "lookup": {
+            "google": {
+                "thought_signature": thought_signature,
+                "replay_origin": provider.get_replay_origin(),
+            }
+        }
     }
     assert llm_response.reasoning_signature == thought_signature
+    assert llm_response.replay_origin == provider.get_replay_origin()
     assert any(
         getattr(component.type, "value", None) == "Image" for component in chain.chain
     )
+
+
+def test_gemini_process_content_parts_coalesces_visible_text_across_thought_part():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    llm_response = LLMResponse(role="assistant")
+    candidate = SimpleNamespace(
+        content=SimpleNamespace(
+            parts=[
+                google_types.Part(text="Hel"),
+                google_types.Part(text="think", thought=True),
+                google_types.Part(text="lo"),
+            ]
+        ),
+        finish_reason=google_types.FinishReason.STOP,
+    )
+
+    chain = provider._process_content_parts(candidate, llm_response)
+
+    assert chain.get_plain_text() == "Hello"
+    assert llm_response.reasoning_content == "think"
 
 
 @pytest.mark.parametrize(
@@ -813,6 +859,102 @@ async def test_gemini_query_stream_accumulates_text_and_reasoning(monkeypatch):
     assert responses[2].completion_text == "Hello"
     assert responses[2].reasoning_content == "ponder"
     assert responses[2].usage.total == 8
+
+
+@pytest.mark.asyncio
+async def test_gemini_query_stream_merges_streamed_text_with_tool_call_chunk(
+    monkeypatch,
+):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {}
+    provider.provider_settings = {}
+    provider.get_model = lambda: "gemini-test"
+    provider._prepare_conversation = AsyncMock(return_value=["conversation"])
+    provider._prepare_query_config = AsyncMock(return_value="config")
+
+    class FakeStream:
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        def __aiter__(self):
+            self._iterator = iter(self._chunks)
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self._iterator)
+            except StopIteration as exc:
+                raise StopAsyncIteration from exc
+
+    chunks = [
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(parts=[google_types.Part(text="Hel")]),
+                    finish_reason=None,
+                )
+            ],
+            text="Hel",
+            response_id="resp-1",
+            usage_metadata=None,
+        ),
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[
+                            google_types.Part(text="lo"),
+                            google_types.Part.from_function_call(
+                                name="lookup",
+                                args={"value": 1},
+                            ),
+                        ]
+                    ),
+                    finish_reason=google_types.FinishReason.STOP,
+                )
+            ],
+            text="lo",
+            response_id="resp-2",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=5,
+                cached_content_token_count=2,
+                candidates_token_count=3,
+            ),
+        ),
+    ]
+
+    async def fake_generate_content_stream(**kwargs):
+        return FakeStream(chunks)
+
+    provider.client = SimpleNamespace(
+        models=SimpleNamespace(generate_content_stream=fake_generate_content_stream)
+    )
+
+    async def fake_retry_provider_request(name, factory, max_attempts=None):
+        return await factory()
+
+    monkeypatch.setattr(
+        gemini_source_module,
+        "retry_provider_request",
+        fake_retry_provider_request,
+    )
+
+    responses = [
+        response
+        async for response in provider._query_stream(
+            {
+                "messages": [{"role": "user", "content": "hello"}],
+                "model": "gemini-test",
+            },
+            tools=None,
+        )
+    ]
+
+    assert [response.is_chunk for response in responses] == [True, False]
+    assert responses[0].completion_text == "Hel"
+    assert responses[1].completion_text == "Hello"
+    assert responses[1].tools_call_name == ["lookup"]
+    assert responses[1].tools_call_args == [{"value": 1}]
 
 
 @pytest.mark.asyncio
@@ -3067,3 +3209,239 @@ def test_gemini_image_fallback_uses_active_session_locale():
         current_message_event.reset(token)
 
     assert chain.chain[0].text == "Here is the image."
+
+
+@pytest.mark.asyncio
+async def test_gemini_isolates_foreign_legacy_and_malformed_signatures():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    origin = provider.get_replay_origin()
+    other_origin = provider.get_replay_origin(model="gemini-3.5-pro")
+    contents = await provider._prepare_conversation(
+        {
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "think",
+                            "think": "foreign",
+                            "encrypted": "c2ln",
+                            "replay_origin": other_origin,
+                        },
+                        {"type": "text", "text": "one"},
+                    ],
+                    "tool_calls": [
+                        {
+                            "id": "call_bad_b64",
+                            "function": {"name": "lookup", "arguments": "{}"},
+                            "extra_content": {
+                                "google": {
+                                    "replay_origin": origin,
+                                    "thought_signature": "not-valid-base64!!!",
+                                }
+                            },
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_bad_b64", "content": "ok"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "think",
+                            "think": "legacy",
+                            "encrypted": "c2ln",
+                        },
+                        {"type": "text", "text": "two"},
+                    ],
+                    "tool_calls": [
+                        {
+                            "id": "call_foreign_server",
+                            "function": {"name": "lookup", "arguments": "{}"},
+                            "extra_content": {
+                                "google": {
+                                    "replay_origin": other_origin,
+                                    "server_parts": [{"text": "foreign server"}],
+                                    "thought_signature": "c2ln",
+                                }
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_foreign_server",
+                    "content": "ok",
+                },
+                {"role": "user", "content": "follow-up"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "think",
+                            "think": "own",
+                            "encrypted": "c2ln",
+                            "replay_origin": origin,
+                        },
+                        {"type": "text", "text": "three"},
+                    ],
+                },
+            ]
+        }
+    )
+
+    first_parts = contents[1].parts
+    assert first_parts is not None
+    assert first_parts[0].text == "one"
+    assert first_parts[0].thought_signature is None
+    assert first_parts[1].function_call is not None
+    assert first_parts[1].thought_signature is None
+
+    second_parts = contents[3].parts
+    assert second_parts is not None
+    assert [p.text for p in second_parts if p.text] == ["two"]
+    assert all(p.thought_signature is None for p in second_parts)
+
+    third_parts = contents[5].parts
+    assert third_parts is not None
+    assert third_parts[0].thought_signature == b"sig"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "expect_bypass"),
+    [
+        ("gemini-3.8-flash", True),
+        ("gemini-2.5-pro", False),
+    ],
+)
+async def test_gemini_bypass_sentinel_applies_only_to_active_gemini_3_first_call(
+    model, expect_bypass
+):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.model_name = model
+    contents = await provider._prepare_conversation(
+        {
+            "model": model,
+            "messages": [
+                {"role": "user", "content": "turn 1"},
+                {
+                    "role": "assistant",
+                    "content": [],
+                    "tool_calls": [
+                        {"id": "old_call", "function": {"name": "a", "arguments": "{}"}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "old_call", "content": "r0"},
+                {"role": "user", "content": "turn 2"},
+                {
+                    "role": "assistant",
+                    "content": [],
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "a", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "b", "arguments": "{}"}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "r1"},
+                {"role": "tool", "tool_call_id": "c2", "content": "r2"},
+            ],
+        }
+    )
+
+    assert contents[1].parts[0].thought_signature is None
+    active_parts = contents[3].parts
+    assert active_parts is not None
+    expected_first = b"skip_thought_signature_validator" if expect_bypass else None
+    assert active_parts[0].function_call is not None
+    assert active_parts[0].thought_signature == expected_first
+    assert active_parts[1].function_call is not None
+    assert active_parts[1].thought_signature is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_stream_server_parts_only_stamps_replay_origin(monkeypatch):
+    provider = _gemini_stream_provider()
+    server_part = google_types.Part(
+        executable_code=google_types.ExecutableCode(
+            language=google_types.Language.PYTHON, code="print(1)"
+        )
+    )
+    fc_part = google_types.Part(
+        function_call=google_types.FunctionCall(id="fc_1", name="run", args={})
+    )
+    responses = await _drain_gemini_stream(
+        provider,
+        monkeypatch,
+        [
+            _gemini_stream_chunk(parts=[server_part]),
+            _gemini_stream_chunk(parts=[fc_part]),
+        ],
+    )
+
+    final = responses[-1]
+    google_extra = final.tools_call_extra_content["fc_1"]["google"]
+    assert google_extra["replay_origin"] == provider.get_replay_origin(
+        model="gemini-3.7-flash"
+    )
+    assert google_extra["server_parts"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "continuation_content",
+    [
+        [
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": "data:image/png;base64,AAAA",
+                    "tool_result_index": 0,
+                },
+            }
+        ],
+        [
+            {"type": "text", "text": "[Image from tool 'capture', path='a.png']"},
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": "data:image/png;base64,AAAA",
+                    "tool_result_index": 0,
+                },
+            },
+        ],
+    ],
+)
+async def test_gemini_tool_image_continuation_keeps_bypass_sentinel_on_active_call(
+    continuation_content,
+):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.model_name = "gemini-3.5-flash"
+    contents = await provider._prepare_conversation(
+        {
+            "model": "gemini-3.5-flash",
+            "messages": [
+                {"role": "user", "content": "capture screen"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_img",
+                            "function": {"name": "capture_screen", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_img", "content": "captured"},
+                {
+                    "role": "user",
+                    "content": continuation_content,
+                },
+            ],
+        }
+    )
+
+    active_parts = contents[1].parts
+    assert active_parts is not None
+    assert active_parts[0].function_call is not None
+    assert active_parts[0].thought_signature == b"skip_thought_signature_validator"

@@ -25,8 +25,8 @@ Fill in the form:
 
 - Bot ID (`id`): e.g. `satori` (any value is fine).
 - Enable (`enable`): check it.
-- Satori API base URL (`satori_api_base_url`): `http://localhost:5600/v1` (same port as the protocol implementation).
-- Satori WebSocket endpoint (`satori_endpoint`): `ws://localhost:5600/v1/events` (same port as the protocol implementation).
+- Satori API base URL (`satori_api_base_url`): `http://localhost:5140/satori/v1` (same port as the protocol implementation).
+- Satori WebSocket endpoint (`satori_endpoint`): `ws://localhost:5140/satori/v1/events` (same port as the protocol implementation).
 - Satori token (`satori_token`): fill according to implementation settings.
 
 Click `Save`.

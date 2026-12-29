@@ -440,12 +440,12 @@ class LocalShellComponent(ShellComponent):
                 if should_kill_parent:
                     try:
                         proc.kill()
-                    except Exception:
+                    except OSError:
                         # Best-effort kill; the child may already be gone.
                         pass
                 try:
                     proc.wait(timeout=5)
-                except Exception:
+                except subprocess.TimeoutExpired, OSError:
                     # Best-effort wait; the original error is re-raised below.
                     pass
                 raise

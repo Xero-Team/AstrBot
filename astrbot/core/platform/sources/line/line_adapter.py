@@ -114,7 +114,6 @@ class LinePlatformAdapter(Platform):
         message_chain: MessageChain,
     ):
         messages = await LineMessageEvent.build_line_messages(message_chain)
-        await super().send_by_session(session, message_chain)
         if not messages:
             return PlatformSendResult(
                 platform_id=self.meta().id,
@@ -122,14 +121,30 @@ class LinePlatformAdapter(Platform):
                 target=session.session_id,
                 status="skipped",
             )
-        accepted = await self.line_api.push_message(session.session_id, messages)
+        any_sent = False
+        sent_count = 0
+        for idx in range(0, len(messages), 5):
+            batch = messages[idx : idx + 5]
+            if await self.line_api.push_message(session.session_id, batch):
+                any_sent = True
+                sent_count += len(batch)
+            else:
+                logger.warning(
+                    "[LINE] Failed to push batch at index %d (%d/%d messages).",
+                    idx,
+                    len(batch),
+                    len(messages),
+                )
+                break
+        if any_sent:
+            await super().send_by_session(session, message_chain)
         return PlatformSendResult(
             platform_id=self.meta().id,
-            success=accepted,
+            success=any_sent,
             target=session.session_id,
-            message_count=len(messages),
-            error_message=None if accepted else "LINE rejected the push message",
-            status="accepted" if accepted else "failed",
+            message_count=sent_count,
+            error_message=None if any_sent else "LINE rejected the push message",
+            status="accepted" if any_sent else "failed",
         )
 
     def meta(self) -> PlatformMetadata:

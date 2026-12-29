@@ -48,16 +48,14 @@
 import { computed, ref } from 'vue';
 import { providerApi } from '@/api/v1';
 import { useModuleI18n } from '@/i18n/composables';
+import {
+  providerConfigRecords,
+  type ProviderConfigRecord,
+} from '@/utils/providerMetadata';
 
 export interface MultiModelSelection {
   provider: string;
   model: string;
-}
-
-interface ProviderConfig {
-  id: string;
-  model?: string;
-  enable?: boolean;
 }
 
 const props = defineProps<{
@@ -71,7 +69,7 @@ const emit = defineEmits<{
 
 const { tm } = useModuleI18n('features/chat');
 
-const providers = ref<ProviderConfig[]>([]);
+const providers = ref<ProviderConfigRecord[]>([]);
 const loading = ref(false);
 const loaded = ref(false);
 
@@ -86,7 +84,7 @@ function isSelected(providerId: string): boolean {
   return selected.value.some((item) => item.provider === providerId);
 }
 
-function toggle(provider: ProviderConfig) {
+function toggle(provider: ProviderConfigRecord) {
   const current = [...selected.value];
   const index = current.findIndex((item) => item.provider === provider.id);
   if (index >= 0) {
@@ -104,9 +102,9 @@ async function loadProviders() {
   try {
     const response = await providerApi.listByProviderType('chat_completion');
     if (response.data.status === 'ok') {
-      providers.value = (
-        (response.data.data || []) as unknown as ProviderConfig[]
-      ).filter((provider) => provider.enable !== false);
+      providers.value = providerConfigRecords(response.data.data).filter(
+        (provider) => provider.enable !== false,
+      );
       loaded.value = true;
     }
   } catch (error) {

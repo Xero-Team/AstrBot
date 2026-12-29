@@ -101,7 +101,6 @@ import { useComponentData } from '@/components/extension/componentPanel/composab
 import { useCommandActions } from '@/components/extension/componentPanel/composables/useCommandActions';
 import { applySidebarCustomization } from '@/utils/sidebarCustomization';
 import { MORE_GROUP_KEY } from '@/layouts/full/vertical-sidebar/sidebarItem';
-import { I18nValidator } from '@/i18n/validator';
 import { rankSuggestionCommands } from '@/components/chat/commandSuggestion';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
@@ -386,12 +385,6 @@ describe('error-path coverage', () => {
       },
     ]);
 
-    const validator = new I18nValidator();
-    expect(
-      validator.validateValues({
-        'zh-CN': { empty: '  ', bad: '{1}', nested: { n: 1 } },
-      }).length,
-    ).toBeGreaterThan(0);
     expect(
       rankSuggestionCommands(
         [
@@ -562,14 +555,6 @@ describe('error-path coverage', () => {
       data: { status: 'error', message: 'fail' },
     });
     await expect(prompt.deleteFolder('a')).rejects.toThrow();
-
-    const validator = new I18nValidator();
-    expect(
-      validator.validateInterpolation({
-        'zh-CN': { a: 'hi {name}' },
-        'en-US': { a: 'hi {title}' },
-      }).length,
-    ).toBeGreaterThan(0);
 
     Object.defineProperty(window, 'isSecureContext', {
       configurable: true,

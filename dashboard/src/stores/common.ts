@@ -7,6 +7,7 @@ import type {
   PluginMarketItem,
 } from '@/types/extensions';
 import { getMarketPluginId, isMarketMetaKey } from '@/utils/marketPluginKey';
+import { logger } from '@/utils/logger';
 
 interface LogEntry {
   uuid: string;
@@ -246,7 +247,7 @@ export const useCommonStore = defineStore('common', {
             throw new Error('SSE response body is missing.');
           }
 
-          console.log('SSE stream opened');
+          logger.log('SSE stream opened');
           this.sse_connected = true;
 
           const reader = response.body.getReader();
@@ -258,7 +259,7 @@ export const useCommonStore = defineStore('common', {
             value,
           }: ReadableStreamReadResult<Uint8Array>): Promise<void> | void => {
             if (done) {
-              console.log('SSE stream closed');
+              logger.log('SSE stream closed');
               setTimeout(() => {
                 this.eventSource = null;
                 void this.createEventSource();
@@ -302,7 +303,7 @@ export const useCommonStore = defineStore('common', {
                   );
                 }
               } catch (error) {
-                console.warn(
+                logger.warn(
                   'Failed to parse SSE log line, skipping:',
                   error,
                   logLine,

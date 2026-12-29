@@ -45,6 +45,7 @@ class ApplicationOptions:
     """Options consumed by the process-wide application runner."""
 
     webui_dir: str | None = None
+    reset_password: bool = False
 
 
 _LOGO = r"""
@@ -184,7 +185,9 @@ async def run_application(options: ApplicationOptions) -> None:
 
             log_broker = LogBroker()
             LogManager.set_queue_handler(logger, log_broker)
-            services = await create_runtime_services()
+            services = await create_runtime_services(
+                reset_password=options.reset_password
+            )
             logger.info(_LOGO)
             loader = InitialLoader(services, log_broker, webui_dir=webui_dir)
             await loader.start()

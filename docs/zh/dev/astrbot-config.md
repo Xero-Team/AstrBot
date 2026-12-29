@@ -345,7 +345,7 @@ Alkaid [长期记忆](../use/long-term-memory) 当前没有对应的启停配置
 
 后台工作在执行前确认接收，再通过当前回复装饰与发送阶段回送结果，包括回复内容检查；不重复运行入站阶段。WebChat 持续使用原请求标识，确认消息不会结束请求。事件临时文件保留到工作完成、失败或取消后再释放。配置档替换、删除以及运行时关闭会取消并回收其工作任务。
 
-Dashboard 的 `GET /api/v1/btw/work-sessions` 需要登录会话。使用 `config_id` 筛选配置档，`summary=true` 会保留进度和计数，将 `recent_events` 返回为空列表。展开时按 `config_id` 和 `session_id` 读取完整详情。默认返回近期事件，每次委派最多 50 条。开发者 API 密钥无法读取此接口。
+Dashboard 的 `GET /api/v1/btw/work-sessions` 需要登录会话。使用 `config_id` 筛选配置档。该接口使用与 Agent 路径相同的 `btw.enabled` 配置门控：未启用 BTW 的配置档直接返回空会话列表，不读取注册表。`summary=true` 会保留进度和计数，将 `recent_events` 返回为空列表。展开时按 `config_id` 和 `session_id` 读取完整详情。默认返回近期事件，每次委派最多 50 条。开发者 API Key 无法读取此接口。
 
 ## BTW 工作循环的只读边界与委派
 

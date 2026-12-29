@@ -9,9 +9,6 @@ import {
   useLanguageSwitcher,
   useModuleI18n,
 } from '@/i18n/composables';
-import { I18nLoader } from '@/i18n/loader';
-import { I18nValidator } from '@/i18n/validator';
-import { translationData } from '@/i18n/types';
 import {
   getInitialSystemPrefersDark,
   getSystemUiTheme,
@@ -63,7 +60,6 @@ import {
   getStoredSelectedChatConfigId,
   setStoredSelectedChatConfigId,
 } from '@/utils/chatConfigBinding';
-import { generateMissingKeys } from '@/i18n/tools';
 import { formatTokenCount } from '@/utils/providerMetadata';
 import { collectDroppedKnowledgeBaseFiles } from '@/utils/knowledgeBaseUploadFiles';
 import {
@@ -83,7 +79,6 @@ describe('ts gap coverage', () => {
   });
 
   it('covers i18n composables, loader, validator, and types', async () => {
-    expect(translationData).toBeTruthy();
     await initI18n('zh-CN');
     const { t, setLocale, isLoaded } = useI18n();
     expect(isLoaded.value).toBe(true);
@@ -104,51 +99,6 @@ describe('ts gap coverage', () => {
     localStorage.setItem('astrbot-locale', 'en-US');
     await setupI18n();
     await initI18n('fr-FR' as never);
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(
-        async () =>
-          new Response(JSON.stringify({ hello: 'ok' }), { status: 200 }),
-      ),
-    );
-    const loader = new I18nLoader();
-    await loader.loadModule('zh-CN', 'not-registered');
-    const first = await loader.loadModule('zh-CN', 'core/common');
-    const cached = await loader.loadModule('zh-CN', 'core/common');
-    expect(cached).toEqual(first);
-    await loader.loadCoreModules('zh-CN');
-    await loader.loadFeatureModules('zh-CN');
-    await loader.loadFeatureModules('zh-CN', ['features/chat']);
-    await loader.loadMessageModules('zh-CN');
-    await loader.loadAllModules('zh-CN');
-    await loader.loadLocale('zh-CN');
-    await loader.reloadModule('zh-CN', 'core/common');
-    vi.unstubAllGlobals();
-
-    const validator = new I18nValidator();
-    expect(validator.validateCompleteness({}).isValid).toBe(false);
-    const localeData = {
-      'zh-CN': { a: '你好 {name}', nested: { b: '1' }, BadKey: 'x' },
-      'en-US': { a: 'hello {name}', extra: 'y' },
-    };
-    expect(
-      validator.validateCompleteness(localeData).missingKeys.length,
-    ).toBeGreaterThan(0);
-    expect(validator.validateValues(localeData).length).toBeGreaterThanOrEqual(
-      0,
-    );
-    expect(
-      validator.validateInterpolation(localeData).length,
-    ).toBeGreaterThanOrEqual(0);
-    expect(validator.validateKeyNaming(localeData).length).toBeGreaterThan(0);
-    expect(
-      validator.generateStats(localeData).overall.totalKeys,
-    ).toBeGreaterThan(0);
-    const usage = validator.validateUsage(['a', 'nested.b'], ['a', 'unused']);
-    expect(usage).toBeTruthy();
-    const report = validator.generateReport(localeData, ['a']);
-    expect(report.completeness).toBeTruthy();
   });
 
   it('covers stores, platform, errors, search, and config helpers', async () => {
@@ -526,12 +476,6 @@ describe('ts gap coverage', () => {
     );
     expect(resolved.mainItems.length).toBeGreaterThan(0);
 
-    const localesReport = await new I18nValidator().validateLocales([
-      'zh-CN',
-      'en-US',
-    ]);
-    expect(localesReport.summary.totalLocales).toBe(2);
-
     const { useRouterLoadingStore } = await import('@/stores/routerLoading');
     const loading = useRouterLoadingStore();
     vi.useFakeTimers();
@@ -585,66 +529,12 @@ describe('ts gap coverage', () => {
   });
 
   it('covers remaining i18n, storage, and helper branches', async () => {
-    expect(generateMissingKeys({ a: '1', nested: { b: '2' } }, {})).toEqual([
-      'a',
-      'nested',
-    ]);
     await initI18n('en-US');
     mergeDynamicTranslations('brand.new.module', {
       'en-US': { title: 'Fresh' },
     });
     const { t } = useI18n();
     expect(t('brand.new.module.title')).toBe('Fresh');
-
-    const loader = new I18nLoader();
-    (
-      loader as unknown as {
-        moduleRegistry: Map<
-          string,
-          { name: string; path: string; loaded: boolean }
-        >;
-      }
-    ).moduleRegistry.set('ghost', {
-      name: 'ghost',
-      path: 'does-not-exist.json',
-      loaded: false,
-    });
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(
-        async () => new Response('nope', { status: 404, statusText: 'NF' }),
-      ),
-    );
-    expect(await loader.loadModule('zh-CN', 'ghost')).toEqual({});
-    vi.unstubAllGlobals();
-    const cache = (
-      loader as unknown as { cache: Map<string, Record<string, unknown>> }
-    ).cache;
-    cache.set('zh-CN:core/common', { hello: 'ok' });
-    cache.set('en-US:core/common', { hello: 'ok' });
-    loader.clearCache('zh-CN');
-    expect(cache.has('zh-CN:core/common')).toBe(false);
-    expect(cache.has('en-US:core/common')).toBe(true);
-    loader.clearCache();
-    expect(cache.size).toBe(0);
-    const duplicateLoader = new I18nLoader();
-    await duplicateLoader.loadFeatureModules('zh-CN', [
-      'features/chat',
-      'features/chat',
-    ]);
-
-    const validator = new I18nValidator();
-    vi.spyOn(validator, 'validateCompleteness').mockImplementationOnce(() => {
-      throw new Error('broken pack');
-    });
-    const errorReport = await validator.validateLocales(['zh-CN']);
-    expect(errorReport.details[0]?.isValid).toBe(false);
-    expect(errorReport.details[0]?.errors[0]?.message).toBe('broken pack');
-    vi.spyOn(validator, 'validateCompleteness').mockImplementationOnce(() => {
-      throw 'nope';
-    });
-    const unknownReport = await validator.validateLocales(['en-US']);
-    expect(unknownReport.details[0]?.errors[0]?.message).toBe('未知错误');
 
     expect(formatTokenCount(2_500_000)).toBe('2.5M');
     expect(formatTokenCount(12)).toBe('12');

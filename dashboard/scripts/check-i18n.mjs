@@ -293,9 +293,6 @@ export function inspectI18n(options = {}) {
   const dashboardRoot = options.dashboardRoot ?? DASHBOARD_ROOT;
   const srcRoot = options.srcRoot ?? join(dashboardRoot, 'src');
   const localesRoot = options.localesRoot ?? join(srcRoot, 'i18n', 'locales');
-  const translationsPath =
-    options.translationsPath ?? join(srcRoot, 'i18n', 'translations.ts');
-  const checkTranslationsImports = options.checkTranslationsImports ?? true;
 
   const catalogs = Object.fromEntries(
     LOCALES.map((locale) => [
@@ -341,17 +338,6 @@ export function inspectI18n(options = {}) {
         errors.push(`${locale} non-string key: ${formatUsage(usage)}`);
       } else if (problem === 'empty') {
         errors.push(`${locale} empty key: ${formatUsage(usage)}`);
-      }
-    }
-  }
-
-  if (checkTranslationsImports) {
-    const translationsSource = readFileSync(translationsPath, 'utf8');
-    for (const locale of LOCALES) {
-      for (const file of catalogs[locale].files) {
-        if (!translationsSource.includes(`./locales/${locale}/${file}`)) {
-          errors.push(`translations.ts does not import ${locale}/${file}`);
-        }
       }
     }
   }

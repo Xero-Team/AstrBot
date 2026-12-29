@@ -333,6 +333,8 @@ def test_parse_responses_output_tools_usage_and_citations():
     assert result.citations[0].url == "https://example.com"
     assert result.sources[0].url == "https://source.example"
     assert result.provider_state.data["response_id"] == "resp_1"
+    assert result.provider_state.data["replay_origin"] == provider.get_replay_origin()
+    assert result.replay_origin == provider.get_replay_origin()
 
 
 @pytest.mark.asyncio
@@ -371,6 +373,7 @@ class _ResponsesClient:
         self.retrieve_calls = []
         self.cancel_calls = []
         self.conversation_creations = 0
+        self.created_conversation_id = "conv_1"
 
     async def create(self, **options):
         self.create_calls.append(options)
@@ -399,7 +402,7 @@ def _configured_provider(config: dict, client: _ResponsesClient):
 def provider_conversation_create(client: _ResponsesClient):
     async def create():
         client.conversation_creations += 1
-        return SimpleNamespace(id="conv_1")
+        return SimpleNamespace(id=client.created_conversation_id)
 
     return create
 
@@ -427,7 +430,10 @@ async def test_stateless_state_replays_input_safe_output_items():
         provider_type="openai_responses",
         provider_id="responses",
         model="gpt-test",
-        data={"output_items": replayed},
+        data={
+            "output_items": replayed,
+            "replay_origin": provider.get_replay_origin(),
+        },
     )
 
     items, _ = await provider._input_items(
@@ -468,6 +474,7 @@ async def test_previous_response_id_sends_only_incremental_input():
         data={
             "response_id": "resp_1",
             "context_fingerprint": provider._fingerprint([previous_user]),
+            "replay_origin": provider.get_replay_origin(),
         },
     )
 
@@ -738,7 +745,11 @@ async def test_stream_context_fingerprint_mismatch_uses_full_history():
         provider_type="openai_responses",
         provider_id="responses",
         model="gpt-test",
-        data={"response_id": "resp_stale", "context_fingerprint": "mismatch"},
+        data={
+            "response_id": "resp_stale",
+            "context_fingerprint": "mismatch",
+            "replay_origin": provider.get_replay_origin(),
+        },
     )
 
     _ = [
@@ -894,6 +905,7 @@ async def test_state_continuation_keeps_sanitized_tool_result_in_incremental_inp
     previous_user = {"role": "user", "content": "first"}
     state_data: dict[str, str] = {
         "context_fingerprint": provider._fingerprint([previous_user]),
+        "replay_origin": provider.get_replay_origin(),
     }
     if mode == "previous_response_id":
         state_data["response_id"] = "resp_prev"
@@ -941,6 +953,295 @@ async def test_state_continuation_keeps_sanitized_tool_result_in_incremental_inp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["previous_response_id", "conversation"])
+async def test_state_continuation_restores_stored_call_ids_for_duplicate_history(
+    mode: str,
+):
+    client = _ResponsesClient(_completed_response(response_id="resp_next"))
+    provider = _configured_provider(
+        {"responses_state_mode": mode, "store": True}, client
+    )
+    history_prefix = [
+        {"role": "user", "content": "first"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "search",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": '{"q":"a"}'},
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "search", "content": "old result"},
+    ]
+    state_data = {
+        "context_fingerprint": provider._fingerprint(history_prefix),
+        "replay_origin": provider.get_replay_origin(),
+        "output_items": [
+            {
+                "type": "function_call",
+                "call_id": "search",
+                "name": "search",
+                "arguments": '{"q":"b"}',
+            },
+        ],
+    }
+    if mode == "previous_response_id":
+        state_data["response_id"] = "resp_prev"
+    else:
+        state_data["conversation_id"] = "conv_1"
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data=state_data,
+    )
+
+    await provider.text_chat(
+        prompt="next",
+        contexts=[
+            *history_prefix,
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "search",
+                        "type": "function",
+                        "function": {"name": "search", "arguments": '{"q":"b"}'},
+                    },
+                ],
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "new result"},
+        ],
+    )
+
+    options = client.create_calls[0]
+    if mode == "previous_response_id":
+        assert options["previous_response_id"] == "resp_prev"
+    else:
+        assert options["conversation"] == "conv_1"
+        assert client.conversation_creations == 0
+    assert options["input"] == [
+        {"type": "function_call_output", "call_id": "search", "output": "new result"},
+        {
+            "role": "user",
+            "content": [{"type": "input_text", "text": "next"}],
+        },
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["previous_response_id", "conversation"])
+async def test_state_continuation_falls_back_when_matching_calls_are_ambiguous(
+    mode: str,
+):
+    client = _ResponsesClient(_completed_response(response_id="resp_next"))
+    client.created_conversation_id = "conv_2"
+    provider = _configured_provider(
+        {"responses_state_mode": mode, "store": True}, client
+    )
+    history_prefix = [{"role": "user", "content": "first"}]
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "context_fingerprint": provider._fingerprint(history_prefix),
+            "replay_origin": provider.get_replay_origin(),
+            "response_id": "resp_prev",
+            "conversation_id": "conv_1",
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"a"}',
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"b"}',
+                },
+            ],
+        },
+    )
+    duplicate_calls = [
+        {
+            "id": "search",
+            "type": "function",
+            "function": {"name": "search", "arguments": '{"q":"a"}'},
+        },
+        {
+            "id": "search",
+            "type": "function",
+            "function": {"name": "search", "arguments": '{"q":"b"}'},
+        },
+    ]
+
+    await provider.text_chat(
+        prompt="next",
+        contexts=[
+            *history_prefix,
+            {
+                "role": "assistant",
+                "content": "pending",
+                "tool_calls": duplicate_calls,
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "first"},
+            {"role": "tool", "tool_call_id": "search", "content": "second"},
+        ],
+    )
+
+    options = client.create_calls[0]
+    if mode == "previous_response_id":
+        assert options.get("previous_response_id") is None
+    else:
+        assert client.conversation_creations == 1
+        assert options["conversation"] == "conv_2"
+    assert not any(
+        item.get("type") == "function_call_output" for item in options["input"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["previous_response_id", "conversation"])
+async def test_state_continuation_falls_back_when_edited_call_no_longer_matches_state(
+    mode: str,
+):
+    client = _ResponsesClient(_completed_response(response_id="resp_next"))
+    client.created_conversation_id = "conv_2"
+    provider = _configured_provider(
+        {"responses_state_mode": mode, "store": True}, client
+    )
+    history_prefix = [{"role": "user", "content": "first"}]
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "context_fingerprint": provider._fingerprint(history_prefix),
+            "replay_origin": provider.get_replay_origin(),
+            "response_id": "resp_prev",
+            "conversation_id": "conv_1",
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"a"}',
+                },
+            ],
+        },
+    )
+
+    await provider.text_chat(
+        prompt="next",
+        contexts=[
+            *history_prefix,
+            {
+                "role": "assistant",
+                "content": "pending",
+                "tool_calls": [
+                    {
+                        "id": "search",
+                        "type": "function",
+                        "function": {"name": "search", "arguments": '{"q":"b"}'},
+                    },
+                ],
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "result"},
+        ],
+    )
+
+    options = client.create_calls[0]
+    if mode == "previous_response_id":
+        assert options.get("previous_response_id") is None
+    else:
+        assert client.conversation_creations == 1
+        assert options["conversation"] == "conv_2"
+    assert options["input"][0] == {
+        "role": "user",
+        "content": [{"type": "input_text", "text": "first"}],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["previous_response_id", "conversation"])
+async def test_state_continuation_falls_back_when_stored_call_ids_are_duplicated(
+    mode: str,
+):
+    client = _ResponsesClient(_completed_response(response_id="resp_next"))
+    client.created_conversation_id = "conv_2"
+    provider = _configured_provider(
+        {"responses_state_mode": mode, "store": True}, client
+    )
+    history_prefix = [{"role": "user", "content": "first"}]
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "context_fingerprint": provider._fingerprint(history_prefix),
+            "replay_origin": provider.get_replay_origin(),
+            "response_id": "resp_prev",
+            "conversation_id": "conv_1",
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"a"}',
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"b"}',
+                },
+            ],
+        },
+    )
+
+    await provider.text_chat(
+        prompt="next",
+        contexts=[
+            *history_prefix,
+            {
+                "role": "assistant",
+                "content": "pending",
+                "tool_calls": [
+                    {
+                        "id": "search",
+                        "type": "function",
+                        "function": {"name": "search", "arguments": '{"q":"a"}'},
+                    },
+                ],
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "result"},
+        ],
+    )
+
+    options = client.create_calls[0]
+    if mode == "previous_response_id":
+        assert options.get("previous_response_id") is None
+    else:
+        assert client.conversation_creations == 1
+        assert options["conversation"] == "conv_2"
+    assert options["input"][0] == {
+        "role": "user",
+        "content": [{"type": "input_text", "text": "first"}],
+    }
+
+
+@pytest.mark.asyncio
 async def test_stateless_state_replay_reconciles_renamed_tool_call_ids():
     provider = _provider()
     state = ProviderMessageState(
@@ -956,7 +1257,8 @@ async def test_stateless_state_replay_reconciles_renamed_tool_call_ids():
                     "name": "search",
                     "arguments": '{"q":"b"}',
                 }
-            ]
+            ],
+            "replay_origin": provider.get_replay_origin(),
         },
     )
 
@@ -1035,7 +1337,8 @@ async def test_stateless_state_replay_drops_unanswered_tool_call():
                     "name": "lookup",
                     "arguments": "{}",
                 },
-            ]
+            ],
+            "replay_origin": provider.get_replay_origin(),
         },
     )
 
@@ -1063,3 +1366,341 @@ async def test_stateless_state_replay_drops_unanswered_tool_call():
     assert [item["call_id"] for item in function_calls] == ["lookup"]
     assert [item["call_id"] for item in function_outputs] == ["lookup"]
     assert function_calls[0]["name"] == "lookup"
+
+
+@pytest.mark.asyncio
+async def test_stateless_replay_state_requires_matching_replay_origin():
+    provider = _provider()
+    other_origin = provider.get_replay_origin(model="gpt-other")
+    replayed = [
+        {
+            "type": "reasoning",
+            "id": "rs_other",
+            "encrypted_content": "ciphertext",
+            "summary": [],
+            "status": "completed",
+        }
+    ]
+    legacy_state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={"output_items": replayed},
+    )
+    cross_origin_state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "output_items": replayed,
+            "replay_origin": other_origin,
+        },
+    )
+
+    for state in (legacy_state, cross_origin_state):
+        items, _ = await provider._input_items(
+            [
+                {
+                    "role": "assistant",
+                    "content": "fallback answer",
+                    "provider_state": state,
+                },
+                {"role": "user", "content": "next"},
+            ],
+            None,
+            None,
+            None,
+            "gpt-test",
+        )
+        assert items == [
+            {
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "fallback answer"}],
+            },
+            {
+                "role": "user",
+                "content": [{"type": "input_text", "text": "next"}],
+            },
+        ]
+
+
+@pytest.mark.asyncio
+async def test_previous_response_id_state_dropped_when_replay_origin_changes():
+    client = _ResponsesClient(_completed_response(response_id="resp_2"))
+    provider = _configured_provider(
+        {"responses_state_mode": "previous_response_id", "store": True}, client
+    )
+    previous_user = {"role": "user", "content": "first"}
+    other_endpoint_provider = _provider()
+    other_endpoint_provider.provider_config = {
+        "id": "responses",
+        "api_base": "https://proxy.example.com/v1",
+        "responses_state_mode": "stateless",
+        "store": False,
+    }
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "response_id": "resp_stale_endpoint",
+            "context_fingerprint": provider._fingerprint([previous_user]),
+            "replay_origin": other_endpoint_provider.get_replay_origin(),
+        },
+    )
+
+    await provider.text_chat(
+        prompt="second",
+        contexts=[
+            previous_user,
+            {"role": "assistant", "content": "first answer", "provider_state": state},
+        ],
+    )
+
+    options = client.create_calls[0]
+    assert "previous_response_id" not in options
+    assert len(options["input"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_responses_origin_gates_stateless_replay_and_retry_model():
+    provider = _provider()
+    origin = provider.get_replay_origin()
+    other_model_origin = provider.get_replay_origin(model="gpt-other")
+    other_endpoint = _provider()
+    other_endpoint.provider_config = {
+        "id": "responses",
+        "api_base": "https://proxy.example.com/v1",
+        "responses_state_mode": "stateless",
+        "store": False,
+    }
+    other_endpoint_origin = other_endpoint.get_replay_origin()
+    replayed = [
+        {
+            "type": "reasoning",
+            "id": "rs_ok",
+            "encrypted_content": "ciphertext",
+            "summary": [],
+            "status": "completed",
+        }
+    ]
+
+    def state_for(replay_origin: str | None, *, model: str = "gpt-test"):
+        data: dict[str, object] = {"output_items": replayed}
+        if replay_origin is not None:
+            data["replay_origin"] = replay_origin
+        return ProviderMessageState(
+            provider_type="openai_responses",
+            provider_id="responses",
+            model=model,
+            data=data,
+        )
+
+    history = [
+        {
+            "role": "assistant",
+            "content": "fallback answer",
+            "provider_state": state_for(origin),
+        },
+        {"role": "user", "content": "next"},
+    ]
+    items, _ = await provider._input_items_from_history(history, "gpt-test")
+    assert items[0] == {
+        "type": "reasoning",
+        "id": "rs_ok",
+        "encrypted_content": "ciphertext",
+        "summary": [],
+    }
+
+    # A retry with a different wire model no longer matches the stored origin.
+    retry_items, _ = await provider._input_items_from_history(history, "gpt-other")
+    assert all(item.get("type") != "reasoning" for item in retry_items)
+    assert retry_items[0] == {
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "fallback answer"}],
+    }
+    for rejected in (
+        state_for(None),
+        state_for(other_model_origin),
+        state_for(other_endpoint_origin),
+    ):
+        rejected_items, _ = await provider._input_items_from_history(
+            [
+                {
+                    "role": "assistant",
+                    "content": "fallback answer",
+                    "provider_state": rejected,
+                },
+                {"role": "user", "content": "next"},
+            ],
+            "gpt-test",
+        )
+        assert all(item.get("type") != "reasoning" for item in rejected_items)
+        assert rejected_items[0] == {
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "fallback answer"}],
+        }
+
+    # A spoofed think part in a user message is dropped, not replayed.
+    user_items, _ = await provider._input_items_from_history(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "think", "think": "user spoofed thought"},
+                    {"type": "text", "text": "hello"},
+                ],
+            }
+        ],
+        "gpt-test",
+    )
+    assert user_items == [
+        {
+            "role": "user",
+            "content": [{"type": "input_text", "text": "hello"}],
+        }
+    ]
+
+
+def _function_call_response(
+    output: list[SimpleNamespace],
+    *,
+    status: str = "completed",
+    incomplete_details: SimpleNamespace | None = None,
+):
+    return SimpleNamespace(
+        id="resp_args",
+        model="gpt-test",
+        status=status,
+        incomplete_details=incomplete_details,
+        usage=None,
+        output=output,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arguments", "item_status", "incomplete_reason", "expected_finish", "error_match"),
+    [
+        (
+            '{"id":',
+            "completed",
+            "max_output_tokens",
+            "length",
+            "Invalid JSON arguments",
+        ),
+        ("{}", "completed", "max_output_tokens", "length", None),
+        ("{}", "incomplete", None, "completed", "unfinished"),
+        ("{}", "in_progress", None, "completed", "unfinished"),
+        ('{"id":', "completed", None, "completed", "Invalid JSON arguments"),
+        ("[1]", "completed", None, "completed", "JSON object"),
+        ("", "completed", None, "completed", None),
+    ],
+)
+async def test_responses_surfaces_incomplete_and_malformed_function_calls(
+    arguments, item_status, incomplete_reason, expected_finish, error_match
+):
+    provider = _provider()
+    output = [
+        SimpleNamespace(
+            id="fc_1",
+            type="function_call",
+            call_id="call_1",
+            name="customer_support_lookup",
+            arguments=arguments,
+            status=item_status,
+        )
+    ]
+    overrides = {}
+    if incomplete_reason:
+        overrides = {
+            "status": "incomplete",
+            "incomplete_details": SimpleNamespace(reason=incomplete_reason),
+        }
+    resp = provider._parse(_function_call_response(output, **overrides))
+    assert resp.finish_reason == expected_finish
+    assert resp.tools_call_args == [{}]
+    if error_match is None:
+        assert resp.tools_call_errors == {}
+    else:
+        assert error_match in resp.tools_call_errors["call_1"]
+        assert "raw=" not in resp.tools_call_errors["call_1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [(None, '{"bad":')],
+        [("", '{"bad":')],
+        [("call_1", '{"ok": true}'), ("call_1", '{"bad":')],
+    ],
+)
+async def test_responses_rejects_ambiguous_ids_with_invalid_function_calls(calls):
+    from astrbot.core.exceptions import ToolCallArgumentError
+
+    provider = _provider()
+    output = [
+        SimpleNamespace(
+            id=f"fc_{idx}",
+            type="function_call",
+            call_id=call_id,
+            name="customer_support_lookup",
+            arguments=args,
+            status="completed",
+        )
+        for idx, (call_id, args) in enumerate(calls, start=1)
+    ]
+    with pytest.raises(ToolCallArgumentError, match="empty or duplicate"):
+        provider._parse(_function_call_response(output))
+
+
+@pytest.mark.asyncio
+async def test_responses_content_filter_and_stream_max_output_tokens():
+    from astrbot.core.agent.tool import FunctionTool, ToolSet
+
+    provider = _configured_provider({}, _ResponsesClient(_EventStream([])))
+    tools = ToolSet(
+        [
+            FunctionTool(
+                name="customer_support_lookup",
+                description="Lookup.",
+                parameters={"type": "object", "properties": {}},
+            )
+        ]
+    )
+    with pytest.raises(ProviderResponseError, match="content filter"):
+        provider._parse(
+            _function_call_response(
+                [],
+                status="incomplete",
+                incomplete_details=SimpleNamespace(reason="content_filter"),
+            )
+        )
+
+    incomplete_response = _function_call_response(
+        [
+            SimpleNamespace(
+                id="fc_1",
+                type="function_call",
+                call_id="call_1",
+                name="customer_support_lookup",
+                arguments='{"id":',
+                status="incomplete",
+            )
+        ],
+        status="incomplete",
+        incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+    )
+    client = _ResponsesClient(
+        _EventStream(
+            [SimpleNamespace(type="response.incomplete", response=incomplete_response)]
+        )
+    )
+    provider = _configured_provider({}, client)
+    responses = [
+        item async for item in provider.text_chat_stream(prompt="hi", func_tool=tools)
+    ]
+    assert responses[-1].finish_reason == "length"
+    assert responses[-1].tools_call_args == [{}]
+    assert "Invalid JSON arguments" in responses[-1].tools_call_errors["call_1"]

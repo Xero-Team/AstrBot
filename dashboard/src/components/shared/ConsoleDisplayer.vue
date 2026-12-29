@@ -181,6 +181,7 @@ import { useCommonStore } from '@/stores/common';
 import { normalizeTextInput } from '@/utils/inputValue';
 import { EventSourcePolyfill } from 'event-source-polyfill';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { logger } from '@/utils/logger';
 
 interface ConsoleLogEntry {
   time: number;
@@ -582,7 +583,7 @@ async function fetchPluginDisplayNames(): Promise<void> {
     }
     pluginDisplayNames.value = displayNames;
   } catch (error) {
-    console.warn('Failed to load plugin display names:', error);
+    logger.warn('Failed to load plugin display names:', error);
   }
 }
 
@@ -592,7 +593,7 @@ function connectSSE(): void {
   }
   closeEventSource();
 
-  console.log(`正在连接日志流... (尝试次数: ${retryAttempts.value})`);
+  logger.log(`正在连接日志流... (尝试次数: ${retryAttempts.value})`);
 
   const token = localStorage.getItem('token');
 
@@ -605,7 +606,7 @@ function connectSSE(): void {
   });
 
   eventSource.value.onopen = () => {
-    console.log('日志流连接成功！');
+    logger.log('日志流连接成功！');
     retryAttempts.value = 0;
 
     if (!lastEventId.value) {
@@ -630,7 +631,7 @@ function connectSSE(): void {
     if (eventError.status === 401) {
       console.error('鉴权失败 (401)，可能是 Token 过期了。');
     } else {
-      console.warn('日志流连接错误:', error);
+      logger.warn('日志流连接错误:', error);
     }
 
     closeEventSource();
@@ -645,7 +646,7 @@ function connectSSE(): void {
       30000,
     );
 
-    console.log(`⏳ ${delay}ms 后尝试第 ${retryAttempts.value + 1} 次重连...`);
+    logger.log(`⏳ ${delay}ms 后尝试第 ${retryAttempts.value + 1} 次重连...`);
 
     clearRetryTimer();
     retryTimer.value = window.setTimeout(async () => {

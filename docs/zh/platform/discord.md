@@ -15,6 +15,8 @@
 - Bot Token：在 Discord 创建 App 后获取的 Token（见下文）
 - Discord 代理地址：如果你需要使用代理访问 Discord，可以在这里填写代理地址（可选）
 - 是否自动将插件指令注册为 Discord 斜杠指令：勾选后，AstrBot 会自动将已安装插件中的指令注册为 Discord 斜杠指令，方便用户使用。AstrBot 原生命令组会映射为 Discord 子命令，指令 schema 中的字符串、整数、浮点数、布尔值、Enum 和 Literal 参数会映射为具名 Discord 选项。插件生命周期和 Dashboard 指令启禁、重命名或别名修改会立即重建 slash commands。Discord 最多支持根命令、子命令组和子命令三层，更深的 AstrBot 命令组不会注册到 Discord；超过 Discord 资源限制或使用无效选项名的指令会退回单一原始参数字段。
+- Discord 活动名称：可选，设置机器人在 Discord 中展示的状态名称，留空则不显示。
+- 允许接收机器人消息：可选，打开后会接收其他 Discord 机器人发来的消息（默认关闭）。
 
 ## 原生 Slash Commands
 

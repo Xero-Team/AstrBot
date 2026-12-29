@@ -6,10 +6,11 @@ import shutil
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 from astrbot.core.db.po import Attachment
 from astrbot.core.message.components import (
+    BaseMessageComponent,
     File,
     Image,
     Json,
@@ -20,14 +21,24 @@ from astrbot.core.message.components import (
 )
 from astrbot.core.message.message_event_result import MessageChain
 
+MessagePart = dict[str, Any]
+
 AttachmentGetter = Callable[[str], Awaitable[Attachment | None]]
 AttachmentInserter = Callable[[str, str, str], Awaitable[Attachment | None]]
 ReplyHistoryGetter = Callable[
     [Any],
-    Awaitable[tuple[list[dict], str | None, str | None] | None],
+    Awaitable[tuple[list[MessagePart], str | None, str | None] | None],
 ]
 
 MEDIA_PART_TYPES = {"image", "record", "file", "video"}
+
+
+def _message_part_or_skip(value: Any, *, strict: bool) -> MessagePart | None:
+    if isinstance(value, dict):
+        return cast(MessagePart, value)
+    if strict:
+        raise ValueError("message part must be an object")
+    return None
 
 
 def _safe_display_filename(filename: str | None) -> str:
@@ -47,11 +58,13 @@ def _safe_display_filename(filename: str | None) -> str:
     return "" if basename in {"", ".", ".."} else basename
 
 
-def strip_message_parts_path_fields(message_parts: list[dict]) -> list[dict]:
+def strip_message_parts_path_fields(
+    message_parts: Sequence[MessagePart],
+) -> list[MessagePart]:
     return [{k: v for k, v in part.items() if k != "path"} for part in message_parts]
 
 
-def webchat_message_parts_have_content(message_parts: list[dict]) -> bool:
+def webchat_message_parts_have_content(message_parts: Sequence[MessagePart]) -> bool:
     return any(
         part.get("type") in ("plain", "image", "record", "file", "video")
         and (part.get("text") or part.get("attachment_id") or part.get("filename"))
@@ -60,7 +73,7 @@ def webchat_message_parts_have_content(message_parts: list[dict]) -> bool:
 
 
 async def parse_webchat_message_parts(
-    message_parts: list,
+    message_parts: Sequence[Any],
     *,
     strict: bool = False,
     include_empty_plain: bool = False,
@@ -69,21 +82,20 @@ async def parse_webchat_message_parts(
     current_depth: int = 0,
     max_reply_depth: int = 0,
     cast_reply_id_to_str: bool = True,
-) -> tuple[list, list[str], bool]:
+) -> tuple[list[BaseMessageComponent], list[str], bool]:
     """Parse webchat message parts into components/text parts.
 
     Returns:
         tuple[list, list[str], bool]:
             (components, plain_text_parts, has_non_reply_content)
     """
-    components = []
+    components: list[BaseMessageComponent] = []
     text_parts: list[str] = []
     has_content = False
 
-    for part in message_parts:
-        if not isinstance(part, dict):
-            if strict:
-                raise ValueError("message part must be an object")
+    for raw_part in message_parts:
+        part = _message_part_or_skip(raw_part, strict=strict)
+        if part is None:
             continue
 
         part_type = str(part.get("type", "")).strip()
@@ -103,10 +115,10 @@ async def parse_webchat_message_parts(
                     raise ValueError("reply part missing message_id")
                 continue
 
-            reply_chain = []
+            reply_chain: list[BaseMessageComponent] = []
             reply_message_str = str(part.get("selected_text", ""))
-            sender_id = None
-            sender_name = None
+            sender_id: str | None = None
+            sender_name: str | None = None
 
             if reply_message_str:
                 reply_chain = [Plain(text=reply_message_str)]
@@ -181,11 +193,11 @@ async def parse_webchat_message_parts(
 
 
 async def build_webchat_message_parts(
-    message_payload: str | list,
+    message_payload: object,
     *,
     get_attachment_by_id: AttachmentGetter,
     strict: bool = False,
-) -> list[dict]:
+) -> list[MessagePart]:
     if isinstance(message_payload, str):
         text = message_payload.strip()
         return [{"type": "plain", "text": text}] if text else []
@@ -195,11 +207,10 @@ async def build_webchat_message_parts(
             raise ValueError("message must be a string or list")
         return []
 
-    message_parts: list[dict] = []
-    for part in message_payload:
-        if not isinstance(part, dict):
-            if strict:
-                raise ValueError("message part must be an object")
+    message_parts: list[MessagePart] = []
+    for raw_part in cast(list[Any], message_payload):
+        part = _message_part_or_skip(raw_part, strict=strict)
+        if part is None:
             continue
 
         part_type = str(part.get("type", "")).strip()
@@ -259,80 +270,8 @@ async def build_webchat_message_parts(
     return message_parts
 
 
-def webchat_message_parts_to_message_chain(
-    message_parts: list[dict],
-    *,
-    strict: bool = False,
-) -> MessageChain:
-    components = []
-    has_content = False
-
-    for part in message_parts:
-        if not isinstance(part, dict):
-            if strict:
-                raise ValueError("message part must be an object")
-            continue
-
-        part_type = str(part.get("type", "")).strip()
-        if part_type == "plain":
-            text = str(part.get("text", ""))
-            if text:
-                components.append(Plain(text=text))
-                has_content = True
-            continue
-
-        if part_type == "reply":
-            message_id = part.get("message_id")
-            if message_id is None:
-                if strict:
-                    raise ValueError("reply part missing message_id")
-                continue
-            components.append(
-                Reply(
-                    id=str(message_id),
-                    message_str=str(part.get("selected_text", "")),
-                    chain=[],
-                )
-            )
-            continue
-
-        if part_type not in MEDIA_PART_TYPES:
-            if strict:
-                raise ValueError(f"unsupported message part type: {part_type}")
-            continue
-
-        path = part.get("path")
-        if not path:
-            if strict:
-                raise ValueError(f"{part_type} part missing path")
-            continue
-
-        file_path = Path(str(path))
-        if not file_path.exists():
-            if strict:
-                raise ValueError(f"file not found: {file_path!s}")
-            continue
-
-        file_path_str = str(file_path.resolve())
-        has_content = True
-        if part_type == "image":
-            components.append(Image.fromFileSystem(file_path_str))
-        elif part_type == "record":
-            components.append(Record.fromFileSystem(file_path_str))
-        elif part_type == "video":
-            components.append(Video.fromFileSystem(file_path_str))
-        else:
-            filename = str(part.get("filename", "")).strip() or file_path.name
-            components.append(File(name=filename, file=file_path_str))
-
-    if strict and (not components or not has_content):
-        raise ValueError("Message content is empty (reply only is not allowed)")
-
-    return MessageChain(chain=components)
-
-
 async def build_message_chain_from_payload(
-    message_payload: str | list,
+    message_payload: object,
     *,
     get_attachment_by_id: AttachmentGetter,
     strict: bool = True,
@@ -359,7 +298,7 @@ async def create_attachment_part_from_existing_file(
     attachments_dir: str | Path,
     fallback_dirs: Sequence[str | Path] = (),
     display_name: str | None = None,
-) -> dict | None:
+) -> MessagePart | None:
     basename = Path(filename).name
     candidate_paths = [Path(attachments_dir) / basename]
     candidate_paths.extend(Path(p) / basename for p in fallback_dirs)
@@ -378,7 +317,7 @@ async def create_attachment_part_from_existing_file(
         return None
 
     safe_display_name = _safe_display_filename(display_name)
-    part = {
+    part: MessagePart = {
         "type": attach_type,
         "attachment_id": attachment.attachment_id,
         "filename": safe_display_name or file_path.name,
@@ -393,11 +332,11 @@ async def message_chain_to_storage_message_parts(
     *,
     insert_attachment: AttachmentInserter,
     attachments_dir: str | Path,
-) -> list[dict]:
+) -> list[MessagePart]:
     target_dir = Path(attachments_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    parts: list[dict] = []
+    parts: list[MessagePart] = []
     for comp in message_chain.chain:
         if isinstance(comp, Plain):
             if comp.text:
@@ -469,7 +408,7 @@ async def _copy_file_to_attachment_part(
     insert_attachment: AttachmentInserter,
     attachments_dir: Path,
     display_name: str | None = None,
-) -> dict | None:
+) -> MessagePart | None:
     src_path = Path(file_path)
     if not src_path.exists() or not src_path.is_file():
         return None
@@ -487,7 +426,7 @@ async def _copy_file_to_attachment_part(
     if not attachment:
         return None
 
-    part = {
+    part: MessagePart = {
         "type": attach_type,
         "attachment_id": attachment.attachment_id,
         "filename": _safe_display_filename(display_name) or src_path.name,

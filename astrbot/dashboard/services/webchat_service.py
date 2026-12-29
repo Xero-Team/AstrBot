@@ -5,7 +5,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import jwt
 from starlette.websockets import WebSocketDisconnect
@@ -285,6 +285,7 @@ class WebChatService:
             try:
                 completed.result()
             except asyncio.CancelledError:
+                # Cancelled chat requests are already accounted for.
                 pass
             except Exception as exc:
                 logger.error(
@@ -390,6 +391,7 @@ class WebChatService:
                                 "snippet": item.get("snippet"),
                             }
                 except json.JSONDecodeError, KeyError:
+                    # Malformed tool results are not search references.
                     pass
 
         if not web_search_results:
@@ -553,17 +555,8 @@ class WebChatService:
         selected_provider = message.get("selected_provider")
         selected_model = message.get("selected_model")
         flags = resolve_webchat_request_flags(message)
-        raw_step_up_tokens = message.get("webchat_step_up_tokens")
-        step_up_tokens = (
-            {
-                action: token
-                for action, token in raw_step_up_tokens.items()
-                if action in WEBCHAT_INSTANCE_TOOL_ACTIONS
-                and isinstance(token, str)
-                and 0 < len(token) <= 512
-            }
-            if isinstance(raw_step_up_tokens, dict)
-            else None
+        step_up_tokens = self._resolve_step_up_tokens(
+            message.get("webchat_step_up_tokens")
         )
 
         if not await self._owns_chat_session(session, str(session_id)):
@@ -630,52 +623,6 @@ class WebChatService:
         final_saved = False
         saved_user_created_at: datetime | None = None
 
-        async def save_reply(*, final: bool = False) -> None:
-            """Persist the reply and send its history record."""
-            if self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
-                run.back_queue
-            ):
-                return
-            parts = message_accumulator.build_message_parts(final=final)
-            if not (parts or native_refs or agent_stats):
-                return
-            try:
-                extracted_refs = self.extract_web_search_refs(
-                    collect_plain_text_from_message_parts(parts),
-                    parts,
-                )
-                refs = merge_webchat_refs(extracted_refs, native_refs)
-            except Exception as exc:
-                logger.exception(
-                    f"[WebChat] Failed to extract web search refs: {exc}",
-                    exc_info=True,
-                )
-                refs = native_refs
-            record = await self.save_bot_message(
-                session_id,
-                parts,
-                agent_stats,
-                refs,
-                llm_checkpoint_id,
-                record=message_accumulator.record,
-            )
-            message_accumulator.record = record
-            if record:
-                await self.send_chat_payload(
-                    session,
-                    {
-                        "ct": "chat",
-                        "type": "message_saved",
-                        "data": {
-                            "id": record.id,
-                            "created_at": to_utc_isoformat(record.created_at),
-                            "llm_checkpoint_id": llm_checkpoint_id,
-                        },
-                        **request_metadata,
-                    },
-                    send_json,
-                )
-
         sent_end = False
         disconnected = False
         try:
@@ -726,31 +673,24 @@ class WebChatService:
                 send_json,
             )
 
-            async def send_attachment_saved_event(part: dict | None) -> None:
-                if not part or not part.get("attachment_id") or not part.get("type"):
-                    return
-
-                await self.send_chat_payload(
-                    session,
-                    {
-                        "ct": "chat",
-                        "type": "attachment_saved",
-                        "data": {
-                            "id": part["attachment_id"],
-                            "type": part["type"],
-                        },
-                        **request_metadata,
-                    },
-                    send_json,
-                )
-
             while True:
                 if (
                     message_id in session.interrupted_chat_requests
                     or run.interrupt_requested.is_set()
                 ):
                     session.interrupted_chat_requests.discard(message_id)
-                    await save_reply(final=True)
+                    await self._save_webchat_chat_reply(
+                        run=run,
+                        session=session,
+                        session_id=session_id,
+                        message_accumulator=message_accumulator,
+                        agent_stats=agent_stats,
+                        native_refs=native_refs,
+                        llm_checkpoint_id=llm_checkpoint_id,
+                        request_metadata=request_metadata,
+                        send_json=send_json,
+                        final=True,
+                    )
                     final_saved = True
                     break
 
@@ -769,38 +709,38 @@ class WebChatService:
                 streaming = bool(result.get("streaming", False))
                 chain_type = result.get("chain_type")
                 if chain_type == "agent_stats":
-                    try:
-                        parsed_agent_stats = json.loads(result_text)
-                    except TypeError, ValueError:
-                        continue
-                    agent_stats = (
-                        parsed_agent_stats
-                        if isinstance(parsed_agent_stats, dict)
-                        else {}
-                    )
-                    await self.send_chat_payload(
+                    parsed = await self._send_webchat_agent_stats(
                         session,
-                        {
-                            "ct": "chat",
-                            "type": "agent_stats",
-                            "data": agent_stats,
-                            **request_metadata,
-                        },
+                        result_text,
+                        request_metadata,
+                        send_json,
+                    )
+                    if parsed is not None:
+                        agent_stats = parsed
+                    continue
+
+                if result_type == "refs":
+                    native_refs = await self._send_webchat_refs_frame(
+                        session,
+                        result,
+                        native_refs,
                         send_json,
                     )
                     continue
 
-                if result_type == "refs":
-                    native = result.get("data")
-                    if isinstance(native, dict):
-                        native_refs = merge_webchat_refs(native_refs, native)
-                    await self.send_chat_payload(
-                        session, {"ct": "chat", **result}, send_json
-                    )
-                    continue
-
                 if result_type == "end":
-                    await save_reply(final=True)
+                    await self._save_webchat_chat_reply(
+                        run=run,
+                        session=session,
+                        session_id=session_id,
+                        message_accumulator=message_accumulator,
+                        agent_stats=agent_stats,
+                        native_refs=native_refs,
+                        llm_checkpoint_id=llm_checkpoint_id,
+                        request_metadata=request_metadata,
+                        send_json=send_json,
+                        final=True,
+                    )
                     final_saved = True
                     sent_end = True
                     await self.send_chat_payload(
@@ -808,60 +748,19 @@ class WebChatService:
                     )
                     break
 
-                if result_type == "plain":
-                    result = accumulate_plain_result_data(
-                        message_accumulator,
-                        result,
-                        str(result_text),
-                        chain_type=chain_type,
-                        streaming=streaming,
-                    )
-                elif result_type == "break":
-                    message_accumulator.end_plain_segment()
-                elif result_type == "error":
-                    error = (
-                        result_text
-                        if isinstance(result_text, dict)
-                        else {"code": "agent_error", "message": str(result_text)}
-                    )
-                    message_accumulator.add_part({**error, "type": "error"})
-                elif result_type in {"image", "record", "file", "video"}:
-                    part = await self._store_chat_attachment(
-                        message_accumulator,
-                        result_type,
-                        result_text,
-                    )
-                    await send_attachment_saved_event(part)
-                elif result_type == "follow_up_captured" and isinstance(
-                    result_text, dict
-                ):
-                    target_turn_id = result_text.pop("_target_turn_id", None)
-                    if target_turn_id and saved_user_created_at is not None:
-                        from sqlalchemy import update
-                        from sqlmodel import col
-
-                        from astrbot.core.db.po import PlatformMessageHistory
-
-                        # Move an already-saved reply below this follow-up.
-                        # A first insert after this transaction is already in order.
-                        display_at = saved_user_created_at + timedelta(microseconds=1)
-                        async with self.db.write_transaction() as db_session:
-                            await db_session.execute(
-                                update(PlatformMessageHistory)
-                                .where(
-                                    col(PlatformMessageHistory.platform_id)
-                                    == "webchat",
-                                    col(PlatformMessageHistory.user_id) == session_id,
-                                    col(PlatformMessageHistory.llm_checkpoint_id)
-                                    == target_turn_id,
-                                    col(PlatformMessageHistory.content)[
-                                        "type"
-                                    ].as_string()
-                                    == "bot",
-                                    col(PlatformMessageHistory.created_at) < display_at,
-                                )
-                                .values(created_at=display_at)
-                            )
+                result = await self._apply_webchat_chat_frame(
+                    session=session,
+                    session_id=session_id,
+                    message_accumulator=message_accumulator,
+                    result=result,
+                    result_text=result_text,
+                    result_type=result_type,
+                    streaming=streaming,
+                    chain_type=chain_type,
+                    saved_user_created_at=saved_user_created_at,
+                    request_metadata=request_metadata,
+                    send_json=send_json,
+                )
 
                 await self.send_chat_payload(
                     session, {"ct": "chat", **result}, send_json
@@ -871,7 +770,17 @@ class WebChatService:
                     and (not streaming or result_type in {"complete", "view"})
                     and chain_type not in {"tool_call", "tool_call_result"}
                 ):
-                    await save_reply()
+                    await self._save_webchat_chat_reply(
+                        run=run,
+                        session=session,
+                        session_id=session_id,
+                        message_accumulator=message_accumulator,
+                        agent_stats=agent_stats,
+                        native_refs=native_refs,
+                        llm_checkpoint_id=llm_checkpoint_id,
+                        request_metadata=request_metadata,
+                        send_json=send_json,
+                    )
 
         except WebSocketDisconnect:
             disconnected = True
@@ -899,7 +808,18 @@ class WebChatService:
         finally:
             try:
                 if not final_saved:
-                    await save_reply(final=True)
+                    await self._save_webchat_chat_reply(
+                        run=run,
+                        session=session,
+                        session_id=session_id,
+                        message_accumulator=message_accumulator,
+                        agent_stats=agent_stats,
+                        native_refs=native_refs,
+                        llm_checkpoint_id=llm_checkpoint_id,
+                        request_metadata=request_metadata,
+                        send_json=send_json,
+                        final=True,
+                    )
             except Exception as exc:
                 logger.exception(
                     f"[WebChat] Failed to persist pending chat message: {exc}",
@@ -925,6 +845,282 @@ class WebChatService:
                         "[WebChat] WebSocket disconnected before closing frame: %s",
                         message_id,
                     )
+
+    @staticmethod
+    def _resolve_step_up_tokens(raw_step_up_tokens: object) -> dict | None:
+        """Filter caller-supplied step-up proofs to known, well-formed tokens.
+
+        Args:
+            raw_step_up_tokens: Raw mapping from the incoming WebSocket message.
+
+        Returns:
+            Filtered action-to-token mapping, or None when no mapping was sent.
+        """
+        if not isinstance(raw_step_up_tokens, dict):
+            return None
+        return {
+            action: token
+            for action, token in raw_step_up_tokens.items()
+            if action in WEBCHAT_INSTANCE_TOOL_ACTIONS
+            and isinstance(token, str)
+            and 0 < len(token) <= 512
+        }
+
+    async def _save_webchat_chat_reply(
+        self,
+        *,
+        run: WebChatRun,
+        session: WebChatSession,
+        session_id: str,
+        message_accumulator: BotMessageAccumulator,
+        agent_stats: dict,
+        native_refs: dict,
+        llm_checkpoint_id: str,
+        request_metadata: dict[str, str],
+        send_json: SendJson,
+        final: bool = False,
+    ) -> None:
+        """Persist the reply and send its history record.
+
+        Args:
+            run: Request-scoped run owning the reply queue.
+            session: WebSocket session receiving the update.
+            session_id: Chat session receiving the reply.
+            message_accumulator: Accumulator holding the streamed reply parts.
+            agent_stats: Latest agent statistics frame for the run.
+            native_refs: Provider-native references accumulated for the run.
+            llm_checkpoint_id: Checkpoint identifier of this user turn.
+            request_metadata: Request-scoped identifiers for outbound frames.
+            send_json: Callback forwarding frames to the WebSocket client.
+            final: Whether pending tool calls should be marked interrupted.
+        """
+        if self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
+            run.back_queue
+        ):
+            return
+        parts = message_accumulator.build_message_parts(final=final)
+        if not (parts or native_refs or agent_stats):
+            return
+        try:
+            extracted_refs = self.extract_web_search_refs(
+                collect_plain_text_from_message_parts(parts),
+                parts,
+            )
+            refs = merge_webchat_refs(extracted_refs, native_refs)
+        except Exception as exc:
+            logger.exception(
+                f"[WebChat] Failed to extract web search refs: {exc}",
+                exc_info=True,
+            )
+            refs = native_refs
+        record = await self.save_bot_message(
+            session_id,
+            parts,
+            agent_stats,
+            refs,
+            llm_checkpoint_id,
+            record=message_accumulator.record,
+        )
+        message_accumulator.record = record
+        if record:
+            await self.send_chat_payload(
+                session,
+                {
+                    "ct": "chat",
+                    "type": "message_saved",
+                    "data": {
+                        "id": record.id,
+                        "created_at": to_utc_isoformat(record.created_at),
+                        "llm_checkpoint_id": llm_checkpoint_id,
+                    },
+                    **request_metadata,
+                },
+                send_json,
+            )
+
+    async def _send_webchat_agent_stats(
+        self,
+        session: WebChatSession,
+        result_text: Any,
+        request_metadata: dict[str, str],
+        send_json: SendJson,
+    ) -> dict | None:
+        """Publish one agent_stats frame and return the parsed statistics.
+
+        Args:
+            session: WebSocket session receiving the update.
+            result_text: Raw frame payload to parse as JSON.
+            request_metadata: Request-scoped identifiers for outbound frames.
+            send_json: Callback forwarding frames to the WebSocket client.
+
+        Returns:
+            Parsed statistics, or None when the payload could not be parsed.
+        """
+        try:
+            parsed_agent_stats = json.loads(result_text)
+        except TypeError, ValueError:
+            return None
+        agent_stats = parsed_agent_stats if isinstance(parsed_agent_stats, dict) else {}
+        await self.send_chat_payload(
+            session,
+            {
+                "ct": "chat",
+                "type": "agent_stats",
+                "data": agent_stats,
+                **request_metadata,
+            },
+            send_json,
+        )
+        return agent_stats
+
+    async def _send_webchat_refs_frame(
+        self,
+        session: WebChatSession,
+        result: dict,
+        native_refs: dict,
+        send_json: SendJson,
+    ) -> dict:
+        """Merge and forward one refs frame.
+
+        Args:
+            session: WebSocket session receiving the update.
+            result: Ref frame carrying provider-native references.
+            native_refs: References accumulated for this run so far.
+            send_json: Callback forwarding frames to the WebSocket client.
+
+        Returns:
+            The accumulated provider-native references.
+        """
+        native = result.get("data")
+        if isinstance(native, dict):
+            native_refs = merge_webchat_refs(native_refs, native)
+        await self.send_chat_payload(session, {"ct": "chat", **result}, send_json)
+        return native_refs
+
+    async def _apply_webchat_chat_frame(
+        self,
+        *,
+        session: WebChatSession,
+        session_id: str,
+        message_accumulator: BotMessageAccumulator,
+        result: dict,
+        result_text: Any,
+        result_type: str | None,
+        streaming: bool,
+        chain_type: str | None,
+        saved_user_created_at: datetime | None,
+        request_metadata: dict[str, str],
+        send_json: SendJson,
+    ) -> dict:
+        """Apply one non-terminal chat frame to the reply accumulator.
+
+        Args:
+            session: WebSocket session receiving attachment updates.
+            session_id: Chat session owning the message history.
+            message_accumulator: Accumulator holding the streamed reply parts.
+            result: Runner frame being processed.
+            result_text: Frame data payload.
+            result_type: Frame message type.
+            streaming: Whether the frame belongs to a streaming segment.
+            chain_type: Frame chain type.
+            saved_user_created_at: Creation time of the turn's user message.
+            request_metadata: Request-scoped identifiers for outbound frames.
+            send_json: Callback forwarding frames to the WebSocket client.
+
+        Returns:
+            The possibly updated frame.
+        """
+        if result_type == "plain":
+            result = accumulate_plain_result_data(
+                message_accumulator,
+                result,
+                str(result_text),
+                chain_type=chain_type,
+                streaming=streaming,
+            )
+        elif result_type == "break":
+            message_accumulator.end_plain_segment()
+        elif result_type == "error":
+            error = (
+                result_text
+                if isinstance(result_text, dict)
+                else {"code": "agent_error", "message": str(result_text)}
+            )
+            message_accumulator.add_part({**error, "type": "error"})
+        elif result_type in {"image", "record", "file", "video"}:
+            part = await self._store_chat_attachment(
+                message_accumulator,
+                result_type,
+                result_text,
+            )
+            await self._send_attachment_saved_event(
+                session,
+                part,
+                request_metadata,
+                send_json,
+            )
+        elif result_type == "follow_up_captured" and isinstance(result_text, dict):
+            target_turn_id = result_text.pop("_target_turn_id", None)
+            if target_turn_id and saved_user_created_at is not None:
+                await self._move_webchat_reply_below_follow_up(
+                    session_id=session_id,
+                    saved_user_created_at=saved_user_created_at,
+                    target_turn_id=target_turn_id,
+                )
+        return result
+
+    async def _send_attachment_saved_event(
+        self,
+        session: WebChatSession,
+        part: dict | None,
+        request_metadata: dict[str, str],
+        send_json: SendJson,
+    ) -> None:
+        """Announce a stored attachment part when it has an identifier."""
+        if not part or not part.get("attachment_id") or not part.get("type"):
+            return
+        await self.send_chat_payload(
+            session,
+            {
+                "ct": "chat",
+                "type": "attachment_saved",
+                "data": {
+                    "id": part["attachment_id"],
+                    "type": part["type"],
+                },
+                **request_metadata,
+            },
+            send_json,
+        )
+
+    async def _move_webchat_reply_below_follow_up(
+        self,
+        *,
+        session_id: str,
+        saved_user_created_at: datetime,
+        target_turn_id: str,
+    ) -> None:
+        """Move an already-saved reply below its captured follow-up message."""
+        from sqlalchemy import update
+        from sqlmodel import col
+
+        from astrbot.core.db.po import PlatformMessageHistory
+
+        # Move an already-saved reply below this follow-up.
+        # A first insert after this transaction is already in order.
+        display_at = saved_user_created_at + timedelta(microseconds=1)
+        async with self.db.write_transaction() as db_session:
+            await db_session.execute(
+                update(PlatformMessageHistory)
+                .where(
+                    col(PlatformMessageHistory.platform_id) == "webchat",
+                    col(PlatformMessageHistory.user_id) == session_id,
+                    col(PlatformMessageHistory.llm_checkpoint_id) == target_turn_id,
+                    col(PlatformMessageHistory.content)["type"].as_string() == "bot",
+                    col(PlatformMessageHistory.created_at) < display_at,
+                )
+                .values(created_at=display_at)
+            )
 
     async def _store_chat_attachment(
         self,

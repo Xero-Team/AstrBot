@@ -26,17 +26,22 @@ export const promptApi = {
     );
   },
   createFolder(folder: PromptFolderInput) {
+    // The folder inputs intentionally preserve explicit `null` values (for
+    // example moving a folder to the root), which the generated schema types as
+    // non-nullable optional strings.
+    const body = folder as PromptFolderRequest;
     return typed<OpenConfig>(
       openApiV1.createPromptFolder({
-        body: folder as unknown as PromptFolderRequest,
+        body,
       }),
     );
   },
   updateFolder(folderId: string, folder: PromptFolderInput) {
+    const body = folder as PromptFolderRequest;
     return typed<OpenConfig>(
       openApiV1.updatePromptFolder({
         path: { folder_id: folderId },
-        body: folder as unknown as PromptFolderRequest,
+        body,
       }),
     );
   },
@@ -59,15 +64,15 @@ export const promptApi = {
     );
   },
   create(prompt: PromptInput) {
-    return typed<OpenConfig>(
-      openApiV1.createPrompt({ body: prompt as unknown as PromptRequest }),
-    );
+    const body = prompt as PromptRequest;
+    return typed<OpenConfig>(openApiV1.createPrompt({ body }));
   },
   update(promptId: string, prompt: Omit<PromptInput, 'prompt_id'>) {
+    const body = prompt as PromptRequest;
     return typed<OpenConfig>(
       openApiV1.updatePrompt({
         path: { prompt_id: promptId },
-        body: prompt as unknown as PromptRequest,
+        body,
       }),
     );
   },

@@ -129,4 +129,4 @@ class WebChatMessageEvent(AstrMessageEvent):
                 "message_id": message_id,
             },
         )
-        return await super().send_streaming(generator, use_fallback)
+        return await self._record_streaming_send()

@@ -419,6 +419,8 @@ class ProcessTree:
             except TimeoutError:
                 logger.warning("The cancelled child did not exit after being killed.")
             except asyncio.CancelledError:
+                # A repeat cancellation interrupts the wait; the outer
+                # cancellation is re-raised right below.
                 pass
             raise
         if bound or not require_binding:

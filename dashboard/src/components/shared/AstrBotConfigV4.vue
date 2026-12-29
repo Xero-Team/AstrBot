@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import MarkdownIt from 'markdown-it';
-import DOMPurify from 'dompurify';
 import { LazyMonacoEditor as VueMonacoEditor } from './LazyMonacoEditor';
 import { ref, computed, type ComputedRef } from 'vue';
 import ConfigItemRenderer from './ConfigItemRenderer.vue';
@@ -9,6 +8,8 @@ import PromptQuickPreview from './PromptQuickPreview.vue';
 import ConfigDocsLink from './ConfigDocsLink.vue';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { useConfigTextResolver } from '@/composables/useConfigTextResolver';
+import SanitizedHtml from '@/components/shared/SanitizedHtml.vue';
+import { sanitizeHtml } from '@/utils/sanitize';
 import type { TemplateEntry, TemplateMeta } from './configTemplateTypes';
 
 interface ConfigItemMeta {
@@ -81,9 +82,7 @@ hintMarkdown.renderer.rules.link_open = (
 const renderHint = (value: unknown): string => {
   const text = translateIfKey(value);
   if (!text) return '';
-  return DOMPurify.sanitize(hintMarkdown.renderInline(text as string), {
-    ADD_ATTR: ['target'],
-  });
+  return sanitizeHtml(hintMarkdown.renderInline(text as string), 'configHint');
 };
 
 const dialog = ref(false);
@@ -153,6 +152,13 @@ function createSelectorModel(selector: string): ComputedRef<TemplateEntry[]> {
 
 function getItemPath(key: string): string {
   return props.pathPrefix ? `${props.pathPrefix}.${key}` : key;
+}
+
+function getPluginSetValues(selector: string): string[] {
+  const value = getValueBySelector(props.iterable, selector);
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
 }
 
 function getItemDescription(
@@ -303,8 +309,11 @@ function shouldShowSection(): boolean {
           class="important-hint"
           >‼️</span
         >
-        <!-- eslint-disable-next-line vue/no-v-html -- renderHint sanitizes Markdown with DOMPurify. -->
-        <span v-html="renderHint(metadata[metadataKey]?.hint)"></span>
+        <SanitizedHtml
+          tag="span"
+          :html="renderHint(metadata[metadataKey]?.hint)"
+          profile="configHint"
+        />
       </v-list-item-subtitle>
     </v-card-text>
 
@@ -334,11 +343,11 @@ function shouldShowSection(): boolean {
                   class="important-hint"
                   >‼️</span
                 >
-                <!-- eslint-disable vue/no-v-html -- renderHint sanitizes Markdown with DOMPurify. -->
-                <span
-                  v-html="renderHint(getItemHint(itemKey, itemMeta))"
-                ></span>
-                <!-- eslint-enable vue/no-v-html -->
+                <SanitizedHtml
+                  tag="span"
+                  :html="renderHint(getItemHint(itemKey, itemMeta))"
+                  profile="configHint"
+                />
               </v-list-item-subtitle>
             </v-list-item>
           </v-col>
@@ -398,8 +407,7 @@ function shouldShowSection(): boolean {
               </div>
               <div class="d-flex flex-wrap ga-2 mt-2">
                 <v-chip
-                  v-for="plugin in (createSelectorModel(itemKey)
-                    .value as unknown as string[]) || []"
+                  v-for="plugin in getPluginSetValues(itemKey)"
                   :key="plugin"
                   size="small"
                   label
@@ -475,11 +483,11 @@ function shouldShowSection(): boolean {
                       class="important-hint"
                       >‼️</span
                     >
-                    <!-- eslint-disable vue/no-v-html -- renderHint sanitizes Markdown with DOMPurify. -->
-                    <span
-                      v-html="renderHint(getItemHint(itemKey, itemMeta))"
-                    ></span>
-                    <!-- eslint-enable vue/no-v-html -->
+                    <SanitizedHtml
+                      tag="span"
+                      :html="renderHint(getItemHint(itemKey, itemMeta))"
+                      profile="configHint"
+                    />
                   </v-list-item-subtitle>
                 </v-list-item>
               </v-col>
@@ -536,8 +544,7 @@ function shouldShowSection(): boolean {
                   </div>
                   <div class="d-flex flex-wrap ga-2 mt-2">
                     <v-chip
-                      v-for="plugin in (createSelectorModel(itemKey)
-                        .value as unknown as string[]) || []"
+                      v-for="plugin in getPluginSetValues(itemKey)"
                       :key="plugin"
                       size="small"
                       label

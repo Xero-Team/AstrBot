@@ -2,7 +2,7 @@ import abc
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -566,3 +566,13 @@ class Platform(abc.ABC):
             NotImplementedError: 平台未实现统一 Webhook 模式
         """
         raise NotImplementedError(f"平台 {self.meta().name} 未实现统一 Webhook 模式")
+
+
+class StatefulPlatform[State: Mapping[str, object]](Platform):
+    """Adapter that saves a typed subset of its configuration across restarts."""
+
+    persist_state: Callable[[State], Awaitable[bool]] | None = None
+
+    def __init__(self, config: dict, event_queue: asyncio.Queue) -> None:
+        # Only the manager may write back to the live configuration after a reload.
+        super().__init__(config.copy(), event_queue)

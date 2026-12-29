@@ -190,11 +190,21 @@ make test-blocking
 Python function coverage for the `astrbot` package is gated at 99% via
 `scripts/check_function_coverage.py` in the coverage CI job. Typing-only
 `@overload` signatures and stub bodies are excluded from that denominator.
+`pyproject.toml` `fail_under = 65` is the legacy low-water line for that job;
+99% function coverage is the enforced Python gate.
 Dashboard Vitest gates `src/**/*.ts` in `dashboard/vitest.config.ts` at 95%
-functions, 93% lines, and 92% statements, excluding generated OpenAPI,
-`main.ts`, `views/`, router/plugin wiring, the Monaco and Shiki loaders, and the
-listed chat composables. Vue SFC smoke tests stay under `dashboard/tests/` but
-are not in that denominator because v8 counts template closures.
+functions, 93% lines, and 92% statements. The exclusion list in
+`dashboard/vitest.config.ts` is an intentional policy decision, not an
+accidental waiver: generated OpenAPI, declarations, `main.ts`, all
+`src/views/**`, `src/router/index.ts`, `src/plugins/**`, the eight listed chat
+composables (`useMessages.ts`, `messagesTypes.ts`, `messageContent.ts`,
+`messageRecordMutations.ts`, `messageHistory.ts`, `chatRequestFlags.ts`,
+`chatStreamReader.ts`, `useProviderSources.ts`), and the Monaco/Shiki loaders
+are intentionally ungated because they are page/wiring/loader surfaces covered
+by smoke, build, and manual checks instead of line thresholds. Changing that
+list requires updating this policy paragraph and the comment beside the
+exclusion list. Vue SFC smoke tests stay under `dashboard/tests/` but are not
+in that denominator because v8 counts template closures.
 
 Tests use `pytest-asyncio` in `strict` mode; mark async tests explicitly.
 `testpaths` covers `tests/` and `docs/tests/`. `tests/conftest.py` sets test-mode
@@ -246,9 +256,10 @@ codes.
 `quality-web-audit` runs Dashboard `pnpm audit --audit-level=low` with
 `--ignore-registry-errors`, so a registry timeout does not fail `make quality`.
 `quality-pyright` uses `pyrightconfig.quality.json`; `quality-report-pyright`
-runs the full checkout configuration. `quality-complexity` rejects only new
-extreme-complexity functions with an incremental `C901` ceiling of 35, while
-`quality-radon-cc` / `quality-radon-mi` emit advisory reports for `astrbot`.
+runs the full checkout configuration. `C90` is selected in the project Ruff
+configuration with `max-complexity = 30`, so `check-py-lint` and
+`quality-complexity` enforce the same threshold, while `quality-radon-cc` /
+`quality-radon-mi` emit advisory reports for `astrbot`.
 
 The native POSIX linters (`shellcheck`, `shfmt`, and `hadolint`) are required,
 not optional. PowerShell checks require PowerShell 7 and PSScriptAnalyzer.
@@ -258,7 +269,7 @@ endings. Targets such as `format-py`, `format-web`, and `format-md` are scoped
 only by file type, not by the files changed for the current task. In a dirty
 worktree, run Ruff or Prettier directly on the intended paths when unrelated
 same-type edits must be preserved. Ruff uses line length 88, target `py315`,
-and mccabe complexity 15. Pre-commit runs Ruff and `pyupgrade --py315-plus`.
+and mccabe complexity 30. Pre-commit runs Ruff and `pyupgrade --py315-plus`.
 
 ## Architecture
 
@@ -610,6 +621,16 @@ generated Python diff with its runtime/test changes.
 - **Inline first:** extract a helper when identical logic repeats at least three
   times or a continuous function would otherwise grow past roughly 50 lines.
   Do not fragment linear code into tiny wrappers.
+- **Exception hygiene:** broad `except Exception` handlers are limited to
+  boundaries that must not propagate a failure: message entry, plugin
+  execution, Dashboard/HTTP routes, adapter polling, and best-effort cleanup.
+  Each such handler either logs at `debug` with `exc_info=True` (or `warning`
+  when the failure should surface), narrows the caught type to the expected
+  failure class, or carries a justification comment at the site;
+  `contextlib.suppress(...)` with a comment counts. Non-boundary code lets
+  failures propagate, and `asyncio.CancelledError` is never absorbed except
+  when awaiting a just-cancelled child during shutdown or consuming a detached
+  future. Ruff S110 stays enabled; S112 stays explicitly ignored.
 - **Cross-platform:** consider Windows, macOS, Linux, Arm64, and x86 where the
   touched behavior applies, while retaining the Python 3.15+ baseline.
 - **Paths:** use `pathlib.Path`. Runtime path helpers in

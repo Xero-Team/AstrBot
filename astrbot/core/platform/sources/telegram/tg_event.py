@@ -2,15 +2,19 @@ import asyncio
 import os
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 from urllib.parse import quote, unquote, urlsplit
 
 import telegramify_markdown
 from telegram import (
     InputFile,
+    InputMediaDocument,
     InputMediaPhoto,
+    InputMediaVideo,
     ReactionTypeCustomEmoji,
     ReactionTypeEmoji,
+    ReplyParameters,
 )
 from telegram.constants import ChatAction
 from telegram.error import BadRequest
@@ -18,8 +22,10 @@ from telegram.ext import ExtBot
 
 from astrbot import logger
 from astrbot.core.message.components import (
+    Dice,
     File,
     Image,
+    Location,
     Mention,
     MentionAll,
     Plain,
@@ -32,17 +38,57 @@ from astrbot.core.platform import AstrBotMessage, Group, MessageType, PlatformMe
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
+from astrbot.core.utils.session_lock import SessionLockManager
 
 from .rate_limit import COALESCED, LimitedTelegramClient, TelegramDeliveryLimiter
 
 DraftSendOutcome = Literal["sent", "bad_request", "failed", "skipped"]
+MediaKind = Literal["photo", "video", "document", "animation"]
 TelegramClient = ExtBot | LimitedTelegramClient
+_group_stream_locks = SessionLockManager()
+_HTML_TAG_PATTERN = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*\b[^>]*>")
+
+
+@dataclass(frozen=True, slots=True)
+class _TelegramMediaItem:
+    kind: MediaKind
+    path: str
+    filename: str | None = None
 
 
 def _is_draft_content_bad_request(error: BadRequest) -> bool:
     """Return whether a draft request can succeed after removing Markdown."""
     message = str(error).casefold()
     return "parse entities" in message or "message is too long" in message
+
+
+def _is_message_not_modified_bad_request(error: BadRequest) -> bool:
+    """Return whether an edit failed only because the content is unchanged."""
+    return "message is not modified" in str(error).casefold()
+
+
+def _render_streaming_markdown(text: str, limit: int) -> str | None:
+    """Return a MarkdownV2 rendering that keeps raw HTML and stays in *limit*."""
+    core = text.strip()
+    if not core:
+        return None
+    try:
+        plain, entities = telegramify_markdown.convert(core)
+        if not entities:
+            return None
+        if any(tag not in plain for tag in _HTML_TAG_PATTERN.findall(core)):
+            return None
+        rendered = text.replace(
+            core,
+            telegramify_markdown.entities_to_markdownv2(plain, entities),
+            1,
+        )
+    except Exception as exc:
+        logger.warning("Telegram Markdown conversion failed: %s", safe_error("", exc))
+        return None
+    if rendered == text or len(rendered) > limit:
+        return None
+    return rendered
 
 
 def normalize_telegram_thread_id[ThreadId: (str, int)](
@@ -118,16 +164,123 @@ def _escape_markdown_v2_text(text: str) -> str:
     return re.sub(r"([_\*\[\]()~`>#+\-=|{}.!])", r"\\\1", text)
 
 
+class _StreamingEditSession:
+    """Mutable segment state for Telegram send/edit streaming."""
+
+    def __init__(
+        self,
+        event: TelegramPlatformEvent,
+        payload: dict[str, Any],
+        edit_payload: dict[str, Any],
+    ) -> None:
+        self.event = event
+        self.payload = payload
+        self.edit_payload = edit_payload
+        self.delta = ""
+        self.current_content = ""
+        self.message_id = None
+        self.attempts: list[DeliveryAttempt] = []
+        self.delivery_failed = False
+        self.last_edit_time = 0.0
+        self.throttle_interval = 0.6
+        self.last_chat_action_time = 0.0
+        self.chat_action_interval = 0.5
+
+    def append_text(self, text: str) -> None:
+        self.delta += text
+
+    async def update_message(self, text: str, *, final: bool) -> bool:
+        """Send or update the active segment and retain its accepted text."""
+        try:
+            if self.message_id is None:
+                message = await self.event._client.send_message(
+                    text=text, **cast(Any, self.payload)
+                )
+                self.message_id = message.message_id
+            elif self.current_content != text:
+                try:
+                    result = await self.event._client.edit_message_text(
+                        text=text,
+                        message_id=self.message_id,
+                        **self.edit_payload,
+                    )
+                except BadRequest as exc:
+                    if not _is_message_not_modified_bad_request(exc):
+                        raise
+                else:
+                    if result is COALESCED:
+                        return True
+            self.current_content = text
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Telegram streaming submission failed: %s", safe_error("", exc)
+            )
+            if self.current_content:
+                self.attempts.append(
+                    DeliveryAttempt(
+                        status="accepted",
+                        message_count=1,
+                        message_ids=(str(self.message_id),),
+                        semantic_text=self.current_content,
+                    )
+                )
+            self.attempts.append(
+                DeliveryAttempt(
+                    status="failed",
+                    semantic_text=text[len(self.current_content) :],
+                    error_summary="telegram streaming submission failed",
+                )
+            )
+            return False
+
+        if final:
+            self.attempts.append(
+                DeliveryAttempt(
+                    status="accepted",
+                    message_count=1,
+                    message_ids=(str(self.message_id),),
+                    semantic_text=text,
+                )
+            )
+        return True
+
+    async def finalize_segment(self) -> bool:
+        """Persist the active raw segment before opening another message."""
+        if not self.delta.strip():
+            self.delta = ""
+            return True
+        if not await self.update_message(self.delta, final=True):
+            return False
+        rendered = _render_streaming_markdown(self.delta, self.event.MAX_MESSAGE_LENGTH)
+        if rendered is not None:
+            try:
+                await self.event._client.edit_message_text(
+                    text=rendered,
+                    message_id=self.message_id,
+                    parse_mode="MarkdownV2",
+                    **self.edit_payload,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Telegram streaming Markdown finalization failed: %s",
+                    safe_error("", exc),
+                )
+        self.current_content = ""
+        self.delta = ""
+        self.message_id = None
+        return True
+
+
 class TelegramPlatformEvent(AstrMessageEvent):
     # Telegram 的最大消息长度限制
     MAX_MESSAGE_LENGTH = 4096
 
-    SPLIT_PATTERNS = {
-        "paragraph": re.compile(r"\n\n"),
-        "line": re.compile(r"\n"),
-        "sentence": re.compile(r"[.!?。！？]"),
-        "word": re.compile(r"\s"),
-    }
+    # Telegram 的媒体说明上限
+    MAX_CAPTION_LENGTH = 1024
 
     # sendMessageDraft 的 draft_id 类级递增计数器
     _TELEGRAM_DRAFT_ID_MAX = 2_147_483_647
@@ -175,6 +328,22 @@ class TelegramPlatformEvent(AstrMessageEvent):
         ]
 
     @classmethod
+    def _split_caption(cls, caption: str | None) -> tuple[str | None, str | None]:
+        """Fit a media caption within Telegram's limit and return the overflow."""
+        if not caption or len(caption) <= cls.MAX_CAPTION_LENGTH:
+            return caption, None
+        return caption[: cls.MAX_CAPTION_LENGTH], caption[cls.MAX_CAPTION_LENGTH :]
+
+    @staticmethod
+    def _reply_parameters(message_id: object) -> ReplyParameters | None:
+        """Build a tolerant reply reference, ignoring non-numeric message IDs."""
+        try:
+            parsed = int(str(message_id))
+        except TypeError, ValueError:
+            return None
+        return ReplyParameters(message_id=parsed, allow_sending_without_reply=True)
+
+    @classmethod
     async def _send_text_chunks(
         cls,
         client: TelegramClient,
@@ -185,7 +354,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
     ) -> list[str]:
         """按 Telegram 限制切分文本后逐段发送。"""
         message_ids: list[str] = []
-        for chunk in cls._split_message(text):
+        for chunk in (c for c in cls._split_message(text) if c.strip()):
             if not use_markdown:
                 result = await client.send_message(text=chunk, **cast(Any, payload))
             else:
@@ -272,6 +441,30 @@ class TelegramPlatformEvent(AstrMessageEvent):
         return result
 
     @classmethod
+    async def _send_location(
+        cls,
+        client: TelegramClient,
+        component: Location,
+        payload: dict[str, Any],
+    ) -> Any:
+        """Send a venue when title and address exist, otherwise a plain location."""
+        title = (component.title or "").strip()
+        address = (component.content or "").strip()
+        if title and address:
+            return await client.send_venue(
+                latitude=component.lat,
+                longitude=component.lon,
+                title=title,
+                address=address,
+                **cast(Any, payload),
+            )
+        return await client.send_location(
+            latitude=component.lat,
+            longitude=component.lon,
+            **cast(Any, payload),
+        )
+
+    @classmethod
     async def _send_voice_with_fallback(
         cls,
         client: TelegramClient,
@@ -290,6 +483,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
         When *use_media_action* is ``True`` the helper wraps the send calls
         with ``_send_media_with_action`` (used by the streaming path).
         """
+        caption, overflow = cls._split_caption(caption)
         try:
             if use_media_action:
                 media_payload = dict(payload)
@@ -318,7 +512,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 media_payload = dict(payload)
                 if message_thread_id and "message_thread_id" not in media_payload:
                     media_payload["message_thread_id"] = message_thread_id
-                return await cls._send_media_with_action(
+                result = await cls._send_media_with_action(
                     client,
                     ChatAction.UPLOAD_DOCUMENT,
                     client.send_document,
@@ -328,11 +522,16 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     **cast(Any, media_payload),
                 )
             else:
-                return await client.send_document(
+                result = await client.send_document(
                     document=path,
                     caption=caption,
                     **cast(Any, payload),
                 )
+            if overflow is not None:
+                await cls._send_text_chunks(
+                    client, overflow, payload, use_markdown=False
+                )
+            return result
 
     async def _ensure_typing(
         self,
@@ -413,7 +612,9 @@ class TelegramPlatformEvent(AstrMessageEvent):
             component = message.chain[index]
             payload: dict[str, Any] = {"chat_id": user_name}
             if has_reply:
-                payload["reply_to_message_id"] = str(reply_message_id)
+                reply_parameters = cls._reply_parameters(reply_message_id)
+                if reply_parameters is not None:
+                    payload["reply_parameters"] = reply_parameters
             if message_thread_id:
                 payload["message_thread_id"] = message_thread_id
             if business_connection_id:
@@ -425,25 +626,33 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     if mention_prefix_text
                     else component.text
                 )
+                if not text.strip():
+                    index += 1
+                    continue
                 ids = await cls._send_text_chunks(
                     client, text, payload, use_markdown=use_markdown
                 )
                 message_ids.extend(ids)
-                message_count += len(ids) or len(cls._split_message(text))
+                message_count += len(ids) or len(
+                    [chunk for chunk in cls._split_message(text) if chunk.strip()]
+                )
                 mention_prefix_text = ""
-            elif isinstance(component, Image):
-                run: list[Image] = []
+            elif isinstance(component, Image | Video | File):
+                run: list[Image | Video | File] = []
                 while index < len(message.chain) and isinstance(
-                    message.chain[index], Image
+                    message.chain[index], Image | Video | File
                 ):
-                    run.append(cast(Image, message.chain[index]))
+                    run.append(cast(Image | Video | File, message.chain[index]))
                     index += 1
+                items = [await cls._resolve_media_item(item) for item in run]
                 caption = None
                 if len(run) >= 2 and index < len(message.chain):
                     following = message.chain[index]
                     if isinstance(following, Plain) and following.text:
                         caption = following.text
                         index += 1
+                elif len(run) == 1 and isinstance(run[0], Video):
+                    caption = getattr(run[0], "text", None) or None
                 if mention_prefix_text:
                     if caption:
                         caption = f"{mention_prefix_text} {caption}"
@@ -457,19 +666,10 @@ class TelegramPlatformEvent(AstrMessageEvent):
                         message_ids.extend(ids)
                         message_count += len(ids) or 1
                     mention_prefix_text = ""
-                ids = await cls._send_image_run(client, run, payload, caption=caption)
+                ids = await cls._send_media_run(client, items, payload, caption=caption)
                 message_ids.extend(ids)
-                message_count += len(ids) or len(run)
+                message_count += len(ids) or len(items)
                 continue
-            elif isinstance(component, File):
-                path = await component.get_file()
-                name = component.name or os.path.basename(path)
-                result = await client.send_document(
-                    document=path, filename=name, **cast(Any, payload)
-                )
-                message_count += 1
-                if (message_id := getattr(result, "message_id", None)) is not None:
-                    message_ids.append(str(message_id))
             elif isinstance(component, Record):
                 path = await component.convert_to_file_path()
                 result = await cls._send_voice_with_fallback(
@@ -482,13 +682,13 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 message_count += 1
                 if (message_id := getattr(result, "message_id", None)) is not None:
                     message_ids.append(str(message_id))
-            elif isinstance(component, Video):
-                path = await component.convert_to_file_path()
-                result = await client.send_video(
-                    video=path,
-                    caption=getattr(component, "text", None) or None,
-                    **cast(Any, payload),
-                )
+            elif isinstance(component, Location):
+                result = await cls._send_location(client, component, payload)
+                message_count += 1
+                if (message_id := getattr(result, "message_id", None)) is not None:
+                    message_ids.append(str(message_id))
+            elif isinstance(component, Dice):
+                result = await client.send_dice(**cast(Any, payload))
                 message_count += 1
                 if (message_id := getattr(result, "message_id", None)) is not None:
                     message_ids.append(str(message_id))
@@ -502,82 +702,137 @@ class TelegramPlatformEvent(AstrMessageEvent):
             message_ids=tuple(message_ids),
         )
 
+    @staticmethod
+    async def _resolve_media_item(
+        component: Image | Video | File,
+    ) -> _TelegramMediaItem:
+        """Resolve one media component into the payload shared by every send path."""
+        if isinstance(component, Image):
+            path = await component.convert_to_file_path()
+            kind: MediaKind = (
+                "animation"
+                if component.sub_type == "animation" or _is_gif(path)
+                else "photo"
+            )
+            return _TelegramMediaItem(kind=kind, path=path)
+        if isinstance(component, Video):
+            return _TelegramMediaItem(
+                kind="video",
+                path=await component.convert_to_file_path(),
+            )
+        path = await component.get_file()
+        return _TelegramMediaItem(
+            kind="document",
+            path=path,
+            filename=component.name or os.path.basename(path),
+        )
+
+    @staticmethod
+    def _build_album_media(
+        items: list[_TelegramMediaItem],
+        caption: str | None,
+    ) -> list[Any]:
+        media: list[Any] = []
+        for offset, item in enumerate(items):
+            # InputMedia* treats local path strings as ``file://`` URIs, which
+            # the hosted Bot API rejects. Attach each file as multipart data.
+            with open(item.path, "rb") as file_handle:
+                media_file = InputFile(
+                    file_handle,
+                    filename=item.filename or os.path.basename(item.path),
+                    attach=True,
+                )
+            item_caption = caption if offset == 0 else None
+            if item.kind == "photo":
+                media.append(InputMediaPhoto(media=media_file, caption=item_caption))
+            elif item.kind == "video":
+                media.append(InputMediaVideo(media=media_file, caption=item_caption))
+            else:
+                media.append(InputMediaDocument(media=media_file, caption=item_caption))
+        return media
+
+    @staticmethod
+    async def _send_media_item(
+        client: TelegramClient,
+        item: _TelegramMediaItem,
+        payload: dict[str, Any],
+        *,
+        caption: str | None = None,
+    ) -> Any:
+        send_payload = dict(payload)
+        if caption is not None:
+            send_payload["caption"] = caption
+        if item.kind == "animation":
+            return await client.send_animation(
+                animation=item.path, **cast(Any, send_payload)
+            )
+        if item.kind == "video":
+            return await client.send_video(video=item.path, **cast(Any, send_payload))
+        if item.kind == "document":
+            return await client.send_document(
+                document=item.path,
+                filename=item.filename,
+                **cast(Any, send_payload),
+            )
+        return await client.send_photo(photo=item.path, **cast(Any, send_payload))
+
     @classmethod
-    async def _send_image_run(
+    async def _send_media_run(
         cls,
         client: TelegramClient,
-        images: list[Image],
+        items: list[_TelegramMediaItem],
         payload: dict[str, Any],
         *,
         caption: str | None = None,
     ) -> list[str]:
-        """Send compatible image runs as bounded albums with ordered fallback."""
-        resolved = [(image, await image.convert_to_file_path()) for image in images]
+        """Send compatible media runs as bounded albums with ordered fallback."""
+        caption, overflow = cls._split_caption(caption)
         message_ids: list[str] = []
-        compatible = len(resolved) >= 2 and all(
-            image.sub_type != "animation" and not _is_gif(path)
-            for image, path in resolved
-        )
+        compatible = len(items) >= 2 and all(item.kind != "animation" for item in items)
+        sent = 0
         if compatible:
-            sent = 0
-            for start in range(0, len(resolved), 10):
-                chunk = resolved[start : start + 10]
+            for start in range(0, len(items), 10):
+                chunk = items[start : start + 10]
                 if len(chunk) < 2:
                     break
-                media = []
-                for offset, (_image, path) in enumerate(chunk):
-                    # InputMediaPhoto treats local path strings as ``file://``
-                    # URIs, which the hosted Bot API rejects. Attach each
-                    # file as multipart data instead.
-                    with open(path, "rb") as file_handle:
-                        media_file = InputFile(
-                            file_handle,
-                            filename=os.path.basename(path),
-                            attach=True,
-                        )
-                    media.append(
-                        InputMediaPhoto(
-                            media=media_file,
-                            caption=caption if start == 0 and offset == 0 else None,
-                        )
-                    )
                 try:
                     result = await client.send_media_group(
-                        media=media,
+                        media=cls._build_album_media(
+                            chunk,
+                            caption if start == 0 else None,
+                        ),
                         **cast(Any, payload),
                     )
-                    sent += len(chunk)
-                    if isinstance(result, list):
-                        message_ids.extend(
-                            str(item.message_id)
-                            for item in result
-                            if getattr(item, "message_id", None) is not None
-                        )
-                    continue
                 except Exception as exc:
                     logger.warning(
-                        "Telegram media group failed; falling back to ordered photos: %s",
+                        "Telegram media group failed; falling back to ordered uploads: %s",
                         safe_error("", exc),
                     )
                     break
-            else:
-                return message_ids
-            resolved = resolved[sent:]
-            if sent:
-                caption = None
-        for item_index, (image, path) in enumerate(resolved):
-            item_caption = caption if item_index == 0 else None
-            send_payload = dict(payload)
-            if item_caption is not None:
-                send_payload["caption"] = item_caption
-            if image.sub_type == "animation" or _is_gif(path):
-                result = await client.send_animation(
-                    animation=path, **cast(Any, send_payload)
-                )
-            else:
-                result = await client.send_photo(photo=path, **cast(Any, send_payload))
+                sent += len(chunk)
+                if isinstance(result, list):
+                    message_ids.extend(
+                        str(item.message_id)
+                        for item in result
+                        if getattr(item, "message_id", None) is not None
+                    )
+        if sent:
+            caption = None
+        for offset, item in enumerate(items[sent:]):
+            result = await cls._send_media_item(
+                client,
+                item,
+                payload,
+                caption=caption if offset == 0 else None,
+            )
             if (message_id := getattr(result, "message_id", None)) is not None:
                 message_ids.append(str(message_id))
+        if overflow is not None:
+            message_ids.extend(
+                await cls._send_text_chunks(
+                    client, overflow, payload, use_markdown=False
+                )
+            )
         return message_ids
 
     async def send(self, message: MessageChain):
@@ -861,6 +1116,10 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     video=path,
                     **cast(Any, payload),
                 )
+            elif isinstance(i, Location):
+                await self._send_location(self._client, i, payload)
+            elif isinstance(i, Dice):
+                await self._client.send_dice(**cast(Any, payload))
             else:
                 logger.warning(f"不支持的消息类型: {type(i)}")
 
@@ -893,11 +1152,15 @@ class TelegramPlatformEvent(AstrMessageEvent):
             )
         else:
             logger.info("[Telegram] Streaming through send/edit messages")
-            return await self._send_streaming_edit(
-                user_name, message_thread_id, payload, generator
-            )
+            # One stream per bot and destination; group IDs include the topic.
+            destination = self.get_group_id() or self.route_identity.target_id
+            key = f"{self.get_platform_id()}:{destination}"
+            async with _group_stream_locks.acquire_lock(key):
+                return await self._send_streaming_edit(
+                    user_name, message_thread_id, payload, generator
+                )
 
-        return await super().send_streaming(generator, use_fallback)
+        return await self._record_streaming_send()
 
     async def _send_streaming_draft(
         self,
@@ -1019,162 +1282,78 @@ class TelegramPlatformEvent(AstrMessageEvent):
         edit_payload = {"chat_id": payload["chat_id"]}
         if "business_connection_id" in payload:
             edit_payload["business_connection_id"] = payload["business_connection_id"]
-        delta = ""
-        current_content = ""
-        message_id = None
-        attempts: list[DeliveryAttempt] = []
-        delivery_failed = False
-        last_edit_time = 0  # 上次编辑消息的时间
-        throttle_interval = 0.6  # 编辑消息的间隔时间 (秒)
-        last_chat_action_time = 0  # 上次发送 chat action 的时间
-        chat_action_interval = 0.5  # chat action 的节流间隔 (秒)
+        session = _StreamingEditSession(self, payload, edit_payload)
 
         # 发送初始 typing 状态
         await self._ensure_typing(user_name, message_thread_id)
-        last_chat_action_time = asyncio.get_running_loop().time()
-
-        def _append_text(t: str) -> None:
-            nonlocal delta
-            delta += t
-
-        async def update_message(text: str, *, final: bool) -> bool:
-            """Send or update the active segment and retain its accepted text."""
-            nonlocal current_content, message_id
-            try:
-                if message_id is None:
-                    message = await self._client.send_message(
-                        text=text, **cast(Any, payload)
-                    )
-                    message_id = message.message_id
-                elif current_content != text:
-                    result = await self._client.edit_message_text(
-                        text=text,
-                        message_id=message_id,
-                        **edit_payload,
-                    )
-                    if result is COALESCED:
-                        return True
-                current_content = text
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "Telegram streaming submission failed: %s", safe_error("", exc)
-                )
-                if current_content:
-                    attempts.append(
-                        DeliveryAttempt(
-                            status="accepted",
-                            message_count=1,
-                            message_ids=(str(message_id),),
-                            semantic_text=current_content,
-                        )
-                    )
-                attempts.append(
-                    DeliveryAttempt(
-                        status="failed",
-                        semantic_text=text[len(current_content) :],
-                        error_summary="telegram streaming submission failed",
-                    )
-                )
-                return False
-
-            if final:
-                attempts.append(
-                    DeliveryAttempt(
-                        status="accepted",
-                        message_count=1,
-                        message_ids=(str(message_id),),
-                        semantic_text=text,
-                    )
-                )
-            return True
-
-        async def finalize_segment() -> bool:
-            """Persist the active raw segment before opening another message."""
-            nonlocal current_content, delta, message_id
-            if not delta:
-                return True
-            if not await update_message(delta, final=True):
-                return False
-            try:
-                markdown_text = telegramify_markdown.markdownify(delta)
-                if (
-                    markdown_text != delta
-                    and len(markdown_text) <= self.MAX_MESSAGE_LENGTH
-                ):
-                    await self._client.edit_message_text(
-                        text=markdown_text,
-                        message_id=message_id,
-                        parse_mode="MarkdownV2",
-                        **edit_payload,
-                    )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "Telegram streaming Markdown finalization failed: %s",
-                    safe_error("", exc),
-                )
-            current_content = ""
-            delta = ""
-            message_id = None
-            return True
+        session.last_chat_action_time = asyncio.get_running_loop().time()
 
         async for chain in generator:
             if not isinstance(chain, MessageChain):
                 continue
 
             if chain.type == "break":
-                if not await finalize_segment():
-                    delivery_failed = True
+                if not await session.finalize_segment():
+                    session.delivery_failed = True
                     break
                 continue
 
             for component in chain.chain:
                 if isinstance(component, Reply):
-                    payload["reply_to_message_id"] = str(component.id)
+                    reply_parameters = self._reply_parameters(component.id)
+                    if reply_parameters is not None:
+                        payload["reply_parameters"] = reply_parameters
 
             await self._process_chain_items(
-                chain, payload, user_name, message_thread_id, _append_text
+                chain, payload, user_name, message_thread_id, session.append_text
             )
 
-            while len(delta) >= self.MAX_MESSAGE_LENGTH:
-                overflow = delta[self.MAX_MESSAGE_LENGTH :]
-                delta = delta[: self.MAX_MESSAGE_LENGTH]
-                if not await finalize_segment():
+            while len(session.delta) > self.MAX_MESSAGE_LENGTH:
+                overflow = session.delta[self.MAX_MESSAGE_LENGTH :]
+                session.delta = session.delta[: self.MAX_MESSAGE_LENGTH]
+                if not await session.finalize_segment():
                     if overflow:
-                        attempts.append(
+                        session.attempts.append(
                             DeliveryAttempt(
                                 status="skipped",
                                 semantic_text=overflow,
                                 error_summary="telegram stream stopped after submission failure",
                             )
                         )
-                    delivery_failed = True
+                    session.delivery_failed = True
                     break
-                delta = overflow
-            if not delivery_failed and delta:
+                session.delta = overflow
+            if (
+                not session.delivery_failed
+                and session.delta.strip()
+                and session.delta != session.current_content
+            ):
                 current_time = asyncio.get_running_loop().time()
-                time_since_last_edit = current_time - last_edit_time
-                if message_id is None or time_since_last_edit >= throttle_interval:
+                time_since_last_edit = current_time - session.last_edit_time
+                if (
+                    session.message_id is None
+                    or time_since_last_edit >= session.throttle_interval
+                ):
                     current_time = asyncio.get_running_loop().time()
-                    if current_time - last_chat_action_time >= chat_action_interval:
+                    if (
+                        current_time - session.last_chat_action_time
+                        >= session.chat_action_interval
+                    ):
                         await self._ensure_typing(user_name, message_thread_id)
-                        last_chat_action_time = current_time
-                    if not await update_message(delta, final=False):
-                        delivery_failed = True
+                        session.last_chat_action_time = current_time
+                    if not await session.update_message(session.delta, final=False):
+                        session.delivery_failed = True
                         break
-                    last_edit_time = asyncio.get_running_loop().time()
+                    session.last_edit_time = asyncio.get_running_loop().time()
 
-            if delivery_failed:
+            if session.delivery_failed:
                 break
 
-        if delta and not delivery_failed:
-            await finalize_segment()
+        if session.delta and not session.delivery_failed:
+            await session.finalize_segment()
         await self._record_streaming_send()
         return PlatformSendResult.from_delivery_attempts(
-            attempts,
+            session.attempts,
             platform_id=self.get_platform_id(),
             target=self.route_identity.target_id,
         )

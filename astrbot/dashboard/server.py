@@ -256,6 +256,15 @@ def _parse_env_bool(value: str | None, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _normalize_ip_literal(value: str) -> str | None:
+    """Return the canonical literal IP address, or ``None`` when unparseable."""
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        # Not a literal address; callers fall through to their next source.
+        return None
+
+
 class _ProxyAwareHypercornLogger(HypercornLogger):
     @staticmethod
     def _get_request_log_host(request_scope) -> str | None:
@@ -275,17 +284,13 @@ class _ProxyAwareHypercornLogger(HypercornLogger):
         if forwarded_for:
             first_ip = forwarded_for.split(",", 1)[0].strip()
             if first_ip and first_ip.lower() != "unknown":
-                try:
-                    return str(ipaddress.ip_address(first_ip))
-                except ValueError:
-                    pass
+                if parsed_ip := _normalize_ip_literal(first_ip):
+                    return parsed_ip
 
         real_ip = str(real_ip or "").strip()
         if real_ip and real_ip.lower() != "unknown":
-            try:
-                return str(ipaddress.ip_address(real_ip))
-            except ValueError:
-                pass
+            if parsed_ip := _normalize_ip_literal(real_ip):
+                return parsed_ip
 
         client = request_scope.get("client")
         if not client:
@@ -444,17 +449,13 @@ class AstrBotDashboard:
             if forwarded_for:
                 first_ip = forwarded_for.split(",", 1)[0].strip()
                 if first_ip and first_ip.lower() != "unknown":
-                    try:
-                        return str(ipaddress.ip_address(first_ip))
-                    except ValueError:
-                        pass
+                    if parsed_ip := _normalize_ip_literal(first_ip):
+                        return parsed_ip
 
             real_ip = str(current_request.headers.get("X-Real-IP", "")).strip()
             if real_ip and real_ip.lower() != "unknown":
-                try:
-                    return str(ipaddress.ip_address(real_ip))
-                except ValueError:
-                    pass
+                if parsed_ip := _normalize_ip_literal(real_ip):
+                    return parsed_ip
 
         remote_addr = (
             str(current_request.client.host).strip()
@@ -462,10 +463,8 @@ class AstrBotDashboard:
             else ""
         )
         if remote_addr:
-            try:
-                return str(ipaddress.ip_address(remote_addr))
-            except ValueError:
-                pass
+            if parsed_ip := _normalize_ip_literal(remote_addr):
+                return parsed_ip
 
         return "unknown"
 
@@ -635,8 +634,9 @@ class AstrBotDashboard:
         if host not in ["localhost", "127.0.0.1"]:
             try:
                 ip_addr = get_local_ip_addresses()
-            except Exception as _:
-                pass
+            except Exception:
+                # Network addresses are informational; startup continues.
+                logger.debug("Failed to enumerate local IP addresses", exc_info=True)
         if isinstance(port, str):
             port = int(port)
 

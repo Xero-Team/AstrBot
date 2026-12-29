@@ -1,8 +1,7 @@
-import mcp
-
 from astrbot.core.agent.tool import FunctionTool
 
 from .llm_types import LLMResponse
+from .mcp_wire_types import CallToolResult
 from .run_context import ContextWrapper
 
 
@@ -19,7 +18,7 @@ class BaseAgentRunHooks[TContext]:
         run_context: ContextWrapper[TContext],
         tool: FunctionTool,
         tool_args: dict | None,
-        tool_result: mcp.types.CallToolResult | None,
+        tool_result: CallToolResult | None,
     ) -> None: ...
     async def on_agent_done(
         self,

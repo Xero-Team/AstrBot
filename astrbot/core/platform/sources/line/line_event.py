@@ -221,14 +221,6 @@ class LineMessageEvent(AstrMessageEvent):
             if obj:
                 messages.append(obj)
 
-        if not messages:
-            return []
-
-        if len(messages) > 5:
-            logger.warning(
-                "[LINE] message count exceeds 5, extra segments will be dropped."
-            )
-            messages = messages[:5]
         return messages
 
     async def send(self, message: MessageChain) -> PlatformSendResult | None:
@@ -241,20 +233,39 @@ class LineMessageEvent(AstrMessageEvent):
         if isinstance(raw, dict):
             reply_token = str(raw.get("replyToken") or "")
 
-        sent = False
-        if reply_token:
-            sent = await self.line_api.reply_message(reply_token, messages)
+        target_id = self.get_group_id() or self.get_sender_id()
+        any_sent = False
+        for idx in range(0, len(messages), 5):
+            batch = messages[idx : idx + 5]
+            sent = False
+            if idx == 0 and reply_token:
+                sent = await self.line_api.reply_message(reply_token, batch)
 
-        pushed = False
-        if not sent:
-            target_id = self.get_group_id() or self.get_sender_id()
-            if target_id:
-                pushed = await self.line_api.push_message(target_id, messages)
-        if not sent and not pushed:
+            if not sent:
+                if not target_id:
+                    logger.warning(
+                        "[LINE] Missing target_id; cannot deliver remaining %d message(s).",
+                        len(messages) - idx,
+                    )
+                    break
+                sent = await self.line_api.push_message(target_id, batch)
+
+            if sent:
+                any_sent = True
+            else:
+                logger.warning(
+                    "[LINE] Failed to deliver batch at index %d (%d/%d messages).",
+                    idx,
+                    len(batch),
+                    len(messages),
+                )
+                break
+
+        if not any_sent:
             return PlatformSendResult(
                 platform_id=self.platform_meta.id,
                 success=False,
-                target=self.get_group_id() or self.get_sender_id(),
+                target=target_id,
                 message_count=len(messages),
                 error_message="LINE reply and push both failed",
                 status="failed",

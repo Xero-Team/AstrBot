@@ -27,8 +27,8 @@ from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
     MessageSession,
-    current_message_event,
 )
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.platform.onebot_capability import OneBotCapability
 from astrbot.core.platform.send_result import DeliveryReceipt, PlatformSendResult
 from astrbot.core.platform.session_bridge import (

@@ -39,6 +39,10 @@ export default mergeConfig(
         reportsDirectory: './coverage',
         reporter: ['text', 'json-summary'],
         include: ['src/**/*.ts'],
+        // Intentional coverage policy (documented in AGENTS.md): pages,
+        // router/plugin wiring, the listed chat composables, generated OpenAPI,
+        // declarations, main.ts, and Monaco/Shiki loaders stay outside the
+        // threshold denominator. Update AGENTS.md when changing this list.
         exclude: [
           'src/api/generated/**',
           'src/**/*.d.ts',

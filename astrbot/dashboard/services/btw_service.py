@@ -1,10 +1,13 @@
 """Read the runtime's BTW work sessions for the Dashboard."""
 
-from typing import Any
+from __future__ import annotations
 
-from astrbot.core.agent.btw import runtime_registry
-from astrbot.core.agent.btw.types import WorkSession
+from typing import TYPE_CHECKING, Any
+
 from astrbot.core.utils.error_redaction import redact_sensitive_text
+
+if TYPE_CHECKING:
+    from astrbot.core.agent.btw.types import WorkSession
 
 MAX_REQUEST_CHARS = 2000
 MAX_ORIGIN_CHARS = 500
@@ -46,6 +49,8 @@ class BtwService:
         summary: bool = False,
     ) -> list[dict[str, Any]]:
         """Return retained work sessions, optionally scoped to one profile."""
+        from astrbot.core.agent.btw import runtime_registry
+
         sessions = await runtime_registry.list_work_sessions(
             config_id=config_id,
             session_id=session_id,

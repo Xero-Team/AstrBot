@@ -369,6 +369,155 @@ class TraceStore:
             raise ValueError("Unsupported trace database schema version.")
         # A process restart cannot resume spans from a previous process.
 
+    def _take_batch(self, first: tuple[Any, int]) -> list[tuple[Any, int]]:
+        """Collect queued work after one reservation, stopping at cleanup.
+
+        Args:
+            first: Already dequeued queue item that starts the batch.
+
+        Returns:
+            The ordered queue items owned by this batch.
+        """
+        items = [first]
+        for _ in range(31):
+            # Cleanup is a barrier: never batch later writes before it.
+            if isinstance(items[-1][0], _HistoryCleanup):
+                break
+            try:
+                items.append(self.queue.get_nowait())
+            except Empty:
+                break
+        return items
+
+    def _write_with_budget(
+        self, connection: sqlite3.Connection, batch: list[dict]
+    ) -> None:
+        """Checkpoint a full WAL, then write with disk-full recovery.
+
+        Args:
+            connection: Writer-owned connection.
+            batch: Decoded trace payloads in this queue batch.
+        """
+        wal = Path(str(self.path) + "-wal")
+        if wal.exists() and wal.stat().st_size > MAX_WAL_BYTES:
+            self._prune(connection)
+            if wal.exists() and wal.stat().st_size > MAX_WAL_BYTES:
+                raise sqlite3.OperationalError(
+                    "Trace WAL cannot checkpoint within its capacity budget."
+                )
+        try:
+            self._write(connection, batch)
+        except sqlite3.OperationalError as exc:
+            # A lock or I/O error must not trigger early eviction.
+            if "database or disk is full" not in str(exc).lower():
+                raise
+            self._prune(connection, force=True)
+            self._write(connection, batch)
+
+    def _release_pending(self, batch: list[dict]) -> None:
+        """Drop this batch's trace reservations after commit or failure.
+
+        Args:
+            batch: Decoded trace payloads whose queue reservations end here.
+        """
+        with self._lock:
+            for payload in batch:
+                trace_id = payload["trace"]["trace_id"]
+                self._pending_traces[trace_id] -= 1
+                if not self._pending_traces[trace_id]:
+                    del self._pending_traces[trace_id]
+
+    def _execute_cleanup(
+        self, connection: sqlite3.Connection, command: _HistoryCleanup
+    ) -> None:
+        """Delete finished traces and compact storage inside the writer.
+
+        Args:
+            connection: Writer-owned connection.
+            command: Queued cleanup request whose future reports the result.
+        """
+        with connection:
+            self._interrupt_inactive(connection)
+            query = "DELETE FROM traces WHERE state != 'running'"
+            parameters = ()
+            if command.platform_id is not None:
+                prefix = command.platform_id + ":"
+                query += " AND substr(json_extract(data, '$.attributes.\"astrbot.umo\"'), 1, ?) = ?"
+                parameters = (len(prefix), prefix)
+            removed = connection.execute(query, parameters).rowcount
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        connection.execute("VACUUM")
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.last_error = None
+        command.future.set_result({"removed_traces": removed})
+
+    def _process_batch(
+        self,
+        connection: sqlite3.Connection,
+        items: list[tuple[Any, int]],
+        last_prune: float,
+    ) -> float:
+        """Write one queue batch, release reservations, and run cleanup.
+
+        Args:
+            connection: Writer-owned connection.
+            items: Queue items forming this batch.
+            last_prune: Monotonic time of the most recent retention pass.
+
+        Returns:
+            The updated monotonic time of the most recent retention pass.
+        """
+        batch = [json.loads(item) for item, _ in items if isinstance(item, str)]
+        written = False
+        try:
+            self._write_with_budget(connection, batch)
+            written = True
+            # All frames in this batch have committed. Later queued frames
+            # still protect their trace from orphan reconciliation.
+            self._release_pending(batch)
+            if batch:
+                self.last_error = None
+            if time.monotonic() - last_prune >= 10:
+                self._prune(connection)
+                last_prune = time.monotonic()
+            command = items[-1][0]
+            if (
+                isinstance(command, _HistoryCleanup)
+                and command.future.set_running_or_notify_cancel()
+            ):
+                self._execute_cleanup(connection, command)
+        except Exception as exc:
+            self.last_error = str(exc)
+            self.dropped += len(batch) if not written else 0
+            if not written:
+                self._release_pending(batch)
+            logger.error("Trace database write failed: %s", exc)
+            for item, _ in items:
+                if isinstance(item, _HistoryCleanup) and not item.future.done():
+                    item.future.set_exception(exc)
+        return last_prune
+
+    def _drain_failed_queue(self) -> None:
+        """Drain queued work after writer initialization failed."""
+        while True:
+            try:
+                item, size = self.queue.get_nowait()
+            except Empty:
+                break
+            with self._lock:
+                self._pending_bytes -= size
+                self.dropped += int(size > 0)
+                if isinstance(item, str):
+                    trace_id = json.loads(item)["trace"]["trace_id"]
+                    self._pending_traces[trace_id] -= 1
+                    if not self._pending_traces[trace_id]:
+                        del self._pending_traces[trace_id]
+            if isinstance(item, threading.Event):
+                item.set()
+            elif isinstance(item, _HistoryCleanup) and not item.future.done():
+                item.future.set_exception(RuntimeError(self.last_error))
+            self.queue.task_done()
+
     def _run(self) -> None:
         """Own the connection, batch writes, and perform bounded retention."""
         connection = None
@@ -389,80 +538,9 @@ class TraceStore:
                         self._prune(connection)
                         last_prune = time.monotonic()
                     continue
-                items = [first]
-                for _ in range(31):
-                    # Cleanup is a barrier: never batch later writes before it.
-                    if isinstance(items[-1][0], _HistoryCleanup):
-                        break
-                    try:
-                        items.append(self.queue.get_nowait())
-                    except Empty:
-                        break
-                batch = [json.loads(item) for item, _ in items if isinstance(item, str)]
-                written = False
+                items = self._take_batch(first)
                 try:
-                    wal = Path(str(self.path) + "-wal")
-                    if wal.exists() and wal.stat().st_size > MAX_WAL_BYTES:
-                        self._prune(connection)
-                        if wal.exists() and wal.stat().st_size > MAX_WAL_BYTES:
-                            raise sqlite3.OperationalError(
-                                "Trace WAL cannot checkpoint within its capacity budget."
-                            )
-                    try:
-                        self._write(connection, batch)
-                    except sqlite3.OperationalError as exc:
-                        # A lock or I/O error must not trigger early eviction.
-                        if "database or disk is full" not in str(exc).lower():
-                            raise
-                        self._prune(connection, force=True)
-                        self._write(connection, batch)
-                    written = True
-                    # All frames in this batch have committed. Later queued frames
-                    # still protect their trace from orphan reconciliation.
-                    with self._lock:
-                        for payload in batch:
-                            trace_id = payload["trace"]["trace_id"]
-                            self._pending_traces[trace_id] -= 1
-                            if not self._pending_traces[trace_id]:
-                                del self._pending_traces[trace_id]
-                    if batch:
-                        self.last_error = None
-                    if time.monotonic() - last_prune >= 10:
-                        self._prune(connection)
-                        last_prune = time.monotonic()
-                    command = items[-1][0]
-                    if (
-                        isinstance(command, _HistoryCleanup)
-                        and command.future.set_running_or_notify_cancel()
-                    ):
-                        with connection:
-                            self._interrupt_inactive(connection)
-                            query = "DELETE FROM traces WHERE state != 'running'"
-                            parameters = ()
-                            if command.platform_id is not None:
-                                prefix = command.platform_id + ":"
-                                query += " AND substr(json_extract(data, '$.attributes.\"astrbot.umo\"'), 1, ?) = ?"
-                                parameters = (len(prefix), prefix)
-                            removed = connection.execute(query, parameters).rowcount
-                        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                        connection.execute("VACUUM")
-                        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                        self.last_error = None
-                        command.future.set_result({"removed_traces": removed})
-                except Exception as exc:
-                    self.last_error = str(exc)
-                    self.dropped += len(batch) if not written else 0
-                    if not written:
-                        with self._lock:
-                            for payload in batch:
-                                trace_id = payload["trace"]["trace_id"]
-                                self._pending_traces[trace_id] -= 1
-                                if not self._pending_traces[trace_id]:
-                                    del self._pending_traces[trace_id]
-                    logger.error("Trace database write failed: %s", exc)
-                    for item, _ in items:
-                        if isinstance(item, _HistoryCleanup) and not item.future.done():
-                            item.future.set_exception(exc)
+                    last_prune = self._process_batch(connection, items, last_prune)
                 finally:
                     for item, size in items:
                         with self._lock:
@@ -474,24 +552,7 @@ class TraceStore:
             self._failed = True
             self.last_error = str(exc)
             logger.error("Trace database initialization failed: %s", exc)
-            while True:
-                try:
-                    item, size = self.queue.get_nowait()
-                except Empty:
-                    break
-                with self._lock:
-                    self._pending_bytes -= size
-                    self.dropped += int(size > 0)
-                    if isinstance(item, str):
-                        trace_id = json.loads(item)["trace"]["trace_id"]
-                        self._pending_traces[trace_id] -= 1
-                        if not self._pending_traces[trace_id]:
-                            del self._pending_traces[trace_id]
-                if isinstance(item, threading.Event):
-                    item.set()
-                elif isinstance(item, _HistoryCleanup) and not item.future.done():
-                    item.future.set_exception(RuntimeError(self.last_error))
-                self.queue.task_done()
+            self._drain_failed_queue()
         finally:
             self._ready.set()
             if connection is not None:

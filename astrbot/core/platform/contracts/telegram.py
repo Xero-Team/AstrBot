@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal
+from urllib.parse import urlsplit
 
 from .onebot import (
     OneBotActionInput,
@@ -16,11 +17,12 @@ from .onebot import (
 )
 
 TELEGRAM_CAPABILITY_NAME = "telegram.interactions"
-TELEGRAM_CAPABILITY_VERSION = "1.0"
+TELEGRAM_CAPABILITY_VERSION = "1.1"
 TELEGRAM_PROTOCOL = "telegram"
 TELEGRAM_CALLBACK_PREFIX = "ab1_"
 TELEGRAM_CALLBACK_DATA_LIMIT = 64
 TELEGRAM_BUTTON_TEXT_LIMIT = 64
+TELEGRAM_BUTTON_URL_SCHEMES = frozenset({"http", "https", "tg"})
 
 
 def _bounded_text(value: str, *, field_name: str, limit: int) -> str:
@@ -32,12 +34,27 @@ def _bounded_text(value: str, *, field_name: str, limit: int) -> str:
     return value
 
 
+def _button_url(value: str, *, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Telegram {field_name} must be non-empty text")
+    url = value.strip()
+    if any(char.isspace() for char in url):
+        raise ValueError(f"Telegram {field_name} must not contain whitespace")
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in TELEGRAM_BUTTON_URL_SCHEMES:
+        raise ValueError(f"Telegram {field_name} must use http, https, or tg")
+    if not parsed.netloc and not parsed.path:
+        raise ValueError(f"Telegram {field_name} must be an absolute URL")
+    return url
+
+
 @dataclass(frozen=True, slots=True)
 class TelegramButton:
-    """One logical button in an inline keyboard row."""
+    """One logical inline keyboard button: a callback value or a URL."""
 
     text: str
-    value: str
+    value: str | None = None
+    url: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -49,15 +66,24 @@ class TelegramButton:
                 limit=TELEGRAM_BUTTON_TEXT_LIMIT,
             ),
         )
-        object.__setattr__(
-            self,
-            "value",
-            _bounded_text(
-                self.value,
-                field_name="button value",
-                limit=TELEGRAM_CALLBACK_DATA_LIMIT,
-            ),
-        )
+        if (self.value is None) == (self.url is None):
+            raise ValueError("Telegram button requires exactly one of value or url")
+        if self.value is not None:
+            object.__setattr__(
+                self,
+                "value",
+                _bounded_text(
+                    self.value,
+                    field_name="button value",
+                    limit=TELEGRAM_CALLBACK_DATA_LIMIT,
+                ),
+            )
+        else:
+            object.__setattr__(
+                self,
+                "url",
+                _button_url(str(self.url), field_name="button url"),
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,7 +145,7 @@ _SEND_INTERACTIVE_INPUT = OneBotActionInput(
     required=("target", "text", "buttons"),
 )
 _ANSWER_CALLBACK_INPUT = OneBotActionInput(
-    fields=(("callback_id", "text"), ("text", "text")),
+    fields=(("callback_id", "text"), ("text", "text"), ("show_alert", "bool")),
     required=("callback_id",),
 )
 
@@ -149,6 +175,7 @@ TELEGRAM_CAPABILITIES = (TELEGRAM_INTERACTION_CAPABILITY,)
 
 
 __all__ = [
+    "TELEGRAM_BUTTON_URL_SCHEMES",
     "TELEGRAM_CALLBACK_DATA_LIMIT",
     "TELEGRAM_CALLBACK_PREFIX",
     "TELEGRAM_BUTTON_TEXT_LIMIT",

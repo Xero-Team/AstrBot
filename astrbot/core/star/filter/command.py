@@ -22,12 +22,12 @@ class CommandFilter(HandlerFilter):
     def __init__(
         self,
         command_name: str,
-        alias: set | None = None,
+        alias: set[str] | None = None,
         handler_md: StarHandlerMetadata | None = None,
         parent_command_names: list[str] | None = None,
     ) -> None:
         self.command_name = command_name
-        self.alias = alias if alias else set()
+        self.alias: set[str] = alias if alias else set()
         self._original_command_name = command_name
         self.parent_command_names = parent_command_names or [""]
         # Typed loosely to keep command -> command_group a one-way runtime import.

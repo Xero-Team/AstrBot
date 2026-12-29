@@ -4,7 +4,7 @@ import itertools
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Coroutine, Mapping
+from collections.abc import Awaitable, Coroutine, Iterable, Mapping
 from dataclasses import replace
 from typing import Any, cast
 
@@ -56,7 +56,9 @@ def _payload_field(payload: Any, name: str) -> Any:
             raise
         except Exception:
             # A payload without this attribute falls back to getattr.
-            pass
+            logger.debug(
+                "Payload getter failed; falling back to getattr", exc_info=True
+            )
     return getattr(payload, name, None)
 
 
@@ -384,14 +386,7 @@ class AiocqhttpAdapter(Platform):
                 nodes.append(node)
         return nodes
 
-    async def _convert_handle_message_event(
-        self,
-        event: Event,
-    ) -> AstrBotMessage:
-        """OneBot V11 消息类事件
-
-        @param event: 事件对象
-        """
+    def _init_event_message(self, event: Event) -> AstrBotMessage:
         assert event.sender is not None
         abm = AstrBotMessage()
         abm.self_id = str(event.self_id)
@@ -414,6 +409,133 @@ class AiocqhttpAdapter(Platform):
 
         abm.message_id = str(event.message_id)
         abm.message = []
+        return abm
+
+    def _build_file_component(
+        self,
+        file_data: Mapping[str, Any],
+        abm: AstrBotMessage,
+        event: Event,
+        routing_params: dict[str, object],
+    ) -> File:
+        file_name = (
+            file_data.get("file_name", "")
+            or file_data.get("name", "")
+            or file_data.get("file", "")
+            or "file"
+        )
+        url = file_data.get("url")
+        if url and url.startswith("http"):
+            # Lagrange
+            logger.info("guessing lagrange")
+            return File(name=file_name, url=file_data["url"])
+
+        file_component = File(name=file_name)
+        file_id = str(file_data.get("file_id", "")).strip()
+        if file_id:
+
+            async def _resolve_file_url(
+                *,
+                file_id: str = file_id,
+                file_name: str = file_name,
+                is_group_message: bool = (abm.type == MessageType.GROUP_MESSAGE),
+                group_id: int | str | None = event.get("group_id"),
+                routing_params: dict[str, object] = dict(routing_params),
+            ) -> tuple[str | None, str | None]:
+                ret = None
+                if is_group_message and group_id is not None:
+                    ret = await self.bot.call_action(
+                        "get_group_file_url",
+                        file_id=file_id,
+                        group_id=group_id,
+                        **routing_params,
+                    )
+                elif not is_group_message:
+                    ret = await self.bot.call_action(
+                        "get_private_file_url",
+                        file_id=file_id,
+                        **routing_params,
+                    )
+                if not ret or "url" not in ret:
+                    logger.error(f"获取文件失败: {ret}")
+                    return None, file_name
+                resolved_name = (
+                    ret.get("file_name", "") or ret.get("name", "") or file_name
+                )
+                return str(ret["url"]), resolved_name
+
+            file_component.set_url_resolver(_resolve_file_url)
+        return file_component
+
+    def _parse_at_group(
+        self,
+        m_group: Iterable[Mapping[str, Any]],
+        abm: AstrBotMessage,
+    ) -> str:
+        first_at_self_processed = False
+        # Accumulate @ mention text for efficient concatenation
+        at_parts = []
+
+        for m in m_group:
+            try:
+                if m["data"]["qq"] == "all":
+                    abm.message.append(MentionAll(name="全体成员"))
+                    continue
+
+                target = str(m["data"]["qq"])
+                is_at_self = target == str(abm.self_id)
+                abm.message.append(Mention(target=target, name=""))
+
+                if is_at_self and not first_at_self_processed:
+                    # 第一个@是机器人，不添加到message_str
+                    first_at_self_processed = True
+                else:
+                    # 非第一个@机器人或@其他用户，添加到message_str
+                    at_parts.append(f" @{target} ")
+            except ActionFailed as e:
+                logger.error(f"解析 @ 消息段失败: {e}，此消息段将被忽略。")
+            except Exception as e:
+                logger.error(f"解析 @ 消息段失败: {e}，此消息段将被忽略。")
+
+        return "".join(at_parts)
+
+    def _parse_mface_group(
+        self,
+        m_group: Iterable[Mapping[str, Any]],
+        abm: AstrBotMessage,
+    ) -> None:
+        for m in m_group:
+            data = m.get("data")
+            if not isinstance(data, dict):
+                continue
+            emoji_id = data.get("emoji_id")
+            key = data.get("key")
+            summary = data.get("summary")
+            emoji_package_id = _mface_package_id(data.get("emoji_package_id"))
+            if (
+                isinstance(emoji_id, str)
+                and isinstance(key, str)
+                and isinstance(summary, str)
+                and emoji_package_id is not None
+            ):
+                abm.message.append(
+                    MFace(
+                        emoji_package_id=emoji_package_id,
+                        emoji_id=emoji_id,
+                        key=key,
+                        summary=summary,
+                    )
+                )
+
+    async def _convert_handle_message_event(
+        self,
+        event: Event,
+    ) -> AstrBotMessage:
+        """OneBot V11 消息类事件
+
+        @param event: 事件对象
+        """
+        abm = self._init_event_message(event)
 
         message_str = ""
         if not isinstance(event.message, list):
@@ -426,7 +548,9 @@ class AiocqhttpAdapter(Platform):
             raise ValueError(err)
 
         # 按消息段类型类型适配
-        routing_params = {"self_id": event.self_id} if event.self_id else {}
+        routing_params: dict[str, object] = (
+            {"self_id": event.self_id} if event.self_id else {}
+        )
         for t, m_group in itertools.groupby(event.message, key=lambda x: x["type"]):
             a = None
             if t == "text":
@@ -442,122 +566,20 @@ class AiocqhttpAdapter(Platform):
 
             elif t == "file":
                 for m in m_group:
-                    file_data = m["data"]
-                    if file_data.get("url") and file_data.get("url").startswith("http"):
-                        # Lagrange
-                        logger.info("guessing lagrange")
-                        # 检查多个可能的文件名字段
-                        file_name = (
-                            file_data.get("file_name", "")
-                            or file_data.get("name", "")
-                            or file_data.get("file", "")
-                            or "file"
+                    abm.message.append(
+                        self._build_file_component(
+                            m["data"], abm, event, routing_params
                         )
-                        abm.message.append(File(name=file_name, url=file_data["url"]))
-                    else:
-                        file_name = (
-                            file_data.get("file_name", "")
-                            or file_data.get("name", "")
-                            or file_data.get("file", "")
-                            or "file"
-                        )
-                        file_component = File(name=file_name)
-                        file_id = str(file_data.get("file_id", "")).strip()
-                        if file_id:
-
-                            async def _resolve_file_url(
-                                *,
-                                file_id: str = file_id,
-                                file_name: str = file_name,
-                                is_group_message: bool = (
-                                    abm.type == MessageType.GROUP_MESSAGE
-                                ),
-                                group_id: int | str | None = event.get("group_id"),
-                                routing_params: dict[str, object] = dict(
-                                    routing_params
-                                ),
-                            ) -> tuple[str | None, str | None]:
-                                ret = None
-                                if is_group_message and group_id is not None:
-                                    ret = await self.bot.call_action(
-                                        "get_group_file_url",
-                                        file_id=file_id,
-                                        group_id=group_id,
-                                        **routing_params,
-                                    )
-                                elif not is_group_message:
-                                    ret = await self.bot.call_action(
-                                        "get_private_file_url",
-                                        file_id=file_id,
-                                        **routing_params,
-                                    )
-                                if not ret or "url" not in ret:
-                                    logger.error(f"获取文件失败: {ret}")
-                                    return None, file_name
-                                resolved_name = (
-                                    ret.get("file_name", "")
-                                    or ret.get("name", "")
-                                    or file_name
-                                )
-                                return str(ret["url"]), resolved_name
-
-                            file_component.set_url_resolver(_resolve_file_url)
-                        abm.message.append(file_component)
+                    )
 
             elif t == "reply":
                 for m in m_group:
                     a = ComponentTypes[t](**m["data"])
                     abm.message.append(a)
             elif t == "at":
-                first_at_self_processed = False
-                # Accumulate @ mention text for efficient concatenation
-                at_parts = []
-
-                for m in m_group:
-                    try:
-                        if m["data"]["qq"] == "all":
-                            abm.message.append(MentionAll(name="全体成员"))
-                            continue
-
-                        target = str(m["data"]["qq"])
-                        is_at_self = target == str(abm.self_id)
-                        abm.message.append(Mention(target=target, name=""))
-
-                        if is_at_self and not first_at_self_processed:
-                            # 第一个@是机器人，不添加到message_str
-                            first_at_self_processed = True
-                        else:
-                            # 非第一个@机器人或@其他用户，添加到message_str
-                            at_parts.append(f" @{target} ")
-                    except ActionFailed as e:
-                        logger.error(f"解析 @ 消息段失败: {e}，此消息段将被忽略。")
-                    except Exception as e:
-                        logger.error(f"解析 @ 消息段失败: {e}，此消息段将被忽略。")
-
-                message_str += "".join(at_parts)
+                message_str += self._parse_at_group(m_group, abm)
             elif t == "mface":
-                for m in m_group:
-                    data = m.get("data")
-                    if not isinstance(data, dict):
-                        continue
-                    emoji_id = data.get("emoji_id")
-                    key = data.get("key")
-                    summary = data.get("summary")
-                    emoji_package_id = _mface_package_id(data.get("emoji_package_id"))
-                    if (
-                        isinstance(emoji_id, str)
-                        and isinstance(key, str)
-                        and isinstance(summary, str)
-                        and emoji_package_id is not None
-                    ):
-                        abm.message.append(
-                            MFace(
-                                emoji_package_id=emoji_package_id,
-                                emoji_id=emoji_id,
-                                key=key,
-                                summary=summary,
-                            )
-                        )
+                self._parse_mface_group(m_group, abm)
             elif t == "inline_keyboard":
                 logger.debug(
                     f"Ignoring unsupported aiocqhttp message segment type: {t}, "

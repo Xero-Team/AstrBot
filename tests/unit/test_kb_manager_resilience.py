@@ -864,9 +864,22 @@ async def test_rerank_failures_do_not_log_credentials(vec_db_helper, failure, ca
     if failure == "lookup":
         lookup.side_effect = error
     else:
+
+        class _FailingRequest:
+            async def __aenter__(self):
+                raise error
+
+            async def __aexit__(self, *_args):
+                return None
+
+        class _FailingSession:
+            def post(self, *_args, **_kwargs):
+                return _FailingRequest()
+
         provider = XinferenceRerankProvider.__new__(XinferenceRerankProvider)
-        provider.model = AsyncMock()
-        provider.model.rerank.side_effect = error
+        provider.base_url = "https://rerank.example.test"
+        provider.model_uid = "rerank-model"
+        provider.model = SimpleNamespace(session=_FailingSession(), auth_headers={})
         lookup.return_value = provider
 
     manager = RetrievalManager(SparseRetriever(db), RankFusion(db), db)

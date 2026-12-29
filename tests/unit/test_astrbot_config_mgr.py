@@ -27,7 +27,7 @@ async def test_create_conf_persists_with_async_snapshot_api(monkeypatch, tmp_pat
     )
     preferences = SimpleNamespace(global_put=AsyncMock())
     manager = config_manager_module.AstrBotConfigManager(
-        default_config=SimpleNamespace(),
+        default_config=SimpleNamespace(config_path=str(tmp_path / "cmd_config.json")),
         ucr=SimpleNamespace(),
         sp=preferences,
     )
@@ -70,7 +70,7 @@ async def test_create_conf_does_not_publish_profile_when_save_is_superseded(
     )
     preferences = SimpleNamespace(global_put=AsyncMock())
     manager = config_manager_module.AstrBotConfigManager(
-        default_config=SimpleNamespace(),
+        default_config=SimpleNamespace(config_path=str(tmp_path / "cmd_config.json")),
         ucr=SimpleNamespace(),
         sp=preferences,
     )
@@ -102,7 +102,7 @@ async def test_create_conf_serializes_concurrent_mapping_updates(monkeypatch, tm
     )
     preferences = SimpleNamespace(global_put=AsyncMock())
     manager = config_manager_module.AstrBotConfigManager(
-        default_config=SimpleNamespace(),
+        default_config=SimpleNamespace(config_path=str(tmp_path / "cmd_config.json")),
         ucr=SimpleNamespace(),
         sp=preferences,
     )
@@ -141,7 +141,7 @@ async def test_create_conf_removes_file_when_mapping_persist_fails(
         global_put=AsyncMock(side_effect=RuntimeError("storage failed")),
     )
     manager = config_manager_module.AstrBotConfigManager(
-        default_config=SimpleNamespace(),
+        default_config=SimpleNamespace(config_path=str(tmp_path / "cmd_config.json")),
         ucr=SimpleNamespace(),
         sp=preferences,
     )
@@ -164,7 +164,7 @@ async def test_delete_conf_restores_mapping_when_file_delete_fails(
     mapping = {conf_id: {"path": profile_path.name, "name": "Profile"}}
     preferences = SimpleNamespace(global_put=AsyncMock())
     manager = config_manager_module.AstrBotConfigManager(
-        default_config=SimpleNamespace(),
+        default_config=SimpleNamespace(config_path=str(tmp_path / "cmd_config.json")),
         ucr=SimpleNamespace(),
         sp=preferences,
     )

@@ -157,6 +157,7 @@ select = [
   "E",     # pycodestyle errors
   "ASYNC", # flake8-async
   "C4",    # flake8-comprehensions
+  "C90",   # mccabe complexity
   "Q",     # flake8-quotes
   "I",     # import-order
   "UP",    # pyupgrade
@@ -185,9 +186,12 @@ ignore = [
   "ASYNC230", # TODO: handle ASYNC230 in AstrBot
   "ASYNC240", # TODO: handle ASYNC240 in AstrBot
   # These flake8-bandit rules are not security categories: S101 is a
-  # restriction rule, while S110/S112 are suspicious-code checks.
+  # restriction rule. S110 (try-except-pass) is selected and enforced; every
+  # remaining handler that swallows a failure logs it or carries a comment at
+  # the site (see the exception-hygiene note in AGENTS.md). S112
+  # (try-except-continue) stays ignored explicitly so loop-skip handlers are
+  # reviewed one by one instead of being rewritten wholesale.
   "S101",
-  "S110",
   "S112",
 ]
 
@@ -196,19 +200,20 @@ ignore = [
 "tests/unit/platform/napcat_adapter_support.py" = ["F401"]
 "tests/unit/dashboard/dashboard_lifecycle_support.py" = ["F401"]
 "tests/unit/dashboard/fastapi_v1_support.py" = ["F401"]
-# Security linting targets the shipped runtime. Tests and developer tooling use
-# fixed temp paths, fixtures, and subprocess helpers by design.
-"tests/**" = ["S"]
+# Security and complexity linting target the shipped runtime. Tests and
+# developer tooling use fixed temp paths, fixtures, and subprocess/command
+# helpers by design.
+"tests/**" = ["S", "C901"]
 "scripts/**" = ["S"]
 "docs/**" = ["S"]
-".agents/**" = ["S"]
+".agents/**" = ["S", "C901"]
 # FTS and migration SQL interpolate module-level identifiers, never user input.
 "astrbot/core/db/vec_db/document_storage.py" = ["S608"]
 "astrbot/core/db/migrations/bootstrap.py" = ["S608"]
 "astrbot/core/db/migrations/runner.py" = ["S608"]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 15
+max-complexity = 30
 
 [tool.bandit]
 exclude_dirs = ["tests", "data", ".venv", "dashboard/node_modules"]

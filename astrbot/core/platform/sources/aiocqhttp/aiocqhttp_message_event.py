@@ -22,6 +22,7 @@ from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import Group, MessageMember
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import group_member_lookup_over_cap
+from astrbot.core.platform.group_lookup import assemble_group
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
 
@@ -83,7 +84,10 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
                         d["data"]["file"] = path_obj.as_uri()
                 except Exception:
                     # 如果不是合法路径（例如已经是特定的特殊字符串），则跳过转换
-                    pass
+                    logger.debug(
+                        "Skipped file URI conversion for aiocqhttp File segment",
+                        exc_info=True,
+                    )
             return d
         if isinstance(segment, Video):
             d = await segment.to_dict()
@@ -421,44 +425,27 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
         Returns:
             Enriched group information, or a basic group when an API is unavailable.
         """
-        resolved_group_id = group_id or self.get_group_id()
-        if not resolved_group_id:
-            return None
-        resolved_group_id = str(resolved_group_id)
+        return await assemble_group(
+            self,
+            group_id,
+            fetch=self._fetch_group,
+            failure_label="[aiocqhttp] Group lookup",
+        )
+
+    async def _fetch_group(self, group: Group, resolved_group_id: str) -> Group:
         api_group_id = (
             int(resolved_group_id) if resolved_group_id.isdigit() else resolved_group_id
         )
-
-        group = Group.from_inbound(self.message_obj.group, resolved_group_id)
-
-        routing_params = {}
+        routing_params: dict[str, object] = {}
         if getattr(self.message_obj, "self_id", None):
             routing_params["self_id"] = self.message_obj.self_id
 
-        try:
-            info = await self._bot.call_action(
-                "get_group_info",
-                group_id=api_group_id,
-                **routing_params,
-            )
-            if isinstance(info, dict):
-                group.group_name = info.get("group_name") or group.group_name
-                member_count = info.get("member_count")
-                if member_count is not None:
-                    try:
-                        group.member_count = int(member_count)
-                    except TypeError, ValueError:
-                        logger.warning(
-                            "[aiocqhttp] Invalid member_count for group %s",
-                            resolved_group_id,
-                        )
-        except Exception as exc:
-            logger.warning(
-                "[aiocqhttp] Failed to get group information for %s: %s",
-                resolved_group_id,
-                safe_error("", exc),
-            )
-
+        await self._apply_group_info(
+            group,
+            resolved_group_id,
+            api_group_id,
+            routing_params,
+        )
         if group.member_count is not None and group_member_lookup_over_cap(
             pages=1,
             members=group.member_count,
@@ -479,9 +466,45 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
                 safe_error("", exc),
             )
             return group
-        if not isinstance(members, list):
-            return group
+        if isinstance(members, list):
+            self._apply_group_members(group, members)
+        return group
 
+    async def _apply_group_info(
+        self,
+        group: Group,
+        resolved_group_id: str,
+        api_group_id: int | str,
+        routing_params: dict[str, object],
+    ) -> None:
+        try:
+            info = await self._bot.call_action(
+                "get_group_info",
+                group_id=api_group_id,
+                **routing_params,
+            )
+        except Exception as exc:
+            logger.warning(
+                "[aiocqhttp] Failed to get group information for %s: %s",
+                resolved_group_id,
+                safe_error("", exc),
+            )
+            return
+        if not isinstance(info, dict):
+            return
+        group.group_name = info.get("group_name") or group.group_name
+        member_count = info.get("member_count")
+        if member_count is None:
+            return
+        try:
+            group.member_count = int(member_count)
+        except TypeError, ValueError:
+            logger.warning(
+                "[aiocqhttp] Invalid member_count for group %s",
+                resolved_group_id,
+            )
+
+    def _apply_group_members(self, group: Group, members: list[dict]) -> None:
         owner_id = None
         admin_ids: list[str] = []
         valid_members: list[dict] = []
@@ -501,7 +524,7 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
             group.members = None
             if group.member_count is None:
                 group.member_count = member_count
-            return group
+            return
         group.members = [
             MessageMember(
                 user_id=str(member["user_id"]),
@@ -511,4 +534,3 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
         ]
         if group.member_count is None:
             group.member_count = member_count
-        return group

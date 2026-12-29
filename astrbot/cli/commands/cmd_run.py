@@ -11,11 +11,11 @@ from ..utils.basic import check_astrbot_root, get_astrbot_root
 DASHBOARD_RESET_PASSWORD_ENV = "ASTRBOT_RESET_DASHBOARD_PASSWORD"  # noqa: S105  # constant/name, not a credential
 
 
-async def _run_application() -> None:
+async def _run_application(*, reset_password: bool = False) -> None:
     """Import the shared runner only after runtime bootstrap has completed."""
     from astrbot.application import ApplicationOptions, run_application
 
-    await run_application(ApplicationOptions())
+    await run_application(ApplicationOptions(reset_password=reset_password))
 
 
 def _initialize_runtime_bootstrap() -> None:
@@ -56,10 +56,14 @@ def run(reload: bool, port: str | None, reset_password: bool) -> None:
             click.echo("Plugin auto-reload enabled")
             os.environ["ASTRBOT_RELOAD"] = "1"
 
-        if reset_password:
-            os.environ[DASHBOARD_RESET_PASSWORD_ENV] = "1"
-
-        asyncio.run(_run_application())
+        reset_env = os.environ.pop(DASHBOARD_RESET_PASSWORD_ENV, "")
+        reset_requested = reset_password or reset_env.strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        asyncio.run(_run_application(reset_password=reset_requested))
     except KeyboardInterrupt:
         click.echo("AstrBot has been shut down.")
     except RuntimeInstanceLockHeld as exc:

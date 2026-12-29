@@ -115,6 +115,17 @@ describe('SkillsSection builtin presets', () => {
     expect(skillsSection).toContain('mdi-select-multiple');
     expect(skillsSection).toContain(':clickable="!batchSelectionEnabled"');
   });
+
+  it('confirms dialog dismissal and keeps newer edits when a save resolves', () => {
+    expect(skillsSection).toContain('@update:show="handleEditorShowChange"');
+    expect(skillsSection).toContain('function handleEditorShowChange');
+    expect(skillsSection).toContain(
+      'const { filePath, content } = editorDialog;',
+    );
+    expect(skillsSection).toContain('editorDialog.filePath === filePath &&');
+    expect(skillsSection).toContain('editorDialog.content === content');
+    expect(skillsSection).toContain('saveError = `${filePath}: ${saveError}`');
+  });
 });
 
 describe('SkillsSection batch delete behavior', () => {

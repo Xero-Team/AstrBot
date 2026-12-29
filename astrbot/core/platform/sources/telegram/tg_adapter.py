@@ -109,6 +109,26 @@ def _telegram_message(update: Update) -> Message | None:
     return None
 
 
+def _telegram_location_component(
+    location: object,
+    *,
+    title: str | None = None,
+    address: str | None = None,
+) -> Comp.Location | None:
+    latitude = getattr(location, "latitude", None)
+    longitude = getattr(location, "longitude", None)
+    if isinstance(latitude, bool) or not isinstance(latitude, (int, float)):
+        return None
+    if isinstance(longitude, bool) or not isinstance(longitude, (int, float)):
+        return None
+    return Comp.Location(
+        lat=float(latitude),
+        lon=float(longitude),
+        title=title or "",
+        content=address or "",
+    )
+
+
 def _telegram_member_status(raw_message: object) -> str | None:
     if raw_message is None:
         return None
@@ -500,15 +520,19 @@ class TelegramPlatformAdapter(Platform):
                     button = item
                 elif isinstance(item, Mapping):
                     try:
-                        button = TelegramButton(item["text"], item["value"])
+                        button = TelegramButton(
+                            item["text"],
+                            value=item.get("value"),
+                            url=item.get("url"),
+                        )
                     except (KeyError, TypeError, ValueError) as exc:
                         raise OneBotActionValidationError(
-                            "Telegram buttons require text and value",
+                            "Telegram buttons require text and one of value or url",
                             action="send_interactive",
                         ) from exc
                 else:
                     raise OneBotActionValidationError(
-                        "Telegram buttons require text and value",
+                        "Telegram buttons require text and one of value or url",
                         action="send_interactive",
                     )
                 normalized_row.append(button)
@@ -658,6 +682,14 @@ class TelegramPlatformAdapter(Platform):
         for row in rows:
             keyboard_row: list[InlineKeyboardButton] = []
             for button in row:
+                if button.value is None:
+                    keyboard_row.append(
+                        InlineKeyboardButton(
+                            text=button.text,
+                            url=str(button.url),
+                        )
+                    )
+                    continue
                 token = self._new_callback_token()
                 if len(token.encode("utf-8")) > TELEGRAM_CALLBACK_DATA_LIMIT:
                     raise OneBotActionValidationError(
@@ -748,10 +780,13 @@ class TelegramPlatformAdapter(Platform):
         *,
         callback_id: str,
         text: str | None = None,
+        show_alert: bool = False,
     ) -> bool:
         payload: dict[str, Any] = {"callback_query_id": callback_id}
         if text:
             payload["text"] = text
+        if show_alert:
+            payload["show_alert"] = True
         try:
             await self.client.answer_callback_query(**payload)
         except asyncio.CancelledError:
@@ -1545,6 +1580,26 @@ class TelegramPlatformAdapter(Platform):
                 )
             )
             message.message.append(video)
+        elif telegram_message.venue:
+            venue = telegram_message.venue
+            location = getattr(venue, "location", None) or telegram_message.location
+            component = _telegram_location_component(
+                location,
+                title=getattr(venue, "title", None),
+                address=getattr(venue, "address", None),
+            )
+            if component is not None:
+                message.message.append(component)
+        elif telegram_message.location:
+            component = _telegram_location_component(telegram_message.location)
+            if component is not None:
+                message.message.append(component)
+        elif telegram_message.dice:
+            dice = telegram_message.dice
+            if isinstance(getattr(dice, "emoji", None), str) and isinstance(
+                getattr(dice, "value", None), int
+            ):
+                message.message.append(Comp.Dice())
         return True
 
     async def convert_message(

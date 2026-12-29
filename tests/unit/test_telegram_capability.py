@@ -35,7 +35,30 @@ def test_telegram_contracts_validate_button_size_and_capability_registry():
     descriptor = get_capability_descriptor(TELEGRAM_CAPABILITY_NAME)
     assert descriptor in TELEGRAM_CAPABILITIES
     assert descriptor is not None
+    assert descriptor.version == "1.1"
     assert descriptor.action("send_interactive") is not None
+
+
+def test_telegram_button_requires_exactly_one_value_or_url():
+    assert (
+        TelegramButton("Docs", url="https://example.com").url == "https://example.com"
+    )
+    assert TelegramButton("Confirm", value="ok").url is None
+    assert TelegramButton("Open", url="tg://resolve?domain=astrbot").url == (
+        "tg://resolve?domain=astrbot"
+    )
+    with pytest.raises(ValueError):
+        TelegramButton("Neither")
+    with pytest.raises(ValueError):
+        TelegramButton("Both", value="ok", url="https://example.com")
+    for invalid in (
+        "ftp://example.com",
+        "javascript:alert(1)",
+        "https://example.com/a b",
+        "https://",
+    ):
+        with pytest.raises(ValueError):
+            TelegramButton("Invalid", url=invalid)
 
 
 @pytest.mark.asyncio
@@ -92,3 +115,32 @@ def test_telegram_callback_filter_matches_only_normalized_events():
         _event(callback=callback), AstrBotConfig()
     )
     assert not TelegramCallbackFilter().filter(_event(), AstrBotConfig())
+
+
+@pytest.mark.asyncio
+async def test_telegram_facade_answer_callback_passes_show_alert():
+    execution = MagicMock()
+    execution.invoke_platform_capability = AsyncMock(return_value=True)
+    callback = TelegramCallbackEvent(
+        callback_id="q",
+        data="confirm",
+        user_id="42",
+        bot_id="7",
+        chat_id="-100",
+        message_id="12",
+        session_id="-100",
+    )
+    event = _event(callback=callback)
+    facade = TelegramCapability(execution)
+    client = facade.for_event(event)
+
+    assert client is not None
+    assert await client.callbacks.answer("Heads up", show_alert=True) is True
+    execution.invoke_platform_capability.assert_awaited_once_with(
+        "telegram-main",
+        TELEGRAM_CAPABILITY_NAME,
+        "answer_callback",
+        callback_id="q",
+        text="Heads up",
+        show_alert=True,
+    )

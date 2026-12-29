@@ -150,6 +150,119 @@ def _escape_markdown_v2_text(text: str) -> str:
     return re.sub(r"([_\*\[\]()~`>#+\-=|{}.!])", r"\\\1", text)
 
 
+class _StreamingEditSession:
+    """Mutable segment state for Telegram send/edit streaming."""
+
+    def __init__(
+        self,
+        event: TelegramPlatformEvent,
+        payload: dict[str, Any],
+        edit_payload: dict[str, Any],
+    ) -> None:
+        self.event = event
+        self.payload = payload
+        self.edit_payload = edit_payload
+        self.delta = ""
+        self.current_content = ""
+        self.message_id = None
+        self.attempts: list[DeliveryAttempt] = []
+        self.delivery_failed = False
+        self.last_edit_time = 0.0
+        self.throttle_interval = 0.6
+        self.last_chat_action_time = 0.0
+        self.chat_action_interval = 0.5
+
+    def append_text(self, text: str) -> None:
+        self.delta += text
+
+    async def update_message(self, text: str, *, final: bool) -> bool:
+        """Send or update the active segment and retain its accepted text."""
+        try:
+            if self.message_id is None:
+                message = await self.event._client.send_message(
+                    text=text, **cast(Any, self.payload)
+                )
+                self.message_id = message.message_id
+            elif self.current_content != text:
+                try:
+                    result = await self.event._client.edit_message_text(
+                        text=text,
+                        message_id=self.message_id,
+                        **self.edit_payload,
+                    )
+                except BadRequest as exc:
+                    if not _is_message_not_modified_bad_request(exc):
+                        raise
+                else:
+                    if result is COALESCED:
+                        return True
+            self.current_content = text
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Telegram streaming submission failed: %s", safe_error("", exc)
+            )
+            if self.current_content:
+                self.attempts.append(
+                    DeliveryAttempt(
+                        status="accepted",
+                        message_count=1,
+                        message_ids=(str(self.message_id),),
+                        semantic_text=self.current_content,
+                    )
+                )
+            self.attempts.append(
+                DeliveryAttempt(
+                    status="failed",
+                    semantic_text=text[len(self.current_content) :],
+                    error_summary="telegram streaming submission failed",
+                )
+            )
+            return False
+
+        if final:
+            self.attempts.append(
+                DeliveryAttempt(
+                    status="accepted",
+                    message_count=1,
+                    message_ids=(str(self.message_id),),
+                    semantic_text=text,
+                )
+            )
+        return True
+
+    async def finalize_segment(self) -> bool:
+        """Persist the active raw segment before opening another message."""
+        if not self.delta.strip():
+            self.delta = ""
+            return True
+        if not await self.update_message(self.delta, final=True):
+            return False
+        rendered = _render_streaming_markdown(
+            self.delta, self.event.MAX_MESSAGE_LENGTH
+        )
+        if rendered is not None:
+            try:
+                await self.event._client.edit_message_text(
+                    text=rendered,
+                    message_id=self.message_id,
+                    parse_mode="MarkdownV2",
+                    **self.edit_payload,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Telegram streaming Markdown finalization failed: %s",
+                    safe_error("", exc),
+                )
+        self.current_content = ""
+        self.delta = ""
+        self.message_id = None
+        return True
+
+
 class TelegramPlatformEvent(AstrMessageEvent):
     # Telegram 的最大消息长度限制
     MAX_MESSAGE_LENGTH = 4096
@@ -1060,118 +1173,19 @@ class TelegramPlatformEvent(AstrMessageEvent):
         edit_payload = {"chat_id": payload["chat_id"]}
         if "business_connection_id" in payload:
             edit_payload["business_connection_id"] = payload["business_connection_id"]
-        delta = ""
-        current_content = ""
-        message_id = None
-        attempts: list[DeliveryAttempt] = []
-        delivery_failed = False
-        last_edit_time = 0  # 上次编辑消息的时间
-        throttle_interval = 0.6  # 编辑消息的间隔时间 (秒)
-        last_chat_action_time = 0  # 上次发送 chat action 的时间
-        chat_action_interval = 0.5  # chat action 的节流间隔 (秒)
+        session = _StreamingEditSession(self, payload, edit_payload)
 
         # 发送初始 typing 状态
         await self._ensure_typing(user_name, message_thread_id)
-        last_chat_action_time = asyncio.get_running_loop().time()
-
-        def _append_text(t: str) -> None:
-            nonlocal delta
-            delta += t
-
-        async def update_message(text: str, *, final: bool) -> bool:
-            """Send or update the active segment and retain its accepted text."""
-            nonlocal current_content, message_id
-            try:
-                if message_id is None:
-                    message = await self._client.send_message(
-                        text=text, **cast(Any, payload)
-                    )
-                    message_id = message.message_id
-                elif current_content != text:
-                    try:
-                        result = await self._client.edit_message_text(
-                            text=text,
-                            message_id=message_id,
-                            **edit_payload,
-                        )
-                    except BadRequest as exc:
-                        if not _is_message_not_modified_bad_request(exc):
-                            raise
-                    else:
-                        if result is COALESCED:
-                            return True
-                current_content = text
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "Telegram streaming submission failed: %s", safe_error("", exc)
-                )
-                if current_content:
-                    attempts.append(
-                        DeliveryAttempt(
-                            status="accepted",
-                            message_count=1,
-                            message_ids=(str(message_id),),
-                            semantic_text=current_content,
-                        )
-                    )
-                attempts.append(
-                    DeliveryAttempt(
-                        status="failed",
-                        semantic_text=text[len(current_content) :],
-                        error_summary="telegram streaming submission failed",
-                    )
-                )
-                return False
-
-            if final:
-                attempts.append(
-                    DeliveryAttempt(
-                        status="accepted",
-                        message_count=1,
-                        message_ids=(str(message_id),),
-                        semantic_text=text,
-                    )
-                )
-            return True
-
-        async def finalize_segment() -> bool:
-            """Persist the active raw segment before opening another message."""
-            nonlocal current_content, delta, message_id
-            if not delta.strip():
-                delta = ""
-                return True
-            if not await update_message(delta, final=True):
-                return False
-            rendered = _render_streaming_markdown(delta, self.MAX_MESSAGE_LENGTH)
-            if rendered is not None:
-                try:
-                    await self._client.edit_message_text(
-                        text=rendered,
-                        message_id=message_id,
-                        parse_mode="MarkdownV2",
-                        **edit_payload,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    logger.warning(
-                        "Telegram streaming Markdown finalization failed: %s",
-                        safe_error("", exc),
-                    )
-            current_content = ""
-            delta = ""
-            message_id = None
-            return True
+        session.last_chat_action_time = asyncio.get_running_loop().time()
 
         async for chain in generator:
             if not isinstance(chain, MessageChain):
                 continue
 
             if chain.type == "break":
-                if not await finalize_segment():
-                    delivery_failed = True
+                if not await session.finalize_segment():
+                    session.delivery_failed = True
                     break
                 continue
 
@@ -1180,45 +1194,55 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     payload["reply_to_message_id"] = str(component.id)
 
             await self._process_chain_items(
-                chain, payload, user_name, message_thread_id, _append_text
+                chain, payload, user_name, message_thread_id, session.append_text
             )
 
-            while len(delta) > self.MAX_MESSAGE_LENGTH:
-                overflow = delta[self.MAX_MESSAGE_LENGTH :]
-                delta = delta[: self.MAX_MESSAGE_LENGTH]
-                if not await finalize_segment():
+            while len(session.delta) > self.MAX_MESSAGE_LENGTH:
+                overflow = session.delta[self.MAX_MESSAGE_LENGTH :]
+                session.delta = session.delta[: self.MAX_MESSAGE_LENGTH]
+                if not await session.finalize_segment():
                     if overflow:
-                        attempts.append(
+                        session.attempts.append(
                             DeliveryAttempt(
                                 status="skipped",
                                 semantic_text=overflow,
                                 error_summary="telegram stream stopped after submission failure",
                             )
                         )
-                    delivery_failed = True
+                    session.delivery_failed = True
                     break
-                delta = overflow
-            if not delivery_failed and delta.strip() and delta != current_content:
+                session.delta = overflow
+            if (
+                not session.delivery_failed
+                and session.delta.strip()
+                and session.delta != session.current_content
+            ):
                 current_time = asyncio.get_running_loop().time()
-                time_since_last_edit = current_time - last_edit_time
-                if message_id is None or time_since_last_edit >= throttle_interval:
+                time_since_last_edit = current_time - session.last_edit_time
+                if (
+                    session.message_id is None
+                    or time_since_last_edit >= session.throttle_interval
+                ):
                     current_time = asyncio.get_running_loop().time()
-                    if current_time - last_chat_action_time >= chat_action_interval:
+                    if (
+                        current_time - session.last_chat_action_time
+                        >= session.chat_action_interval
+                    ):
                         await self._ensure_typing(user_name, message_thread_id)
-                        last_chat_action_time = current_time
-                    if not await update_message(delta, final=False):
-                        delivery_failed = True
+                        session.last_chat_action_time = current_time
+                    if not await session.update_message(session.delta, final=False):
+                        session.delivery_failed = True
                         break
-                    last_edit_time = asyncio.get_running_loop().time()
+                    session.last_edit_time = asyncio.get_running_loop().time()
 
-            if delivery_failed:
+            if session.delivery_failed:
                 break
 
-        if delta and not delivery_failed:
-            await finalize_segment()
+        if session.delta and not session.delivery_failed:
+            await session.finalize_segment()
         await self._record_streaming_send()
         return PlatformSendResult.from_delivery_attempts(
-            attempts,
+            session.attempts,
             platform_id=self.get_platform_id(),
             target=self.route_identity.target_id,
         )

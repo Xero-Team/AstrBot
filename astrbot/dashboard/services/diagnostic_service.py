@@ -223,6 +223,93 @@ class DiagnosticRedactor:
         parts.append(value[end:])
         return "".join(parts)
 
+    @staticmethod
+    def _copy_raw(source: BinaryIO, target: IO[bytes], limit: int) -> bool:
+        """Copy unredacted, unfiltered content in bounded chunks.
+
+        Args:
+            source: Verified regular file positioned at its start.
+            target: Open ZIP entry receiving the bytes.
+            limit: Maximum source bytes to consume.
+
+        Returns:
+            Whether content had to be omitted; always ``False`` here.
+        """
+        remaining = limit
+        while remaining:
+            chunk = source.read(min(remaining, MAX_LOG_LINE_BYTES))
+            if not chunk:
+                break
+            target.write(chunk)
+            remaining -= len(chunk)
+        return False
+
+    @staticmethod
+    def _record_timestamp(prefix: str, line: bytes) -> tuple[bool, float | None]:
+        """Extract the record time that decides time-range inclusion.
+
+        Args:
+            prefix: Leading text of the line, used for timestamp detection.
+            line: Complete raw line, parsed as JSON when it is a JSON record.
+
+        Returns:
+            Whether the line starts a dated record and its Unix timestamp.
+        """
+        match = _LOG_TIMESTAMP.match(_ANSI.sub("", prefix))
+        dated_record = match is not None
+        timestamp = None
+        try:
+            if match is not None:
+                timestamp = datetime.fromisoformat(
+                    match[1].replace("Z", "+00:00").replace(",", ".")
+                ).timestamp()
+            elif prefix.startswith("{"):
+                record = json.loads(line)
+                if isinstance(record, dict):
+                    dated_record = True
+                    if "time_unix_nano" in record:
+                        timestamp = int(record["time_unix_nano"]) / 1e9
+                    elif isinstance(record.get("time"), (int, float)):
+                        timestamp = record["time"]
+                    elif "start_time_unix_nano" in record:
+                        timestamp = int(record["start_time_unix_nano"]) / 1e9
+        except ValueError, TypeError, OverflowError, OSError:
+            # Undated or malformed records inherit the preceding
+            # record's selection instead of aborting the export.
+            pass
+        return dated_record, timestamp
+
+    @staticmethod
+    def _track_skipped_armor(
+        marker_tail: bytes, line: bytes, private_key: bool, complete: bool
+    ) -> tuple[bytes, bool]:
+        """Track private-key armor markers inside skipped or oversized lines.
+
+        Args:
+            marker_tail: Trailing bytes retained from the previous line.
+            line: Current line that is not emitted.
+            private_key: Whether a key body is currently being skipped.
+            complete: Whether this line ended within the size limit.
+
+        Returns:
+            Updated marker tail and private-key state.
+        """
+        # An oversized line is skipped, but its armor markers still determine
+        # whether later lines are key material. Track them so a BEGIN inside a
+        # skipped line never exposes its body.
+        haystack = marker_tail + line
+        marker_tail = haystack[-64:]
+        if b"PRIVATE KEY" in haystack:
+            marker_text = haystack.decode("utf-8", errors="replace")
+            if private_key:
+                if _PRIVATE_KEY_END.search(marker_text):
+                    private_key = False
+            elif _PRIVATE_KEY_BEGIN.search(marker_text):
+                private_key = not _PRIVATE_KEY_END.search(marker_text)
+        if complete:
+            marker_tail = b""
+        return marker_tail, private_key
+
     def copy_log(
         self,
         source: BinaryIO,
@@ -246,14 +333,7 @@ class DiagnosticRedactor:
         """
         filtering = start_time is not None or end_time is not None
         if not self.enabled and not filtering:
-            remaining = limit
-            while remaining:
-                chunk = source.read(min(remaining, MAX_LOG_LINE_BYTES))
-                if not chunk:
-                    break
-                target.write(chunk)
-                remaining -= len(chunk)
-            return False
+            return self._copy_raw(source, target, limit)
         truncated = False
         oversized = False
         private_key = False
@@ -271,28 +351,7 @@ class DiagnosticRedactor:
                 # Timestamp-free continuation lines inherit their record's
                 # selection; content before the first dated record is excluded.
                 prefix = line[:160].decode("utf-8", errors="replace")
-                match = _LOG_TIMESTAMP.match(_ANSI.sub("", prefix))
-                timestamp = None
-                dated_record = match is not None
-                try:
-                    if match is not None:
-                        timestamp = datetime.fromisoformat(
-                            match[1].replace("Z", "+00:00").replace(",", ".")
-                        ).timestamp()
-                    elif prefix.startswith("{"):
-                        record = json.loads(line)
-                        if isinstance(record, dict):
-                            dated_record = True
-                            if "time_unix_nano" in record:
-                                timestamp = int(record["time_unix_nano"]) / 1e9
-                            elif isinstance(record.get("time"), (int, float)):
-                                timestamp = record["time"]
-                            elif "start_time_unix_nano" in record:
-                                timestamp = int(record["start_time_unix_nano"]) / 1e9
-                except ValueError, TypeError, OverflowError, OSError:
-                    # Undated or malformed records inherit the preceding
-                    # record's selection instead of aborting the export.
-                    pass
+                dated_record, timestamp = self._record_timestamp(prefix, line)
                 if dated_record:
                     include_record = (
                         timestamp is not None
@@ -303,20 +362,9 @@ class DiagnosticRedactor:
             if oversized or not complete:
                 oversized = not line.endswith(b"\n")
                 if self.enabled:
-                    # An oversized line is skipped, but its armor markers still
-                    # determine whether later lines are key material. Track them
-                    # so a BEGIN inside a skipped line never exposes its body.
-                    haystack = marker_tail + line
-                    marker_tail = haystack[-64:]
-                    if b"PRIVATE KEY" in haystack:
-                        marker_text = haystack.decode("utf-8", errors="replace")
-                        if private_key:
-                            if _PRIVATE_KEY_END.search(marker_text):
-                                private_key = False
-                        elif _PRIVATE_KEY_BEGIN.search(marker_text):
-                            private_key = not _PRIVATE_KEY_END.search(marker_text)
-                    if complete:
-                        marker_tail = b""
+                    marker_tail, private_key = self._track_skipped_armor(
+                        marker_tail, line, private_key, complete
+                    )
                     truncated = True
                     continue
             # Never emit a fragment cut at the export boundary: it could be a token.

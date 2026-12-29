@@ -1197,61 +1197,6 @@ class ChatService:
             "message_id": run.run.request_id,
         }
 
-        async def save_reply(*, final: bool = False) -> None:
-            """Persist the reply and publish its history record.
-
-            Args:
-                final: Whether pending tool calls should be marked interrupted.
-            """
-            parts = reply.build_message_parts(final=final)
-            if final:
-                run.message_parts = deepcopy(parts)
-            if self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
-                run.run.back_queue
-            ):
-                return
-            if not (parts or run.refs or run.agent_stats):
-                return
-
-            try:
-                extracted_refs = extract_web_search_refs(
-                    collect_plain_text_from_message_parts(parts),
-                    parts,
-                    self.preferences,
-                )
-                run.refs = merge_webchat_refs(extracted_refs, native_refs)
-            except Exception as exc:
-                logger.error(
-                    "Failed to extract web search refs: %s", safe_error("", exc)
-                )
-                if not run.refs:
-                    run.refs = native_refs
-
-            record = await self.save_bot_message(
-                run.run.session_id,
-                parts,
-                run.agent_stats,
-                run.refs,
-                run.llm_checkpoint_id,
-                run.platform_history_id,
-                run.branch,
-                record=reply.record,
-            )
-            reply.record = record
-            if record is None:
-                return
-            self._publish_chat_run(
-                run,
-                {
-                    "type": "message_saved",
-                    "data": {
-                        "id": record.id,
-                        "created_at": to_utc_isoformat(record.created_at),
-                        "llm_checkpoint_id": run.llm_checkpoint_id,
-                    },
-                },
-            )
-
         try:
             while True:
                 result = await self.webchat_run_coordinator.next_result(run.run)
@@ -1267,98 +1212,29 @@ class ChatService:
 
                 if msg_type == "end":
                     end_frame = result
-                    await save_reply(final=True)
+                    await self._save_chat_run_reply(run, reply, native_refs, final=True)
                     finalized = True
                     if run.run.status != "failed":
                         run.run.status = "completed"
                     break
 
                 if chain_type == "agent_stats":
-                    try:
-                        run.agent_stats = json.loads(result_text)
-                    except TypeError, json.JSONDecodeError:
-                        run.agent_stats = {}
-                    self._publish_chat_run(
-                        run,
-                        {"type": "agent_stats", "data": run.agent_stats},
-                    )
+                    self._publish_chat_run_agent_stats(run, result_text)
                     continue
 
                 if msg_type == "refs":
-                    native = result.get("data")
-                    if isinstance(native, dict):
-                        native_refs = merge_webchat_refs(native_refs, native)
-                        run.refs = merge_webchat_refs(run.refs, native)
-                    self._publish_chat_run(run, result)
+                    native_refs = self._publish_chat_run_refs(run, result, native_refs)
                     continue
 
-                attachment_saved_payload = None
-                if msg_type == "plain":
-                    outgoing_text = reply.add_plain(
-                        result_text,
-                        chain_type=chain_type,
-                        streaming=streaming,
-                    )
-                    if outgoing_text != result_text:
-                        result = {**result, "data": outgoing_text}
-                elif msg_type == "break":
-                    reply.end_plain_segment()
-                elif msg_type == "error":
-                    run.run.status = "failed"
-                    error = (
-                        result_text
-                        if isinstance(result_text, dict)
-                        else {"code": "agent_error", "message": str(result_text)}
-                    )
-                    reply.add_part({**error, "type": "error"})
-                elif msg_type in {"image", "record", "file", "video"}:
-                    attachment = parse_webchat_attachment(msg_type, result_text)
-                    assert attachment is not None
-                    filename, attach_type, display_name = attachment
-                    part = await self.create_attachment_from_file(
-                        filename, attach_type, display_name=display_name
-                    )
-                    reply.add_attachment(part)
-                    if part and part.get("attachment_id") and part.get("type"):
-                        attachment_saved_payload = {
-                            "type": "attachment_saved",
-                            "data": {
-                                "id": part["attachment_id"],
-                                "type": part["type"],
-                            },
-                        }
-                elif msg_type == "follow_up_captured" and isinstance(result_text, dict):
-                    target_turn_id = result_text.pop("_target_turn_id", None)
-                    if target_turn_id and run.user_message_created_at is not None:
-                        from sqlalchemy import update
-                        from sqlmodel import col
-
-                        from astrbot.core.db.po import PlatformMessageHistory
-
-                        # Move an already-saved reply below this follow-up.
-                        # A first insert after this transaction is already in order.
-                        display_at = run.user_message_created_at + timedelta(
-                            microseconds=1
-                        )
-                        async with self.db.write_transaction() as session:
-                            await session.execute(
-                                update(PlatformMessageHistory)
-                                .where(
-                                    col(PlatformMessageHistory.platform_id)
-                                    == run.platform_history_id,
-                                    col(PlatformMessageHistory.user_id)
-                                    == run.run.session_id,
-                                    col(PlatformMessageHistory.llm_checkpoint_id)
-                                    == target_turn_id,
-                                    col(PlatformMessageHistory.content)[
-                                        "type"
-                                    ].as_string()
-                                    == "bot",
-                                    col(PlatformMessageHistory.created_at) < display_at,
-                                )
-                                .values(created_at=display_at)
-                            )
-
+                result, attachment_saved_payload = await self._apply_chat_run_frame(
+                    run,
+                    reply,
+                    result,
+                    msg_type=msg_type,
+                    result_text=result_text,
+                    streaming=streaming,
+                    chain_type=chain_type,
+                )
                 run.message_parts = deepcopy(reply.build_message_parts())
                 self._publish_chat_run(run, result)
                 if attachment_saved_payload:
@@ -1369,7 +1245,7 @@ class ChatService:
                     and (not streaming or msg_type in {"complete", "view"})
                     and chain_type not in ("tool_call", "tool_call_result")
                 ):
-                    await save_reply()
+                    await self._save_chat_run_reply(run, reply, native_refs)
         except asyncio.CancelledError as exc:
             run.run.status = "stopped"
             cancellation = exc
@@ -1385,7 +1261,9 @@ class ChatService:
             async def finalize_run() -> None:
                 try:
                     if not finalized:
-                        await save_reply(final=True)
+                        await self._save_chat_run_reply(
+                            run, reply, native_refs, final=True
+                        )
                 except Exception as exc:
                     logger.error(
                         "Failed to persist pending webchat message: %s",
@@ -1406,6 +1284,212 @@ class ChatService:
 
         if cancellation is not None:
             raise cancellation
+
+    async def _save_chat_run_reply(
+        self,
+        run: ChatRunState,
+        reply: BotMessageAccumulator,
+        native_refs: dict,
+        *,
+        final: bool = False,
+    ) -> None:
+        """Persist the reply and publish its history record.
+
+        Args:
+            run: Chat run owning durable message state.
+            reply: Accumulator holding the streamed reply parts.
+            native_refs: Provider-native references reported for this run.
+            final: Whether pending tool calls should be marked interrupted.
+        """
+        parts = reply.build_message_parts(final=final)
+        if final:
+            run.message_parts = deepcopy(parts)
+        if self.webchat_run_coordinator.queue_manager.is_back_queue_deleted(
+            run.run.back_queue
+        ):
+            return
+        if not (parts or run.refs or run.agent_stats):
+            return
+
+        try:
+            extracted_refs = extract_web_search_refs(
+                collect_plain_text_from_message_parts(parts),
+                parts,
+                self.preferences,
+            )
+            run.refs = merge_webchat_refs(extracted_refs, native_refs)
+        except Exception as exc:
+            logger.error("Failed to extract web search refs: %s", safe_error("", exc))
+            if not run.refs:
+                run.refs = native_refs
+
+        record = await self.save_bot_message(
+            run.run.session_id,
+            parts,
+            run.agent_stats,
+            run.refs,
+            run.llm_checkpoint_id,
+            run.platform_history_id,
+            run.branch,
+            record=reply.record,
+        )
+        reply.record = record
+        if record is None:
+            return
+        self._publish_chat_run(
+            run,
+            {
+                "type": "message_saved",
+                "data": {
+                    "id": record.id,
+                    "created_at": to_utc_isoformat(record.created_at),
+                    "llm_checkpoint_id": run.llm_checkpoint_id,
+                },
+            },
+        )
+
+    def _publish_chat_run_agent_stats(
+        self, run: ChatRunState, result_text: Any
+    ) -> None:
+        """Store and publish one agent_stats frame for a chat run."""
+        try:
+            run.agent_stats = json.loads(result_text)
+        except TypeError, json.JSONDecodeError:
+            run.agent_stats = {}
+        self._publish_chat_run(
+            run,
+            {"type": "agent_stats", "data": run.agent_stats},
+        )
+
+    def _publish_chat_run_refs(
+        self, run: ChatRunState, result: dict, native_refs: dict
+    ) -> dict:
+        """Merge a refs frame and publish it, returning the updated refs.
+
+        Args:
+            run: Chat run receiving the references.
+            result: Ref frame carrying the provider-native references.
+            native_refs: References accumulated for this run so far.
+
+        Returns:
+            The accumulated provider-native references.
+        """
+        native = result.get("data")
+        if isinstance(native, dict):
+            native_refs = merge_webchat_refs(native_refs, native)
+            run.refs = merge_webchat_refs(run.refs, native)
+        self._publish_chat_run(run, result)
+        return native_refs
+
+    async def _apply_chat_run_frame(
+        self,
+        run: ChatRunState,
+        reply: BotMessageAccumulator,
+        result: dict,
+        *,
+        msg_type: str | None,
+        result_text: Any,
+        streaming: bool,
+        chain_type: str | None,
+    ) -> tuple[dict, dict | None]:
+        """Apply one non-terminal runner frame to the reply accumulator.
+
+        Args:
+            run: Chat run receiving the frame.
+            reply: Accumulator holding the streamed reply parts.
+            result: Runner frame being processed.
+            msg_type: Frame message type.
+            result_text: Frame data payload.
+            streaming: Whether the frame belongs to a streaming segment.
+            chain_type: Frame chain type.
+
+        Returns:
+            The possibly updated frame and an optional attachment_saved payload.
+        """
+        attachment_saved_payload = None
+        if msg_type == "plain":
+            outgoing_text = reply.add_plain(
+                result_text,
+                chain_type=chain_type,
+                streaming=streaming,
+            )
+            if outgoing_text != result_text:
+                result = {**result, "data": outgoing_text}
+        elif msg_type == "break":
+            reply.end_plain_segment()
+        elif msg_type == "error":
+            run.run.status = "failed"
+            error = (
+                result_text
+                if isinstance(result_text, dict)
+                else {"code": "agent_error", "message": str(result_text)}
+            )
+            reply.add_part({**error, "type": "error"})
+        elif msg_type in {"image", "record", "file", "video"}:
+            attachment_saved_payload = await self._store_chat_run_attachment(
+                reply, msg_type, result_text
+            )
+        elif msg_type == "follow_up_captured" and isinstance(result_text, dict):
+            target_turn_id = result_text.pop("_target_turn_id", None)
+            if target_turn_id and run.user_message_created_at is not None:
+                await self._move_reply_below_follow_up(
+                    platform_history_id=run.platform_history_id,
+                    session_id=run.run.session_id,
+                    user_message_created_at=run.user_message_created_at,
+                    target_turn_id=target_turn_id,
+                )
+        return result, attachment_saved_payload
+
+    async def _store_chat_run_attachment(
+        self, reply: BotMessageAccumulator, msg_type: str, result_text: Any
+    ) -> dict | None:
+        """Attach one stored media part to the reply and describe it for clients."""
+        attachment = parse_webchat_attachment(msg_type, result_text)
+        assert attachment is not None
+        filename, attach_type, display_name = attachment
+        part = await self.create_attachment_from_file(
+            filename, attach_type, display_name=display_name
+        )
+        reply.add_attachment(part)
+        if part and part.get("attachment_id") and part.get("type"):
+            return {
+                "type": "attachment_saved",
+                "data": {
+                    "id": part["attachment_id"],
+                    "type": part["type"],
+                },
+            }
+        return None
+
+    async def _move_reply_below_follow_up(
+        self,
+        *,
+        platform_history_id: str,
+        session_id: str,
+        user_message_created_at: datetime,
+        target_turn_id: str,
+    ) -> None:
+        """Move an already-saved reply below its captured follow-up message."""
+        from sqlalchemy import update
+        from sqlmodel import col
+
+        from astrbot.core.db.po import PlatformMessageHistory
+
+        # Move an already-saved reply below this follow-up.
+        # A first insert after this transaction is already in order.
+        display_at = user_message_created_at + timedelta(microseconds=1)
+        async with self.db.write_transaction() as session:
+            await session.execute(
+                update(PlatformMessageHistory)
+                .where(
+                    col(PlatformMessageHistory.platform_id) == platform_history_id,
+                    col(PlatformMessageHistory.user_id) == session_id,
+                    col(PlatformMessageHistory.llm_checkpoint_id) == target_turn_id,
+                    col(PlatformMessageHistory.content)["type"].as_string() == "bot",
+                    col(PlatformMessageHistory.created_at) < display_at,
+                )
+                .values(created_at=display_at)
+            )
 
     def _release_chat_run(
         self, run: ChatRunState, end_frame: dict | None = None

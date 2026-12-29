@@ -37,6 +37,13 @@ def _task_exception(task: asyncio.Task | None) -> BaseException | None:
     return task.exception()
 
 
+class _CallbackOutcome:
+    """Diagnostic label recorded while handling one WeChat callback."""
+
+    def __init__(self) -> None:
+        self.kind = "success"
+
+
 class WeixinOfficialAccountServer:
     def __init__(
         self,
@@ -126,6 +133,277 @@ class WeixinOfficialAccountServer:
             return "语音"
         return getattr(msg, "type", "未知消息")
 
+    def _reply_text(
+        self,
+        msg: BaseMessage,
+        nonce: str | None,
+        timestamp: str | None,
+        text: str,
+    ) -> str:
+        """Create and encrypt a passive text reply."""
+        reply_obj = create_reply(text, msg)
+        reply_xml = reply_obj if isinstance(reply_obj, str) else str(reply_obj)
+        return self._maybe_encrypt(reply_xml, nonce, timestamp)
+
+    def _reply_cached(
+        self,
+        msg: BaseMessage,
+        nonce: str | None,
+        timestamp: str | None,
+        cached: Any,
+        *,
+        partial: bool,
+    ) -> str:
+        """Create and encrypt a reply from a buffered callback result."""
+        if isinstance(cached, dict) and "xml" in cached:
+            # Media replies are already complete XML documents and
+            # cannot be wrapped as text or extended with a hint.
+            return self._maybe_encrypt(str(cached.get("xml", "")), nonce, timestamp)
+        text = str(cached)
+        if partial:
+            text += "\n【后续消息还在缓冲中，回复任意文字继续获取】"
+        return self._reply_text(msg, nonce, timestamp, text)
+
+    async def _handle_buffered_state(
+        self,
+        state: dict[str, Any],
+        msg: BaseMessage,
+        from_user: str,
+        msg_id: str,
+        has_stable_msg_id: bool,
+        nonce: str | None,
+        timestamp: str | None,
+        outcome: _CallbackOutcome,
+    ) -> str | None:
+        """Handle a callback whose sender already has buffered state.
+
+        Args:
+            state: Buffered per-user task and reply state.
+            msg: Parsed WeChat message.
+            from_user: Sender identifier.
+            msg_id: WeChat message identifier.
+            has_stable_msg_id: Whether ``msg_id`` can identify a retry.
+            nonce: Callback nonce for reply encryption.
+            timestamp: Callback timestamp for reply encryption.
+            outcome: Diagnostic label holder updated for slow-callback logs.
+
+        Returns:
+            The callback response, or ``None`` to start a new trigger.
+        """
+        logger.debug(f"用户消息缓冲状态: user={from_user} state={state}")
+        cached = state.get("cached_xml")
+        # Send one cached reply per callback and keep the finished
+        # state so a WeChat retry with the same MsgId is a no-op.
+        if cached and len(cached) > 0:
+            logger.info(f"wx buffer hit on trigger: user={from_user}")
+            cached_reply = cached.pop(0)
+            if len(cached) == 0:
+                outcome.kind = "cached-final"
+                return self._reply_cached(
+                    msg, nonce, timestamp, cached_reply, partial=False
+                )
+            outcome.kind = "cached-partial"
+            return self._reply_cached(msg, nonce, timestamp, cached_reply, partial=True)
+
+        task: asyncio.Task | None = cast(
+            asyncio.Task | None,
+            state.get("task"),
+        )
+        if task and task.done():
+            error = _task_exception(task)
+            same_message = has_stable_msg_id and (state.get("msg_id") == msg_id)
+            if error is not None and same_message:
+                logger.error(
+                    "wx task failed without a passive reply",
+                    exc_info=error,
+                )
+                outcome.kind = "stale-task-error"
+                return self._reply_text(
+                    msg, nonce, timestamp, "处理消息失败，请稍后再试。"
+                )
+            if error is None and same_message:
+                logger.info(
+                    "wx task finished without a passive reply; ignoring the "
+                    "same-message retry: user=%s msg_id=%s",
+                    from_user,
+                    msg_id,
+                )
+                outcome.kind = "stale-task-retry"
+                return "success"
+            self.user_buffer.pop(from_user, None)
+            if error is not None:
+                logger.error(
+                    "wx previous task failed; starting a new trigger",
+                    exc_info=error,
+                )
+            else:
+                logger.info(
+                    "wx task finished without a passive reply; starting a new trigger"
+                )
+            # Fall through to the new-trigger path.
+            return None
+
+        placeholder = (
+            f"【正在思考'{state.get('preview', '...')}'中，已思考"
+            f"{int(time.monotonic() - state.get('started_at', time.monotonic()))}s，回复任意文字尝试获取回复】"
+        )
+
+        # same msgid => WeChat retry: wait a little; new msgid => user trigger: just placeholder
+        if task and has_stable_msg_id and state.get("msg_id") == msg_id:
+            done, _ = await asyncio.wait(
+                {task},
+                timeout=self._wx_msg_time_out,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if done:
+                try:
+                    cached = state.get("cached_xml")
+                    # Send one cached reply per callback and keep the finished
+                    # state so a WeChat retry with the same MsgId is a no-op.
+                    if cached and len(cached) > 0:
+                        logger.info(f"wx buffer hit on retry window: user={from_user}")
+                        cached_reply = cached.pop(0)
+                        if len(cached) == 0:
+                            logger.debug(
+                                f"wx finished message sending in passive window: user={from_user} msg_id={msg_id} "
+                            )
+                            outcome.kind = "retry-window-final"
+                            return self._reply_cached(
+                                msg, nonce, timestamp, cached_reply, partial=False
+                            )
+                        logger.debug(
+                            f"wx finished message sending in passive window but not final: user={from_user} msg_id={msg_id} "
+                        )
+                        outcome.kind = "retry-window-partial"
+                        return self._reply_cached(
+                            msg, nonce, timestamp, cached_reply, partial=True
+                        )
+                    error = _task_exception(task)
+                    if error is not None:
+                        logger.error(
+                            "wx task failed in passive window",
+                            exc_info=error,
+                        )
+                        outcome.kind = "retry-window-error"
+                        return self._reply_text(
+                            msg, nonce, timestamp, "处理消息失败，请稍后再试。"
+                        )
+                    logger.info(
+                        f"wx finished in window without a passive reply; keeping state for retries: user={from_user} msg_id={msg_id} "
+                    )
+                    outcome.kind = "retry-window-empty"
+                    return "success"
+                except Exception:
+                    logger.critical(
+                        "wx task failed in passive window",
+                        exc_info=True,
+                    )
+                    self.user_buffer.pop(from_user, None)
+                    outcome.kind = "retry-window-error"
+                    return self._reply_text(
+                        msg, nonce, timestamp, "处理消息失败，请稍后再试。"
+                    )
+
+            logger.info(f"wx passive window timeout: user={from_user} msg_id={msg_id}")
+            outcome.kind = "retry-window-timeout"
+            return self._reply_text(msg, nonce, timestamp, placeholder)
+
+        logger.debug(f"wx trigger while thinking: user={from_user}")
+        outcome.kind = "thinking-placeholder"
+        return self._reply_text(msg, nonce, timestamp, placeholder)
+
+    async def _start_new_trigger(
+        self,
+        msg: BaseMessage,
+        from_user: str,
+        msg_id: str,
+        nonce: str | None,
+        timestamp: str | None,
+        outcome: _CallbackOutcome,
+    ) -> str:
+        """Create a callback task for a sender without buffered state.
+
+        Args:
+            msg: Parsed WeChat message.
+            from_user: Sender identifier.
+            msg_id: WeChat message identifier.
+            nonce: Callback nonce for reply encryption.
+            timestamp: Callback timestamp for reply encryption.
+            outcome: Diagnostic label holder updated for slow-callback logs.
+
+        Returns:
+            The callback response.
+        """
+        logger.debug(f"wx new trigger: user={from_user} msg_id={msg_id}")
+        preview = self._preview(msg)
+        placeholder = f"【正在思考'{preview}'中，已思考0s，回复任意文字尝试获取回复】"
+        logger.info(
+            f"wx start task: user={from_user} msg_id={msg_id} preview={preview}"
+        )
+
+        self.user_buffer[from_user] = state = {
+            "msg_id": msg_id,
+            "preview": preview,
+            "task": None,  # set later after task created
+            "cached_xml": [],  # for passive reply
+            "started_at": time.monotonic(),
+        }
+        callback = cast(
+            Callable[[BaseMessage], Coroutine[Any, Any, str | None]],
+            self.callback,
+        )
+        self.user_buffer[from_user]["task"] = task = asyncio.create_task(callback(msg))
+
+        # immediate return if done
+        done, _ = await asyncio.wait(
+            {task},
+            timeout=self._wx_msg_time_out,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if done:
+            try:
+                cached = state.get("cached_xml", None)
+                # Send one cached reply per callback and keep the finished
+                # state so a WeChat retry with the same MsgId is a no-op.
+                if cached and len(cached) > 0:
+                    logger.info(f"wx buffer hit immediately: user={from_user}")
+                    cached_reply = cached.pop(0)
+                    if len(cached) == 0:
+                        outcome.kind = "first-window-final"
+                        return self._reply_cached(
+                            msg, nonce, timestamp, cached_reply, partial=False
+                        )
+                    outcome.kind = "first-window-partial"
+                    return self._reply_cached(
+                        msg, nonce, timestamp, cached_reply, partial=True
+                    )
+                error = _task_exception(task)
+                if error is not None:
+                    logger.error(
+                        "wx task failed in first window",
+                        exc_info=error,
+                    )
+                    outcome.kind = "first-window-error"
+                    return self._reply_text(
+                        msg, nonce, timestamp, "处理消息失败，请稍后再试。"
+                    )
+                logger.info(
+                    f"wx finished in first window without a passive reply; keeping state for retries: user={from_user} msg_id={msg_id} "
+                )
+                outcome.kind = "first-window-empty"
+                return "success"
+            except Exception:
+                logger.critical("wx task failed in first window", exc_info=True)
+                self.user_buffer.pop(from_user, None)
+                outcome.kind = "first-window-error"
+                return self._reply_text(
+                    msg, nonce, timestamp, "处理消息失败，请稍后再试。"
+                )
+
+        logger.info(f"wx first window timeout: user={from_user} msg_id={msg_id}")
+        outcome.kind = "first-window-timeout"
+        return self._reply_text(msg, nonce, timestamp, placeholder)
+
     async def handle_callback(self, request) -> str:
         """处理回调请求，可被统一 webhook 入口复用
 
@@ -144,251 +422,65 @@ class WeixinOfficialAccountServer:
         except InvalidSignatureException:
             logger.error("解密失败，签名异常，请检查配置。")
             raise
-        else:
-            msg = parse_message(xml)
-            if not msg:
-                logger.error("解析失败。msg为None。")
-                raise ValueError("Failed to parse WeChat message")
-            logger.info(f"解析成功: {msg}")
 
-            if not self.callback:
-                return "success"
+        msg = parse_message(xml)
+        if not msg:
+            logger.error("解析失败。msg为None。")
+            raise ValueError("Failed to parse WeChat message")
+        logger.info(f"解析成功: {msg}")
 
-            callback_started_at = time.monotonic()
-            from_user = str(getattr(msg, "source", ""))
-            msg_id = str(cast(str | int, getattr(msg, "id", "")))
-            # WeChat events carry no MsgId, and wechatpy defaults it to "0".
-            # Only a real MsgId identifies a retry; otherwise every later event
-            # from the same user would look like a duplicate of the previous one.
-            has_stable_msg_id = bool(msg_id) and msg_id != "0"
-            result_kind = "success"
+        if not self.callback:
+            return "success"
 
-            try:
-                # by pass passive reply logic and return active reply directly.
-                if self.active_send_mode:
-                    result_xml = await self.callback(msg)
-                    if not result_xml:
-                        result_kind = "active-send-empty"
-                        return "success"
-                    if isinstance(result_xml, str):
-                        result_kind = "active-send-response"
-                        return result_xml
+        callback_started_at = time.monotonic()
+        from_user = str(getattr(msg, "source", ""))
+        msg_id = str(cast(str | int, getattr(msg, "id", "")))
+        # WeChat events carry no MsgId, and wechatpy defaults it to "0".
+        # Only a real MsgId identifies a retry; otherwise every later event
+        # from the same user would look like a duplicate of the previous one.
+        has_stable_msg_id = bool(msg_id) and msg_id != "0"
+        outcome = _CallbackOutcome()
 
-                state = self.user_buffer.get(from_user)
+        try:
+            # by pass passive reply logic and return active reply directly.
+            if self.active_send_mode:
+                result_xml = await self.callback(msg)
+                if not result_xml:
+                    outcome.kind = "active-send-empty"
+                    return "success"
+                if isinstance(result_xml, str):
+                    outcome.kind = "active-send-response"
+                    return result_xml
 
-                def _reply_text(text: str) -> str:
-                    reply_obj = create_reply(text, msg)
-                    reply_xml = (
-                        reply_obj if isinstance(reply_obj, str) else str(reply_obj)
-                    )
-                    return self._maybe_encrypt(reply_xml, nonce, timestamp)
-
-                def _reply_cached(cached: Any, *, partial: bool) -> str:
-                    if isinstance(cached, dict) and "xml" in cached:
-                        # Media replies are already complete XML documents and
-                        # cannot be wrapped as text or extended with a hint.
-                        return self._maybe_encrypt(
-                            str(cached.get("xml", "")), nonce, timestamp
-                        )
-                    text = str(cached)
-                    if partial:
-                        text += "\n【后续消息还在缓冲中，回复任意文字继续获取】"
-                    return _reply_text(text)
-
-                # if in cached state, return cached result or placeholder
-                if state:
-                    logger.debug(f"用户消息缓冲状态: user={from_user} state={state}")
-                    cached = state.get("cached_xml")
-                    # Send one cached reply per callback and keep the finished
-                    # state so a WeChat retry with the same MsgId is a no-op.
-                    if cached and len(cached) > 0:
-                        logger.info(f"wx buffer hit on trigger: user={from_user}")
-                        cached_reply = cached.pop(0)
-                        if len(cached) == 0:
-                            result_kind = "cached-final"
-                            return _reply_cached(cached_reply, partial=False)
-                        result_kind = "cached-partial"
-                        return _reply_cached(cached_reply, partial=True)
-
-                    task: asyncio.Task | None = cast(
-                        asyncio.Task | None,
-                        state.get("task"),
-                    )
-                    if task and task.done():
-                        error = _task_exception(task)
-                        same_message = has_stable_msg_id and (
-                            state.get("msg_id") == msg_id
-                        )
-                        if error is not None and same_message:
-                            logger.error(
-                                "wx task failed without a passive reply",
-                                exc_info=error,
-                            )
-                            result_kind = "stale-task-error"
-                            return _reply_text("处理消息失败，请稍后再试。")
-                        if error is None and same_message:
-                            logger.info(
-                                "wx task finished without a passive reply; ignoring the "
-                                "same-message retry: user=%s msg_id=%s",
-                                from_user,
-                                msg_id,
-                            )
-                            result_kind = "stale-task-retry"
-                            return "success"
-                        self.user_buffer.pop(from_user, None)
-                        if error is not None:
-                            logger.error(
-                                "wx previous task failed; starting a new trigger",
-                                exc_info=error,
-                            )
-                        else:
-                            logger.info(
-                                "wx task finished without a passive reply; starting a new trigger"
-                            )
-                        # Fall through to the new-trigger path below.
-                    else:
-                        placeholder = (
-                            f"【正在思考'{state.get('preview', '...')}'中，已思考"
-                            f"{int(time.monotonic() - state.get('started_at', time.monotonic()))}s，回复任意文字尝试获取回复】"
-                        )
-
-                        # same msgid => WeChat retry: wait a little; new msgid => user trigger: just placeholder
-                        if task and has_stable_msg_id and state.get("msg_id") == msg_id:
-                            done, _ = await asyncio.wait(
-                                {task},
-                                timeout=self._wx_msg_time_out,
-                                return_when=asyncio.FIRST_COMPLETED,
-                            )
-                            if done:
-                                try:
-                                    cached = state.get("cached_xml")
-                                    # Send one cached reply per callback and keep the finished
-                                    # state so a WeChat retry with the same MsgId is a no-op.
-                                    if cached and len(cached) > 0:
-                                        logger.info(
-                                            f"wx buffer hit on retry window: user={from_user}"
-                                        )
-                                        cached_reply = cached.pop(0)
-                                        if len(cached) == 0:
-                                            logger.debug(
-                                                f"wx finished message sending in passive window: user={from_user} msg_id={msg_id} "
-                                            )
-                                            result_kind = "retry-window-final"
-                                            return _reply_cached(
-                                                cached_reply, partial=False
-                                            )
-                                        logger.debug(
-                                            f"wx finished message sending in passive window but not final: user={from_user} msg_id={msg_id} "
-                                        )
-                                        result_kind = "retry-window-partial"
-                                        return _reply_cached(cached_reply, partial=True)
-                                    error = _task_exception(task)
-                                    if error is not None:
-                                        logger.error(
-                                            "wx task failed in passive window",
-                                            exc_info=error,
-                                        )
-                                        result_kind = "retry-window-error"
-                                        return _reply_text("处理消息失败，请稍后再试。")
-                                    logger.info(
-                                        f"wx finished in window without a passive reply; keeping state for retries: user={from_user} msg_id={msg_id} "
-                                    )
-                                    result_kind = "retry-window-empty"
-                                    return "success"
-                                except Exception:
-                                    logger.critical(
-                                        "wx task failed in passive window",
-                                        exc_info=True,
-                                    )
-                                    self.user_buffer.pop(from_user, None)
-                                    result_kind = "retry-window-error"
-                                    return _reply_text("处理消息失败，请稍后再试。")
-
-                            logger.info(
-                                f"wx passive window timeout: user={from_user} msg_id={msg_id}"
-                            )
-                            result_kind = "retry-window-timeout"
-                            return _reply_text(placeholder)
-
-                        logger.debug(f"wx trigger while thinking: user={from_user}")
-                        result_kind = "thinking-placeholder"
-                        return _reply_text(placeholder)
-
-                # create new trigger when state is empty, and store state in buffer
-                logger.debug(f"wx new trigger: user={from_user} msg_id={msg_id}")
-                preview = self._preview(msg)
-                placeholder = (
-                    f"【正在思考'{preview}'中，已思考0s，回复任意文字尝试获取回复】"
+            state = self.user_buffer.get(from_user)
+            if state:
+                buffered = await self._handle_buffered_state(
+                    state,
+                    msg,
+                    from_user,
+                    msg_id,
+                    has_stable_msg_id,
+                    nonce,
+                    timestamp,
+                    outcome,
                 )
+                if buffered is not None:
+                    return buffered
+
+            return await self._start_new_trigger(
+                msg, from_user, msg_id, nonce, timestamp, outcome
+            )
+        finally:
+            elapsed = time.monotonic() - callback_started_at
+            if elapsed >= self._slow_callback_log_threshold:
                 logger.info(
-                    f"wx start task: user={from_user} msg_id={msg_id} preview={preview}"
+                    "wx callback handled in %.2fs: user=%s msg_id=%s mode=%s active_send_mode=%s",
+                    elapsed,
+                    from_user,
+                    msg_id,
+                    outcome.kind,
+                    self.active_send_mode,
                 )
-
-                self.user_buffer[from_user] = state = {
-                    "msg_id": msg_id,
-                    "preview": preview,
-                    "task": None,  # set later after task created
-                    "cached_xml": [],  # for passive reply
-                    "started_at": time.monotonic(),
-                }
-                self.user_buffer[from_user]["task"] = task = asyncio.create_task(
-                    self.callback(msg)
-                )
-
-                # immediate return if done
-                done, _ = await asyncio.wait(
-                    {task},
-                    timeout=self._wx_msg_time_out,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if done:
-                    try:
-                        cached = state.get("cached_xml", None)
-                        # Send one cached reply per callback and keep the finished
-                        # state so a WeChat retry with the same MsgId is a no-op.
-                        if cached and len(cached) > 0:
-                            logger.info(f"wx buffer hit immediately: user={from_user}")
-                            cached_reply = cached.pop(0)
-                            if len(cached) == 0:
-                                result_kind = "first-window-final"
-                                return _reply_cached(cached_reply, partial=False)
-                            result_kind = "first-window-partial"
-                            return _reply_cached(cached_reply, partial=True)
-                        error = _task_exception(task)
-                        if error is not None:
-                            logger.error(
-                                "wx task failed in first window",
-                                exc_info=error,
-                            )
-                            result_kind = "first-window-error"
-                            return _reply_text("处理消息失败，请稍后再试。")
-                        logger.info(
-                            f"wx finished in first window without a passive reply; keeping state for retries: user={from_user} msg_id={msg_id} "
-                        )
-                        result_kind = "first-window-empty"
-                        return "success"
-                    except Exception:
-                        logger.critical("wx task failed in first window", exc_info=True)
-                        self.user_buffer.pop(from_user, None)
-                        result_kind = "first-window-error"
-                        return _reply_text("处理消息失败，请稍后再试。")
-
-                logger.info(
-                    f"wx first window timeout: user={from_user} msg_id={msg_id}"
-                )
-                result_kind = "first-window-timeout"
-                return _reply_text(placeholder)
-            finally:
-                elapsed = time.monotonic() - callback_started_at
-                if elapsed >= self._slow_callback_log_threshold:
-                    logger.info(
-                        "wx callback handled in %.2fs: user=%s msg_id=%s mode=%s active_send_mode=%s",
-                        elapsed,
-                        from_user,
-                        msg_id,
-                        result_kind,
-                        self.active_send_mode,
-                    )
 
     async def start_polling(self) -> None:
         logger.info(

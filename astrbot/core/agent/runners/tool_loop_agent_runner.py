@@ -139,6 +139,17 @@ class _ParallelToolOutcome:
     final_response: CallToolResult | None = None
 
 
+@dataclass(slots=True)
+class _LLMFallbackState:
+    """Mutable fallback bookkeeping shared across candidate attempts."""
+
+    total_candidates: int
+    primary_failure: tuple[str, LLMResponse | Exception] | None = None
+    skipped_for_context: list[tuple[str, int, int]] = field(default_factory=list)
+    context_tokens: int | None = None
+    succeeded: bool = False
+
+
 ToolExecutorResultT = T.TypeVar("ToolExecutorResultT")
 
 
@@ -876,17 +887,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         candidates = list(
             {id(p): p for p in (initial_provider, *self.fallback_providers)}.values()
         )
-        total_candidates = len(candidates)
-        primary_failure: tuple[str, LLMResponse | Exception] | None = None
-        skipped_for_context: list[tuple[str, int, int]] = []
-        context_tokens: int | None = None
-        succeeded = False
-
-        async def wait_before_retry(delay: float) -> None:
-            await self._await_stop_interruptibly(
-                asyncio.sleep(delay),
-                interrupt_for_steering=True,
-            )
+        state = _LLMFallbackState(total_candidates=len(candidates))
 
         try:
             for idx, candidate in enumerate(candidates):
@@ -894,44 +895,19 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     return
                 is_primary = candidate is self._primary_provider
                 candidate_id = str(candidate.provider_config.get("id", "<unknown>"))
-                effective_model = (
-                    (self.req.model or candidate.get_model())
-                    if is_primary
-                    else candidate.get_model()
+                candidate_label = self._llm_candidate_label(
+                    candidate,
+                    candidate_id,
+                    is_primary=is_primary,
                 )
-                candidate_label = (
-                    f"{candidate_id} ({effective_model})"
-                    if effective_model
-                    else candidate_id
-                )
-                if not is_primary:
-                    raw_limit = candidate.provider_config.get("max_context_tokens", 0)
-                    candidate_limit = (
-                        raw_limit
-                        if isinstance(raw_limit, int)
-                        and not isinstance(raw_limit, bool)
-                        and raw_limit > 0
-                        else self._fallback_context_limits.get(candidate_id, 0)
-                    )
-                    if candidate_limit > 0:
-                        if context_tokens is None:
-                            fresh_tokens = (
-                                self.request_context_manager.token_counter.count_tokens(
-                                    self.run_context.messages
-                                )
-                            )
-                            context_tokens = max(fresh_tokens, trusted_token_usage)
-                        if context_tokens > candidate_limit:
-                            skipped_for_context.append(
-                                (candidate_label, context_tokens, candidate_limit)
-                            )
-                            logger.warning(
-                                "Skipping fallback chat provider %s: context (~%d tokens) exceeds its window (%d).",
-                                candidate_label,
-                                context_tokens,
-                                candidate_limit,
-                            )
-                            continue
+                if not is_primary and self._skip_fallback_for_context(
+                    candidate=candidate,
+                    candidate_id=candidate_id,
+                    candidate_label=candidate_label,
+                    state=state,
+                    trusted_token_usage=trusted_token_usage,
+                ):
+                    continue
                 if idx > 0:
                     logger.warning(
                         "Switched from %s to fallback chat provider: %s",
@@ -943,7 +919,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 has_visible_stream_output = False
                 try:
                     retrying = AsyncRetrying(
-                        sleep=wait_before_retry,
+                        sleep=self._wait_before_llm_retry,
                         retry=retry_if_exception(
                             lambda exc: (
                                 isinstance(exc, EmptyModelOutputError)
@@ -987,11 +963,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                             resp.role == "err"
                                             and not has_visible_stream_output
                                         ):
-                                            if primary_failure is None:
-                                                primary_failure = (
-                                                    candidate_label,
-                                                    resp,
-                                                )
+                                            self._record_primary_failure(
+                                                state,
+                                                candidate_label,
+                                                resp,
+                                            )
                                             logger.warning(
                                                 "Chat Model %s returned an error response.",
                                                 candidate_label,
@@ -999,12 +975,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                             break
 
                                         self._sanitize_malformed_tool_calls(resp)
-                                        succeeded = resp.role != "err"
+                                        state.succeeded = resp.role != "err"
                                         yield resp
                                         return
 
                                 if has_visible_stream_output:
-                                    succeeded = not self._is_stop_requested()
+                                    state.succeeded = not self._is_stop_requested()
                                     yield LLMResponse(
                                         role="err",
                                         completion_text=(
@@ -1035,8 +1011,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 except _ModelInterruptedBySteering:
                     raise
                 except ProviderResponseError as exc:
-                    if primary_failure is None:
-                        primary_failure = (candidate_label, exc)
+                    self._record_primary_failure(state, candidate_label, exc)
                     logger.warning(
                         "Chat Model %s returned a terminal provider response: %s",
                         candidate_label,
@@ -1044,8 +1019,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     )
                     break
                 except Exception as exc:  # noqa: BLE001
-                    if primary_failure is None:
-                        primary_failure = (candidate_label, exc)
+                    self._record_primary_failure(state, candidate_label, exc)
                     if stream_emitted or has_visible_stream_output:
                         logger.warning(
                             "Chat Model %s stream failed after visible output: %s",
@@ -1068,49 +1042,122 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     )
                     continue
 
-            skip_note = (
-                f" ({len(skipped_for_context)} fallback(s) skipped due to context limit)"
-                if skipped_for_context
-                else ""
-            )
-            if primary_failure is not None:
-                failed_label, failure = primary_failure
-                if isinstance(failure, LLMResponse):
-                    if not skip_note and total_candidates == 1:
-                        yield failure
-                    else:
-                        yield LLMResponse(
-                            role="err",
-                            completion_text=(
-                                f"[{failed_label}] {failure.completion_text}{skip_note}"
-                            ),
-                        )
-                    return
-                yield LLMResponse(
-                    role="err",
-                    completion_text=(
-                        "All chat models failed: "
-                        f"[{failed_label}] {type(failure).__name__}: {failure}{skip_note}"
-                    ),
-                )
-                return
-            if skipped_for_context:
-                first_label, tokens, limit = skipped_for_context[0]
-                yield LLMResponse(
-                    role="err",
-                    completion_text=(
-                        f"All chat models failed: [{first_label}] context "
-                        f"(~{tokens} tokens) exceeds its window ({limit})"
-                    ),
-                )
-                return
-            yield LLMResponse(
-                role="err",
-                completion_text="All available chat models are unavailable.",
-            )
+            yield self._llm_fallback_failure_response(state)
         finally:
-            if not succeeded:
+            if not state.succeeded:
                 self.provider = initial_provider
+
+    def _llm_candidate_label(
+        self,
+        candidate: ChatModel,
+        candidate_id: str,
+        *,
+        is_primary: bool,
+    ) -> str:
+        """Build the provider label used in fallback logs for one candidate."""
+        effective_model = (
+            (self.req.model or candidate.get_model())
+            if is_primary
+            else candidate.get_model()
+        )
+        return (
+            f"{candidate_id} ({effective_model})" if effective_model else candidate_id
+        )
+
+    def _skip_fallback_for_context(
+        self,
+        *,
+        candidate: ChatModel,
+        candidate_id: str,
+        candidate_label: str,
+        state: _LLMFallbackState,
+        trusted_token_usage: int,
+    ) -> bool:
+        """Return whether a fallback must be skipped for exceeding its context window."""
+        raw_limit = candidate.provider_config.get("max_context_tokens", 0)
+        candidate_limit = (
+            raw_limit
+            if isinstance(raw_limit, int)
+            and not isinstance(raw_limit, bool)
+            and raw_limit > 0
+            else self._fallback_context_limits.get(candidate_id, 0)
+        )
+        if candidate_limit <= 0:
+            return False
+        if state.context_tokens is None:
+            fresh_tokens = self.request_context_manager.token_counter.count_tokens(
+                self.run_context.messages
+            )
+            state.context_tokens = max(fresh_tokens, trusted_token_usage)
+        if state.context_tokens <= candidate_limit:
+            return False
+        state.skipped_for_context.append(
+            (candidate_label, state.context_tokens, candidate_limit)
+        )
+        logger.warning(
+            "Skipping fallback chat provider %s: context (~%d tokens) exceeds its window (%d).",
+            candidate_label,
+            state.context_tokens,
+            candidate_limit,
+        )
+        return True
+
+    async def _wait_before_llm_retry(self, delay: float) -> None:
+        """Sleep between empty-output retries while honoring stop and steering."""
+        await self._await_stop_interruptibly(
+            asyncio.sleep(delay),
+            interrupt_for_steering=True,
+        )
+
+    @staticmethod
+    def _record_primary_failure(
+        state: _LLMFallbackState,
+        candidate_label: str,
+        failure: LLMResponse | Exception,
+    ) -> None:
+        """Keep the first failure that explains why the fallback chain ended."""
+        if state.primary_failure is None:
+            state.primary_failure = (candidate_label, failure)
+
+    @staticmethod
+    def _llm_fallback_failure_response(state: _LLMFallbackState) -> LLMResponse:
+        """Build the terminal error response once every candidate has failed."""
+        skip_note = (
+            f" ({len(state.skipped_for_context)} fallback(s) skipped due to context limit)"
+            if state.skipped_for_context
+            else ""
+        )
+        if state.primary_failure is not None:
+            failed_label, failure = state.primary_failure
+            if isinstance(failure, LLMResponse):
+                if not skip_note and state.total_candidates == 1:
+                    return failure
+                return LLMResponse(
+                    role="err",
+                    completion_text=(
+                        f"[{failed_label}] {failure.completion_text}{skip_note}"
+                    ),
+                )
+            return LLMResponse(
+                role="err",
+                completion_text=(
+                    "All chat models failed: "
+                    f"[{failed_label}] {type(failure).__name__}: {failure}{skip_note}"
+                ),
+            )
+        if state.skipped_for_context:
+            first_label, tokens, limit = state.skipped_for_context[0]
+            return LLMResponse(
+                role="err",
+                completion_text=(
+                    f"All chat models failed: [{first_label}] context "
+                    f"(~{tokens} tokens) exceeds its window ({limit})"
+                ),
+            )
+        return LLMResponse(
+            role="err",
+            completion_text="All available chat models are unavailable.",
+        )
 
     def _sanitize_contexts_for_provider(
         self,
@@ -1318,6 +1365,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if processed_messages != previous_snapshot:
             self._usage_prefix_length = None
         self._simple_print_message_role("[AftCompact]", self.run_context.messages)
+
+    def _record_time_to_first_token(self) -> None:
+        """Record the first streamed chunk's arrival time once per run."""
+        if self.stats.time_to_first_token == 0:
+            self.stats.time_to_first_token = time.time() - self.stats.start_time
 
     def _streaming_response_events(self, response: LLMResponse) -> list[AgentResponse]:
         """Translate a provider stream chunk into agent output events."""
@@ -1762,10 +1814,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 ) as responses:
                     async for llm_response in responses:
                         if llm_response.is_chunk:
-                            if self.stats.time_to_first_token == 0:
-                                self.stats.time_to_first_token = (
-                                    time.time() - self.stats.start_time
-                                )
+                            self._record_time_to_first_token()
 
                             for response_event in self._streaming_response_events(
                                 llm_response
@@ -1856,40 +1905,48 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     )
                     return
 
-                tool_call_result_blocks = []
-                image_parts: list[ContentPart] = []
-                try:
-                    async for result in self._handle_function_tools(self.req, llm_resp):
-                        if result.kind == "tool_call_result_blocks":
-                            if result.tool_call_result_blocks is not None:
-                                tool_call_result_blocks = result.tool_call_result_blocks
-                        elif result.image_parts:
-                            image_parts.extend(result.image_parts)
-                        elif result.kind == "message_chain":
-                            chain = result.message_chain
-                            if chain is None or chain.type is None:
-                                # should not happen
-                                continue
-                            ar_type: AgentResponseType = (
-                                "tool_call_result"
-                                if chain.type == "tool_direct_result"
-                                else cast(AgentResponseType, chain.type)
-                            )
-                            yield AgentResponse(
-                                type=ar_type,
-                                data=AgentResponseData(chain=chain),
-                            )
-                except AgentStopRequested:
-                    yield await self._finalize_aborted_step(llm_resp)
-                    return
-
-                self._apply_step_budget_notices(tool_call_result_blocks)
-                self._append_tool_results_to_context(
-                    llm_resp,
-                    tool_call_result_blocks,
-                    image_parts,
-                )
+                async for response_event in self._execute_tools_for_step(llm_resp):
+                    yield response_event
             return
+
+    async def _execute_tools_for_step(
+        self,
+        llm_resp: LLMResponse,
+    ) -> T.AsyncGenerator[AgentResponse]:
+        """Run step tool calls, yielding tool-phase events and recording results."""
+        tool_call_result_blocks = []
+        image_parts: list[ContentPart] = []
+        try:
+            async for result in self._handle_function_tools(self.req, llm_resp):
+                if result.kind == "tool_call_result_blocks":
+                    if result.tool_call_result_blocks is not None:
+                        tool_call_result_blocks = result.tool_call_result_blocks
+                elif result.image_parts:
+                    image_parts.extend(result.image_parts)
+                elif result.kind == "message_chain":
+                    chain = result.message_chain
+                    if chain is None or chain.type is None:
+                        # should not happen
+                        continue
+                    ar_type: AgentResponseType = (
+                        "tool_call_result"
+                        if chain.type == "tool_direct_result"
+                        else cast(AgentResponseType, chain.type)
+                    )
+                    yield AgentResponse(
+                        type=ar_type,
+                        data=AgentResponseData(chain=chain),
+                    )
+        except AgentStopRequested:
+            yield await self._finalize_aborted_step(llm_resp)
+            return
+
+        self._apply_step_budget_notices(tool_call_result_blocks)
+        self._append_tool_results_to_context(
+            llm_resp,
+            tool_call_result_blocks,
+            image_parts,
+        )
 
     @override
     async def step_until_done(

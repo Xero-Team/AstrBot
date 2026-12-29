@@ -246,9 +246,10 @@ codes.
 `quality-web-audit` runs Dashboard `pnpm audit --audit-level=low` with
 `--ignore-registry-errors`, so a registry timeout does not fail `make quality`.
 `quality-pyright` uses `pyrightconfig.quality.json`; `quality-report-pyright`
-runs the full checkout configuration. `quality-complexity` rejects only new
-extreme-complexity functions with an incremental `C901` ceiling of 35, while
-`quality-radon-cc` / `quality-radon-mi` emit advisory reports for `astrbot`.
+runs the full checkout configuration. `C90` is selected in the project Ruff
+configuration with `max-complexity = 30`, so `check-py-lint` and
+`quality-complexity` enforce the same threshold, while `quality-radon-cc` /
+`quality-radon-mi` emit advisory reports for `astrbot`.
 
 The native POSIX linters (`shellcheck`, `shfmt`, and `hadolint`) are required,
 not optional. PowerShell checks require PowerShell 7 and PSScriptAnalyzer.
@@ -258,7 +259,7 @@ endings. Targets such as `format-py`, `format-web`, and `format-md` are scoped
 only by file type, not by the files changed for the current task. In a dirty
 worktree, run Ruff or Prettier directly on the intended paths when unrelated
 same-type edits must be preserved. Ruff uses line length 88, target `py315`,
-and mccabe complexity 15. Pre-commit runs Ruff and `pyupgrade --py315-plus`.
+and mccabe complexity 30. Pre-commit runs Ruff and `pyupgrade --py315-plus`.
 
 ## Architecture
 

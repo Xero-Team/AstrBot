@@ -60,6 +60,16 @@ SKIPPED_FILE_SAMPLE_LIMIT = 5
 # Batch size for streaming main SQLite tables into the backup archive
 MAIN_DB_STREAM_BATCH_SIZE = 100
 
+type KbExport = tuple[
+    str,
+    Path,
+    Path,
+    Path,
+    dict[str, Any],
+    list[tuple[str, Path]],
+]
+type KbTarget = tuple[str, Any | None, str, Path, Path, Path]
+
 
 def _should_skip_backup_dir(dir_name: str, parent_dir: Path, subdir_name: str) -> bool:
     """Determine whether a subdirectory should be skipped during backup traversal.
@@ -158,20 +168,7 @@ class AstrBotExporter:
 
         # Resolve a file-backed SQLite DB and finish async prep BEFORE allocating
         # the archive file so failures never leave an empty .zip behind.
-        db_path = getattr(self.main_db, "db_path", None)
-        sqlite_db_path: Path | None = None
-        if (
-            type(self)._export_main_database is AstrBotExporter._export_main_database
-            and "_export_main_database" not in self.__dict__
-            and isinstance(db_path, (str, Path))
-            and (raw_db_path := str(db_path))
-            and raw_db_path != ":memory:"
-            and not raw_db_path.startswith("file::memory:")
-        ):
-            await self._initialize_main_db()
-            candidate = Path(raw_db_path)
-            if candidate.is_file():
-                sqlite_db_path = candidate
+        sqlite_db_path = await self._resolve_export_sqlite_path()
 
         fallback_main_data: dict[str, list[dict]] | None = None
         if sqlite_db_path is None:
@@ -184,20 +181,7 @@ class AstrBotExporter:
             "kb_documents": [],
             "kb_media": [],
         }
-        # (kb_id, kb_dir, media_dir, files_dir, documents, [(index filename, snapshot path)])
-        kb_exports: (
-            list[
-                tuple[
-                    str,
-                    Path,
-                    Path,
-                    Path,
-                    dict[str, Any],
-                    list[tuple[str, Path]],
-                ]
-            ]
-            | None
-        ) = None
+        kb_exports: list[KbExport] | None = None
         snapshot_dir: tempfile.TemporaryDirectory[str] | None = None
         loop = asyncio.get_running_loop()
         zip_path: str | None = None
@@ -210,145 +194,12 @@ class AstrBotExporter:
                         "kb_metadata", 0, 100, "正在导出知识库元数据..."
                     )
                 kb_meta_data = await self._export_kb_metadata()
-
-                # Snapshot the live KB registry on the event loop before the worker runs.
-                kb_targets: list[tuple[str, Any | None, str, Path, Path, Path]] = []
-                seen_kb_ids: set[str] = set()
-                for kb_id, kb_helper in list(self.kb_manager.kb_insts.items()):
-                    seen_kb_ids.add(kb_id)
-                    kb_name = getattr(getattr(kb_helper, "kb", None), "kb_name", kb_id)
-                    kb_targets.append(
-                        (
-                            kb_id,
-                            kb_helper,
-                            kb_name,
-                            Path(kb_helper.kb_dir),
-                            Path(kb_helper.kb_medias_dir),
-                            Path(kb_helper.kb_files_dir),
-                        )
-                    )
-
-                kb_root = resolve_kb_root(None, getattr(self.kb_manager, "kb_db", None))
-                kb_records = kb_meta_data.get("knowledge_bases", [])
-                if not isinstance(kb_records, list):
-                    raise ValueError(
-                        "Invalid KB metadata: knowledge_bases must be a list"
-                    )
-                for kb_record in kb_records:
-                    if not isinstance(kb_record, dict):
-                        raise ValueError("Invalid KB metadata: row must be an object")
-                    kb_id = kb_record.get("kb_id")
-                    if not kb_id or kb_id in seen_kb_ids:
-                        continue
-                    kb_dir = resolve_safe_kb_dir(kb_root, kb_id)
-                    if kb_dir is None:
-                        raise ValueError(
-                            f"Unsafe knowledge base ID in metadata: {kb_id!r}"
-                        )
-                    seen_kb_ids.add(kb_id)
-                    kb_name = kb_record.get("kb_name") or kb_id
-                    kb_targets.append(
-                        (
-                            kb_id,
-                            None,
-                            kb_name,
-                            kb_dir,
-                            kb_dir / "medias" / kb_id,
-                            kb_dir / "files" / kb_id,
-                        )
-                    )
-
-                kb_document_rows = kb_meta_data.get("kb_documents", [])
-                kbs_with_chunks = {
-                    doc.get("kb_id")
-                    for doc in (
-                        kb_document_rows if isinstance(kb_document_rows, list) else []
-                    )
-                    if isinstance(doc, dict) and (doc.get("chunk_count") or 0) > 0
-                }
-
-                kb_exports = []
-                total_kbs = len(kb_targets)
-                for idx, (
-                    kb_id,
-                    kb_helper,
-                    kb_name,
-                    kb_dir,
-                    media_dir,
-                    files_dir,
-                ) in enumerate(kb_targets):
-                    if progress_callback:
-                        await progress_callback(
-                            "kb_documents",
-                            idx,
-                            total_kbs,
-                            f"正在导出知识库 {kb_name} 的文档数据...",
-                        )
-                    expect_documents = kb_id in kbs_with_chunks or any(
-                        (kb_dir / filename).exists()
-                        for filename in KB_VECTOR_INDEX_FILENAMES
-                    )
-                    vec_db = (
-                        getattr(kb_helper, "vec_db", None)
-                        if kb_helper is not None
-                        else None
-                    )
-                    io_lock = getattr(vec_db, "io_lock", None)
-                    index_snapshots: list[tuple[str, Path]] = []
-                    # Hold FaissVecDB.io_lock (when loaded) across both document
-                    # export and index snapshots so documents.json and the vector
-                    # index stay aligned and the worker never reads a live index
-                    # path later.
-                    async with AsyncExitStack() as kb_stack:
-                        if isinstance(io_lock, asyncio.Lock):
-                            await kb_stack.enter_async_context(io_lock)
-                        doc_data = await self._export_kb_documents(
-                            kb_helper,
-                            kb_dir=kb_dir,
-                            expect_documents=expect_documents,
-                        )
-                        for filename in KB_VECTOR_INDEX_FILENAMES:
-                            index_path = kb_dir / filename
-                            if not index_path.exists():
-                                continue
-                            if snapshot_dir is None:
-                                snapshot_dir = tempfile.TemporaryDirectory(
-                                    prefix="astrbot_vector_index_snapshot_"
-                                )
-                            snapshot_path = (
-                                Path(snapshot_dir.name) / f"{idx}-{filename}"
-                            )
-                            copy_fut = loop.run_in_executor(
-                                None, shutil.copy2, index_path, snapshot_path
-                            )
-                            try:
-                                await asyncio.shield(copy_fut)
-                            except BaseException as copy_exc:
-                                while not copy_fut.done():
-                                    try:
-                                        await asyncio.shield(copy_fut)
-                                    except BaseException:
-                                        pass
-                                if isinstance(copy_exc, Exception):
-                                    logger.warning(
-                                        "导出知识库向量索引失败: %s",
-                                        safe_error("", copy_exc),
-                                    )
-                                    raise RuntimeError(
-                                        "导出知识库向量索引失败"
-                                    ) from copy_exc
-                                raise
-                            index_snapshots.append((filename, snapshot_path))
-                    kb_exports.append(
-                        (
-                            kb_id,
-                            kb_dir,
-                            media_dir,
-                            files_dir,
-                            doc_data,
-                            index_snapshots,
-                        )
-                    )
+                kb_exports, snapshot_dir = await self._export_kb_exports(
+                    self.kb_manager,
+                    kb_meta_data,
+                    progress_callback,
+                    loop,
+                )
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             # Allocate a unique ZIP per export so failure cleanup cannot remove a concurrent export.
@@ -376,13 +227,9 @@ class AstrBotExporter:
                 cancel_event,
             )
             if progress_queue is not None and progress_callback is not None:
-                queue = progress_queue
-                worker_fut.add_done_callback(lambda _fut: queue.put_nowait(None))
-                while True:
-                    item = await queue.get()
-                    if item is None:
-                        break
-                    await progress_callback(*item)
+                await self._pump_progress_queue(
+                    worker_fut, progress_queue, progress_callback
+                )
             checksums = await asyncio.shield(worker_fut)
             self._checksums = checksums
             logger.info("备份导出完成: %s", zip_path)
@@ -390,11 +237,7 @@ class AstrBotExporter:
         except BaseException as exc:
             if worker_fut is not None:
                 cancel_event.set()
-                while not worker_fut.done():
-                    try:
-                        await asyncio.shield(worker_fut)
-                    except BaseException:
-                        pass
+                await self._settle_worker_failure(worker_fut)
             if zip_path is not None:
                 self._remove_partial_backup(zip_path)
             if isinstance(exc, Exception):
@@ -402,13 +245,305 @@ class AstrBotExporter:
             raise
         finally:
             if snapshot_dir is not None:
-                try:
-                    snapshot_dir.cleanup()
-                except OSError as cleanup_err:
-                    logger.warning(
-                        "清理向量索引临时快照目录失败: %s",
-                        safe_error("", cleanup_err),
+                self._cleanup_snapshot_dir(snapshot_dir)
+
+    async def _resolve_export_sqlite_path(self) -> Path | None:
+        """Resolve a streamable main SQLite file and finish deferred async prep.
+
+        Returns:
+            The file-backed SQLite path, or ``None`` when the main database must
+            be exported through the ORM fallback path instead.
+        """
+        db_path = getattr(self.main_db, "db_path", None)
+        if (
+            type(self)._export_main_database is AstrBotExporter._export_main_database
+            and "_export_main_database" not in self.__dict__
+            and isinstance(db_path, (str, Path))
+            and (raw_db_path := str(db_path))
+            and raw_db_path != ":memory:"
+            and not raw_db_path.startswith("file::memory:")
+        ):
+            await self._initialize_main_db()
+            candidate = Path(raw_db_path)
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def _collect_kb_targets(
+        self,
+        kb_manager: KnowledgeBaseManager,
+        kb_meta_data: dict[str, Any],
+    ) -> list[KbTarget]:
+        """Snapshot the live KB registry and append metadata-only targets.
+
+        Args:
+            kb_manager: Knowledge-base manager owning the loaded helpers.
+            kb_meta_data: Exported knowledge-base metadata rows.
+
+        Returns:
+            Target tuples ``(kb_id, kb_helper, kb_name, kb_dir, media_dir, files_dir)``.
+        """
+        kb_targets: list[KbTarget] = []
+        seen_kb_ids: set[str] = set()
+        for kb_id, kb_helper in list(kb_manager.kb_insts.items()):
+            seen_kb_ids.add(kb_id)
+            kb_name = getattr(getattr(kb_helper, "kb", None), "kb_name", kb_id)
+            kb_targets.append(
+                (
+                    kb_id,
+                    kb_helper,
+                    kb_name,
+                    Path(kb_helper.kb_dir),
+                    Path(kb_helper.kb_medias_dir),
+                    Path(kb_helper.kb_files_dir),
+                )
+            )
+
+        kb_root = resolve_kb_root(None, getattr(kb_manager, "kb_db", None))
+        kb_records = kb_meta_data.get("knowledge_bases", [])
+        if not isinstance(kb_records, list):
+            raise ValueError("Invalid KB metadata: knowledge_bases must be a list")
+        for kb_record in kb_records:
+            if not isinstance(kb_record, dict):
+                raise ValueError("Invalid KB metadata: row must be an object")
+            kb_id = kb_record.get("kb_id")
+            if not kb_id or kb_id in seen_kb_ids:
+                continue
+            kb_dir = resolve_safe_kb_dir(kb_root, kb_id)
+            if kb_dir is None:
+                raise ValueError(f"Unsafe knowledge base ID in metadata: {kb_id!r}")
+            seen_kb_ids.add(kb_id)
+            kb_name = kb_record.get("kb_name") or kb_id
+            kb_targets.append(
+                (
+                    kb_id,
+                    None,
+                    kb_name,
+                    kb_dir,
+                    kb_dir / "medias" / kb_id,
+                    kb_dir / "files" / kb_id,
+                )
+            )
+        return kb_targets
+
+    async def _export_kb_exports(
+        self,
+        kb_manager: KnowledgeBaseManager,
+        kb_meta_data: dict[str, Any],
+        progress_callback: Any | None,
+        loop: asyncio.AbstractEventLoop,
+    ) -> tuple[list[KbExport], tempfile.TemporaryDirectory[str] | None]:
+        """Export per-knowledge-base documents and vector-index snapshots.
+
+        Args:
+            kb_manager: Loaded knowledge-base manager whose targets are exported.
+            kb_meta_data: Exported knowledge-base metadata rows.
+            progress_callback: Optional async progress callback.
+            loop: Running event loop used to schedule index snapshot copies.
+
+        Returns:
+            The exported knowledge-base bundles and the temporary snapshot
+            directory holding vector index copies, or ``None`` when none was
+            created.
+        """
+        kb_targets = self._collect_kb_targets(kb_manager, kb_meta_data)
+        kb_document_rows = kb_meta_data.get("kb_documents", [])
+        kbs_with_chunks = {
+            doc.get("kb_id")
+            for doc in (kb_document_rows if isinstance(kb_document_rows, list) else [])
+            if isinstance(doc, dict) and (doc.get("chunk_count") or 0) > 0
+        }
+
+        kb_exports: list[KbExport] = []
+        snapshot_dir: tempfile.TemporaryDirectory[str] | None = None
+        total_kbs = len(kb_targets)
+        try:
+            for idx, kb_target in enumerate(kb_targets):
+                kb_id, _, kb_name, kb_dir, _, _ = kb_target
+                if progress_callback:
+                    await progress_callback(
+                        "kb_documents",
+                        idx,
+                        total_kbs,
+                        f"正在导出知识库 {kb_name} 的文档数据...",
                     )
+                expect_documents = kb_id in kbs_with_chunks or any(
+                    (kb_dir / filename).exists()
+                    for filename in KB_VECTOR_INDEX_FILENAMES
+                )
+                kb_export, snapshot_dir = await self._export_kb_bundle(
+                    idx,
+                    kb_target,
+                    expect_documents=expect_documents,
+                    snapshot_dir=snapshot_dir,
+                    loop=loop,
+                )
+                kb_exports.append(kb_export)
+        except BaseException:
+            if snapshot_dir is not None:
+                self._cleanup_snapshot_dir(snapshot_dir)
+            raise
+        return kb_exports, snapshot_dir
+
+    async def _export_kb_bundle(
+        self,
+        idx: int,
+        kb_target: KbTarget,
+        *,
+        expect_documents: bool,
+        snapshot_dir: tempfile.TemporaryDirectory[str] | None,
+        loop: asyncio.AbstractEventLoop,
+    ) -> tuple[KbExport, tempfile.TemporaryDirectory[str] | None]:
+        """Export one knowledge base bundle while holding its vector DB lock.
+
+        Args:
+            idx: Position of the knowledge base in the export batch.
+            kb_target: Snapshot of the knowledge base paths and helper.
+            expect_documents: Whether documents must exist for this knowledge base.
+            snapshot_dir: Shared temporary directory for vector index snapshots.
+            loop: Running event loop used to schedule index snapshot copies.
+
+        Returns:
+            The exported knowledge-base bundle and the snapshot directory in use.
+        """
+        kb_id, kb_helper, _kb_name, kb_dir, media_dir, files_dir = kb_target
+        vec_db = getattr(kb_helper, "vec_db", None) if kb_helper is not None else None
+        io_lock = getattr(vec_db, "io_lock", None)
+        index_snapshots: list[tuple[str, Path]] = []
+        original_snapshot_dir = snapshot_dir
+        # Hold FaissVecDB.io_lock (when loaded) across both document
+        # export and index snapshots so documents.json and the vector
+        # index stay aligned and the worker never reads a live index
+        # path later.
+        try:
+            async with AsyncExitStack() as kb_stack:
+                if isinstance(io_lock, asyncio.Lock):
+                    await kb_stack.enter_async_context(io_lock)
+                doc_data = await self._export_kb_documents(
+                    kb_helper,
+                    kb_dir=kb_dir,
+                    expect_documents=expect_documents,
+                )
+                for filename in KB_VECTOR_INDEX_FILENAMES:
+                    index_path = kb_dir / filename
+                    if not index_path.exists():
+                        continue
+                    if snapshot_dir is None:
+                        snapshot_dir = tempfile.TemporaryDirectory(
+                            prefix="astrbot_vector_index_snapshot_"
+                        )
+                    snapshot_path = Path(snapshot_dir.name) / f"{idx}-{filename}"
+                    await self._copy_vector_index(index_path, snapshot_path, loop)
+                    index_snapshots.append((filename, snapshot_path))
+        except BaseException:
+            if snapshot_dir is not None and snapshot_dir is not original_snapshot_dir:
+                self._cleanup_snapshot_dir(snapshot_dir)
+            raise
+        return (
+            (
+                kb_id,
+                kb_dir,
+                media_dir,
+                files_dir,
+                doc_data,
+                index_snapshots,
+            ),
+            snapshot_dir,
+        )
+
+    @staticmethod
+    async def _copy_vector_index(
+        index_path: Path,
+        snapshot_path: Path,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
+        """Snapshot one vector index file on the executor and settle failures.
+
+        Args:
+            index_path: Live vector index file to copy.
+            snapshot_path: Destination path inside the snapshot directory.
+            loop: Running event loop used to run the blocking copy.
+
+        Returns:
+            None.
+        """
+        copy_fut = loop.run_in_executor(None, shutil.copy2, index_path, snapshot_path)
+        try:
+            await asyncio.shield(copy_fut)
+        except BaseException as copy_exc:
+            while not copy_fut.done():
+                try:
+                    await asyncio.shield(copy_fut)
+                except BaseException:
+                    pass
+            if isinstance(copy_exc, Exception):
+                logger.warning(
+                    "导出知识库向量索引失败: %s",
+                    safe_error("", copy_exc),
+                )
+                raise RuntimeError("导出知识库向量索引失败") from copy_exc
+            raise
+
+    @staticmethod
+    async def _pump_progress_queue(
+        worker_fut: asyncio.Future[dict[str, str]],
+        queue: asyncio.Queue[tuple[str, int, int, str] | None],
+        progress_callback: Any,
+    ) -> None:
+        """Forward worker progress items until the export worker completes.
+
+        Args:
+            worker_fut: Future running the archive worker thread.
+            queue: Queue receiving worker progress items, terminated by ``None``.
+            progress_callback: Async callback invoked for every progress item.
+
+        Returns:
+            None.
+        """
+        worker_fut.add_done_callback(lambda _fut: queue.put_nowait(None))
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            await progress_callback(*item)
+
+    @staticmethod
+    async def _settle_worker_failure(
+        worker_fut: asyncio.Future[dict[str, str]],
+    ) -> None:
+        """Wait for an aborted worker to finish without masking the original error.
+
+        Args:
+            worker_fut: Future running the archive worker thread.
+
+        Returns:
+            None.
+        """
+        while not worker_fut.done():
+            try:
+                await asyncio.shield(worker_fut)
+            except BaseException:
+                pass
+
+    @staticmethod
+    def _cleanup_snapshot_dir(
+        snapshot_dir: tempfile.TemporaryDirectory[str],
+    ) -> None:
+        """Remove the temporary vector-index snapshot directory.
+
+        Args:
+            snapshot_dir: Temporary directory holding vector index copies.
+
+        Returns:
+            None.
+        """
+        try:
+            snapshot_dir.cleanup()
+        except OSError as cleanup_err:
+            logger.warning(
+                "清理向量索引临时快照目录失败: %s",
+                safe_error("", cleanup_err),
+            )
 
     def _export_all_sync(
         self,
@@ -416,19 +551,7 @@ class AstrBotExporter:
         sqlite_db_path: Path | None,
         fallback_main_data: dict[str, list[dict]] | None,
         kb_meta_data: dict[str, Any],
-        kb_exports: (
-            list[
-                tuple[
-                    str,
-                    Path,
-                    Path,
-                    Path,
-                    dict[str, Any],
-                    list[tuple[str, Path]],
-                ]
-            ]
-            | None
-        ),
+        kb_exports: list[KbExport] | None,
         loop: asyncio.AbstractEventLoop,
         progress_queue: asyncio.Queue[tuple[str, int, int, str] | None] | None,
         cancel_event: threading.Event,

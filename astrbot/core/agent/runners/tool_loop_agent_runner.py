@@ -530,6 +530,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         )
         self._detach_stop_cleanup(cleanup_task)
 
+    @staticmethod
+    def _discard_unstarted_awaitable(awaitable: T.Awaitable[T.Any]) -> None:
+        """Close a coroutine that will not be awaited after a preflight raise."""
+        if inspect.iscoroutine(awaitable):
+            awaitable.close()
+
     async def _await_stop_interruptibly(
         self,
         awaitable: T.Awaitable[T.Any],
@@ -549,8 +555,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             _ModelInterruptedBySteering: If steering preempts the operation.
         """
         if self._is_stop_requested():
+            self._discard_unstarted_awaitable(awaitable)
             raise AgentStopRequested("Agent stop requested before operation start.")
         if interrupt_for_steering and self._steering_signal.is_set():
+            self._discard_unstarted_awaitable(awaitable)
             raise _ModelInterruptedBySteering
 
         operation_task = asyncio.ensure_future(awaitable)

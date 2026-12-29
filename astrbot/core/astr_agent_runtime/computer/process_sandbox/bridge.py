@@ -375,6 +375,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             os.kill(child, signal.SIGKILL)
         except ProcessLookupError:
+            # The helper process already exited before cleanup.
             pass
         raise
 

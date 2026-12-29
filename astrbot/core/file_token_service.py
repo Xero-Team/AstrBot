@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import mkstemp
 from typing import Any
 
+from astrbot import logger
+
 
 class FileTokenService:
     """Issue short-lived file tokens without taking ownership by default.
@@ -57,10 +59,11 @@ class FileTokenService:
             try:
                 os.remove(file_path)
             except FileNotFoundError:
+                # Already removed; nothing left to clean up.
                 pass
             except OSError:
                 # Cleanup is best effort; the next lifecycle shutdown may retry.
-                pass
+                logger.debug("Failed to release an owned temporary file", exc_info=True)
         else:
             self._owned_artifacts[file_path] = count - 1
 
@@ -221,5 +224,11 @@ class FileTokenService:
             for file_path in owned_paths:
                 try:
                     os.remove(file_path)
-                except FileNotFoundError, OSError:
+                except FileNotFoundError:
+                    # The artifact was already removed before shutdown.
                     pass
+                except OSError:
+                    logger.debug(
+                        "Failed to delete an owned temporary file during shutdown",
+                        exc_info=True,
+                    )

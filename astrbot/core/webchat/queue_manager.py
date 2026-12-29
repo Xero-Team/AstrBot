@@ -71,6 +71,7 @@ class WebChatQueueManager:
             queue.put_nowait(data)
             return True
         except asyncio.QueueFull:
+            # Queue is full; wait for capacity or closure below.
             pass
 
         put_task = asyncio.create_task(queue.put(data))
@@ -103,6 +104,7 @@ class WebChatQueueManager:
         try:
             return True, queue.get_nowait()
         except asyncio.QueueEmpty:
+            # Nothing buffered; await the next item or closure below.
             pass
 
         close_event = self._back_queue_instance_close_events.get(queue)

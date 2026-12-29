@@ -304,6 +304,7 @@ class AuthorizationService:
             try:
                 await self._audit_task
             except asyncio.CancelledError:
+                # Shutdown awaits the audit writer it just cancelled.
                 pass
             self._audit_task = None
 

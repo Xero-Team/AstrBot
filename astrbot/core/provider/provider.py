@@ -360,12 +360,13 @@ class TTSProvider(AbstractProvider):
                         await audio_queue.put((accumulated_text, audio_data))
                     except Exception:
                         # 出错时也要发送 None 结束标记
-                        pass
+                        logger.debug("Streaming TTS synthesis failed", exc_info=True)
                     finally:
                         if audio_path:
                             try:
                                 os.remove(audio_path)
                             except OSError:
+                                # Best-effort cleanup of the temporary TTS audio.
                                 pass
                 # 发送结束标记
                 await audio_queue.put(None)
@@ -390,7 +391,8 @@ class TTSProvider(AbstractProvider):
         # 清理测试文件
         try:
             os.remove(audio_path)
-        except Exception:
+        except OSError:
+            # Best-effort cleanup of the TTS test artifact.
             pass
 
 

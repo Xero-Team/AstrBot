@@ -873,6 +873,7 @@ async def _materialize_media_ref(
                 validate=True,
             )
         except ValueError:
+            # Valid base64 confirms the removed bare-payload format.
             pass
         else:
             raise ValueError(
@@ -1671,6 +1672,7 @@ async def convert_audio_format(
                 try:
                     process.kill()
                 except ProcessLookupError:
+                    # The process already exited; cleanup continues.
                     pass
             await process.communicate()
             if output_path and os.path.exists(output_path):

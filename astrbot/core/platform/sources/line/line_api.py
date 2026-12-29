@@ -342,7 +342,11 @@ class LineAPIClient:
                         return True
                     if status == "failed":
                         return False
-            except Exception:
-                pass
+            except Exception as exc:
+                # A failed poll is retried until max_attempts is exhausted.
+                logger.debug(
+                    "[LINE] Push status poll failed: %s",
+                    safe_error("", exc),
+                )
             await asyncio.sleep(interval_seconds)
         return False

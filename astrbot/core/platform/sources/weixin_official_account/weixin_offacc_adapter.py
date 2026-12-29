@@ -654,6 +654,7 @@ class WeixinOfficialAccountPlatformAdapter(Platform):
         self.server.shutdown_event.set()
         try:
             await self.server.server.shutdown()
-        except Exception as _:
-            pass
+        except Exception:
+            # Shutdown errors must not block adapter teardown.
+            logger.debug("Webhook server shutdown failed", exc_info=True)
         logger.info("微信公众平台 适配器已被关闭")

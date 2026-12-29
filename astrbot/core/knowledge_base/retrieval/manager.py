@@ -115,7 +115,7 @@ def _resolve_rerank_provider_id(
                 return str(meta_id)
         except Exception:
             # Providers without a usable meta() fall back to config or class identity.
-            pass
+            logger.debug("Rerank provider meta() lookup failed", exc_info=True)
     provider_config = getattr(rerank_provider, "provider_config", None)
     if isinstance(provider_config, dict) and provider_config.get("id"):
         return str(provider_config["id"])

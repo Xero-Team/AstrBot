@@ -154,6 +154,7 @@ class _SessionWaiter:
         try:
             self.registry._filters.remove(self.session_filter)
         except ValueError:
+            # The filter was already removed by another close path.
             pass
         self.session_controller.stop()
         # A timeout or callback error can complete the future before the

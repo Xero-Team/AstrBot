@@ -143,9 +143,12 @@ class InitialLoader:
             try:
                 loop.add_signal_handler(signal.SIGTERM, handle_sigterm)
                 sigterm_installed = True
-            except NotImplementedError, RuntimeError:
+            except (NotImplementedError, RuntimeError) as exc:
                 # Signal handlers are unavailable on Windows event loops.
-                pass
+                logger.debug(
+                    "SIGTERM signal handler unavailable: %s",
+                    safe_error("", exc),
+                )
 
         lifecycle = AstrBotCoreLifecycle(self.log_broker, self.services)
         self.core_lifecycle = lifecycle

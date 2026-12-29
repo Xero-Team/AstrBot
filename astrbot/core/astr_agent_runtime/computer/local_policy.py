@@ -201,6 +201,7 @@ def normalize_hostname(hostname: str) -> str:
     try:
         return str(ipaddress.ip_address(value))
     except ValueError:
+        # Not an IP literal; fall through to IDNA normalization.
         pass
     try:
         return value.encode("idna").decode("ascii").lower()

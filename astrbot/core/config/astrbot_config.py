@@ -600,6 +600,7 @@ class AstrBotConfig(dict):
                 try:
                     os.unlink(temp_path)
                 except FileNotFoundError:
+                    # The temp snapshot is already gone on this path.
                     pass
 
     def _write_temp_snapshot(self, snapshot: dict, indent: int) -> str:
@@ -617,6 +618,7 @@ class AstrBotConfig(dict):
             try:
                 os.unlink(temp_path)
             except FileNotFoundError:
+                # The temp snapshot was already removed on the failure path.
                 pass
             raise
         return temp_path

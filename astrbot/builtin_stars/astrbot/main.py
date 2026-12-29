@@ -169,6 +169,7 @@ class Main(star.Star):
                     yield reply
                 await wait.future
             except TimeoutError:
+                # The 60s follow-up window elapsed without another message.
                 pass
             except Exception as e:
                 yield event.plain_result(messages_i18n["error"].format(detail=str(e)))

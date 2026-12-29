@@ -256,4 +256,5 @@ def get_config(key: str | None = None) -> None:
                 )
                 click.echo(f"  {key}: {value}")
             except KeyError, TypeError:
+                # Omit keys that are absent from the current config.
                 pass

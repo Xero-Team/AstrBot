@@ -222,7 +222,8 @@ def sandbox_ca_file() -> Path | None:
         import certifi
 
         candidates.append(Path(certifi.where()))
-    except Exception:  # noqa: BLE001  # optional runtime dependency lookup
+    except ImportError:  # certifi is optional; system bundles remain below
+        # Missing certifi falls through to the system CA bundle candidates.
         pass
     candidates.extend(
         (

@@ -185,9 +185,12 @@ ignore = [
   "ASYNC230", # TODO: handle ASYNC230 in AstrBot
   "ASYNC240", # TODO: handle ASYNC240 in AstrBot
   # These flake8-bandit rules are not security categories: S101 is a
-  # restriction rule, while S110/S112 are suspicious-code checks.
+  # restriction rule. S110 (try-except-pass) is selected and enforced; every
+  # remaining handler that swallows a failure logs it or carries a comment at
+  # the site (see the exception-hygiene note in AGENTS.md). S112
+  # (try-except-continue) stays ignored explicitly so loop-skip handlers are
+  # reviewed one by one instead of being rewritten wholesale.
   "S101",
-  "S110",
   "S112",
 ]
 

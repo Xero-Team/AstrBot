@@ -1337,6 +1337,7 @@ class ProviderOpenAIChatCompletions(Provider):
                 try:
                     completion = ChatCompletion.model_validate(data)
                 except TypeError, ValueError:
+                    # Unparseable fallback data leaves choices empty and raises below.
                     pass
 
         if not completion.choices:

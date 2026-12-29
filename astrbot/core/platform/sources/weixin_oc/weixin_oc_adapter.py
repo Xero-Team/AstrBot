@@ -294,6 +294,7 @@ class WeixinOCAdapter(Platform):
         try:
             await task
         except asyncio.CancelledError:
+            # The task was cancelled on purpose and awaited during teardown.
             pass
         except Exception:
             if log_message is not None:

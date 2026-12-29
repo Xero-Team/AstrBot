@@ -364,8 +364,12 @@ class SkillsService:
                 if temp_path and os.path.exists(temp_path):
                     try:
                         os.remove(temp_path)
-                    except Exception:
-                        pass
+                    except OSError as exc:
+                        # Cleanup failure must not mask the per-file result.
+                        logger.debug(
+                            "Failed to remove skill upload temp file: %s",
+                            safe_error("", exc),
+                        )
 
         total = len(file_list)
         success_count = len(succeeded)

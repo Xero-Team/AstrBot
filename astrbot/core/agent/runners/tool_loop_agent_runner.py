@@ -501,8 +501,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         except asyncio.CancelledError, StopAsyncIteration:
             # The stop cleanup already timed out or finished; the caller handles it.
             pass
-        except Exception:  # The caller handles the original operation result.
-            pass
+        except Exception:
+            # The caller handles the original operation result.
+            logger.debug(
+                "Stop cleanup operation failed before grace expiry",
+                exc_info=True,
+            )
 
     async def _close_after_operation(
         self,
@@ -512,9 +516,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         """Close a generator once a cancellation-resistant anext finishes."""
         try:
             await asyncio.shield(operation)
-        except asyncio.CancelledError, StopAsyncIteration, Exception:
+        except asyncio.CancelledError, StopAsyncIteration:
             # Closing is best-effort after the shielded operation is cancelled.
             pass
+        except Exception:
+            logger.debug(
+                "Shielded operation failed before generator close",
+                exc_info=True,
+            )
         await close()
 
     def _detach_close_after_operation(

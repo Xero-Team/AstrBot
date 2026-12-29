@@ -741,7 +741,10 @@ class LogManager:
                         if str(level).upper() in PLUGIN_LOG_LEVELS
                     }
             except OSError, ValueError:
-                pass
+                # Missing or corrupt overrides keep plugin loggers at core levels.
+                logging.getLogger("astrbot").debug(
+                    "Failed to load plugin log level overrides", exc_info=True
+                )
         return cls._plugin_level_overrides
 
     @classmethod
@@ -843,7 +846,10 @@ class LogManager:
         try:
             _loguru.remove(sink_id)
         except ValueError:
-            pass
+            # Teardown is idempotent; the sink was already removed.
+            logging.getLogger("astrbot").debug(
+                "Skipped removing an already-removed log sink", exc_info=True
+            )
 
     @classmethod
     def _add_file_sink(

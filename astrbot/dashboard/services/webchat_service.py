@@ -285,6 +285,7 @@ class WebChatService:
             try:
                 completed.result()
             except asyncio.CancelledError:
+                # Cancelled chat requests are already accounted for.
                 pass
             except Exception as exc:
                 logger.error(
@@ -390,6 +391,7 @@ class WebChatService:
                                 "snippet": item.get("snippet"),
                             }
                 except json.JSONDecodeError, KeyError:
+                    # Malformed tool results are not search references.
                     pass
 
         if not web_search_results:

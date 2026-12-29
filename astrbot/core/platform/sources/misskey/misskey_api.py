@@ -4,6 +4,7 @@ import random
 import tempfile
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, NoReturn
 from urllib.parse import urlsplit
@@ -90,9 +91,9 @@ class StreamingClient:
                             logger.warning(
                                 f"[Misskey WebSocket] 重新订阅 {channel_type} 失败: {e}",
                             )
-                except Exception:
-                    # Disconnect is best-effort while handling an error.
-                    pass
+                except Exception as e:
+                    # Resubscription is best-effort after a reconnect.
+                    logger.warning(f"[Misskey WebSocket] 重新订阅频道失败: {e}")
             return True
 
         except Exception as e:
@@ -173,37 +174,29 @@ class StreamingClient:
         except websockets.exceptions.ConnectionClosedError as e:
             logger.warning(f"[Misskey WebSocket] 连接意外关闭: {e}")
             self.is_connected = False
-            try:
-                await self.disconnect()
-            except Exception:
+            with suppress(Exception):
                 # Disconnect is best-effort while handling an error.
-                pass
+                await self.disconnect()
         except websockets.exceptions.ConnectionClosed as e:
             logger.warning(
                 f"[Misskey WebSocket] 连接已关闭 (代码: {e.code}, 原因: {e.reason})",
             )
             self.is_connected = False
-            try:
-                await self.disconnect()
-            except Exception:
+            with suppress(Exception):
                 # Disconnect is best-effort while handling an error.
-                pass
+                await self.disconnect()
         except websockets.exceptions.InvalidHandshake as e:
             logger.error(f"[Misskey WebSocket] 握手失败: {e}")
             self.is_connected = False
-            try:
-                await self.disconnect()
-            except Exception:
+            with suppress(Exception):
                 # Disconnect is best-effort while handling an error.
-                pass
+                await self.disconnect()
         except Exception as e:
             logger.error(f"[Misskey WebSocket] 监听消息失败: {e}")
             self.is_connected = False
-            try:
-                await self.disconnect()
-            except Exception:
+            with suppress(Exception):
                 # Disconnect is best-effort while handling an error.
-                pass
+                await self.disconnect()
         finally:
             handler_tasks = list(self._handler_tasks)
             if handler_tasks:
@@ -809,11 +802,9 @@ class MisskeyAPI:
                     logger.debug(f"[Misskey API] 本地上传成功: {result.get('id')}")
                     return result
                 finally:
-                    try:
-                        os.unlink(tmp_path)
-                    except Exception:
+                    with suppress(OSError):
                         # A stale temporary file is harmless.
-                        pass
+                        os.unlink(tmp_path)
         except Exception as e:
             logger.error(f"[Misskey API] 本地上传失败: {e}")
 

@@ -124,7 +124,11 @@ class GenieTTSProvider(TTSProvider):
                 try:
                     _worker.exception()
                 except asyncio.CancelledError, Exception:
-                    pass
+                    # Consume the shielded worker outcome so asyncio does not
+                    # report a never-retrieved exception.
+                    logger.debug(
+                        "Genie TTS worker failed after cancellation", exc_info=True
+                    )
                 self._remove_audio(path)
 
             worker.add_done_callback(_cleanup_after_worker)

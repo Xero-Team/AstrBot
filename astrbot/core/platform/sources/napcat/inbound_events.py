@@ -328,7 +328,11 @@ async def dispatch_inbound_event(
     except Exception:
         # A future generated model may disallow private attributes.  The
         # adapter still receives the validated event and can use model_dump.
-        pass
+        logger.debug(
+            "[NapCat] Failed to attach raw payload to %s",
+            event_model_name,
+            exc_info=True,
+        )
     await on_event(event)
     elapsed = monotonic() - started_at
     if elapsed >= payload_handle_slow_log_threshold_s:

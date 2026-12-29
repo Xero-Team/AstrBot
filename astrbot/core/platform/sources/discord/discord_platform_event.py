@@ -523,7 +523,7 @@ class DiscordPlatformEvent(AstrMessageEvent):
                     ComponentInteractionData,
                     cast(discord.Interaction, self.message_obj.raw_message).data,
                 ).get("custom_id", "")
-            except Exception:
+            except AttributeError, TypeError:
                 # Absent interaction data yields an empty id.
                 pass
         return ""

@@ -897,55 +897,7 @@ class LarkPlatformAdapter(Platform):
         abm.message_id = message.message_id
         abm.raw_message = message
         sender_open_id = event.event.sender.sender_id.open_id
-        sender_name = sender_open_id[:8]
-        if not hasattr(self, "_user_name_cache"):
-            self._user_name_cache = {}
-        if getattr(event.event.sender, "sender_type", "user") == "user":
-            cached_name = getattr(self, "_user_name_cache", {}).get(sender_open_id)
-            if cached_name and time.time() <= cached_name[1]:
-                sender_name = cached_name[0]
-            else:
-                self._user_name_cache.pop(sender_open_id, None)
-                sender_name = ""
-            if not sender_name:
-                name_cache_ttl = USER_NAME_FAILURE_CACHE_TTL_SECONDS
-                try:
-                    if self.lark_api.contact is None:
-                        raise RuntimeError("Lark contact API is unavailable")
-                    request = (
-                        GetUserRequest.builder()
-                        .user_id(sender_open_id)
-                        .user_id_type("open_id")
-                        .build()
-                    )
-                    response = await asyncio.wait_for(
-                        self.lark_api.contact.v3.user.aget(request),
-                        timeout=USER_NAME_LOOKUP_TIMEOUT_SECONDS,
-                    )
-                    if response.success() and response.data and response.data.user:
-                        sender_name = str(response.data.user.name or "").strip()
-                        if sender_name:
-                            name_cache_ttl = USER_NAME_CACHE_TTL_SECONDS
-                    else:
-                        logger.debug(
-                            "[Lark] Sender name lookup failed for %s: code=%s, msg=%s",
-                            sender_open_id,
-                            getattr(response, "code", None),
-                            getattr(response, "msg", None),
-                        )
-                except Exception as exc:
-                    logger.debug(
-                        "[Lark] Sender name lookup failed for %s: %s",
-                        sender_open_id,
-                        safe_error("", exc),
-                    )
-                sender_name = sender_name or sender_open_id[:8]
-                self._user_name_cache[sender_open_id] = (
-                    sender_name,
-                    time.time() + name_cache_ttl,
-                )
-                if len(self._user_name_cache) > USER_NAME_CACHE_MAX_SIZE:
-                    self._user_name_cache.pop(next(iter(self._user_name_cache)))
+        sender_name = await self._resolve_sender_name(event, sender_open_id)
 
         abm.sender = MessageMember(user_id=sender_open_id, nickname=sender_name)
         if abm.type == MessageType.GROUP_MESSAGE:
@@ -953,18 +905,79 @@ class LarkPlatformAdapter(Platform):
         else:
             abm.session_id = abm.sender.user_id
             if message.chat_type == "p2p" and message.chat_id:
-                try:
-                    if self.preferences is not None:
-                        await self.preferences.put_async(
-                            "lark",
-                            f"{self.meta().id}:{self.appid}",
-                            f"private_chat:{sender_open_id}",
-                            message.chat_id,
-                        )
-                except Exception as exc:
-                    logger.warning("[Lark] Failed to save private chat route: %s", exc)
+                await self._remember_private_chat_route(sender_open_id, message.chat_id)
 
         await self.handle_msg(abm, quoted_post_id=quoted_post_id)
+
+    async def _resolve_sender_name(
+        self, event: lark.im.v1.P2ImMessageReceiveV1, sender_open_id: str
+    ) -> str:
+        """Resolve a sender display name with a bounded cache and fallback."""
+        sender_name = sender_open_id[:8]
+        if not hasattr(self, "_user_name_cache"):
+            self._user_name_cache = {}
+        if getattr(event.event.sender, "sender_type", "user") != "user":
+            return sender_name
+
+        cached_name = getattr(self, "_user_name_cache", {}).get(sender_open_id)
+        if cached_name and time.time() <= cached_name[1]:
+            return cached_name[0]
+        self._user_name_cache.pop(sender_open_id, None)
+        sender_name = ""
+        name_cache_ttl = USER_NAME_FAILURE_CACHE_TTL_SECONDS
+        try:
+            if self.lark_api.contact is None:
+                raise RuntimeError("Lark contact API is unavailable")
+            request = (
+                GetUserRequest.builder()
+                .user_id(sender_open_id)
+                .user_id_type("open_id")
+                .build()
+            )
+            response = await asyncio.wait_for(
+                self.lark_api.contact.v3.user.aget(request),
+                timeout=USER_NAME_LOOKUP_TIMEOUT_SECONDS,
+            )
+            if response.success() and response.data and response.data.user:
+                sender_name = str(response.data.user.name or "").strip()
+                if sender_name:
+                    name_cache_ttl = USER_NAME_CACHE_TTL_SECONDS
+            else:
+                logger.debug(
+                    "[Lark] Sender name lookup failed for %s: code=%s, msg=%s",
+                    sender_open_id,
+                    getattr(response, "code", None),
+                    getattr(response, "msg", None),
+                )
+        except Exception as exc:
+            logger.debug(
+                "[Lark] Sender name lookup failed for %s: %s",
+                sender_open_id,
+                safe_error("", exc),
+            )
+        sender_name = sender_name or sender_open_id[:8]
+        self._user_name_cache[sender_open_id] = (
+            sender_name,
+            time.time() + name_cache_ttl,
+        )
+        if len(self._user_name_cache) > USER_NAME_CACHE_MAX_SIZE:
+            self._user_name_cache.pop(next(iter(self._user_name_cache)))
+        return sender_name
+
+    async def _remember_private_chat_route(
+        self, sender_open_id: str, chat_id: str
+    ) -> None:
+        """Persist the private chat route so later replies reach the sender."""
+        try:
+            if self.preferences is not None:
+                await self.preferences.put_async(
+                    "lark",
+                    f"{self.meta().id}:{self.appid}",
+                    f"private_chat:{sender_open_id}",
+                    chat_id,
+                )
+        except Exception as exc:
+            logger.warning("[Lark] Failed to save private chat route: %s", exc)
 
     def create_event(self, message: AstrBotMessage) -> LarkMessageEvent:
         """Creates a Lark message event.

@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     if not model:
         print(
             "error: ASTRBOT_REVIEW_MODEL is empty; configure the "
-            "ai-automation environment secrets",
+            "repository or ai-automation environment variable ASTRBOT_REVIEW_MODEL",
             file=sys.stderr,
         )
         return 2

@@ -716,11 +716,14 @@ Repository governance automation lives in `.github/workflows/` and
   `maintainer` skip triage.
 - `ai-review.yml` gates AI review in `scripts/github/prepare_ai_review.py`,
   collects bounded untrusted PR context in `collect_pr_context.py`, runs
-  OpenCode with `--yolo` using credentials from the protected `ai-automation`
-  environment, validates the JSONL result in `parse_opencode_result.py`, and
-  publishes one rolling bot comment bound to `Reviewed head: <sha>` plus
-  whitelisted advisory labels in `publish_pr_review.py`. Model jobs are
-  read-only; PR head code is never checked out or executed.
+  OpenCode with `--yolo`, validates the JSONL result in
+  `parse_opencode_result.py`, and publishes one rolling bot comment bound to
+  `Reviewed head: <sha>` plus whitelisted advisory labels in
+  `publish_pr_review.py`. Model jobs are read-only; PR head code is never
+  checked out or executed. `ASTRBOT_REVIEW_API_KEY` and
+  `ASTRBOT_REVIEW_TAVILY_API_KEY` come from secrets;
+  `ASTRBOT_REVIEW_BASE_URL` and `ASTRBOT_REVIEW_MODEL` may be variables or
+  secrets, with the protected `ai-automation` environment preferred.
 - `pr-policy.yml` runs `scripts/github/check_pr_policy.py` for title, author
   note, bilingual docs, OpenAPI, dependency, and current-head AI review checks.
   It never comments.
@@ -732,11 +735,15 @@ Repository governance automation lives in `.github/workflows/` and
   edits `upstream-sync.yaml` or `upstream-decisions.jsonl`, cherry-picks, or
   opens sync PRs.
 
-Keep workflow actions pinned to full commit SHAs, keep model credentials only in
-the protected `ai-automation` environment, and update
+Keep workflow actions pinned to full commit SHAs, keep model API keys in secrets
+(preferably in the protected `ai-automation` environment), and update
 `tests/unit/test_github_automation.py` when changing rules, gating, publishing,
-or upstream classification. Agent prompts live in `.github/opencode/` and are
-rendered into the OpenCode config at runtime.
+or upstream classification. Because GitHub blocks `pull_request_target` by
+default in public repositories, the repository needs an Actions event policy
+scoped to `ai-review.yml` and `triage.yml` only, allowing `pull_request_target`
+plus every other event those files use (`issue_comment`, `workflow_dispatch`,
+`issues`, `push`). Agent prompts live in `.github/opencode/` and are rendered
+into the OpenCode config at runtime.
 
 ## Releases
 

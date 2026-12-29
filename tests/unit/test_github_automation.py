@@ -131,6 +131,13 @@ def test_workflows_pin_actions_and_new_workflows_are_read_only_by_default():
     assert "workflow_call" in triggers
     assert "workflow_run" not in triggers
     assert triggers["workflow_call"]["inputs"]["pr"]["required"] is True
+    for name in ("ai-review.yml", "upstream-watch.yml"):
+        text = (workflows / name).read_text(encoding="utf-8")
+        for var in ("ASTRBOT_REVIEW_BASE_URL", "ASTRBOT_REVIEW_MODEL"):
+            expected = f"${{{{ vars.{var} || secrets.{var} }}}}"
+            assert expected in text, f"{name} must accept {var} as variable or secret"
+        for secret in ("ASTRBOT_REVIEW_API_KEY", "ASTRBOT_REVIEW_TAVILY_API_KEY"):
+            assert f"${{{{ secrets.{secret} }}}}" in text, f"{name}: {secret}"
 
 
 def test_reviewer_config_renders_all_placeholders():

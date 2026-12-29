@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from astrbot.core.message.components import Mention, Plain, Record, Reply
+from astrbot.core.message.components import Image, Mention, Plain, Record, Reply
 from astrbot.core.message.message_event_result import (
     MessageEventResult,
     ResultContentType,
@@ -170,22 +170,22 @@ async def test_result_decorate_warns_when_tts_is_enabled_without_provider(caplog
 
 
 @pytest.mark.asyncio
-async def test_result_decorate_tts_dual_output_and_t2i_are_mutually_exclusive():
+async def test_result_decorate_tts_output_skips_t2i():
     stage = _make_stage(use_file_service=False, callback_api_base="")
     stage.ctx.astrbot_config["provider_tts_settings"].update(
-        {"enable": True, "dual_output": True}
+        {"enable": True, "dual_output": False}
     )
     stage.tts_trigger_probability = 1
     stage.ctx.astrbot_config["t2i"] = {"enable": True}
     provider = SimpleNamespace(get_audio=AsyncMock(return_value="D:/temp/a.mp3"))
     stage.ctx.execution_context.get_using_tts_provider = lambda _umo: provider
     result = MessageEventResult(
-        chain=[Plain("hello")], result_content_type=ResultContentType.LLM_RESULT
+        chain=[Plain("A" * 60)], result_content_type=ResultContentType.LLM_RESULT
     )
 
     await _consume(stage, _make_event(result))
 
-    assert [type(component) for component in result.chain] == [Record, Plain]
+    assert [type(component) for component in result.chain] == [Record]
     stage.ctx.html_renderer.render_t2i.assert_not_awaited()
 
 
@@ -450,3 +450,156 @@ def test_result_decorate_localizes_reasoning_prefix():
     stage._add_reasoning(event, result)
 
     assert result.chain[0].text == "🤔 Thinking: reasoning steps\n\n────\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["long", "short", "leading-attachment"])
+async def test_result_decorate_t2i_without_tts(tmp_path, case):
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    rendered_path = tmp_path / "rendered.png"
+    stage.ctx.html_renderer.render_t2i = AsyncMock(return_value=str(rendered_path))
+    chain = [Plain("short" if case == "short" else "A" * 60)]
+    if case == "leading-attachment":
+        chain.insert(0, Image.fromURL("https://example.com/attachment.png"))
+    result = MessageEventResult(
+        chain=chain, result_content_type=ResultContentType.LLM_RESULT
+    )
+
+    await _consume(stage, _make_event(result))
+
+    if case == "long":
+        assert result.chain == [Image.fromFileSystem(str(rendered_path))]
+    else:
+        assert result.chain == chain
+    if case == "short":
+        stage.ctx.html_renderer.render_t2i.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_result_decorate_t2i_render_failure_keeps_text():
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    stage.ctx.html_renderer.render_t2i = AsyncMock(side_effect=RuntimeError("boom"))
+    result = MessageEventResult(
+        chain=[Plain("A" * 60)], result_content_type=ResultContentType.LLM_RESULT
+    )
+
+    await _consume(stage, _make_event(result))
+
+    assert [component.text for component in result.chain] == ["A" * 60]
+
+
+async def _run_tts_dual_output(
+    stage: ResultDecorateStage,
+    event,
+    result: MessageEventResult,
+    platform: str = "webchat",
+) -> None:
+    stage.ctx.astrbot_config["provider_tts_settings"].update(
+        {"enable": True, "dual_output": True}
+    )
+    stage.tts_trigger_probability = 1
+    event.get_platform_name = lambda: platform
+    await _consume(stage, event)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("platform", "kook_captions"),
+    [
+        pytest.param("webchat", False, id="webchat"),
+        pytest.param("kook", True, id="kook"),
+    ],
+)
+async def test_result_decorate_tts_dual_output_renders_long_text_runs(
+    tmp_path, platform, kook_captions
+):
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    images = [str(tmp_path / f"render-{index}.png") for index in range(2)]
+    rendered_text: list[str] = []
+
+    async def fake_render_t2i(text: str, template_name: str | None = None) -> str:
+        rendered_text.append(text)
+        return images[len(rendered_text) - 1]
+
+    stage.ctx.html_renderer.render_t2i = fake_render_t2i
+    provider = SimpleNamespace(
+        get_audio=AsyncMock(side_effect=["first.wav", "second.wav", "third.wav"])
+    )
+    stage.ctx.execution_context.get_using_tts_provider = lambda _umo: provider
+    first, second, third = "A" * 30, "B" * 30, "C" * 60
+    existing = Record(file="existing.wav", text="original caption")
+    attachment = Image.fromURL("https://example.com/attachment.png")
+    result = MessageEventResult(
+        chain=[attachment, Plain(first), Plain(second), existing, Plain(third)],
+        result_content_type=ResultContentType.LLM_RESULT,
+    )
+
+    await _run_tts_dual_output(stage, _make_event(result), result, platform)
+
+    assert rendered_text == [
+        f"\n\n{first}\n\n{second}",
+        f"\n\n{third}",
+    ]
+    leading, *middle, original, audio3, tail = result.chain
+    assert leading == attachment
+    assert original == existing and original.text == "original caption"
+    audio1, audio2, image1 = middle
+    assert isinstance(audio1, Record) and audio1.file == "first.wav"
+    assert isinstance(audio2, Record) and audio2.file == "second.wav"
+    assert isinstance(audio3, Record) and audio3.file == "third.wav"
+    assert image1 == Image.fromFileSystem(images[0])
+    assert tail == Image.fromFileSystem(images[1])
+    assert [audio1.text, audio2.text, audio3.text] == (
+        ["Voice"] * 3 if kook_captions else [first, second, third]
+    )
+
+
+@pytest.mark.asyncio
+async def test_result_decorate_tts_dual_output_keeps_text_on_tts_failure():
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    provider = SimpleNamespace(
+        get_audio=AsyncMock(side_effect=["first.wav", RuntimeError("tts failed")])
+    )
+    stage.ctx.execution_context.get_using_tts_provider = lambda _umo: provider
+    first, second = "A" * 30, "B" * 30
+    result = MessageEventResult(
+        chain=[Plain(first), Plain(second)],
+        result_content_type=ResultContentType.LLM_RESULT,
+    )
+
+    await _run_tts_dual_output(stage, _make_event(result), result)
+
+    stage.ctx.html_renderer.render_t2i.assert_not_awaited()
+    assert [type(component) for component in result.chain] == [
+        Record,
+        Plain,
+        Plain,
+    ]
+    assert result.chain[1].text == first
+    assert result.chain[2].text == second
+
+
+@pytest.mark.asyncio
+async def test_result_decorate_tts_dual_output_keeps_audio_on_render_failure():
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    stage.ctx.html_renderer.render_t2i = AsyncMock(side_effect=RuntimeError("boom"))
+    provider = SimpleNamespace(
+        get_audio=AsyncMock(side_effect=["first.wav", "second.wav"])
+    )
+    stage.ctx.execution_context.get_using_tts_provider = lambda _umo: provider
+    first, second = "A" * 30, "B" * 30
+    result = MessageEventResult(
+        chain=[Plain(first), Plain(second)],
+        result_content_type=ResultContentType.LLM_RESULT,
+    )
+
+    await _run_tts_dual_output(stage, _make_event(result), result)
+
+    assert [type(component) for component in result.chain] == [
+        Record,
+        Plain,
+        Record,
+        Plain,
+    ]
+    assert [result.chain[0].file, result.chain[2].file] == ["first.wav", "second.wav"]
+    assert [result.chain[1].text, result.chain[3].text] == [first, second]

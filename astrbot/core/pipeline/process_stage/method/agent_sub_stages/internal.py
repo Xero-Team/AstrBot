@@ -375,6 +375,42 @@ class InternalAgentSubStage:
             return None
         return build_result
 
+    def _register_runner_stop_callback(self, event: AstrMessageEvent, agent_runner):
+        """Register the runner's stop hook and return the callback to unregister."""
+        candidate = getattr(agent_runner, "request_stop", None)
+        if not callable(candidate):
+            return None
+        registry = getattr(
+            self.ctx.execution_context,
+            "active_event_registry",
+            None,
+        )
+        if registry is None:
+            return None
+        registry.register_agent_stop_callback(event, candidate)
+        return candidate
+
+    @staticmethod
+    def _has_llm_request_content(event: AstrMessageEvent) -> bool:
+        if event.get_extra("provider_request") is not None:
+            return True
+        if event.message_str and event.message_str.strip():
+            return True
+        components = event.message_obj.message
+        if any(isinstance(comp, (Image, File, Record, Video)) for comp in components):
+            return True
+        if any(isinstance(comp, Reply) for comp in components):
+            return True
+        return any(
+            comp.type
+            not in {
+                ComponentType.Plain,
+                ComponentType.Mention,
+                ComponentType.MentionAll,
+            }
+            for comp in components
+        )
+
     async def process(self, event: AstrMessageEvent) -> AsyncGenerator[None]:
         follow_up_capture: FollowUpCapture | None = None
         follow_up_consumed_marked = False
@@ -406,32 +442,7 @@ class InternalAgentSubStage:
                 event.set_extra("_mcp_input_response", True)
                 return
 
-            has_provider_request = event.get_extra("provider_request") is not None
-            has_valid_message = bool(event.message_str and event.message_str.strip())
-            has_media_content = any(
-                isinstance(comp, (Image, File, Record, Video))
-                for comp in event.message_obj.message
-            )
-            has_reply = any(
-                isinstance(comp, Reply) for comp in event.message_obj.message
-            )
-            has_structured_content = any(
-                comp.type
-                not in {
-                    ComponentType.Plain,
-                    ComponentType.Mention,
-                    ComponentType.MentionAll,
-                }
-                for comp in event.message_obj.message
-            )
-
-            if (
-                not has_provider_request
-                and not has_valid_message
-                and not has_media_content
-                and not has_reply
-                and not has_structured_content
-            ):
+            if not self._has_llm_request_content(event):
                 logger.debug("skip llm request: empty message and no provider_request")
                 return
 
@@ -588,25 +599,9 @@ class InternalAgentSubStage:
                     if reset_coro:
                         await reset_coro
 
-                    candidate_stop_callback = getattr(
-                        agent_runner,
-                        "request_stop",
-                        None,
+                    runner_stop_callback = self._register_runner_stop_callback(
+                        event, agent_runner
                     )
-                    if callable(candidate_stop_callback):
-                        runner_stop_callback = candidate_stop_callback
-                        registry = getattr(
-                            self.ctx.execution_context,
-                            "active_event_registry",
-                            None,
-                        )
-                        if registry is not None:
-                            registry.register_agent_stop_callback(
-                                event,
-                                runner_stop_callback,
-                            )
-                        else:
-                            runner_stop_callback = None
                     if not is_detached_work:
                         self._register_follow_up_runner(event, agent_runner, concurrent)
                         runner_registered = True

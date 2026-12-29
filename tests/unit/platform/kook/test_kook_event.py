@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -355,3 +356,46 @@ async def test_kook_get_group_caps_member_pages_and_omits_truncated_list():
     assert group.member_count == 2500
     assert group.members is None
     assert client.get_guild_users.await_count == 10
+
+
+@pytest.mark.asyncio
+async def test_kook_get_group_reads_guild_id_from_attribute_raw_message():
+    client = mock_kook_client("", "")
+    client.get_channel = AsyncMock(return_value={"id": "channel-1", "name": "general"})
+    client.get_guild = AsyncMock(
+        return_value={
+            "id": "guild-attr",
+            "icon": None,
+            "user_id": "owner-1",
+            "roles": [{"role_id": 1, "permissions": 1}],
+        },
+    )
+    client.get_guild_roles = AsyncMock()
+    client.get_guild_users = AsyncMock(side_effect=RuntimeError("rate limited"))
+    message = AstrBotMessage()
+    message.type = MessageType.GROUP_MESSAGE
+    message.group = Group(group_id="channel-1")
+    message.session_id = "channel-1"
+    message.message_id = "message-1"
+    message.message = []
+    message.message_str = "hello"
+    message.raw_message = SimpleNamespace(
+        extra=SimpleNamespace(guild_id="guild-attr"),
+    )
+    event = KookEvent(
+        "hello",
+        message,
+        PlatformMetadata(name="kook", id="kook", description="KOOK"),
+        "channel-1",
+        client,
+    )
+
+    group = await event.get_group()
+
+    client.get_guild.assert_awaited_once_with("guild-attr")
+    client.get_guild_roles.assert_not_awaited()
+    assert group.group_name == "general"
+    assert group.group_avatar is None
+    assert group.group_owner == "owner-1"
+    assert group.members is None
+    assert group.member_count is None

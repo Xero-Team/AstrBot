@@ -371,6 +371,7 @@ class _ResponsesClient:
         self.retrieve_calls = []
         self.cancel_calls = []
         self.conversation_creations = 0
+        self.created_conversation_id = "conv_1"
 
     async def create(self, **options):
         self.create_calls.append(options)
@@ -399,7 +400,7 @@ def _configured_provider(config: dict, client: _ResponsesClient):
 def provider_conversation_create(client: _ResponsesClient):
     async def create():
         client.conversation_creations += 1
-        return SimpleNamespace(id="conv_1")
+        return SimpleNamespace(id=client.created_conversation_id)
 
     return create
 
@@ -1027,6 +1028,7 @@ async def test_state_continuation_falls_back_when_matching_calls_are_ambiguous(
     mode: str,
 ):
     client = _ResponsesClient(_completed_response(response_id="resp_next"))
+    client.created_conversation_id = "conv_2"
     provider = _configured_provider(
         {"responses_state_mode": mode, "store": True}, client
     )
@@ -1088,9 +1090,140 @@ async def test_state_continuation_falls_back_when_matching_calls_are_ambiguous(
         assert options.get("previous_response_id") is None
     else:
         assert client.conversation_creations == 1
+        assert options["conversation"] == "conv_2"
     assert not any(
         item.get("type") == "function_call_output" for item in options["input"]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["previous_response_id", "conversation"])
+async def test_state_continuation_falls_back_when_edited_call_no_longer_matches_state(
+    mode: str,
+):
+    client = _ResponsesClient(_completed_response(response_id="resp_next"))
+    client.created_conversation_id = "conv_2"
+    provider = _configured_provider(
+        {"responses_state_mode": mode, "store": True}, client
+    )
+    history_prefix = [{"role": "user", "content": "first"}]
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "context_fingerprint": provider._fingerprint(history_prefix),
+            "response_id": "resp_prev",
+            "conversation_id": "conv_1",
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"a"}',
+                },
+            ],
+        },
+    )
+
+    await provider.text_chat(
+        prompt="next",
+        contexts=[
+            *history_prefix,
+            {
+                "role": "assistant",
+                "content": "pending",
+                "tool_calls": [
+                    {
+                        "id": "search",
+                        "type": "function",
+                        "function": {"name": "search", "arguments": '{"q":"b"}'},
+                    },
+                ],
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "result"},
+        ],
+    )
+
+    options = client.create_calls[0]
+    if mode == "previous_response_id":
+        assert options.get("previous_response_id") is None
+    else:
+        assert client.conversation_creations == 1
+        assert options["conversation"] == "conv_2"
+    assert options["input"][0] == {
+        "role": "user",
+        "content": [{"type": "input_text", "text": "first"}],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["previous_response_id", "conversation"])
+async def test_state_continuation_falls_back_when_stored_call_ids_are_duplicated(
+    mode: str,
+):
+    client = _ResponsesClient(_completed_response(response_id="resp_next"))
+    client.created_conversation_id = "conv_2"
+    provider = _configured_provider(
+        {"responses_state_mode": mode, "store": True}, client
+    )
+    history_prefix = [{"role": "user", "content": "first"}]
+    state = ProviderMessageState(
+        provider_type="openai_responses",
+        provider_id="responses",
+        model="gpt-test",
+        data={
+            "context_fingerprint": provider._fingerprint(history_prefix),
+            "response_id": "resp_prev",
+            "conversation_id": "conv_1",
+            "output_items": [
+                {
+                    "type": "function_call",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"a"}',
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "search",
+                    "name": "search",
+                    "arguments": '{"q":"b"}',
+                },
+            ],
+        },
+    )
+
+    await provider.text_chat(
+        prompt="next",
+        contexts=[
+            *history_prefix,
+            {
+                "role": "assistant",
+                "content": "pending",
+                "tool_calls": [
+                    {
+                        "id": "search",
+                        "type": "function",
+                        "function": {"name": "search", "arguments": '{"q":"a"}'},
+                    },
+                ],
+                "provider_state": state,
+            },
+            {"role": "tool", "tool_call_id": "search", "content": "result"},
+        ],
+    )
+
+    options = client.create_calls[0]
+    if mode == "previous_response_id":
+        assert options.get("previous_response_id") is None
+    else:
+        assert client.conversation_creations == 1
+        assert options["conversation"] == "conv_2"
+    assert options["input"][0] == {
+        "role": "user",
+        "content": [{"type": "input_text", "text": "first"}],
+    }
 
 
 @pytest.mark.asyncio

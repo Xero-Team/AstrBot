@@ -599,15 +599,28 @@ class ProviderOpenAIResponses(Provider):
             return None
         output_items = state.data.get("output_items")
         if isinstance(output_items, list):
-            state_call_ids = [
-                item.get("call_id")
-                for item in output_items
-                if isinstance(item, dict) and item.get("type") == "function_call"
-            ]
-            if state_call_ids and set(state_call_ids) != {
-                call["id"] for call in original_calls
-            }:
-                return None
+            stored_calls: dict[str, dict[str, Any]] = {}
+            for item in output_items:
+                if not isinstance(item, dict) or item.get("type") != "function_call":
+                    continue
+                call_id = item.get("call_id")
+                if not isinstance(call_id, str) or not call_id:
+                    return None
+                if call_id in stored_calls:
+                    return None
+                stored_calls[call_id] = item
+            if stored_calls:
+                if len(stored_calls) != len(original_calls):
+                    return None
+                if set(stored_calls) != {call["id"] for call in original_calls}:
+                    return None
+                for call in original_calls:
+                    stored = stored_calls[call["id"]]
+                    if (
+                        stored.get("name") != call["name"]
+                        or (stored.get("arguments") or "{}") != call["arguments"]
+                    ):
+                        return None
         call_id_map: dict[str, str] = {}
         for original, sanitized in zip(original_calls, sanitized_calls, strict=True):
             if (
@@ -1130,7 +1143,10 @@ class ProviderOpenAIResponses(Provider):
             for item in incremental_input:
                 if item.get("type") != "function_call_output":
                     continue
-                stored_call_id = call_id_map.get(item.get("call_id"))
+                call_id = item.get("call_id")
+                if not isinstance(call_id, str):
+                    continue
+                stored_call_id = call_id_map.get(call_id)
                 if stored_call_id:
                     item["call_id"] = stored_call_id
             options["input"] = incremental_input

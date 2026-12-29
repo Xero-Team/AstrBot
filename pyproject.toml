@@ -229,8 +229,6 @@ omit = [
   "astrbot/core/platform/sources/napcat/generated/**",
 ]
 skip_empty = true
-# Legacy low-water line for the coverage report. The enforced Python function
-# gate is the 99% check in scripts/check_function_coverage.py.
 fail_under = 65
 
 [tool.pytest.ini_options]

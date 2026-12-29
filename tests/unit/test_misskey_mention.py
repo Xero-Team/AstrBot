@@ -143,6 +143,18 @@ def test_misskey_bot_mention_check_uses_mfm_boundaries() -> None:
     )
 
 
+def test_misskey_bot_mention_check_treats_reply_to_bot_as_mention() -> None:
+    adapter = make_adapter()
+
+    assert adapter._is_bot_mentioned(
+        {
+            "text": "hello",
+            "mentions": [],
+            "reply": {"user": {"id": "bot-id"}},
+        },
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("text", "expected_segments", "expected_text"),

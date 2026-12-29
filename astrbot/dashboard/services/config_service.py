@@ -3,6 +3,7 @@ import copy
 import inspect
 import os
 import traceback
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, get_args
@@ -62,6 +63,24 @@ PROTECTED_2FA_CONFIG_PATHS = (
     ("dashboard", "totp", "enable"),
     ("dashboard", "totp", "secret"),
     ("dashboard", "totp", "recovery_code_hash"),
+)
+_REDACTED_DASHBOARD_SECRET_KEYS = (
+    "jwt_secret",
+    "password",
+    "pbkdf2_password",
+)
+_REDACTED_TOTP_SECRET_KEYS = (
+    "secret",
+    "recovery_code_hash",
+)
+_PRESERVED_DASHBOARD_STATE_KEYS = (
+    "username",
+    "password",
+    "pbkdf2_password",
+    "password_storage_upgraded",
+    "password_change_required",
+    "onboarding_pending",
+    "jwt_secret",
 )
 MAX_FILE_BYTES = 500 * 1024 * 1024
 REDACTED_SECRET_PLACEHOLDER = "__ASTRBOT_REDACTED__"  # noqa: S105  # constant/name, not a credential
@@ -860,6 +879,69 @@ def _log_computer_config_changes(
                 )
 
 
+def _blank_dashboard_secrets(config: dict, *, include_totp: bool = False) -> None:
+    """Blank dashboard credentials and rotation state in a config mapping."""
+    dashboard = config.get("dashboard")
+    if not isinstance(dashboard, dict):
+        return
+    for key in _REDACTED_DASHBOARD_SECRET_KEYS:
+        if key in dashboard:
+            dashboard[key] = ""
+    if include_totp and isinstance(dashboard.get("totp"), dict):
+        totp = dashboard["totp"]
+        for key in _REDACTED_TOTP_SECRET_KEYS:
+            if key in totp:
+                totp[key] = ""
+
+
+def _dashboard_changed_for_api_key(
+    current_config: Mapping[str, Any],
+    submitted_config: Mapping[str, Any],
+) -> bool:
+    """Return whether an API key payload attempts to modify dashboard settings."""
+    if "dashboard" not in submitted_config:
+        return False
+    submitted_dashboard = submitted_config["dashboard"]
+    current_dashboard = current_config.get("dashboard")
+    if not isinstance(current_dashboard, dict):
+        return submitted_dashboard != current_dashboard
+    if not isinstance(submitted_dashboard, dict):
+        return True
+    expected_redacted = _redact_sensitive_config({"dashboard": current_dashboard})[
+        "dashboard"
+    ]
+    return submitted_dashboard not in (expected_redacted, current_dashboard)
+
+
+def _restore_preserved_dashboard_fields(
+    target_config: dict[str, Any],
+    current_config: Mapping[str, Any],
+    *,
+    allow_dashboard_edit: bool,
+) -> None:
+    """Restore server-owned dashboard fields from the authoritative config."""
+    current_dashboard = current_config.get("dashboard")
+    if not allow_dashboard_edit:
+        if isinstance(current_dashboard, dict):
+            target_config["dashboard"] = copy.deepcopy(current_dashboard)
+        else:
+            target_config.pop("dashboard", None)
+        return
+
+    if not isinstance(current_dashboard, dict):
+        return
+    target_dashboard = target_config.get("dashboard")
+    merged_dashboard = copy.deepcopy(current_dashboard)
+    if isinstance(target_dashboard, dict):
+        merged_dashboard.update(target_dashboard)
+    for key in _PRESERVED_DASHBOARD_STATE_KEYS:
+        if key in current_dashboard:
+            merged_dashboard[key] = copy.deepcopy(current_dashboard[key])
+        else:
+            merged_dashboard.pop(key, None)
+    target_config["dashboard"] = merged_dashboard
+
+
 def _get_nested_value(data: dict, path: tuple[str, ...]) -> Any:
     current = data
     for key in path:
@@ -1021,7 +1103,7 @@ class ConfigProfileService:
 
     def get_profile_schema(self) -> dict:
         return {
-            "config": DEFAULT_CONFIG,
+            "config": _redact_sensitive_config(DEFAULT_CONFIG),
             "metadata": ConfigMetadataI18n.convert_to_i18n_keys(CONFIG_METADATA_3),
         }
 
@@ -1068,6 +1150,12 @@ class ConfigProfileService:
         config: dict | None,
     ) -> dict:
         profile_config = copy.deepcopy(config or DEFAULT_CONFIG)
+        if "dashboard" in profile_config:
+            if not isinstance(profile_config["dashboard"], dict):
+                raise DashboardValidationError("dashboard must be an object")
+            _blank_dashboard_secrets(profile_config, include_totp=True)
+            if isinstance(profile_config["dashboard"].get("totp"), dict):
+                profile_config["dashboard"]["totp"]["enable"] = False
         if "agent_runner" in profile_config:
             try:
                 profile_config["agent_runner"] = normalize_agent_runner(
@@ -1106,6 +1194,7 @@ class ConfigProfileService:
         subject: str,
         two_factor_code: str | None = None,
         expected_revision: str | None = None,
+        allow_dashboard_edit: bool = True,
     ) -> str | None:
         if config_id not in self.acm.confs:
             raise DashboardValidationError(f"Config file {config_id} does not exist")
@@ -1117,7 +1206,21 @@ class ConfigProfileService:
                 config[key] = default_conf.get(key, [])
 
         current_config = self.acm.confs[config_id]
-        protected_2fa_changed = _protected_2fa_config_changed(current_config, config)
+        if not allow_dashboard_edit and _dashboard_changed_for_api_key(
+            current_config, config
+        ):
+            raise ApiError(
+                "Dashboard settings cannot be modified with an API key",
+                status_code=403,
+            )
+        _restore_preserved_dashboard_fields(
+            config,
+            current_config,
+            allow_dashboard_edit=allow_dashboard_edit,
+        )
+        protected_2fa_changed = allow_dashboard_edit and _protected_2fa_config_changed(
+            current_config, config
+        )
         if (
             is_totp_enabled(current_config)
             and protected_2fa_changed
@@ -1133,7 +1236,9 @@ class ConfigProfileService:
                 data={"totp_required": True},
             )
 
-        if not _get_nested_value(config, ("dashboard", "totp", "enable")):
+        if allow_dashboard_edit and not _get_nested_value(
+            config, ("dashboard", "totp", "enable")
+        ):
             _set_nested_value(config, ("dashboard", "totp", "secret"), "")
             _set_nested_value(config, ("dashboard", "totp", "recovery_code_hash"), "")
 

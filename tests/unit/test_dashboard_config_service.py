@@ -1869,3 +1869,138 @@ async def test_save_plugin_configs_does_not_claim_rollback_when_restore_fails(
     assert "配置重载失败" in message
     assert "已回滚到上一次配置" not in message
     assert plugin_config.saved == [{"plain": "new"}, {"plain": "old"}]
+
+
+@pytest.mark.asyncio
+async def test_api_key_profile_update_cannot_change_dashboard_settings(tmp_path):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    current["dashboard"]["jwt_secret"] = "jwt-secret"
+    assert await current.save_config_async()
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}, default_conf=current),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+
+    profile = service.get_profile("default")
+    assert (
+        profile["config"]["dashboard"]["jwt_secret"]
+        == config_service.REDACTED_SECRET_PLACEHOLDER
+    )
+    await service.update_profile(
+        "default",
+        profile["config"],
+        subject="api-key:test",
+        expected_revision=profile["revision"],
+        allow_dashboard_edit=False,
+    )
+    stored = AstrBotConfig._load_config_dict(str(path))
+    assert stored["dashboard"]["jwt_secret"] == "jwt-secret"
+
+    changed = service.get_profile("default")
+    changed["config"]["dashboard"]["host"] = "0.0.0.0"
+    with pytest.raises(ApiError) as exc_info:
+        await service.update_profile(
+            "default",
+            changed["config"],
+            subject="api-key:test",
+            expected_revision=changed["revision"],
+            allow_dashboard_edit=False,
+        )
+    assert exc_info.value.status_code == 403
+    assert (
+        AstrBotConfig._load_config_dict(str(path))["dashboard"]["host"]
+        == current["dashboard"]["host"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_jwt_profile_update_restores_preserved_dashboard_fields(tmp_path):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    current["dashboard"]["jwt_secret"] = "jwt-secret"
+    assert await current.save_config_async()
+    stored_dashboard = copy.deepcopy(
+        AstrBotConfig._load_config_dict(str(path))["dashboard"]
+    )
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}, default_conf=current),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+
+    draft = service.get_profile("default")
+    draft["config"]["dashboard"].update(
+        jwt_secret="attacker",
+        password="attacker",
+        pbkdf2_password="attacker",
+        username="root",
+        password_change_required=False,
+        host="0.0.0.0",
+    )
+    await service.update_profile(
+        "default",
+        draft["config"],
+        subject="dashboard-session:test",
+        expected_revision=draft["revision"],
+        allow_dashboard_edit=True,
+    )
+    stored = AstrBotConfig._load_config_dict(str(path))["dashboard"]
+    for key in config_service._PRESERVED_DASHBOARD_STATE_KEYS:
+        if key in stored_dashboard:
+            assert stored[key] == stored_dashboard[key]
+    assert stored["host"] == "0.0.0.0"
+
+
+@pytest.mark.asyncio
+async def test_create_profile_blanks_dashboard_secrets_and_disables_totp():
+    create_conf = AsyncMock(return_value="new-profile")
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={}, create_conf=create_conf),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+    profile_config = copy.deepcopy(config_service.DEFAULT_CONFIG)
+    profile_config["dashboard"].update(
+        jwt_secret="copied-secret",
+        password="copied-password",
+        pbkdf2_password="copied-hash",
+        totp={
+            "enable": True,
+            "secret": "totp-secret",
+            "recovery_code_hash": "recovery-hash",
+        },
+    )
+
+    await service.create_profile("copied", profile_config)
+
+    created = create_conf.await_args.kwargs["config"]
+    dashboard = created["dashboard"]
+    assert dashboard["jwt_secret"] == ""
+    assert dashboard["password"] == ""
+    assert dashboard["pbkdf2_password"] == ""
+    assert dashboard["totp"] == {
+        "enable": False,
+        "secret": "",
+        "recovery_code_hash": "",
+    }
+
+
+def test_profile_schema_returns_detached_redacted_default_config():
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={}),
+        SimpleNamespace(),
+        SimpleNamespace(),
+        SimpleNamespace(),
+    )
+
+    schema = service.get_profile_schema()
+
+    assert schema["config"] is not config_service.DEFAULT_CONFIG
+    assert schema["config"] == config_service.DEFAULT_CONFIG
+    schema["config"]["dashboard"]["host"] = "0.0.0.0"
+    assert config_service.DEFAULT_CONFIG["dashboard"]["host"] == "127.0.0.1"

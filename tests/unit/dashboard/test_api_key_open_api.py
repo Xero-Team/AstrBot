@@ -18,6 +18,7 @@ from astrbot.core.utils.auth_password import hash_dashboard_password
 from astrbot.dashboard.api import open_api as open_api_routes
 from astrbot.dashboard.responses import ok
 from astrbot.dashboard.server import AstrBotDashboard
+from astrbot.dashboard.services import config_service
 from astrbot.dashboard.services.api_key_service import ApiKeyService
 from astrbot.dashboard.services.auth_service import DASHBOARD_JWT_COOKIE_NAME
 from tests.fixtures.helpers import create_isolated_runtime_services
@@ -1827,3 +1828,92 @@ async def test_commands_use_the_plugin_scope(
         headers={"X-API-Key": chat_key},
     )
     assert denied.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_config_endpoints_redact_and_protect_dashboard_credentials(
+    test_client: DashboardTestClient,
+    authenticated_header: dict,
+    dashboard_password: str,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+):
+    config_key, _ = await _create_api_key(
+        test_client,
+        authenticated_header,
+        dashboard_password,
+        scopes=["config"],
+        name_prefix="dashboard-config-boundary",
+    )
+    h_api = {"X-API-Key": config_key}
+    cfg_store = core_lifecycle_td.astrbot_config
+    saved_dash = copy.deepcopy(cfg_store["dashboard"])
+    saved_level = cfg_store.get("log_level", "INFO")
+    cfg_store["dashboard"]["totp"] = {
+        "enable": True,
+        "secret": "JBSWY3DPEHPK3PXP",
+        "recovery_code_hash": "pbkdf2_sha256$1$aa$bb",
+    }
+    expected = copy.deepcopy(cfg_store["dashboard"])
+    placeholder = config_service.REDACTED_SECRET_PLACEHOLDER
+
+    async def get_cfg(path: str, headers: dict) -> dict:
+        res = await test_client.get(path, headers=headers)
+        assert res.status_code == 200, path
+        return (await res.get_json())["data"]["config"]
+
+    try:
+        for path in (
+            "/api/v1/system-config",
+            "/api/v1/system-config/schema",
+            "/api/v1/system-config/runtime",
+            "/api/v1/config-profiles/default",
+        ):
+            dash = (await get_cfg(path, h_api))["dashboard"]
+            assert all(
+                dash[k] in ("", placeholder)
+                for k in ("jwt_secret", "password", "pbkdf2_password")
+            )
+            assert dash["totp"]["secret"] in ("", placeholder)
+            assert dash["totp"]["recovery_code_hash"] in ("", placeholder)
+
+        jwt_cfg = await get_cfg("/api/v1/system-config", authenticated_header)
+        assert jwt_cfg["dashboard"]["jwt_secret"] in ("", placeholder)
+        assert jwt_cfg["dashboard"]["totp"]["secret"] in ("", placeholder)
+
+        api_cfg = await get_cfg("/api/v1/system-config", h_api)
+        api_cfg["log_level"] = "DEBUG"
+        res = await test_client.put(
+            "/api/v1/system-config", json=api_cfg, headers=h_api
+        )
+        assert res.status_code == 200
+        assert cfg_store["dashboard"] == expected
+
+        bad_cfg = copy.deepcopy(api_cfg)
+        bad_cfg["dashboard"]["host"] = "0.0.0.0"
+        res = await test_client.put(
+            "/api/v1/system-config", json=bad_cfg, headers=h_api
+        )
+        assert res.status_code == 403
+
+        jwt_cfg = await get_cfg("/api/v1/system-config", authenticated_header)
+        jwt_cfg["dashboard"].update(jwt_secret="x", pbkdf2_password="x", username="x")
+        res = await test_client.put(
+            "/api/v1/system-config", json=jwt_cfg, headers=authenticated_header
+        )
+        assert res.status_code == 403
+        assert cfg_store["dashboard"] == expected
+
+        jwt_cfg = await get_cfg("/api/v1/system-config", authenticated_header)
+        jwt_cfg["dashboard"]["disable_access_log"] = False
+        res = await test_client.put(
+            "/api/v1/system-config", json=jwt_cfg, headers=authenticated_header
+        )
+        assert res.status_code == 200
+        stored_dashboard = cfg_store["dashboard"]
+        for key in config_service._PRESERVED_DASHBOARD_STATE_KEYS:
+            assert stored_dashboard.get(key) == expected.get(key)
+        assert stored_dashboard["disable_access_log"] is False
+    finally:
+        cfg_store["dashboard"] = saved_dash
+        cfg_store["log_level"] = saved_level
+        cfg_store.save_config()

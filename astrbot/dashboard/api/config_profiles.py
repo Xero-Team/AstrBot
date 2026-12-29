@@ -27,6 +27,11 @@ async def require_config_scope(request: Request) -> AuthContext:
     return await require_scope(request, "config", authorize_action=False)
 
 
+def _can_edit_dashboard_config(auth: AuthContext) -> bool:
+    """Return whether an authenticated caller may modify dashboard settings."""
+    return auth.via != "api_key"
+
+
 async def get_service(request: Request) -> ConfigProfileService:
     return request.app.state.services.config_profiles
 
@@ -243,6 +248,7 @@ async def update_config_profile(
         subject=auth.subject,
         two_factor_code=request.headers.get("X-2FA-Code"),
         expected_revision=request.headers.get("X-Config-Revision"),
+        allow_dashboard_edit=_can_edit_dashboard_config(auth),
     )
     return ok({"revision": revision} if revision else {}, message="保存成功~")
 
@@ -324,6 +330,7 @@ async def update_system_config(
         subject=auth.subject,
         two_factor_code=request.headers.get("X-2FA-Code"),
         expected_revision=request.headers.get("X-Config-Revision"),
+        allow_dashboard_edit=_can_edit_dashboard_config(auth),
     )
     return ok({"revision": revision} if revision else {}, message="保存成功~")
 

@@ -11,7 +11,7 @@ from astrbot.core.knowledge_base._kb_helper_cleaning import (
     RateLimiter,
     repair_and_translate_chunk_with_retry,
 )
-from astrbot.core.platform.astr_message_event import current_message_event
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.provider.sources.openai_chat_completions_source import (
     ProviderOpenAIChatCompletions,
 )

@@ -55,6 +55,7 @@ from astrbot.core.utils.task_utils import create_tracked_task
 from astrbot.core.utils.trace import TraceSpan
 
 from .astrbot_message import AstrBotMessage, Group
+from .current_event import current_message_event
 from .message_session import MessageSession
 from .platform_metadata import PlatformMetadata
 from .route_identity import PlatformRouteIdentity
@@ -80,9 +81,6 @@ streaming_response_event: ContextVar[AstrMessageEvent | None] = ContextVar(
 )
 # Interrupted streaming submissions stay readable by the response stage.
 STREAMING_DELIVERY_ATTEMPTS_EXTRA = "streaming_delivery_attempts"
-current_message_event: ContextVar[AstrMessageEvent | None] = ContextVar(
-    "current_message_event", default=None
-)
 
 
 @contextmanager

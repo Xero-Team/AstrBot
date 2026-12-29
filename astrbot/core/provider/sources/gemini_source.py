@@ -21,7 +21,7 @@ from astrbot.core.agent.tool import ToolSet
 from astrbot.core.exceptions import EmptyModelOutputError
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.message_event_result import MessageChain
-from astrbot.core.platform.astr_message_event import current_message_event
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.provider.headers import (
     DEFAULT_USER_AGENT,
     build_conversation_headers,

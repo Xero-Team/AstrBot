@@ -7,7 +7,7 @@ from astrbot.builtin_stars.astrbot.i18n import MESSAGES as ASTRBOT_MESSAGES
 from astrbot.builtin_stars.builtin_commands.commands.help import HelpCommand
 from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.i18n import CORE_MESSAGES, get_config_locale, translate
-from astrbot.core.platform.astr_message_event import current_message_event
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter

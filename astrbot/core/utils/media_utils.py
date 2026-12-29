@@ -1000,7 +1000,7 @@ class MediaResolver:
         the file name (``base64://`` payloads and suffix-less CDN URLs carry no
         usable extension).
         """
-        from astrbot.core.platform.astr_message_event import current_message_event
+        from astrbot.core.platform.current_event import current_message_event
 
         event = current_message_event.get()
         source = self.media_ref

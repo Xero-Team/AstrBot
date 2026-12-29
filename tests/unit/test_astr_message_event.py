@@ -24,11 +24,11 @@ from astrbot.core.message.message_event_result import (
 from astrbot.core.pipeline.respond.stage import RespondStage
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
-    current_message_event,
     event_context,
     streaming_response_event,
 )
 from astrbot.core.platform.astrbot_message import AstrBotMessage, Group, MessageMember
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 

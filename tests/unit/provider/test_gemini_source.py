@@ -19,7 +19,7 @@ from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunne
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.conversation_models import Conversation
 from astrbot.core.exceptions import EmptyModelOutputError
-from astrbot.core.platform.astr_message_event import current_message_event
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.provider.sources.gemini_source import ProviderGoogleGenAI
 
 

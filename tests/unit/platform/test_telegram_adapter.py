@@ -3413,42 +3413,46 @@ async def test_telegram_run_rebuilds_fresh_application_after_recreate_init_failu
     app_three.start.assert_awaited()
 
 
-def _telegram_bare_adapter():
+def _telegram_role_adapter():
     TelegramPlatformAdapter = _load_telegram_adapter()
-    adapter = TelegramPlatformAdapter.__new__(TelegramPlatformAdapter)
-    adapter.config = {"id": "telegram-test"}
-    adapter.client = SimpleNamespace()
-    return adapter
+    queue: asyncio.Queue = asyncio.Queue()
+    adapter = TelegramPlatformAdapter(make_platform_config("telegram"), {}, queue)
+    adapter.client = MockTelegramBuilder.create_bot()
+    return adapter, queue
 
 
-def _telegram_message(*, chat_type: str, status: str | None = None):
-    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
-    from astrbot.core.platform.message_type import MessageType
-
-    message = AstrBotMessage()
-    message.type = (
-        MessageType.FRIEND_MESSAGE
-        if chat_type == "private"
-        else MessageType.GROUP_MESSAGE
+def _telegram_group_update(
+    *,
+    chat_id: int = -1001,
+    user_id: int = 42,
+    chat_type: str = "supergroup",
+    update_id: int = 1,
+) -> Update:
+    if chat_type == "private":
+        chat = {"id": chat_id, "type": "private"}
+    else:
+        chat = {"id": chat_id, "type": chat_type, "title": "Group"}
+    return _real_contract_update(
+        update_id=update_id,
+        chat=chat,
+        message_thread_id=None,
+        is_topic_message=False,
+        **{"from": {"id": user_id, "first_name": "Tester", "is_bot": False}},
     )
-    message.group_id = None if chat_type == "private" else "-1001"
-    message.session_id = "1001" if chat_type == "private" else "-1001"
-    message.sender = MessageMember("42", "tester")
-    message.message_str = "hello"
-    message.message = []
-    update = SimpleNamespace(
-        message=SimpleNamespace(chat=SimpleNamespace(type=chat_type)),
-        chat_member=None,
-        my_chat_member=None,
-    )
-    if status is not None:
-        update.chat_member = SimpleNamespace(
-            new_chat_member=SimpleNamespace(status=status)
-        )
-    message.raw_message = update
-    return message
 
 
+def _member_with_status(status: str) -> SimpleNamespace:
+    return SimpleNamespace(status=SimpleNamespace(value=status))
+
+
+async def _handle_update(adapter, queue, update: Update):
+    message = await adapter.convert_message(update, _build_context())
+    assert message is not None
+    await adapter.handle_msg(message)
+    return queue.get_nowait()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "expected"),
     [
@@ -3457,23 +3461,91 @@ def _telegram_message(*, chat_type: str, status: str | None = None):
         ("member", "member"),
         ("restricted", "member"),
         ("kicked", "unknown"),
-        (None, "unknown"),
     ],
 )
-def test_telegram_group_status_maps_or_stays_unknown(status, expected):
-    event = _telegram_bare_adapter().create_event(
-        _telegram_message(chat_type="group", status=status)
+async def test_telegram_group_role_resolves_via_get_chat_member(status, expected):
+    adapter, queue = _telegram_role_adapter()
+    adapter.client.get_chat_member.return_value = _member_with_status(status)
+
+    event = await _handle_update(adapter, queue, _telegram_group_update())
+
+    adapter.client.get_chat_member.assert_awaited_once_with(
+        chat_id=-1001,
+        user_id=42,
     )
     assert event.platform_member_role == expected
     assert event.platform_role_source == "adapter"
 
 
-def test_telegram_private_chat_does_not_promote_creator_status():
-    event = _telegram_bare_adapter().create_event(
-        _telegram_message(chat_type="private", status="creator")
+@pytest.mark.asyncio
+async def test_telegram_private_chat_skips_member_role_lookup():
+    adapter, queue = _telegram_role_adapter()
+    adapter.client.get_chat_member.return_value = _member_with_status("creator")
+
+    event = await _handle_update(
+        adapter,
+        queue,
+        _telegram_group_update(chat_id=99, user_id=99, chat_type="private"),
     )
+
+    adapter.client.get_chat_member.assert_not_awaited()
     assert event.platform_member_role == "member"
     assert event.platform_role_source == "none"
+
+
+@pytest.mark.asyncio
+async def test_telegram_group_role_falls_back_to_unknown_on_api_failure():
+    adapter, queue = _telegram_role_adapter()
+    adapter.client.get_chat_member.side_effect = RuntimeError("member lookup failed")
+
+    event = await _handle_update(adapter, queue, _telegram_group_update())
+
+    assert event.platform_member_role == "unknown"
+    assert event.platform_role_source == "adapter"
+
+
+@pytest.mark.asyncio
+async def test_telegram_group_role_lookup_propagates_cancellation():
+    adapter, queue = _telegram_role_adapter()
+    adapter.client.get_chat_member.side_effect = asyncio.CancelledError()
+    message = await adapter.convert_message(_telegram_group_update(), _build_context())
+    assert message is not None
+
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.handle_msg(message)
+
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_telegram_group_role_lookup_is_cached_and_bounded(monkeypatch):
+    adapter, queue = _telegram_role_adapter()
+    monkeypatch.setattr(adapter, "_MEMBER_ROLE_CACHE_MAX_SIZE", 2)
+    adapter.client.get_chat_member.side_effect = [
+        _member_with_status("administrator"),
+        _member_with_status("member"),
+        _member_with_status("creator"),
+    ]
+
+    first = await _handle_update(
+        adapter, queue, _telegram_group_update(user_id=42, update_id=1)
+    )
+    cached = await _handle_update(
+        adapter, queue, _telegram_group_update(user_id=42, update_id=2)
+    )
+    assert first.platform_member_role == "admin"
+    assert cached.platform_member_role == "admin"
+    assert adapter.client.get_chat_member.await_count == 1
+
+    await _handle_update(
+        adapter, queue, _telegram_group_update(user_id=43, update_id=3)
+    )
+    await _handle_update(
+        adapter, queue, _telegram_group_update(user_id=44, update_id=4)
+    )
+
+    assert adapter.client.get_chat_member.await_count == 3
+    assert list(adapter._member_roles) == [(-1001, 43), (-1001, 44)]
 
 
 @pytest.mark.asyncio
@@ -3482,9 +3554,10 @@ async def test_telegram_group_admin_role_stays_in_current_session(tmp_path):
     from astrbot.core.db.sqlite import SQLiteDatabase
     from tests.fixtures.auth import assert_platform_role_stays_in_session
 
-    event = _telegram_bare_adapter().create_event(
-        _telegram_message(chat_type="group", status="administrator")
-    )
+    adapter, queue = _telegram_role_adapter()
+    adapter.client.get_chat_member.return_value = _member_with_status("administrator")
+    event = await _handle_update(adapter, queue, _telegram_group_update())
+    assert event.platform_member_role == "admin"
     db = SQLiteDatabase(str(tmp_path / "telegram-auth.db"))
     await db.initialize()
     service = AuthorizationService(db)

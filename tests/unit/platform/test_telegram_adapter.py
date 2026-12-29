@@ -2977,8 +2977,14 @@ async def test_telegram_streaming_edit_continues_after_markdown_failure(error):
         yield MessageChain([Comp.Plain("!" * 4096 + "tail")])
 
     with (
-        patch(module + ".BadRequest", BadRequest),
-        patch(module + ".telegramify_markdown.markdownify", return_value="formatted"),
+        patch(
+            module + ".telegramify_markdown.convert",
+            return_value=("text", [object()]),
+        ),
+        patch(
+            module + ".telegramify_markdown.entities_to_markdownv2",
+            return_value="formatted",
+        ),
     ):
         result = await event._send_streaming_edit(
             "123", None, {"chat_id": "123"}, generator()
@@ -3004,14 +3010,161 @@ async def test_telegram_streaming_edit_propagates_markdown_cancellation():
     async def generator():
         yield MessageChain([Comp.Plain("hello!")])
 
+    module = "astrbot.core.platform.sources.telegram.tg_event"
     with (
         patch(
-            "astrbot.core.platform.sources.telegram.tg_event.telegramify_markdown.markdownify",
+            module + ".telegramify_markdown.convert",
+            return_value=("hello!", [object()]),
+        ),
+        patch(
+            module + ".telegramify_markdown.entities_to_markdownv2",
             return_value="formatted",
         ),
         pytest.raises(asyncio.CancelledError),
     ):
         await event._send_streaming_edit("123", None, {"chat_id": "123"}, generator())
+
+
+@pytest.mark.asyncio
+async def test_telegram_group_stream_keeps_text_across_message_limits():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    module = "astrbot.core.platform.sources.telegram.tg_event"
+    limit = TelegramPlatformEvent.MAX_MESSAGE_LENGTH
+    payload = {"chat_id": "-100123", "message_thread_id": "42"}
+    messages: dict[int, str] = {}
+    destinations: list[dict] = []
+
+    async def send_message(*, text, **kwargs):
+        if not text.strip():
+            raise ValueError("empty message")
+        if len(text) > limit:
+            raise ValueError("message too long")
+        destinations.append(kwargs)
+        message_id = len(messages) + 1
+        messages[message_id] = text
+        return SimpleNamespace(message_id=message_id)
+
+    async def edit_message_text(*, text, message_id, **kwargs):
+        if len(text) > limit:
+            raise ValueError("message too long")
+        messages[message_id] = text
+
+    client = SimpleNamespace(
+        send_message=send_message,
+        edit_message_text=edit_message_text,
+        send_chat_action=AsyncMock(),
+    )
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+
+    async def stream(parts):
+        for text in parts:
+            yield MessageChain([Comp.Plain(text)])
+
+    parts = ["intro", "x" * (limit - 6) + "😀  " + "y" * limit, "tail"]
+    with patch(module + ".telegramify_markdown.convert", return_value=("", [])):
+        await event._send_streaming_edit("-100123", "42", payload.copy(), stream(parts))
+    assert messages[1].endswith("😀")
+    assert "".join(messages.values()) == "".join(parts)
+    assert destinations == [payload] * 3
+
+    messages.clear()
+    with patch(module + ".telegramify_markdown.convert", return_value=("", [])):
+        await event._send_streaming_edit(
+            "-100123", "42", payload.copy(), stream(["a" * (limit - 1) + "Z", "\n"])
+        )
+    assert messages == {1: "a" * (limit - 1) + "Z"}
+
+
+@pytest.mark.asyncio
+async def test_telegram_group_stream_preserves_raw_html():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    module = "astrbot.core.platform.sources.telegram.tg_event"
+    client = MockTelegramBuilder.create_bot()
+    client.send_message.return_value = SimpleNamespace(message_id=100)
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    event._ensure_typing = AsyncMock()
+    html = "**a**\n\n<pre>some code here</pre>"
+
+    async def generator():
+        yield MessageChain([Comp.Plain(html)])
+
+    with (
+        patch(
+            module + ".telegramify_markdown.convert",
+            return_value=("a\n\nsome code here", [object()]),
+        ) as convert,
+        patch(module + ".telegramify_markdown.entities_to_markdownv2") as markdown,
+    ):
+        result = await event._send_streaming_edit(
+            "123", None, {"chat_id": "123"}, generator()
+        )
+
+    assert result.status == "accepted"
+    client.send_message.assert_awaited_once_with(text=html, chat_id="123")
+    client.edit_message_text.assert_not_awaited()
+    convert.assert_called_once_with(html)
+    markdown.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_telegram_group_streams_are_serialized_per_destination():
+    TelegramPlatformAdapter = _load_telegram_adapter()
+    adapter = TelegramPlatformAdapter(
+        make_platform_config(
+            "telegram",
+            telegram_delivery_global_interval=0,
+            telegram_delivery_chat_interval=0,
+        ),
+        {},
+        asyncio.Queue(),
+    )
+    client = MockTelegramBuilder.create_bot()
+    client.send_message.return_value = SimpleNamespace(message_id=100)
+    adapter.client = client
+    first_message = await adapter.convert_message(
+        _build_real_topic_update(
+            chat_type="supergroup",
+            chat_id=-100123,
+            message_thread_id=42,
+            is_forum=True,
+        ),
+        _build_context(),
+    )
+    second_message = await adapter.convert_message(
+        _build_real_topic_update(
+            chat_type="supergroup",
+            chat_id=-100123,
+            message_thread_id=42,
+            is_forum=True,
+            text="second",
+        ),
+        _build_context(),
+    )
+    assert first_message is not None and second_message is not None
+    order: list[str] = []
+    release = asyncio.Event()
+
+    def stream(label: str):
+        async def generator():
+            order.append(f"{label}:start")
+            yield MessageChain([Comp.Plain(label)])
+            await release.wait()
+            order.append(f"{label}:end")
+
+        return generator()
+
+    first = adapter.create_event(first_message)
+    second = adapter.create_event(second_message)
+    first_task = asyncio.create_task(first.send_streaming(stream("A")))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    second_task = asyncio.create_task(second.send_streaming(stream("B")))
+    await asyncio.sleep(0)
+    assert "A:start" in order
+    assert "B:start" not in order
+    release.set()
+    await asyncio.gather(first_task, second_task)
+    assert order == ["A:start", "A:end", "B:start", "B:end"]
 
 
 @pytest.mark.asyncio
@@ -4478,7 +4631,12 @@ async def test_telegram_business_streaming_preserves_identity_on_media_and_edits
     event = adapter.create_event(message)
     with patch.dict(
         event.send_streaming.__globals__,
-        {"telegramify_markdown": SimpleNamespace(markdownify=lambda text: text + "!")},
+        {
+            "telegramify_markdown": SimpleNamespace(
+                convert=lambda text: (text, [object()]),
+                entities_to_markdownv2=lambda plain, entities: plain + "!",
+            )
+        },
     ):
         await event.send_streaming(generator())
     adapter.client.send_message_draft.assert_not_awaited()

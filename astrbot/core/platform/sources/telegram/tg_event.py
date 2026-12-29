@@ -32,17 +32,44 @@ from astrbot.core.platform import AstrBotMessage, Group, MessageType, PlatformMe
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
+from astrbot.core.utils.session_lock import SessionLockManager
 
 from .rate_limit import COALESCED, LimitedTelegramClient, TelegramDeliveryLimiter
 
 DraftSendOutcome = Literal["sent", "bad_request", "failed", "skipped"]
 TelegramClient = ExtBot | LimitedTelegramClient
+_group_stream_locks = SessionLockManager()
+_HTML_TAG_PATTERN = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*\b[^>]*>")
 
 
 def _is_draft_content_bad_request(error: BadRequest) -> bool:
     """Return whether a draft request can succeed after removing Markdown."""
     message = str(error).casefold()
     return "parse entities" in message or "message is too long" in message
+
+
+def _render_streaming_markdown(text: str, limit: int) -> str | None:
+    """Return a MarkdownV2 rendering that keeps raw HTML and stays in *limit*."""
+    core = text.strip()
+    if not core:
+        return None
+    try:
+        plain, entities = telegramify_markdown.convert(core)
+        if not entities:
+            return None
+        if any(tag not in plain for tag in _HTML_TAG_PATTERN.findall(core)):
+            return None
+        rendered = text.replace(
+            core,
+            telegramify_markdown.entities_to_markdownv2(plain, entities),
+            1,
+        )
+    except Exception as exc:
+        logger.warning("Telegram Markdown conversion failed: %s", safe_error("", exc))
+        return None
+    if rendered == text or len(rendered) > limit:
+        return None
+    return rendered
 
 
 def normalize_telegram_thread_id[ThreadId: (str, int)](
@@ -898,9 +925,13 @@ class TelegramPlatformEvent(AstrMessageEvent):
             )
         else:
             logger.info("[Telegram] Streaming through send/edit messages")
-            return await self._send_streaming_edit(
-                user_name, message_thread_id, payload, generator
-            )
+            # One stream per bot and destination; group IDs include the topic.
+            destination = self.get_group_id() or self.route_identity.target_id
+            key = f"{self.get_platform_id()}:{destination}"
+            async with _group_stream_locks.acquire_lock(key):
+                return await self._send_streaming_edit(
+                    user_name, message_thread_id, payload, generator
+                )
 
         return await super().send_streaming(generator, use_fallback)
 
@@ -1098,29 +1129,27 @@ class TelegramPlatformEvent(AstrMessageEvent):
         async def finalize_segment() -> bool:
             """Persist the active raw segment before opening another message."""
             nonlocal current_content, delta, message_id
-            if not delta:
+            if not delta.strip():
+                delta = ""
                 return True
             if not await update_message(delta, final=True):
                 return False
-            try:
-                markdown_text = telegramify_markdown.markdownify(delta)
-                if (
-                    markdown_text != delta
-                    and len(markdown_text) <= self.MAX_MESSAGE_LENGTH
-                ):
+            rendered = _render_streaming_markdown(delta, self.MAX_MESSAGE_LENGTH)
+            if rendered is not None:
+                try:
                     await self._client.edit_message_text(
-                        text=markdown_text,
+                        text=rendered,
                         message_id=message_id,
                         parse_mode="MarkdownV2",
                         **edit_payload,
                     )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "Telegram streaming Markdown finalization failed: %s",
-                    safe_error("", exc),
-                )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "Telegram streaming Markdown finalization failed: %s",
+                        safe_error("", exc),
+                    )
             current_content = ""
             delta = ""
             message_id = None
@@ -1144,7 +1173,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 chain, payload, user_name, message_thread_id, _append_text
             )
 
-            while len(delta) >= self.MAX_MESSAGE_LENGTH:
+            while len(delta) > self.MAX_MESSAGE_LENGTH:
                 overflow = delta[self.MAX_MESSAGE_LENGTH :]
                 delta = delta[: self.MAX_MESSAGE_LENGTH]
                 if not await finalize_segment():
@@ -1159,7 +1188,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     delivery_failed = True
                     break
                 delta = overflow
-            if not delivery_failed and delta:
+            if not delivery_failed and delta.strip() and delta != current_content:
                 current_time = asyncio.get_running_loop().time()
                 time_since_last_edit = current_time - last_edit_time
                 if message_id is None or time_since_last_edit >= throttle_interval:

@@ -185,7 +185,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
     ) -> list[str]:
         """按 Telegram 限制切分文本后逐段发送。"""
         message_ids: list[str] = []
-        for chunk in cls._split_message(text):
+        for chunk in (c for c in cls._split_message(text) if c.strip()):
             if not use_markdown:
                 result = await client.send_message(text=chunk, **cast(Any, payload))
             else:
@@ -425,11 +425,16 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     if mention_prefix_text
                     else component.text
                 )
+                if not text.strip():
+                    index += 1
+                    continue
                 ids = await cls._send_text_chunks(
                     client, text, payload, use_markdown=use_markdown
                 )
                 message_ids.extend(ids)
-                message_count += len(ids) or len(cls._split_message(text))
+                message_count += len(ids) or len(
+                    [chunk for chunk in cls._split_message(text) if chunk.strip()]
+                )
                 mention_prefix_text = ""
             elif isinstance(component, Image):
                 run: list[Image] = []

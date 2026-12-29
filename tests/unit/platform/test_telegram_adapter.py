@@ -4757,3 +4757,43 @@ async def test_adapter_rebuilds_pool_and_receives_update(monkeypatch):
             await asyncio.wait_for(task, timeout=5)
     assert len(polling_requests) == 2
     assert all(client.is_closed for client in clients)
+
+
+@pytest.mark.asyncio
+async def test_telegram_preserves_mention_on_whitespace_only_text():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+
+    await TelegramPlatformEvent.send_with_client(
+        client,
+        MessageChain([Comp.Mention(target="alice", name="alice"), Comp.Plain("  ")]),
+        "123456",
+    )
+
+    client.send_message.assert_awaited_once()
+    assert client.send_message.await_args.kwargs["text"].strip() == "@alice"
+
+
+@pytest.mark.asyncio
+async def test_telegram_skips_blank_plain_and_whitespace_chunks():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    limit = TelegramPlatformEvent.MAX_MESSAGE_LENGTH
+    body = "A" * (limit + 10)
+
+    result = await TelegramPlatformEvent.send_with_client(
+        client,
+        MessageChain(
+            [
+                Comp.Plain("  "),
+                Comp.Plain(body),
+                Comp.Plain(" " * 4),
+            ]
+        ),
+        "123456",
+    )
+
+    sent = [call.kwargs["text"] for call in client.send_message.await_args_list]
+    assert sent == [body[:limit], body[limit:]]
+    assert "reply_markup" not in client.send_message.await_args.kwargs
+    assert result.message_count == 2

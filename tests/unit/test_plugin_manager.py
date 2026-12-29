@@ -939,8 +939,10 @@ def test_bind_plugin_handlers_is_idempotent(
 
 
 def _build_load_mock(events):
-    async def mock_load(specified_dir_name=None, ignore_version_check=False):
-        del ignore_version_check
+    async def mock_load(
+        specified_dir_name=None, ignore_version_check=False, *, specified_reserved=None
+    ):
+        del ignore_version_check, specified_reserved
         events.append(("load", specified_dir_name or TEST_PLUGIN_DIR))
         return True, ""
 
@@ -1491,6 +1493,128 @@ async def test_install_plugin_from_file_restores_previous_files_on_reload_failur
     metadata = yaml.safe_load((local_updator / "metadata.yaml").read_text())
     assert metadata["version"] == "1.0.0"
     assert reload_plugin.await_count == 2
+
+
+@pytest.fixture
+def discovery_plugins(plugin_manager_pm, monkeypatch, tmp_path):
+    """Isolate both plugin roots and let tests change access between scans."""
+    pm = plugin_manager_pm
+    reserved_path = str(tmp_path / "reserved")
+    pm.loader._reserved_plugin_path = reserved_path
+    pm.lifecycle._reserved_plugin_path = reserved_path
+    _use_memory_preferences(pm, monkeypatch)
+    store = Path(pm.loader._plugin_store_path)
+    monkeypatch.syspath_prepend(str(store.parents[1]))
+    errors: dict[Path, type[OSError]] = {}
+
+    def check_access(method):
+        def checked(path, *args, **kwargs):
+            if path in errors:
+                # Discovery must identify the failing path even if the OS omits it.
+                raise errors[path]("Access denied")
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "stat", check_access(Path.stat))
+    monkeypatch.setattr(Path, "lstat", check_access(Path.lstat))
+    monkeypatch.setattr(Path, "iterdir", check_access(Path.iterdir))
+    _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)
+    yield pm, store, errors
+    _clear_module_cache()
+    _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
+async def test_rescan_expires_only_stale_plugin_discovery_failures(discovery_plugins):
+    pm, store, errors = discovery_plugins
+    builtin = Path(pm.loader._reserved_plugin_path) / "builtin"
+    for directory in (store / "first", store / "second", builtin):
+        directory.mkdir(parents=True)
+        errors[directory / "main.py"] = PermissionError
+    pm.loader._failed_plugins["unrelated"] = {"error": "Import failed"}
+    assert not (await pm.lifecycle.load())[0]
+    assert set(pm.loader._failed_plugins) == {"first", "second", "builtin", "unrelated"}
+    assert (
+        str(store / "second" / "main.py")
+        in pm.loader._failed_plugins["second"]["error"]
+    )
+
+    errors.clear()
+    success, error = await pm.lifecycle.reload_failed_plugin("first")
+    assert not success and "first" in error and "PermissionError" not in error
+    assert set(pm.loader._failed_plugins) == {"second", "builtin", "unrelated"}
+
+    # Losing access to the root or a single directory must preserve only known failures.
+    errors[store / "first"] = PermissionError
+    for path in (store, store / "second"):
+        errors[path] = PermissionError
+        success, error = await pm.lifecycle.load()
+        assert not success and str(path) in error
+        assert set(pm.loader._failed_plugins) == {"second", "unrelated"}
+        success, error = await pm.lifecycle.reload_failed_plugin("second")
+        assert not success and "PermissionError" in error
+        assert "second" in pm.loader._failed_plugins
+        if path == store / "second":
+            with pytest.raises(Exception, match="Access denied"):
+                await pm.lifecycle.uninstall_failed_plugin("second")
+            assert "second" in pm.loader._failed_plugins
+        del errors[path]
+
+    errors.clear()
+    assert await pm.lifecycle.load() == (True, None)
+    assert pm.loader._failed_plugins == {"unrelated": {"error": "Import failed"}}
+    assert "PermissionError" not in pm.loader.failure_info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reserved", [False, True])
+async def test_plugin_discovery_failure_is_isolated_and_retryable(
+    discovery_plugins, reserved
+):
+    pm, store, errors = discovery_plugins
+    (store / "empty").mkdir()
+    (store / "notes.txt").touch()
+    errors[store / "notes.txt"] = OSError
+    healthy = store / TEST_PLUGIN_DIR
+    blocked = store / "broken_plugin"
+    target = "data.plugins.broken_plugin.main"
+    if reserved:
+        # Retrying a built-in must leave the same-named user plugin untouched.
+        blocked = Path(pm.loader._reserved_plugin_path) / healthy.name
+        target = f"astrbot.builtin_stars.{blocked.name}.main"
+        await pm.loader._preferences.global_put("inactivated_plugins", [target])
+    for directory, name in (
+        (healthy, healthy.name),
+        (blocked, "broken_plugin"),
+    ):
+        directory.mkdir(parents=True)
+        (directory / "metadata.yaml").write_text(
+            f'name: {name}\nauthor: Test\nversion: "1.0.0"\ndesc: Retry test\n',
+            encoding="utf-8",
+        )
+        (directory / "main.py").write_text(
+            "from astrbot.api.star import Star\nclass Main(Star): pass\n",
+            encoding="utf-8",
+        )
+    errors[blocked / "main.py"] = PermissionError
+    success, error = await pm.lifecycle.load()
+    assert not success and "PermissionError" in error
+    assert set(pm.loader._failed_plugins) == {blocked.name}
+    user_path = f"data.plugins.{healthy.name}.main"
+    user = pm.catalog.runtime_catalogs.plugins.get_by_module(user_path)
+    assert user is not None
+    assert not (await pm.lifecycle.reload_failed_plugin(blocked.name))[0]
+    message = pm.loader._failed_plugins[blocked.name]["error"]
+    assert "PermissionError" in message and str(blocked / "main.py") in message
+
+    errors.clear()
+    assert await pm.lifecycle.reload_failed_plugin(blocked.name) == (True, None)
+    assert pm.catalog.runtime_catalogs.plugins.get_by_module(user_path) is user
+    target_metadata = pm.catalog.runtime_catalogs.plugins.get_by_module(target)
+    assert target_metadata is not None
+    assert target_metadata.reserved is reserved
+    assert not pm.loader._failed_plugins
 
 
 @pytest.mark.asyncio
@@ -2937,6 +3061,16 @@ async def test_uninstall_plugin_handles_disabled_plugin_with_plugin_id(
 
     assert len(cleanup_calls) == 1
     assert cleanup_calls[0]["plugin_id"] == "mock_author/mock_name"
+
+
+@pytest.mark.asyncio
+async def test_uninstall_failed_plugin_rejects_nested_path(plugin_manager_pm):
+    pm = plugin_manager_pm
+    name = "other_plugin/nested"
+    pm.loader._failed_plugins[name] = {"error": "Import failed"}
+    with pytest.raises(ValueError):
+        await pm.lifecycle.uninstall_failed_plugin(name)
+    assert name in pm.loader._failed_plugins
 
 
 @pytest.mark.asyncio

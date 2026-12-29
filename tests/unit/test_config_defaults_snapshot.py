@@ -6,7 +6,9 @@ groups, provider/platform templates, and config items in declaration order.
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 from pathlib import Path
 
 from astrbot.core.config import default as config_default
@@ -18,6 +20,17 @@ from astrbot.core.config.agent_runner import (
 SNAPSHOT_PATH = (
     Path(__file__).resolve().parent / "fixtures" / "config_defaults_snapshot.json"
 )
+
+
+def _normalized_surface() -> dict[str, object]:
+    surface = _assembled_surface()
+    default_config = copy.deepcopy(surface["default_config"])
+    assert isinstance(default_config, dict)
+    knowledge_base = default_config["knowledge_base"]
+    assert isinstance(knowledge_base, dict)
+    knowledge_base["vector_store"] = "<platform-default>"
+    surface["default_config"] = default_config
+    return surface
 
 
 def _assembled_surface() -> dict[str, object]:
@@ -44,9 +57,14 @@ def _canonical(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
+def test_vector_store_default_follows_platform():
+    expected = "exact" if os.name == "nt" else "faiss"
+    assert config_default.DEFAULT_CONFIG["knowledge_base"]["vector_store"] == expected
+
+
 def test_assembled_config_defaults_match_snapshot():
     expected = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    assembled = _assembled_surface()
+    assembled = _normalized_surface()
 
     assert assembled.keys() == expected.keys()
     for section, value in assembled.items():

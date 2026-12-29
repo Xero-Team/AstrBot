@@ -20,6 +20,7 @@ const testState = vi.hoisted(() => ({
   botDeleteMock: vi.fn(),
   botSetEnabledMock: vi.fn(),
   fileTokenUrlMock: vi.fn(),
+  unsavedDialogResponseMock: vi.fn(async () => true),
 }));
 
 vi.mock('vue-router', async () => {
@@ -94,7 +95,7 @@ vi.mock('@/utils/confirmDialog', () => ({
 
 vi.mock('@/components/config/UnsavedChangesConfirmDialog.vue', () => ({
   default: {
-    methods: { open: async () => true },
+    methods: { open: async () => testState.unsavedDialogResponseMock() },
     template: '<div class="unsaved-changes-dialog-stub"></div>',
   },
 }));
@@ -167,6 +168,7 @@ function hasCriticalRuntimeWarning(calls: unknown[][]) {
 describe('page smoke tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    testState.unsavedDialogResponseMock.mockResolvedValue(true);
 
     testState.configProfileListMock.mockResolvedValue({
       data: {
@@ -363,6 +365,66 @@ describe('page smoke tests', () => {
     expect(vm.config_data.btw).toEqual({ enabled: true });
     expect(wrapper.text()).toContain('This profile changed elsewhere');
     expect(testState.systemConfigGetMock).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('ignores a stale failed save after discarding and switching profiles', async () => {
+    testState.configProfileListMock.mockResolvedValue({
+      data: {
+        data: {
+          info_list: [
+            { id: 'default', name: 'Default Config' },
+            { id: 'second', name: 'Second Config' },
+          ],
+        },
+      },
+    });
+    testState.configProfileGetMock.mockImplementation((id: string) =>
+      Promise.resolve({
+        data: {
+          status: 'ok',
+          data: {
+            revision: id === 'second' ? 's1' : 'r1',
+            config: { provider: { model: id } },
+            metadata: {},
+          },
+        },
+      }),
+    );
+    let rejectUpdate: (reason?: unknown) => void = () => {};
+    testState.configProfileUpdateMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectUpdate = reject;
+        }),
+    );
+    testState.unsavedDialogResponseMock.mockResolvedValueOnce(false);
+
+    const wrapper = mountWithVuetify(ConfigPage);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      config_data: Record<string, unknown>;
+      selectedConfigID: string | null;
+      save_message: string;
+      save_message_snack: boolean;
+      onConfigSelect: (value: string) => Promise<void>;
+    };
+    vm.config_data.btw = { enabled: true };
+    await wrapper
+      .get('button[aria-label="Save Configuration"]')
+      .trigger('click');
+    await flushPromises();
+    expect(testState.configProfileUpdateMock).toHaveBeenCalledOnce();
+
+    await vm.onConfigSelect('second');
+    await flushPromises();
+    rejectUpdate(new Error('stale save failed'));
+    await flushPromises();
+
+    expect(vm.selectedConfigID).toBe('second');
+    expect((vm.config_data.provider as { model: string }).model).toBe('second');
+    expect(vm.save_message_snack).toBe(false);
+    expect(vm.save_message).not.toContain('Failed to save configuration');
     wrapper.unmount();
   });
 

@@ -916,8 +916,8 @@ async function saveAstrbotConfig(
   ) {
     return { success: false };
   }
+  const sequence = loadSequence;
   try {
-    const sequence = loadSequence;
     const confId = postData.conf_id || 'default';
     const requestHeaders = {
       ...headers,
@@ -983,6 +983,9 @@ async function saveAstrbotConfig(
     showSnack(res.data.message || messages.value.saveError, 'error');
     return { success: false };
   } catch {
+    if (sequence !== loadSequence) {
+      return { success: false };
+    }
     showSnack(messages.value.saveError, 'error');
     return { success: false };
   }

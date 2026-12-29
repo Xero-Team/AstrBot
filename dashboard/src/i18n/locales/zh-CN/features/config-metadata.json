@@ -464,7 +464,7 @@
           },
           "close": "关闭",
           "windowsSetupHint": "请保存配置并重启 AstrBot；如出现管理员授权提示，请允许以完成沙盒初始化。",
-          "isolationUnavailableNotice": "{reason}「工作区」的文件读写限制仍生效，但工作区代码执行与联网限制暂不可用。如需隔离执行，请配置本地隔离环境后重启 AstrBot，或改用第三方沙箱环境。",
+          "isolationUnavailableNotice": "{reason}「工作区」的文件读写限制仍生效，但工作区代码执行与联网限制暂不可用。如需隔离执行，请配置本地隔离环境后重启 AstrBot。",
           "errorDetails": "查看诊断详情",
           "setupHint": {
             "missing": "安装 {dependency} 以获得完整的本地隔离功能。",

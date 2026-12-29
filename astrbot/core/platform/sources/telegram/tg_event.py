@@ -48,6 +48,11 @@ def _is_draft_content_bad_request(error: BadRequest) -> bool:
     return "parse entities" in message or "message is too long" in message
 
 
+def _is_message_not_modified_bad_request(error: BadRequest) -> bool:
+    """Return whether an edit failed only because the content is unchanged."""
+    return "message is not modified" in str(error).casefold()
+
+
 def _render_streaming_markdown(text: str, limit: int) -> str | None:
     """Return a MarkdownV2 rendering that keeps raw HTML and stays in *limit*."""
     core = text.strip()
@@ -1083,13 +1088,18 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     )
                     message_id = message.message_id
                 elif current_content != text:
-                    result = await self._client.edit_message_text(
-                        text=text,
-                        message_id=message_id,
-                        **edit_payload,
-                    )
-                    if result is COALESCED:
-                        return True
+                    try:
+                        result = await self._client.edit_message_text(
+                            text=text,
+                            message_id=message_id,
+                            **edit_payload,
+                        )
+                    except BadRequest as exc:
+                        if not _is_message_not_modified_bad_request(exc):
+                            raise
+                    else:
+                        if result is COALESCED:
+                            return True
                 current_content = text
             except asyncio.CancelledError:
                 raise

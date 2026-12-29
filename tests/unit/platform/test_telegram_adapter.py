@@ -45,6 +45,7 @@ from astrbot.core.platform.contracts.telegram import (
 )
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.sources.telegram.rate_limit import TelegramDeliveryLimiter
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.star import PluginRegistry, StarMetadata
@@ -2954,6 +2955,64 @@ async def test_telegram_streaming_edit_retains_prefix_on_intermediate_failure():
         ("accepted", "hello"),
         ("failed", " world"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_edit_treats_not_modified_retry_as_accepted():
+    event_type = _load_telegram_platform_event()
+    module = "astrbot.core.platform.sources.telegram.tg_event"
+    client = MockTelegramBuilder.create_bot()
+    client.send_message.return_value = SimpleNamespace(message_id=100)
+    attempts = 0
+
+    async def edit_message_text(**_kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise TimedOut()
+        if attempts == 2:
+            raise BadRequest("Message is not modified")
+
+    client.edit_message_text.side_effect = edit_message_text
+    limiter = TelegramDeliveryLimiter(
+        global_interval=0.0,
+        chat_interval=0.0,
+        max_retries=2,
+        retry_budget=5.0,
+        sleep=lambda _delay: asyncio.sleep(0),
+    )
+    event = event_type("msg", MagicMock(), MagicMock(), "session", client, limiter)
+    event._ensure_typing = AsyncMock()
+    clock = SimpleNamespace(time=lambda: next(ticks))
+    ticks = iter(range(10, 100))
+
+    async def generator():
+        yield MessageChain([Comp.Plain("hello")])
+        yield MessageChain([Comp.Plain(" world")])
+        yield MessageChain([Comp.Plain(" again")])
+
+    with (
+        patch(
+            module + ".asyncio.get_running_loop",
+            return_value=clock,
+        ),
+        patch(
+            module + ".telegramify_markdown.convert",
+            return_value=("hello world again", []),
+        ),
+    ):
+        result = await event._send_streaming_edit(
+            "123", None, {"chat_id": "123"}, generator()
+        )
+
+    assert attempts == 3
+    assert client.edit_message_text.await_args_list[0].kwargs["text"] == "hello world"
+    assert (
+        client.edit_message_text.await_args_list[-1].kwargs["text"]
+        == "hello world again"
+    )
+    assert result.status == "accepted"
+    assert [a.semantic_text for a in result.delivery_attempts] == ["hello world again"]
 
 
 @pytest.mark.asyncio

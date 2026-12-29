@@ -65,18 +65,17 @@ class Main(star.Star):
             if not p_settings.get("empty_mention_waiting", True):
                 return
 
-            is_command_prefix_only = (
-                isinstance(messages[0], Comp.Plain)
-                and messages[0].text.strip() in command_prefixes
-            )
-            if not is_command_prefix_only:
+            first_message = messages[0]
+            if not isinstance(first_message, Comp.Plain):
+                return
+            bare_prefix = first_message.text.strip()
+            if bare_prefix not in command_prefixes:
                 return
 
             access = llm_access_from_config(cfg)
             mode = access.private if event.is_private_chat() else access.group
             if mode == "off":
                 return
-            bare_prefix = messages[0].text.strip()
             # A bare command prefix only greets when the active LLM access
             # policy admits it; in prefix mode it must also be an LLM prefix.
             wake_prefix_matches = (

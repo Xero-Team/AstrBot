@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import MarkdownIt from 'markdown-it';
-import DOMPurify from 'dompurify';
 import { useModuleI18n } from '@/i18n/composables';
+import SanitizedHtml from '@/components/shared/SanitizedHtml.vue';
+import { sanitizeHtml } from '@/utils/sanitize';
 
 const PREVIEW_PAGE_SIZE = 30;
 
@@ -108,50 +109,8 @@ function imageUrlFromContentItem(item: unknown): string | null {
   return imageUrl.url;
 }
 
-const markdownSanitizeOptions = {
-  ALLOWED_TAGS: [
-    'h1',
-    'h2',
-    'h3',
-    'h4',
-    'h5',
-    'h6',
-    'p',
-    'br',
-    'hr',
-    'ul',
-    'ol',
-    'li',
-    'blockquote',
-    'pre',
-    'code',
-    'a',
-    'img',
-    'table',
-    'thead',
-    'tbody',
-    'tr',
-    'th',
-    'td',
-    'strong',
-    'em',
-    'del',
-    's',
-  ],
-  ALLOWED_ATTR: [
-    'href',
-    'src',
-    'alt',
-    'title',
-    'align',
-    'target',
-    'rel',
-    'referrerpolicy',
-  ],
-};
-
 function renderTextHtml(text: string): string {
-  return DOMPurify.sanitize(markdown.render(text), markdownSanitizeOptions);
+  return sanitizeHtml(markdown.render(text), 'conversationPreview');
 }
 
 function roleLabel(role: string): string {
@@ -377,13 +336,12 @@ const records = computed(() =>
             tm('status.emptyContent')
           }}</span>
           <template v-for="(part, partIndex) in record.parts" :key="partIndex">
-            <!-- eslint-disable vue/no-v-html -- part.html is sanitized by DOMPurify. -->
-            <div
+            <SanitizedHtml
               v-if="part.kind === 'text' && markdownEnabled"
               class="record-markdown"
-              v-html="part.html"
+              :html="part.html"
+              profile="conversationPreview"
             />
-            <!-- eslint-enable vue/no-v-html -->
             <pre v-else-if="part.kind === 'text'" class="record-text">{{
               part.text
             }}</pre>

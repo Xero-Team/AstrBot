@@ -8,11 +8,12 @@ import {
   watch,
 } from 'vue';
 import axios from 'axios';
-import DOMPurify from 'dompurify';
 import MarkdownIt from 'markdown-it';
 import defaultPluginIcon from '/favicon.svg';
 import { pluginApi } from '@/api/v1';
 import { useI18n } from '@/i18n/composables';
+import SanitizedHtml from '@/components/shared/SanitizedHtml.vue';
+import { sanitizeHtml } from '@/utils/sanitize';
 import { safeHttpUrl, safeHttpsUrl } from '@/utils/safeUrl';
 import type { PluginMarketCategory } from '@/types/extensions';
 import { usePluginI18n } from '@/utils/pluginI18n';
@@ -112,41 +113,6 @@ const markdown = new MarkdownIt({
 });
 
 markdown.enable(['table', 'strikethrough']);
-
-const MARKDOWN_SANITIZE_OPTIONS = {
-  ALLOWED_TAGS: [
-    'h1',
-    'h2',
-    'h3',
-    'h4',
-    'h5',
-    'h6',
-    'p',
-    'br',
-    'hr',
-    'ul',
-    'ol',
-    'li',
-    'blockquote',
-    'pre',
-    'code',
-    'a',
-    'img',
-    'table',
-    'thead',
-    'tbody',
-    'tr',
-    'th',
-    'td',
-    'strong',
-    'em',
-    'del',
-    's',
-    'div',
-    'span',
-  ],
-  ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'target', 'rel', 'align'],
-};
 
 const readmeLoading = ref(false);
 const readmeError = ref('');
@@ -745,7 +711,7 @@ const renderMarkdown = (source: unknown) => {
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'");
   const rawHtml = markdown.render(normalizedSource);
-  const cleanHtml = DOMPurify.sanitize(rawHtml, MARKDOWN_SANITIZE_OPTIONS);
+  const cleanHtml = sanitizeHtml(rawHtml, 'markdown');
   const container = document.createElement('div');
   container.innerHTML = cleanHtml;
 
@@ -1336,14 +1302,13 @@ onBeforeUnmount(() => {
           <div v-else-if="readmeEmpty" class="text-medium-emphasis">
             {{ tm('detail.docsEmpty') }}
           </div>
-          <!-- eslint-disable vue/no-v-html -- rendered content is sanitized by DOMPurify. -->
-          <div
+          <SanitizedHtml
             v-else
             class="docs-markdown"
-            v-html="renderedReadme"
+            :html="renderedReadme"
+            profile="markdownAnchors"
             @click="handleDocsClick"
-          ></div>
-          <!-- eslint-enable vue/no-v-html -->
+          />
         </v-card-text>
       </v-card>
     </section>
@@ -1363,14 +1328,13 @@ onBeforeUnmount(() => {
           <div v-else-if="changelogEmpty" class="text-medium-emphasis">
             {{ tm('detail.changelogEmpty') }}
           </div>
-          <!-- eslint-disable vue/no-v-html -- rendered content is sanitized by DOMPurify. -->
-          <div
+          <SanitizedHtml
             v-else
             class="docs-markdown"
-            v-html="renderedChangelog"
+            :html="renderedChangelog"
+            profile="markdownAnchors"
             @click="handleDocsClick"
-          ></div>
-          <!-- eslint-enable vue/no-v-html -->
+          />
         </v-card-text>
       </v-card>
     </section>

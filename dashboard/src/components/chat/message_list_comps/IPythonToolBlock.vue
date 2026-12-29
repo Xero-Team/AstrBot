@@ -3,13 +3,12 @@
     <div v-if="displayExpanded" class="py-3 animate-fade-in">
       <!-- Code Section -->
       <div class="code-section">
-        <!-- eslint-disable vue/no-v-html -- DOMPurify sanitizes the Shiki output. -->
-        <div
+        <SanitizedHtml
           v-if="shikiReady && code"
           class="code-highlighted"
-          v-html="highlightedCode"
-        ></div>
-        <!-- eslint-enable vue/no-v-html -->
+          :html="highlightedCode"
+          profile="shiki"
+        />
         <pre v-else class="code-fallback" :class="{ 'dark-theme': isDark }">{{
           code || 'No code available'
         }}</pre>
@@ -29,8 +28,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, type PropType } from 'vue';
 import type * as Shiki from '@/utils/shiki';
-import DOMPurify from 'dompurify';
 import { useModuleI18n } from '@/i18n/composables';
+import SanitizedHtml from '@/components/shared/SanitizedHtml.vue';
 
 const props = defineProps({
   toolCall: {
@@ -91,18 +90,15 @@ const highlightedCode = computed(() => {
     return '';
   }
   try {
-    const html = shiki.renderShikiCode(
+    return shiki.renderShikiCode(
       shikiHighlighter.value,
       code.value,
       'python',
       props.isDark ? 'dark' : 'light',
     );
-    return DOMPurify.sanitize(html);
   } catch (err) {
     console.error('Failed to highlight code:', err);
-    return DOMPurify.sanitize(
-      `<pre><code>${shiki.escapeHtml(code.value)}</code></pre>`,
-    );
+    return `<pre><code>${shiki.escapeHtml(code.value)}</code></pre>`;
   }
 });
 

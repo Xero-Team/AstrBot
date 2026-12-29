@@ -221,6 +221,15 @@ export default tseslint.config(
     },
   },
   {
+    // SanitizedHtml.vue is the single raw-HTML render path in dashboard/src. It
+    // runs DOMPurify with the named profiles from src/utils/sanitize.ts before
+    // rendering, so it is the only file allowed to bind v-html.
+    files: ['src/components/shared/SanitizedHtml.vue'],
+    rules: {
+      'vue/no-v-html': 'off',
+    },
+  },
+  {
     // SonarJS/import-x smell rules. Entries turned off here do not fit the
     // codebase's established conventions; each has a documented reason and
     // should be revisited if the underlying pattern changes. The rules that

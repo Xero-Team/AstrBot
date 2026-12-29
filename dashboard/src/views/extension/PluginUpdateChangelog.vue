@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import DOMPurify from 'dompurify';
 import MarkdownIt from 'markdown-it';
 import { useModuleI18n } from '@/i18n/composables';
+import SanitizedHtml from '@/components/shared/SanitizedHtml.vue';
+import { sanitizeHtml } from '@/utils/sanitize';
 
 const props = defineProps<{
   url: string;
@@ -14,41 +15,6 @@ const emit = defineEmits<{
 
 const { tm } = useModuleI18n('features/extension');
 const markdown = new MarkdownIt({ linkify: true });
-
-const MARKDOWN_SANITIZE_OPTIONS = {
-  ALLOWED_TAGS: [
-    'h1',
-    'h2',
-    'h3',
-    'h4',
-    'h5',
-    'h6',
-    'p',
-    'br',
-    'hr',
-    'ul',
-    'ol',
-    'li',
-    'blockquote',
-    'pre',
-    'code',
-    'a',
-    'img',
-    'table',
-    'thead',
-    'tbody',
-    'tr',
-    'th',
-    'td',
-    'strong',
-    'em',
-    'del',
-    's',
-    'div',
-    'span',
-  ],
-  ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'target', 'rel', 'align'],
-};
 
 const attempt = ref(0);
 const status = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
@@ -94,10 +60,7 @@ watch(
       if (!active) return;
 
       const container = document.createElement('div');
-      container.innerHTML = DOMPurify.sanitize(
-        markdown.render(text),
-        MARKDOWN_SANITIZE_OPTIONS,
-      );
+      container.innerHTML = sanitizeHtml(markdown.render(text), 'markdown');
       for (const element of container.querySelectorAll('a[href], img[src]')) {
         const isLink = element.tagName === 'A';
         const attribute = isLink ? 'href' : 'src';
@@ -151,13 +114,12 @@ watch(
         {{ tm('dialogs.update.retryChangelog') }}
       </v-btn>
     </v-alert>
-    <!-- eslint-disable vue/no-v-html -- rendered content is sanitized by DOMPurify. -->
-    <div
+    <SanitizedHtml
       v-else-if="status === 'ready'"
       class="update-changelog__body"
-      v-html="content"
-    ></div>
-    <!-- eslint-enable vue/no-v-html -->
+      :html="content"
+      profile="markdown"
+    />
   </div>
 </template>
 

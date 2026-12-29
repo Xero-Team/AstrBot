@@ -4654,7 +4654,7 @@ CONFIG_METADATA_3 = {
                     },
                     "platform_settings.empty_mention_waiting": {
                         "description": "只打指令前缀是否触发等待",
-                        "hint": "当发送一条只有指令前缀的消息时，是否在接下来的 1 分钟内保持唤醒状态等待用户的第二条消息。",
+                        "hint": "当发送一条只有指令前缀的消息时，是否在接下来的 1 分钟内保持唤醒状态等待用户的第二条消息。单独的前缀不会当成空提示词发给模型；llm_access 为 off 时不等待也不请求模型，为 prefix 时只有该前缀同时命中 llm_access.prefixes 才会发送礼貌询问，为 open 时不做前缀检查直接问候。",
                         "type": "bool",
                         "collapsed": True,
                     },

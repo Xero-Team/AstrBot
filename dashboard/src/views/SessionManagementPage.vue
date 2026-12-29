@@ -1168,7 +1168,7 @@ async function saveProviderConfig() {
           sessionApi.upsertRule({
             umo: selectedUmo.value!.umo,
             rule_key: ruleKey,
-            rule_value: toRuleValue(value),
+            rule_value: value,
           }),
         );
       } else if (getProviderRule(editingRules.value, type)) {

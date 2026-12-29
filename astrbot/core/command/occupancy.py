@@ -4,7 +4,11 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from .catalog import CommandCatalogRegistration, CommandGroupRegistration
+from .catalog import (
+    CommandCatalog,
+    CommandCatalogRegistration,
+    CommandGroupRegistration,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +22,7 @@ class OccupancyConflict:
 LLM_PREFIX_OCCUPIED = "llm_prefix_occupied"
 
 
-def collect_command_roots(catalog) -> dict[str, str]:
+def collect_command_roots(catalog: CommandCatalog) -> dict[str, str]:
     """Map command-root tokens to one occupying handler id.
 
     Args:
@@ -41,10 +45,10 @@ def collect_command_roots(catalog) -> dict[str, str]:
 def llm_prefix_conflict(
     prefixes: list[str] | tuple[str, ...],
     command_prefixes: list[str] | tuple[str, ...],
-    command_roots: dict[str, str],
+    command_roots: Mapping[str, str],
     *,
     config_id: str,
-) -> dict | None:
+) -> dict[str, str] | None:
     """Return a conflict payload when an LLM prefix occupies a command root.
 
     Args:

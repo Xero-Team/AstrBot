@@ -203,6 +203,14 @@ export const LIMITED_SHIKI_SUPPORTED_LANGUAGES = new Set<string>([
 
 const CANONICAL_LANGUAGE_IDS = Object.keys(LIMITED_SHIKI_LANGUAGE_LOADERS);
 
+function normalizeLanguageToken(value: unknown): string {
+  const firstWord =
+    String(value || '')
+      .trim()
+      .split(/\s+/, 1)[0] ?? '';
+  return (firstWord.split(':', 1)[0] ?? '').toLowerCase();
+}
+
 export function isFenceLanguageSettled(
   node:
     | {
@@ -214,11 +222,7 @@ export function isFenceLanguageSettled(
     | undefined,
 ): boolean {
   if (!node?.loading) return true;
-  const language = String(node.language || '')
-    .trim()
-    .split(/\s+/, 1)[0]
-    .split(':', 1)[0]
-    .toLowerCase();
+  const language = normalizeLanguageToken(node.language);
   if (!language) return true;
   if (String(node.code || '').length > 0) return true;
   const canonical = normalizeLimitedShikiLanguage(language);
@@ -276,15 +280,11 @@ async function uniqueThemes(
 }
 
 export function normalizeLimitedShikiLanguage(language: unknown): string {
-  const normalized = String(language || 'text')
-    .trim()
-    .split(/\s+/, 1)[0]
-    .split(':', 1)[0]
-    .toLowerCase();
+  const normalized = normalizeLanguageToken(language);
 
   if (!normalized) return 'text';
   if (normalized in LIMITED_SHIKI_LANGUAGE_ALIASES) {
-    return LIMITED_SHIKI_LANGUAGE_ALIASES[normalized];
+    return LIMITED_SHIKI_LANGUAGE_ALIASES[normalized] ?? normalized;
   }
 
   return LIMITED_SHIKI_SUPPORTED_LANGUAGES.has(normalized)
@@ -299,6 +299,12 @@ function normalizeCodeOptions<T extends NormalizableCodeOptions>(
     ...options,
     lang: normalizeLimitedShikiLanguage(options.lang),
   };
+}
+
+function normalizeCodeOptionsFor<
+  TMethod extends (code: string, options: never) => unknown,
+>(_method: TMethod, options: NormalizableCodeOptions): Parameters<TMethod>[1] {
+  return normalizeCodeOptions(options) as Parameters<TMethod>[1];
 }
 
 function isBuiltInLanguage(language: string) {
@@ -369,28 +375,13 @@ function wrapLimitedHighlighter(highlighter: Highlighter) {
   return {
     ...highlighter,
     codeToHast(code: string, options: NormalizableCodeOptions) {
-      return codeToHast(
-        code,
-        normalizeCodeOptions(options) as unknown as Parameters<
-          typeof codeToHast
-        >[1],
-      );
+      return codeToHast(code, normalizeCodeOptionsFor(codeToHast, options));
     },
     codeToHtml(code: string, options: NormalizableCodeOptions) {
-      return codeToHtml(
-        code,
-        normalizeCodeOptions(options) as unknown as Parameters<
-          typeof codeToHtml
-        >[1],
-      );
+      return codeToHtml(code, normalizeCodeOptionsFor(codeToHtml, options));
     },
     codeToTokens(code: string, options: NormalizableCodeOptions) {
-      return codeToTokens(
-        code,
-        normalizeCodeOptions(options) as unknown as Parameters<
-          typeof codeToTokens
-        >[1],
-      );
+      return codeToTokens(code, normalizeCodeOptionsFor(codeToTokens, options));
     },
     ensureLanguage(language: unknown) {
       return loadLangIntoHighlighter(highlighter, language);

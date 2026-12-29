@@ -314,8 +314,6 @@ interface LegacyProviderConfig {
   [key: string]: unknown;
 }
 
-type ProviderDialogOptions = Parameters<typeof useProviderModelConfigDialog>[0];
-
 const { tm } = useModuleI18n('features/provider');
 const providerTm = tm as (
   key: string,
@@ -417,7 +415,7 @@ const {
   saveEditedProvider,
 } = useProviderModelConfigDialog({
   selectedProviderSource,
-  configSchema: configSchema as ProviderDialogOptions['configSchema'],
+  configSchema,
   buildModelProviderConfig,
   modelAlreadyConfigured,
   loadConfig,

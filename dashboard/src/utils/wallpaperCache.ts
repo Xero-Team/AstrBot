@@ -72,7 +72,10 @@ export async function pruneWallpaperCache(
           /\/appearance\/wallpapers\/([0-9a-f]{32})(?::(?:still))?$/.exec(
             pathname,
           );
-        if (match && !valid.has(match[1])) await cache.delete(request);
+        const wallpaperId = match?.[1];
+        if (wallpaperId && !valid.has(wallpaperId)) {
+          await cache.delete(request);
+        }
       }),
     );
   } catch {

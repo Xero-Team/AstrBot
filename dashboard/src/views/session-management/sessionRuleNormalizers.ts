@@ -185,9 +185,9 @@ export function normalizeSessionKbConfig(raw: unknown): SessionKbConfig {
 }
 
 export function toRuleValue(
-  value: string | SessionServiceConfig | SessionPluginConfig | SessionKbConfig,
+  value: SessionServiceConfig | SessionPluginConfig | SessionKbConfig,
 ): DynamicConfig {
-  return value as unknown as DynamicConfig;
+  return value;
 }
 
 export function normalizeRuleSet(

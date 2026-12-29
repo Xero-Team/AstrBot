@@ -545,7 +545,7 @@ export function useMessages(options: UseMessagesOptions) {
     }
     const content = cloneContentWithEditedText(record, editedText);
     const response = await chatApi.updateMessage(sessionId, record.id, {
-      content: content as unknown as Record<string, unknown>,
+      content: { ...content },
     });
     const payload = response.data?.data || {};
     const updated = payload.message

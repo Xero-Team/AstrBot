@@ -383,6 +383,7 @@ import {
   isNativePolicy,
   requiresSandbox,
 } from '@/utils/localPermissionRules';
+import { logger } from '@/utils/logger';
 
 export const localPermissionDefaults: Record<
   'member' | 'admin',
@@ -590,7 +591,7 @@ onMounted(async () => {
     const response = await statsApi.version();
     runtime.value = response.data?.data?.runtime ?? null;
   } catch (error) {
-    console.warn('Failed to load runtime information:', error);
+    logger.warn('Failed to load runtime information:', error);
   } finally {
     runtimeLoading.value = false;
   }

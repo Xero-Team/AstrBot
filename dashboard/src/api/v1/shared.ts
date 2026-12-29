@@ -20,7 +20,7 @@ export type * from '../generated/openapi-v1';
 export type V1Response<T> = Promise<AxiosResponse<ApiEnvelope<T>>>;
 
 export function typed<T>(response: Promise<unknown>): V1Response<T> {
-  return response as unknown as V1Response<T>;
+  return response as V1Response<T>;
 }
 
 export function generatedOptions<T extends Record<string, unknown>>(
@@ -36,10 +36,25 @@ export function generatedQuery<T extends object>(
   return params as (T & Record<string, unknown>) | undefined;
 }
 
+export function isFormData(value: unknown): value is FormData {
+  return typeof FormData !== 'undefined' && value instanceof FormData;
+}
+
+export function formDataUploadFile(
+  formData: FormData,
+  field = 'file',
+): Blob | File {
+  const value = formData.get(field);
+  if (!(value instanceof Blob)) {
+    throw new Error(`Missing upload file field: ${field}`);
+  }
+  return value;
+}
+
 export function generatedFormData(
   formData: FormData | Record<string, unknown>,
-): FormData | Record<string, unknown> {
-  if (typeof FormData !== 'undefined' && formData instanceof FormData) {
+): Record<string, unknown> {
+  if (isFormData(formData)) {
     const body: Record<string, unknown> = {};
     formData.forEach((value, key) => {
       const existing = body[key];

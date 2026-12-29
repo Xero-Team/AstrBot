@@ -1,9 +1,10 @@
 import type { Locale } from '@/i18n/types';
 
 import {
-  generatedFormData,
+  formDataUploadFile,
   generatedOptions,
   generatedQuery,
+  isFormData,
   openApiV1,
   typed,
 } from './shared';
@@ -23,11 +24,16 @@ import type {
 import type { AxiosRequestConfig } from './shared';
 import type { AxiosResponse } from './shared';
 import type {
+  BackupCheckResult,
+  BackupListData,
   BackupListParams,
+  BackupTaskProgress,
   BaseStatsData,
   OpenConfig,
   ProviderTokenStatsData,
   PublicVersionData,
+  StorageCleanupResult,
+  StorageStatus,
   T2iRuntimeStatsData,
   VersionData,
 } from './types';
@@ -73,7 +79,7 @@ export const updatesApi = {
 
 export const backupApi = {
   list(params?: BackupListParams) {
-    return typed<OpenConfig>(
+    return typed<BackupListData>(
       openApiV1.listBackups({ query: generatedQuery(params) }),
     );
   },
@@ -81,28 +87,21 @@ export const backupApi = {
     return typed<OpenConfig>(openApiV1.createBackup({ body: payload }));
   },
   progress(taskId: string) {
-    return typed<OpenConfig>(
+    return typed<BackupTaskProgress>(
       openApiV1.getBackupProgress({ path: { task_id: taskId } }),
     );
   },
   upload(formData: FormData | BackupUploadRequest) {
-    return typed<OpenConfig>(
-      openApiV1.uploadBackup({
-        body: generatedFormData(formData) as unknown as BackupUploadRequest,
-      }),
-    );
+    const body: BackupUploadRequest = isFormData(formData)
+      ? { file: formDataUploadFile(formData) }
+      : formData;
+    return typed<OpenConfig>(openApiV1.uploadBackup({ body }));
   },
   initUpload(payload: BackupUploadInitRequest) {
     return typed<OpenConfig>(openApiV1.initBackupUpload({ body: payload }));
   },
-  uploadChunk(formData: FormData | BackupChunkUploadRequest) {
-    return typed<OpenConfig>(
-      openApiV1.uploadBackupChunk({
-        body: generatedFormData(
-          formData,
-        ) as unknown as BackupChunkUploadRequest,
-      }),
-    );
+  uploadChunk(payload: BackupChunkUploadRequest) {
+    return typed<OpenConfig>(openApiV1.uploadBackupChunk({ body: payload }));
   },
   completeUpload(payload: BackupUploadSessionRequest) {
     return typed<OpenConfig>(openApiV1.completeBackupUpload({ body: payload }));
@@ -114,7 +113,9 @@ export const backupApi = {
     return typed<OpenConfig>(openApiV1.statusBackupUpload({ body: payload }));
   },
   check(filename: string) {
-    return typed<OpenConfig>(openApiV1.checkBackup({ path: { filename } }));
+    return typed<BackupCheckResult>(
+      openApiV1.checkBackup({ path: { filename } }),
+    );
   },
   importBackup(filename: string, confirmed = true) {
     const payload: BackupImportRequest = { confirmed };
@@ -197,10 +198,10 @@ export const statsApi = {
     );
   },
   storage() {
-    return typed<OpenConfig>(openApiV1.getStorageStatus());
+    return typed<StorageStatus>(openApiV1.getStorageStatus());
   },
   cleanupStorage(target: 'logs' | 'cache' | 'traces' | 'all' = 'all') {
-    return typed<OpenConfig>(
+    return typed<StorageCleanupResult>(
       openApiV1.cleanupStorage({
         body: target ? { target } : undefined,
       }),

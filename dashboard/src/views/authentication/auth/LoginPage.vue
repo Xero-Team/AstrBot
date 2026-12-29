@@ -14,6 +14,7 @@ import { useModuleI18n } from '@/i18n/composables';
 import { docsHref } from '@/utils/docsHref';
 import { authApi, publicApi, type PublicVersionData } from '@/api/v1';
 import { getPluginInstallReturnUrl } from '@/utils/pluginInstallLink';
+import { logger } from '@/utils/logger';
 
 const cardVisible = ref(false);
 const router = useRouter();
@@ -155,7 +156,7 @@ onMounted(async () => {
     })
     .catch(() => {
       if (import.meta.env.DEV) {
-        console.warn('Failed to load public versions');
+        logger.warn('Failed to load public versions');
       }
     });
 

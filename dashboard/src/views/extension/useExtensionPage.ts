@@ -29,6 +29,7 @@ import {
 import { stripTrailingSlashes } from '@/utils/text';
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { logger } from '@/utils/logger';
 
 type ExtensionTab = 'installed' | 'market' | 'mcp' | 'skills' | 'components';
 type UploadTab = 'file' | 'url';
@@ -142,7 +143,7 @@ export const useExtensionPage = () => {
         }
       }
     } catch (err) {
-      console.debug('Failed to check command conflicts:', err);
+      logger.debug('Failed to check command conflicts:', err);
     }
   };
   const handleConflictConfirm = () => {
@@ -1228,7 +1229,7 @@ export const useExtensionPage = () => {
     try {
       await getExtensions();
     } catch (error) {
-      console.debug(
+      logger.debug(
         'Failed to refresh extensions after install failure:',
         error,
       );
@@ -1512,7 +1513,7 @@ export const useExtensionPage = () => {
           source.url || null,
         );
       } catch (error) {
-        console.warn('Failed to load plugin source for binding:', error);
+        logger.warn('Failed to load plugin source for binding:', error);
         continue;
       }
 
@@ -1810,7 +1811,7 @@ export const useExtensionPage = () => {
         ? route.query.open_config[0]
         : route.query.open_config;
       if (plugin_name) {
-        console.log(`Opening config for plugin: ${plugin_name}`);
+        logger.log(`Opening config for plugin: ${plugin_name}`);
         void openExtensionConfig(plugin_name);
       }
 

@@ -505,6 +505,7 @@ import {
   collectDroppedKnowledgeBaseFiles,
   collectFilesFromFileList,
 } from '@/utils/knowledgeBaseUploadFiles';
+import { logger } from '@/utils/logger';
 
 const { tm: t } = useModuleI18n('features/knowledge-base/detail');
 const router = useRouter();
@@ -1275,7 +1276,7 @@ const checkTavilyConfig = async () => {
       tavilyConfigStatus.value = 'error';
     }
   } catch (error) {
-    console.warn('Failed to check Tavily key config:', error);
+    logger.warn('Failed to check Tavily key config:', error);
     tavilyConfigStatus.value = 'error';
   }
 };

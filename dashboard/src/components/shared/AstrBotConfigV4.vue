@@ -155,6 +155,13 @@ function getItemPath(key: string): string {
   return props.pathPrefix ? `${props.pathPrefix}.${key}` : key;
 }
 
+function getPluginSetValues(selector: string): string[] {
+  const value = getValueBySelector(props.iterable, selector);
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
+}
+
 function getItemDescription(
   itemKey: string,
   itemMeta?: ConfigItemMeta,
@@ -398,8 +405,7 @@ function shouldShowSection(): boolean {
               </div>
               <div class="d-flex flex-wrap ga-2 mt-2">
                 <v-chip
-                  v-for="plugin in (createSelectorModel(itemKey)
-                    .value as unknown as string[]) || []"
+                  v-for="plugin in getPluginSetValues(itemKey)"
                   :key="plugin"
                   size="small"
                   label
@@ -536,8 +542,7 @@ function shouldShowSection(): boolean {
                   </div>
                   <div class="d-flex flex-wrap ga-2 mt-2">
                     <v-chip
-                      v-for="plugin in (createSelectorModel(itemKey)
-                        .value as unknown as string[]) || []"
+                      v-for="plugin in getPluginSetValues(itemKey)"
                       :key="plugin"
                       size="small"
                       label

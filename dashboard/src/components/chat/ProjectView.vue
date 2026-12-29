@@ -144,6 +144,7 @@ import { chatApi } from '@/api/v1/chat';
 import type { Project } from '@/components/chat/ProjectList.vue';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
 import { formatDate } from '@/utils/text';
+import { logger } from '@/utils/logger';
 
 interface Session {
   session_id: string;
@@ -216,7 +217,7 @@ async function updateHighlightedContent() {
       ),
     );
   } catch (error) {
-    console.warn('Failed to highlight workspace file', error);
+    logger.warn('Failed to highlight workspace file', error);
   }
 }
 

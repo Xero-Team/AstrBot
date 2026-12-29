@@ -106,7 +106,7 @@ function globToRegExp(pattern: string): RegExp {
   let source = '^';
   let index = 0;
   while (index < pattern.length) {
-    const char = pattern[index];
+    const char = pattern.charAt(index);
     index += 1;
     if (char === '*') {
       source += '.*';
@@ -166,16 +166,19 @@ function routePriority(pattern: string): RoutePriority {
   ];
 }
 
+function compareSegmentPriority(
+  a: SegmentPriority,
+  b: SegmentPriority,
+): number {
+  return a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1];
+}
+
 function compareRoutePriority(a: RoutePriority, b: RoutePriority): number {
-  for (let index = 0; index < 3; index += 1) {
-    if (a[index][0] !== b[index][0]) {
-      return a[index][0] - b[index][0];
-    }
-    if (a[index][1] !== b[index][1]) {
-      return a[index][1] - b[index][1];
-    }
-  }
-  return 0;
+  return (
+    compareSegmentPriority(a[0], b[0]) ||
+    compareSegmentPriority(a[1], b[1]) ||
+    compareSegmentPriority(a[2], b[2])
+  );
 }
 
 function umoPatternMatches(
@@ -187,7 +190,7 @@ function umoPatternMatches(
     return false;
   }
   return parts.every(
-    (part, index) => part === '' || globMatch(target[index], part),
+    (part, index) => part === '' || globMatch(target[index] ?? '', part),
   );
 }
 

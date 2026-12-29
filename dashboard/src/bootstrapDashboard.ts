@@ -7,6 +7,7 @@ import vuetify from './plugins/vuetify';
 import confirmPlugin from './plugins/confirmPlugin';
 import { setupI18n } from './i18n/composables';
 import { applyUserThemeColors } from './design/theme';
+import { logger } from '@/utils/logger';
 
 interface AppLike {
   use(plugin: unknown): AppLike;
@@ -76,7 +77,7 @@ export async function bootstrapDashboard(
 
   try {
     await dependencies.setupI18n();
-    console.log('🌍 新i18n系统初始化完成');
+    logger.log('🌍 新i18n系统初始化完成');
   } catch (error) {
     console.error('❌ 新i18n系统初始化失败:', error);
   }

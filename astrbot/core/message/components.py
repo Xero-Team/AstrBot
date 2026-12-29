@@ -29,7 +29,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
@@ -236,7 +236,7 @@ class Record(DeferredMediaSourceComponent):
     metadata: dict[str, str | int | float | None] | None = None
 
     @staticmethod
-    def fromFileSystem(path, **_):
+    def fromFileSystem(path: str | Path, **_: Any) -> Record:
         file_path = Path(path).resolve(strict=False)
         return Record(file=file_path.as_uri(), path=str(file_path), **_)
 
@@ -387,7 +387,7 @@ class Video(DeferredMediaSourceComponent):
     metadata: dict[str, str | int | float | None] | None = None
 
     @staticmethod
-    def fromFileSystem(path, **_):
+    def fromFileSystem(path: str | Path, **_: Any) -> Video:
         file_path = Path(path).resolve(strict=False)
         return Video(file=file_path.as_uri(), path=str(file_path), **_)
 
@@ -682,7 +682,7 @@ class Image(DeferredMediaSourceComponent):
         raise Exception("not a valid url")
 
     @staticmethod
-    def fromFileSystem(path, **_):
+    def fromFileSystem(path: str | Path, **_: Any) -> Image:
         file_path = Path(path).resolve(strict=False)
         return Image(file=file_path.as_uri(), path=str(file_path), **_)
 
@@ -895,7 +895,7 @@ def bind_file_service(
 
 class Json(BaseMessageComponent):
     type: ComponentType = ComponentType.Json
-    data: dict
+    data: dict[str, Any]
 
     def __init__(self, data: str | dict, **_) -> None:
         if isinstance(data, str):

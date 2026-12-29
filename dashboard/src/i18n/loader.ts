@@ -1,4 +1,5 @@
 import type { Locale } from './types';
+import { logger } from '@/utils/logger';
 
 /**
  * Dynamic I18n Loader
@@ -95,7 +96,7 @@ export class I18nLoader {
 
     const moduleInfo = this.moduleRegistry.get(moduleName);
     if (!moduleInfo) {
-      console.warn(`模块 ${moduleName} 未注册`);
+      logger.warn(`模块 ${moduleName} 未注册`);
       return {};
     }
 
@@ -242,7 +243,7 @@ export class I18nLoader {
 
       if (current[finalKey] && pathRegistry.has(fullPath)) {
         const existingModule = pathRegistry.get(fullPath);
-        console.warn(
+        logger.warn(
           `⚠️ I18n模块路径冲突: "${fullPath}" 已被模块 "${existingModule}" 占用，模块 "${moduleName}" 可能会覆盖部分键值`,
         );
       }

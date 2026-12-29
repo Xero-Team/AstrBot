@@ -217,6 +217,7 @@ quality-sync:
 
 quality-pyright: quality-sync
 	uv run pyright --project pyrightconfig.quality.json
+	uv run pyright --project pyrightconfig.strict-pilot.json
 
 quality-bandit: quality-sync
 	PYTHONIOENCODING=utf-8 uv run bandit -ll -ii -r $(QUALITY_SECURITY_TARGETS) -c pyproject.toml

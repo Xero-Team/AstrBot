@@ -25,6 +25,19 @@ interface AuthSessionData {
   change_pwd_hint?: boolean;
 }
 
+function toAuthSessionData(value: unknown): AuthSessionData {
+  const source: Record<string, unknown> =
+    value && typeof value === 'object'
+      ? (value as Record<string, unknown>)
+      : {};
+  return {
+    username: typeof source.username === 'string' ? source.username : '',
+    token: typeof source.token === 'string' ? source.token : '',
+    password_upgrade_required: Boolean(source.password_upgrade_required),
+    change_pwd_hint: Boolean(source.change_pwd_hint),
+  };
+}
+
 interface SystemConfigPayload {
   config?: {
     platform?: unknown[];
@@ -134,9 +147,7 @@ export const useAuthStore = defineStore('auth', {
           }
         }
 
-        await this.finishAuthenticatedSession(
-          res.data.data as unknown as AuthSessionData,
-        );
+        await this.finishAuthenticatedSession(toAuthSessionData(res.data.data));
       } catch (error) {
         const typedError = error as {
           response?: {
@@ -171,9 +182,7 @@ export const useAuthStore = defineStore('auth', {
           throw new Error(String(res.data.message || ''));
         }
 
-        await this.finishAuthenticatedSession(
-          res.data.data as unknown as AuthSessionData,
-        );
+        await this.finishAuthenticatedSession(toAuthSessionData(res.data.data));
       } catch (error) {
         throw error instanceof Error ? error : new Error(String(error));
       }

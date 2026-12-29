@@ -1,6 +1,7 @@
 import type {
   DynamicConfig,
   PluginSourceRequest,
+  SessionRuleRequest,
 } from '../generated/openapi-v1';
 import type { AgentStats, ChatContent } from '@/domain/chat';
 import type { CommandItem } from '@/domain/commands';
@@ -705,6 +706,86 @@ export interface BackupListParams {
   page_size?: number;
 }
 
+export interface BackupProgress {
+  current: number;
+  total: number;
+  message: string;
+}
+
+export interface BackupListItem {
+  filename: string;
+  size: number;
+  created_at: number;
+  type: string;
+  astrbot_version: string;
+}
+
+export interface BackupListData {
+  items?: BackupListItem[];
+  total?: number;
+  page?: number;
+  page_size?: number;
+}
+
+export interface BackupExportResult {
+  filename: string;
+  path?: string;
+  size?: number;
+}
+
+export interface BackupSummary {
+  tables?: string[];
+  has_knowledge_bases?: boolean;
+  has_config?: boolean;
+  directories?: string[];
+}
+
+export interface BackupCheckResult {
+  valid: boolean;
+  can_import: boolean;
+  version_status: string;
+  backup_version: string;
+  current_version: string;
+  backup_time: string;
+  confirm_message?: string;
+  warnings?: string[];
+  error?: string;
+  backup_summary?: BackupSummary;
+}
+
+export interface BackupTaskProgress {
+  status: string;
+  progress?: BackupProgress;
+  result?: BackupExportResult | null;
+  error?: string | null;
+}
+
+export interface StorageEntry {
+  size_bytes: number;
+  file_count: number;
+  path: string;
+  exists: boolean;
+}
+
+export interface StorageStatus {
+  logs: StorageEntry;
+  cache: StorageEntry;
+  traces: StorageEntry;
+  total_bytes: number;
+}
+
+export interface StorageCleanupResult {
+  target: string;
+  results: Record<string, unknown>;
+  removed_bytes: number;
+  processed_files: number;
+  deleted_files: number;
+  truncated_files: number;
+  failed_files: number;
+  removed_traces: number;
+  status: StorageStatus;
+}
+
 export interface SessionListParams {
   page?: number;
   page_size?: number;
@@ -719,6 +800,15 @@ export interface SessionRuleListParams {
   search?: string;
   target_type?: 'session' | 'sender';
 }
+
+// Provider override rules carry a provider id string while the generated
+// schema models every rule_value as a dynamic config object.
+export type SessionRuleRequestPayload = Omit<
+  SessionRuleRequest,
+  'rule_value'
+> & {
+  rule_value?: DynamicConfig | string;
+};
 
 export interface ChatHistoryPageParams {
   page?: number;

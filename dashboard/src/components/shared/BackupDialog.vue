@@ -581,6 +581,12 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import { backupApi } from '@/api/v1';
+import type {
+  BackupCheckResult,
+  BackupExportResult,
+  BackupListItem,
+  BackupProgress,
+} from '@/api/v1/types';
 import { useChunkedUpload } from '@/composables/useChunkedUpload';
 import { useI18n } from '@/i18n/composables';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
@@ -592,53 +598,6 @@ import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 const { t } = useI18n();
 
 const confirmDialog = useConfirmDialog();
-
-interface BackupProgress {
-  current: number;
-  total: number;
-  message: string;
-}
-
-interface BackupListItem {
-  filename: string;
-  size: number;
-  created_at: number;
-  type: string;
-  astrbot_version: string;
-}
-
-interface BackupExportResult {
-  filename: string;
-  path?: string;
-  size?: number;
-}
-
-interface BackupSummary {
-  tables?: string[];
-  has_knowledge_bases?: boolean;
-  has_config?: boolean;
-  directories?: string[];
-}
-
-interface BackupCheckResult {
-  valid: boolean;
-  can_import: boolean;
-  version_status: string;
-  backup_version: string;
-  current_version: string;
-  backup_time: string;
-  confirm_message?: string;
-  warnings?: string[];
-  error?: string;
-  backup_summary?: BackupSummary;
-}
-
-interface BackupTaskProgress {
-  status: string;
-  progress?: BackupProgress;
-  result?: BackupExportResult | null;
-  error?: string | null;
-}
 
 function getRequestErrorMessage(error: unknown, fallback: string): string {
   const err = error as {
@@ -784,7 +743,7 @@ const loadBackupList = async () => {
   try {
     const response = await backupApi.list();
     if (response.data.status === 'ok') {
-      const data = response.data.data as { items?: BackupListItem[] };
+      const data = response.data.data;
       backupList.value = data.items || [];
     }
   } catch (error) {
@@ -821,7 +780,7 @@ const pollExportProgress = async () => {
     const response = await backupApi.progress(exportTaskId.value);
 
     if (response.data.status === 'ok') {
-      const data = response.data.data as unknown as BackupTaskProgress;
+      const data = response.data.data;
 
       if (data.status === 'processing' && data.progress) {
         exportProgress.value = {
@@ -867,7 +826,7 @@ const finishUploadedBackup = async (result: unknown) => {
   if (checkResponse.data.status !== 'ok') {
     throw new Error(checkResponse.data.message as string);
   }
-  const checkData = checkResponse.data.data as unknown as BackupCheckResult;
+  const checkData = checkResponse.data.data;
   checkResult.value = checkData;
   if (!checkData.valid) {
     importStatus.value = 'failed';
@@ -952,7 +911,7 @@ const pollImportProgress = async () => {
     const response = await backupApi.progress(importTaskId.value);
 
     if (response.data.status === 'ok') {
-      const data = response.data.data as unknown as BackupTaskProgress;
+      const data = response.data.data;
 
       if (data.status === 'processing' && data.progress) {
         importProgress.value = {
@@ -1030,7 +989,7 @@ const restoreFromList = async (filename: string) => {
       throw new Error(checkResponse.data.message as string);
     }
 
-    const checkData = checkResponse.data.data as unknown as BackupCheckResult;
+    const checkData = checkResponse.data.data;
     checkResult.value = checkData;
 
     if (!checkData.valid) {

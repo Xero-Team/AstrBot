@@ -13,7 +13,7 @@ interface ProviderSourceRef {
 
 interface ProviderConfigSchema {
   provider?: {
-    items?: Record<string, { invisible?: boolean } & Record<string, unknown>>;
+    items?: Record<string, unknown>;
   };
   [key: string]: unknown;
 }

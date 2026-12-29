@@ -705,6 +705,39 @@ state. Use `git rev-parse upstream/master` when recording the fetched upstream
 head. The append-only decision ledger lives at `upstream-decisions.jsonl` in the
 repository root; never rewrite or delete recorded entries.
 
+## GitHub automation
+
+Repository governance automation lives in `.github/workflows/` and
+`scripts/github/` with `.github/labels.yml`, `.github/label-rules.yml`, and
+`.github/opencode/` as configuration:
+
+- `triage.yml` syncs label definitions and applies deterministic labels via
+  `scripts/github/triage_apply.py`. Maintainer-authored items and items labeled
+  `maintainer` skip triage.
+- `ai-review.yml` gates AI review in `scripts/github/prepare_ai_review.py`,
+  collects bounded untrusted PR context in `collect_pr_context.py`, runs
+  OpenCode with `--yolo` using credentials from the protected `ai-automation`
+  environment, validates the JSONL result in `parse_opencode_result.py`, and
+  publishes one rolling bot comment bound to `Reviewed head: <sha>` plus
+  whitelisted advisory labels in `publish_pr_review.py`. Model jobs are
+  read-only; PR head code is never checked out or executed.
+- `pr-policy.yml` runs `scripts/github/check_pr_policy.py` for title, author
+  note, bilingual docs, OpenAPI, dependency, and current-head AI review checks.
+  It never comments.
+- `upstream-watch.yml` classifies pending upstream commits through
+  `scripts/github/upstream_status.py` using the sync-upstream inspection
+  script, optionally lets OpenCode triage undecided commits in the
+  `ai-automation` environment, and updates the single `Upstream sync tracking`
+  issue and rolling triage comment in `publish_upstream_issue.py`. It never
+  edits `upstream-sync.yaml` or `upstream-decisions.jsonl`, cherry-picks, or
+  opens sync PRs.
+
+Keep workflow actions pinned to full commit SHAs, keep model credentials only in
+the protected `ai-automation` environment, and update
+`tests/unit/test_github_automation.py` when changing rules, gating, publishing,
+or upstream classification. Agent prompts live in `.github/opencode/` and are
+rendered into the OpenCode config at runtime.
+
 ## Releases
 
 Release preparation is a source-management workflow, not proof that versioned

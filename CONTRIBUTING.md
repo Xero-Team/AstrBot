@@ -15,7 +15,11 @@
 
 本 fork 不运营用户支持队列。开发用 Issue（缺陷、功能、任务模板）跟踪代码工作，不是客服。安全漏洞按 [SECURITY.md](SECURITY.md) 私密报告，不要开公开 Issue。AI 使用与合并门槛见 [AI_POLICY.md](AI_POLICY.md)：智能体可以在 `Xero-Team/AstrBot` 开 Issue/PR（`gh` 必须带 `--repo Xero-Team/AstrBot`），但不得合并、推送 `master`、打 tag 或发布；合入需要人类维护者评审加上另一次 AI 辅助评审。未经明确确认，不要开到上游 `AstrBotDevs/AstrBot`。
 
-开发 Issue 使用标签 `bug`、`enhancement`、`task`。长期跟进可加 `no-stale` 或 `waiting-on-review`，以免被 stale 工作流关闭。该工作流只处理带 `bug` 的 Issue，不会自动关闭功能或任务 Issue。
+开发 Issue 使用标签 `bug`、`enhancement`、`task`。长期跟进可加 `no-stale` 或 `waiting-on-review`，以免被 stale 工作流关闭；stale 工作流只处理带 `bug` 的 Issue，并跳过 `no-stale`、`waiting-on-review`、`task` 与 `maintainer`。
+
+标签定义在 `.github/labels.yml`，由 `.github/workflows/triage.yml` 同步并自动分诊：Issue 会补上 `needs: triage`、`area:*`、`ai-authored`；PR 会维护 `size:*`、`area:*`、类型、`risk:*`、`ai-authored` 与 `needs: tests`，当前 head 没有匹配评审评论时会移除 `ai-reviewed`。维护者（`OWNER` / `MEMBER` / `COLLABORATOR`）创建或打上 `maintainer` 标签的 Issue/PR 不参与自动分诊和 stale 处理。
+
+同仓库 PR 会自动获得 OpenCode AI 辅助评审；外部 fork PR 默认不自动评审，维护者添加 `ai-review` 标签或评论一行 `/ai-review` 才触发。评审结果更新在同一条评论里，`Reviewed head: <sha>` 必须对应当前 head 才算有效；策略检查由 `.github/workflows/pr-policy.yml` 执行。上游同步状态由 `.github/workflows/upstream-watch.yml` 跟踪在固定标题的 `Upstream sync tracking` Issue 中，它只做检测与只读分诊，不会自动 cherry-pick 或推进同步游标。详见 [AI_POLICY.md](AI_POLICY.md)。
 
 ### 开发环境
 
@@ -120,8 +124,27 @@ AI-assisted review.
 
 Development Issues use the `bug`, `enhancement`, and `task` labels. Add
 `no-stale` or `waiting-on-review` to keep a long-running Issue open. The stale
-workflow only processes `bug` Issues; it does not auto-close feature or task
-Issues.
+workflow only processes `bug` Issues and skips `no-stale`,
+`waiting-on-review`, `task`, and `maintainer`; it does not auto-close feature
+or task Issues.
+
+Label definitions live in `.github/labels.yml` and are synced by
+`.github/workflows/triage.yml`, which also triages automatically: issues gain
+`needs: triage`, `area:*`, and `ai-authored`; PRs maintain `size:*` and
+`area:*` alongside type, `risk:*`, `ai-authored`, and `needs: tests`, and drop
+`ai-reviewed` when the current head has no matching review comment. Items
+created by a maintainer (`OWNER` / `MEMBER` / `COLLABORATOR`) or labeled
+`maintainer` skip triage and stale automation.
+
+Same-repository PRs receive an automatic OpenCode AI-assisted review. External
+fork PRs are gated by default; a maintainer adds the `ai-review` label or
+comments `/ai-review` to trigger a run. The review updates one comment, and
+`Reviewed head: <sha>` must match the current head to count. Policy checks run
+in `.github/workflows/pr-policy.yml`. Upstream sync state is tracked in the
+fixed-title `Upstream sync tracking` issue by
+`.github/workflows/upstream-watch.yml`, which only detects and posts read-only
+triage; it never cherry-picks or advances the sync cursor. See
+[AI_POLICY.md](AI_POLICY.md).
 
 ### Development Setup
 

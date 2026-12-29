@@ -1,0 +1,119 @@
+# Deterministic triage rules consumed by scripts/github/triage_apply.py.
+# Path patterns use *, **, and ? globs relative to the repository root.
+# Quote label names that contain colons.
+
+size:
+  thresholds:
+    xs: 10
+    s: 50
+    m: 200
+    l: 600
+  excluded_patterns:
+    - 'uv.lock'
+    - 'package-lock.json'
+    - 'dashboard/pnpm-lock.yaml'
+    - 'docs/pnpm-lock.yaml'
+    - 'dashboard/src/api/generated/**'
+    - 'docs/public/openapi.json'
+    - 'astrbot/core/platform/sources/napcat/generated/**'
+
+area:
+  fallback: 'area: backend'
+  fallback_patterns:
+    - 'astrbot/**'
+    - 'main.py'
+    - 'runtime_bootstrap.py'
+  rules:
+    - label: 'area: dashboard'
+      patterns:
+        - 'dashboard/**'
+    - label: 'area: docs'
+      patterns:
+        - 'docs/**'
+        - 'README*.md'
+        - 'changelogs/**'
+    - label: 'area: ci'
+      patterns:
+        - '.github/**'
+        - 'Makefile'
+        - 'scripts/**'
+        - 'pyproject.toml'
+        - 'requirements.txt'
+        - 'uv.lock'
+        - 'package.json'
+        - 'package-lock.json'
+        - 'Dockerfile'
+        - 'compose*.yml'
+        - '.pre-commit-config.yaml'
+        - '.markdownlint-cli2.jsonc'
+    - label: 'area: upstream-sync'
+      patterns:
+        - 'upstream-sync.yaml'
+        - 'upstream-decisions.jsonl'
+        - '.agents/skills/sync-upstream/**'
+    - label: 'area: agents'
+      patterns:
+        - 'astrbot/core/agent/**'
+        - 'astrbot/core/astr_agent_runtime/**'
+        - '.agents/**'
+    - label: 'area: platforms'
+      patterns:
+        - 'astrbot/core/platform/**'
+    - label: 'area: providers'
+      patterns:
+        - 'astrbot/core/provider/**'
+    - label: 'area: knowledge-base'
+      patterns:
+        - 'astrbot/core/knowledge_base/**'
+        - 'astrbot/core/db/vec_db/**'
+    - label: 'area: webchat'
+      patterns:
+        - 'astrbot/core/webchat/**'
+    - label: 'area: tools'
+      patterns:
+        - 'astrbot/core/tools/**'
+    - label: 'area: db'
+      patterns:
+        - 'astrbot/core/db/**'
+
+sensitive:
+  label: 'risk: security'
+  patterns:
+    - 'astrbot/core/auth/**'
+    - 'astrbot/dashboard/api/auth*.py'
+    - 'astrbot/dashboard/services/auth*.py'
+    - 'astrbot/core/astr_agent_runtime/computer/**'
+    - 'astrbot/core/astr_agent_runtime/tool_executor.py'
+    - 'astrbot/core/agent/mcp_client.py'
+    - 'astrbot/core/tools/**'
+    - 'astrbot/core/astr_agent_runtime/tools/**'
+    - 'astrbot/core/utils/outbound_http.py'
+    - 'astrbot/core/file_token_service.py'
+    - 'astrbot/dashboard/services/plugin_file_ticket_service.py'
+    - 'astrbot/core/knowledge_base/kb_helper.py'
+    - 'astrbot/core/knowledge_base/_kb_helper*.py'
+    - 'astrbot/core/backup/**'
+    - 'astrbot/core/platform/sources/**'
+
+issue_areas:
+  'Pipeline / EventBus':
+    - 'area: backend'
+  'Providers / agent runners':
+    - 'area: providers'
+    - 'area: agents'
+  'Platform adapters':
+    - 'area: platforms'
+  'Dashboard / OpenAPI':
+    - 'area: dashboard'
+  'Knowledge base':
+    - 'area: knowledge-base'
+  'Plugins / Stars':
+    - 'area: backend'
+  'Backup / restore':
+    - 'area: backend'
+  'Docs':
+    - 'area: docs'
+  'CI / toolchain':
+    - 'area: ci'
+  'Other':
+    - 'area: backend'

@@ -1,0 +1,280 @@
+name: Upstream Watch
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      force_analysis:
+        description: Re-run OpenCode triage even when the current upstream head was analyzed
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    name: Detect pending upstream commits
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      status: ${{ steps.status.outputs.status }}
+      pending_count: ${{ steps.status.outputs.pending_count }}
+      undecided_count: ${{ steps.status.outputs.undecided_count }}
+      run_analysis: ${{ steps.status.outputs.run_analysis }}
+      existing_issue: ${{ steps.status.outputs.existing_issue }}
+      issue_number: ${{ steps.status.outputs.issue_number }}
+      upstream_head: ${{ steps.status.outputs.upstream_head }}
+    steps:
+      - name: Checkout fork repository history
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch upstream master
+        run: |
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/AstrBotDevs/AstrBot.git
+          git fetch --prune --tags upstream
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.15.3'
+
+      - name: Classify pending upstream interval
+        id: status
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_ANALYSIS: ${{ inputs.force_analysis }}
+        run: |
+          args=()
+          if [ "$FORCE_ANALYSIS" = "true" ]; then
+            args+=(--force-analysis)
+          fi
+          python scripts/github/upstream_status.py \
+            --repo-path . \
+            --repo "$GITHUB_REPOSITORY" \
+            "${args[@]}" \
+            --output "$RUNNER_TEMP/upstream/upstream-status.json"
+
+      - name: Upload upstream status report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: upstream-status
+          path: ${{ runner.temp }}/upstream/upstream-status.json
+          retention-days: 7
+          if-no-files-found: error
+
+  analyze:
+    name: Triage undecided upstream commits (OpenCode)
+    needs: inspect
+    if: needs.inspect.outputs.run_analysis == 'true'
+    runs-on: ubuntu-latest
+    environment: ai-automation
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Checkout fork repository history
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch upstream master
+        run: |
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/AstrBotDevs/AstrBot.git
+          git fetch --prune --tags upstream
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.15.3'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '26.15.1'
+          package-manager-cache: false
+
+      - name: Install OpenCode CLI
+        run: npm install -g @opencode/cli@2.6.7
+
+      - name: Download upstream status report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: upstream-status
+          path: ${{ runner.temp }}/upstream
+
+      - name: Verify triage credentials
+        shell: bash
+        env:
+          ASTRBOT_REVIEW_API_KEY: ${{ secrets.ASTRBOT_REVIEW_API_KEY }}
+          ASTRBOT_REVIEW_BASE_URL: ${{ secrets.ASTRBOT_REVIEW_BASE_URL }}
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+          ASTRBOT_REVIEW_TAVILY_API_KEY: ${{ secrets.ASTRBOT_REVIEW_TAVILY_API_KEY }}
+        run: |
+          missing=""
+          for name in ASTRBOT_REVIEW_API_KEY ASTRBOT_REVIEW_BASE_URL \
+            ASTRBOT_REVIEW_MODEL ASTRBOT_REVIEW_TAVILY_API_KEY; do
+            if [ -z "${!name:-}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "error: missing ai-automation environment secrets:$missing"
+            exit 1
+          fi
+          echo "triage credentials present"
+
+      - name: Collect upstream triage context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+        run: |
+          python scripts/github/collect_upstream_context.py \
+            --status "$RUNNER_TEMP/upstream/upstream-status.json" \
+            --repo-path . \
+            --repo "$GITHUB_REPOSITORY" \
+            --output "$RUNNER_TEMP/upstream/context.md"
+
+      - name: Render OpenCode configuration
+        env:
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/opencode-home"
+          python scripts/github/render_opencode_config.py \
+            --template .github/opencode/review-config.json \
+            --instructions-dir .github/opencode \
+            --output "$RUNNER_TEMP/opencode/config.json"
+
+      - name: Run OpenCode upstream triage with yolo mode
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOME: ${{ runner.temp }}/opencode-home
+          OPENCODE_CONFIG: ${{ runner.temp }}/opencode/config.json
+          OPENCODE_DISABLE_AUTOUPDATE: '1'
+          ASTRBOT_REVIEW_API_KEY: ${{ secrets.ASTRBOT_REVIEW_API_KEY }}
+          ASTRBOT_REVIEW_BASE_URL: ${{ secrets.ASTRBOT_REVIEW_BASE_URL }}
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+          TAVILY_API_KEY: ${{ secrets.ASTRBOT_REVIEW_TAVILY_API_KEY }}
+        run: |
+          set +e
+          # --yolo is the hidden alias of the public --auto flag; both auto-approve
+          # ordinary ask prompts, which this non-interactive job requires.
+          timeout 1200 opencode --standalone run --yolo \
+            --agent upstream-triage \
+            --format json \
+            --archived \
+            --file "$RUNNER_TEMP/upstream/context.md" \
+            --title "AstrBot upstream triage" \
+            "Triage the pending upstream commits in the attached context and return only the sentinel JSON object." \
+            > "$RUNNER_TEMP/upstream/stream.jsonl" \
+            2> "$RUNNER_TEMP/upstream/stderr.txt"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "OpenCode exited with status $status"
+            if [ -s "$RUNNER_TEMP/upstream/stderr.txt" ]; then
+              tail -n 40 "$RUNNER_TEMP/upstream/stderr.txt" \
+                | python scripts/github/print_redacted.py
+            fi
+            exit "$status"
+          fi
+
+      - name: Parse and validate triage result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASTRBOT_REVIEW_API_KEY: ${{ secrets.ASTRBOT_REVIEW_API_KEY }}
+          ASTRBOT_REVIEW_BASE_URL: ${{ secrets.ASTRBOT_REVIEW_BASE_URL }}
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+          ASTRBOT_REVIEW_TAVILY_API_KEY: ${{ secrets.ASTRBOT_REVIEW_TAVILY_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.ASTRBOT_REVIEW_TAVILY_API_KEY }}
+        run: |
+          python scripts/github/parse_opencode_result.py \
+            --kind upstream \
+            --stream "$RUNNER_TEMP/upstream/stream.jsonl" \
+            --status "$RUNNER_TEMP/upstream/upstream-status.json" \
+            --output "$RUNNER_TEMP/upstream/triage.json"
+
+      - name: Upload validated triage result
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: upstream-triage
+          path: ${{ runner.temp }}/upstream/triage.json
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Update tracking issue and triage comment
+    needs:
+      - inspect
+      - analyze
+    if: >
+      always() &&
+      needs.inspect.result == 'success' &&
+      (needs.analyze.result == 'success' || needs.analyze.result == 'skipped') &&
+      (needs.inspect.outputs.existing_issue == 'true' || needs.inspect.outputs.pending_count != '0')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout trusted automation scripts
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.15.3'
+
+      - name: Download upstream status report
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: upstream-status
+          path: ${{ runner.temp }}/upstream
+
+      - name: Download upstream triage result
+        if: needs.analyze.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: upstream-triage
+          path: ${{ runner.temp }}/upstream-triage
+
+      - name: Publish tracking issue and triage comment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_ANALYSIS: ${{ inputs.force_analysis }}
+        run: |
+          args=()
+          if [ -f "$RUNNER_TEMP/upstream-triage/triage.json" ]; then
+            args+=(--triage "$RUNNER_TEMP/upstream-triage/triage.json")
+          fi
+          if [ "$FORCE_ANALYSIS" = "true" ]; then
+            args+=(--force-comment)
+          fi
+          python scripts/github/publish_upstream_issue.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --status "$RUNNER_TEMP/upstream/upstream-status.json" \
+            "${args[@]}"

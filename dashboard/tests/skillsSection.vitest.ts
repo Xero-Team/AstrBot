@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SkillsSection from '@/components/extension/SkillsSection.vue';
+import SkillEditorDialog from '@/components/extension/SkillEditorDialog.vue';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const skillsSection = readFileSync(
@@ -14,12 +15,18 @@ const api = vi.hoisted(() => ({
   list: vi.fn(),
   delete: vi.fn(),
   getConfig: vi.fn(),
+  listFiles: vi.fn(),
+  getFile: vi.fn(),
+  updateFile: vi.fn(),
 }));
 
 vi.mock('@/api/v1', () => ({
   skillApi: {
     list: api.list,
     delete: api.delete,
+    listFiles: api.listFiles,
+    getFile: api.getFile,
+    updateFile: api.updateFile,
   },
   systemConfigApi: {
     get: api.getConfig,
@@ -115,16 +122,209 @@ describe('SkillsSection builtin presets', () => {
     expect(skillsSection).toContain('mdi-select-multiple');
     expect(skillsSection).toContain(':clickable="!batchSelectionEnabled"');
   });
+});
 
-  it('confirms dialog dismissal and keeps newer edits when a save resolves', () => {
-    expect(skillsSection).toContain('@update:show="handleEditorShowChange"');
-    expect(skillsSection).toContain('function handleEditorShowChange');
-    expect(skillsSection).toContain(
-      'const { filePath, content } = editorDialog;',
+describe('SkillsSection editor dialog behavior', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  function findDialogButton(label: string) {
+    const button = Array.from(document.body.querySelectorAll('button')).find(
+      (item) => item.textContent?.replace(/\s+/g, ' ').trim() === label,
     );
-    expect(skillsSection).toContain('editorDialog.filePath === filePath &&');
-    expect(skillsSection).toContain('editorDialog.content === content');
-    expect(skillsSection).toContain('saveError = `${filePath}: ${saveError}`');
+    expect(button).toBeTruthy();
+    return button!;
+  }
+
+  async function mountAndOpenEditor() {
+    const wrapper = mountWithVuetify(SkillsSection, {
+      global: {
+        stubs: { VueMonacoEditor: { template: '<div />' } },
+      },
+    });
+    await flushPromises();
+    const item = wrapper
+      .findAll('.outlined-action-list-item')
+      .find((element) => element.text().includes('local-one'));
+    expect(item).toBeTruthy();
+    await item!.trigger('click');
+    await flushPromises();
+    return wrapper;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.list.mockImplementation(async () => ok([...localSkills]));
+    api.listFiles.mockResolvedValue(
+      ok({
+        path: '',
+        entries: [
+          {
+            name: 'SKILL.md',
+            path: 'SKILL.md',
+            type: 'file',
+            editable: true,
+          },
+        ],
+      }),
+    );
+    api.getFile.mockResolvedValue(
+      ok({ path: 'SKILL.md', content: 'original', editable: true }),
+    );
+    api.updateFile.mockResolvedValue(ok({}));
+    api.getConfig.mockResolvedValue(
+      ok({ config: { provider_settings: { computer_use_runtime: 'local' } } }),
+    );
+  });
+
+  it('confirms dialog dismissal and keeps unsaved content when discarded', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const wrapper = await mountAndOpenEditor();
+    const dialog = wrapper.findComponent(SkillEditorDialog);
+    expect(dialog.props('show')).toBe(true);
+    expect(dialog.props('filePath')).toBe('SKILL.md');
+
+    dialog.vm.$emit('update:content', 'edited');
+    dialog.vm.$emit('dirty');
+    await flushPromises();
+    expect(dialog.props('fileDirty')).toBe(true);
+
+    dialog.vm.$emit('update:show', false);
+    await flushPromises();
+    expect(confirm).toHaveBeenCalledWith(
+      'This file has unsaved changes. Discard them?',
+    );
+    expect(dialog.props('show')).toBe(true);
+    expect(dialog.props('content')).toBe('edited');
+    expect(dialog.props('fileDirty')).toBe(true);
+
+    confirm.mockReturnValue(true);
+    dialog.vm.$emit('update:show', false);
+    await flushPromises();
+    expect(dialog.props('show')).toBe(false);
+    expect(dialog.props('content')).toBe('');
+    expect(dialog.props('fileDirty')).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('keeps newer edits when a pending save resolves and ignores dismissal while saving', async () => {
+    const save = deferred<unknown>();
+    api.updateFile.mockReturnValue(save.promise);
+    const wrapper = await mountAndOpenEditor();
+    const dialog = wrapper.findComponent(SkillEditorDialog);
+
+    dialog.vm.$emit('update:content', 'first edit');
+    dialog.vm.$emit('dirty');
+    await flushPromises();
+
+    const saveButton = findDialogButton('Save file');
+    expect(saveButton.disabled).toBe(false);
+    saveButton.click();
+    await flushPromises();
+    expect(api.updateFile).toHaveBeenCalledWith(
+      'local-one',
+      'SKILL.md',
+      'first edit',
+    );
+    expect(dialog.props('saving')).toBe(true);
+
+    dialog.vm.$emit('update:show', false);
+    await flushPromises();
+    expect(dialog.props('show')).toBe(true);
+
+    dialog.vm.$emit('update:content', 'second edit');
+    dialog.vm.$emit('dirty');
+    await flushPromises();
+
+    save.resolve(ok({}));
+    await flushPromises();
+    expect(dialog.props('saving')).toBe(false);
+    expect(dialog.props('fileDirty')).toBe(true);
+    expect(dialog.props('content')).toBe('second edit');
+    expect(document.body.textContent).not.toContain('Saved successfully');
+    wrapper.unmount();
+  });
+
+  it('shows an inline error and snackbar when the active file save fails', async () => {
+    api.updateFile.mockResolvedValue({
+      data: { status: 'error', message: 'disk full' },
+    });
+    const wrapper = await mountAndOpenEditor();
+    const dialog = wrapper.findComponent(SkillEditorDialog);
+
+    dialog.vm.$emit('update:content', 'edited');
+    dialog.vm.$emit('dirty');
+    await flushPromises();
+    findDialogButton('Save file').click();
+    await flushPromises();
+
+    expect(dialog.props('saving')).toBe(false);
+    expect(dialog.props('fileDirty')).toBe(true);
+    expect(dialog.props('error')).toBe('disk full');
+    expect(document.body.textContent).toContain('disk full');
+    wrapper.unmount();
+  });
+
+  it('prefixes a stale save failure with its file path when another file is open', async () => {
+    api.listFiles.mockResolvedValue(
+      ok({
+        path: '',
+        entries: [
+          {
+            name: 'SKILL.md',
+            path: 'SKILL.md',
+            type: 'file',
+            editable: true,
+          },
+          {
+            name: 'NOTES.md',
+            path: 'NOTES.md',
+            type: 'file',
+            editable: true,
+          },
+        ],
+      }),
+    );
+    api.getFile.mockImplementation(async (_name: string, path: string) =>
+      ok({
+        path,
+        content: path === 'NOTES.md' ? 'notes' : 'original',
+        editable: true,
+      }),
+    );
+    const save = deferred<unknown>();
+    api.updateFile.mockReturnValue(save.promise);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const wrapper = await mountAndOpenEditor();
+    const dialog = wrapper.findComponent(SkillEditorDialog);
+
+    dialog.vm.$emit('update:content', 'edited');
+    dialog.vm.$emit('dirty');
+    await flushPromises();
+    findDialogButton('Save file').click();
+    await flushPromises();
+
+    const notesButton = Array.from(
+      document.body.querySelectorAll('button'),
+    ).find(
+      (item) => item.textContent?.replace(/\s+/g, ' ').trim() === 'NOTES.md',
+    );
+    expect(notesButton).toBeTruthy();
+    notesButton!.click();
+    await flushPromises();
+    expect(dialog.props('filePath')).toBe('NOTES.md');
+
+    save.resolve({ data: { status: 'error', message: 'disk full' } });
+    await flushPromises();
+    expect(dialog.props('filePath')).toBe('NOTES.md');
+    expect(dialog.props('error')).toBe('');
+    expect(document.body.textContent).toContain('SKILL.md: disk full');
+    wrapper.unmount();
   });
 });
 

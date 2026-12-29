@@ -1,11 +1,13 @@
 import re
 from collections.abc import AsyncGenerator
+from typing import Any
 
 from astrbot import logger
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import AstrBotMessage, Group, MessageMember, PlatformMetadata
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import group_member_lookup_over_cap
+from astrbot.core.platform.group_lookup import assemble_group
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
 
@@ -158,26 +160,61 @@ class MisskeyPlatformEvent(AstrMessageEvent):
             information already present on the incoming message.
         """
         del kwargs
-        room_id = str(group_id or self.get_group_id() or "")
-        if not room_id:
-            return None
+        return await assemble_group(
+            self,
+            group_id,
+            fetch=self._fetch_group,
+            failure_label="[MisskeyEvent] Room lookup",
+        )
 
-        fallback_group = Group.from_inbound(self.message_obj.group, room_id)
+    async def _fetch_group(self, group: Group, room_id: str) -> Group:
+        self._apply_cached_room(group, room_id)
+        api = getattr(self._client, "api", None)
+        if api is None or not hasattr(api, "_make_request"):
+            return group
+
+        collected = await self._collect_room_members(api, room_id)
+        if collected is None:
+            return group
+        room, memberships, page_count, members_incomplete = collected
+
+        owner_id = str(room.get("ownerId") or group.group_owner or "")
+        group.group_name = room.get("name") or group.group_name
+        group.group_owner = owner_id or None
+        if members_incomplete:
+            group.members = None
+            return group
+
+        members = self._build_room_members(room, owner_id, memberships)
+        group.group_admins = []
+        member_count = len(members)
+        if group_member_lookup_over_cap(pages=page_count, members=member_count):
+            group.members = None
+            if group.member_count is None:
+                group.member_count = member_count
+            return group
+
+        group.members = members
+        group.member_count = member_count
+        return group
+
+    def _apply_cached_room(self, group: Group, room_id: str) -> None:
         cached_room = getattr(self._client, "_user_cache", {}).get(
             f"room:{room_id}",
             {},
         )
-        if not fallback_group.group_name:
-            fallback_group.group_name = cached_room.get("room_name") or None
-        if not fallback_group.group_owner:
-            fallback_group.group_owner = str(cached_room.get("owner_id") or "") or None
+        if not group.group_name:
+            group.group_name = cached_room.get("room_name") or None
+        if not group.group_owner:
+            group.group_owner = str(cached_room.get("owner_id") or "") or None
 
-        api = getattr(self._client, "api", None)
-        if api is None or not hasattr(api, "_make_request"):
-            return fallback_group
-
-        members_incomplete = False
+    async def _collect_room_members(
+        self,
+        api: Any,
+        room_id: str,
+    ) -> tuple[dict, list[dict], int, bool] | None:
         memberships: list[dict] = []
+        page_count = 0
         try:
             room = await api._make_request(
                 "chat/rooms/show",
@@ -187,14 +224,12 @@ class MisskeyPlatformEvent(AstrMessageEvent):
                 raise TypeError("Misskey room response must be an object")
 
             until_id = None
-            page_count = 0
             while True:
                 if group_member_lookup_over_cap(
                     pages=page_count + 1,
                     members=len(memberships),
                 ):
-                    members_incomplete = True
-                    break
+                    return room, memberships, page_count, True
                 payload = {"roomId": room_id, "limit": 100}
                 if until_id:
                     payload["untilId"] = until_id
@@ -209,11 +244,10 @@ class MisskeyPlatformEvent(AstrMessageEvent):
                     pages=page_count,
                     members=len(memberships) + len(page_items),
                 ):
-                    members_incomplete = True
-                    break
+                    return room, memberships, page_count, True
                 memberships.extend(page_items)
                 if len(page) < 100:
-                    break
+                    return room, memberships, page_count, False
                 next_until_id = page[-1].get("id")
                 if not next_until_id or next_until_id == until_id:
                     raise ValueError(
@@ -226,17 +260,16 @@ class MisskeyPlatformEvent(AstrMessageEvent):
                 room_id,
                 safe_error("", exc),
             )
-            return fallback_group
+            return None
 
-        owner_id = str(room.get("ownerId") or fallback_group.group_owner or "")
-        fallback_group.group_name = room.get("name") or fallback_group.group_name
-        fallback_group.group_owner = owner_id or None
-        if members_incomplete:
-            fallback_group.members = None
-            return fallback_group
-
-        members = []
-        member_ids = set()
+    def _build_room_members(
+        self,
+        room: dict,
+        owner_id: str,
+        memberships: list[dict],
+    ) -> list[MessageMember]:
+        members: list[MessageMember] = []
+        member_ids: set[str] = set()
         for membership in memberships:
             user = membership.get("user")
             user = user if isinstance(user, dict) else {}
@@ -261,15 +294,4 @@ class MisskeyPlatformEvent(AstrMessageEvent):
                     nickname=owner.get("name") or owner.get("username") or None,
                 ),
             )
-
-        fallback_group.group_admins = []
-        member_count = len(members)
-        if group_member_lookup_over_cap(pages=page_count, members=member_count):
-            fallback_group.members = None
-            if fallback_group.member_count is None:
-                fallback_group.member_count = member_count
-            return fallback_group
-
-        fallback_group.members = members
-        fallback_group.member_count = member_count
-        return fallback_group
+        return members

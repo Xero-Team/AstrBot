@@ -27,6 +27,10 @@ from astrbot.core.platform import (
 )
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import group_member_lookup_over_cap
+from astrbot.core.platform.group_lookup import (
+    assemble_group,
+    raw_message_extra_guild_id,
+)
 from astrbot.core.utils.error_redaction import safe_error
 
 from .kook_client import KookClient
@@ -38,6 +42,23 @@ from .kook_types import (
     KookModuleType,
     OrderMessage,
 )
+
+
+def _kook_admin_role_ids(roles: list[dict]) -> set[int]:
+    """Return KOOK role IDs with the administrator permission bit."""
+    admin_role_ids: set[int] = set()
+    for role in roles:
+        role_id = role.get("role_id") or role.get("id")
+        permissions = role.get("permissions")
+        if (
+            role_id is None
+            or not str(role_id).isdigit()
+            or not isinstance(permissions, int)
+        ):
+            continue
+        if permissions & 1:
+            admin_role_ids.add(int(role_id))
+    return admin_role_ids
 
 
 class KookEvent(AstrMessageEvent):
@@ -221,89 +242,105 @@ class KookEvent(AstrMessageEvent):
 
         return await super().send(message)
 
-    def _raw_extra_guild_id(self) -> str | None:
-        raw = self.message_obj.raw_message
-        extra_guild_id = None
-        if isinstance(raw, dict):
-            extra = raw.get("extra") or {}
-            if isinstance(extra, dict):
-                extra_guild_id = extra.get("guild_id")
-        else:
-            extra = getattr(raw, "extra", None)
-            extra_guild_id = getattr(extra, "guild_id", None)
-        if extra_guild_id:
-            return str(extra_guild_id)
-        return None
+    async def get_group(self, group_id=None, **kwargs):
+        """Gets KOOK channel and guild member information.
 
-    async def _enrich_group_from_guild(self, group: Group, guild_id: str) -> list[dict]:
-        guild_roles: list[dict] = []
+        Args:
+            group_id: Optional KOOK channel identifier.
+            **kwargs: Reserved compatibility arguments.
+
+        Returns:
+            Enriched channel information, or a basic group if lookup fails.
+        """
+        return await assemble_group(
+            self,
+            group_id,
+            fetch=self._fetch_group,
+            failure_label="KOOK channel lookup",
+        )
+
+    async def _fetch_group(self, group: Group, channel_id: str) -> Group:
+        channel = await self._client.get_channel(channel_id)
+        group.group_name = channel.get("name") or group.group_name
+
+        guild_id = self._resolve_guild_id(channel, channel_id)
+        if not guild_id:
+            return group
+
+        guild_roles = await self._fetch_guild(group, guild_id)
+        if not guild_roles:
+            guild_roles = await self._fetch_guild_role_pages(guild_id)
+
+        member_items, total, complete = await self._collect_guild_members(
+            guild_id,
+            channel_id,
+        )
+        if not complete:
+            group.members = None
+            if total is not None:
+                group.member_count = total
+            return group
+
+        self._apply_guild_members(
+            group,
+            member_items,
+            _kook_admin_role_ids(guild_roles),
+            total,
+        )
+        return group
+
+    def _resolve_guild_id(self, channel: dict, channel_id: str) -> str:
+        guild_id = str(channel.get("guild_id") or "")
+        if guild_id or channel_id != self.get_group_id():
+            return guild_id
+        return raw_message_extra_guild_id(self.message_obj.raw_message) or ""
+
+    async def _fetch_guild(self, group: Group, guild_id: str) -> list[dict]:
         try:
             guild = await self._client.get_guild(guild_id)
-            group.group_avatar = guild.get("icon") or None
-            group.group_owner = str(guild.get("user_id") or "") or None
-            guild_roles.extend(
-                role for role in (guild.get("roles") or []) if isinstance(role, dict)
-            )
         except Exception as exc:
             logger.debug(
                 "KOOK guild lookup failed for %s: %s",
                 guild_id,
                 safe_error("", exc),
             )
+            return []
+        group.group_avatar = guild.get("icon") or None
+        group.group_owner = str(guild.get("user_id") or "") or None
+        return [role for role in (guild.get("roles") or []) if isinstance(role, dict)]
 
-        if not guild_roles:
-            guild_roles = await self._fetch_guild_roles(guild_id)
-        return guild_roles
-
-    async def _fetch_guild_roles(self, guild_id: str) -> list[dict]:
-        guild_roles: list[dict] = []
-        role_page_number = 1
-        role_page_size = 50
+    async def _fetch_guild_role_pages(self, guild_id: str) -> list[dict]:
+        roles: list[dict] = []
+        page_number = 1
+        page_size = 50
         try:
             while True:
                 role_page = await self._client.get_guild_roles(
                     guild_id,
-                    page=role_page_number,
-                    page_size=role_page_size,
+                    page=page_number,
+                    page_size=page_size,
                 )
                 role_items = role_page.get("items") or []
-                guild_roles.extend(
-                    role for role in role_items if isinstance(role, dict)
-                )
+                roles.extend(role for role in role_items if isinstance(role, dict))
                 role_meta = role_page.get("meta") or {}
                 page_total = (
                     role_meta.get("page_total") if isinstance(role_meta, dict) else None
                 )
                 if isinstance(page_total, int):
-                    if role_page_number >= page_total:
+                    if page_number >= page_total:
                         break
-                elif len(role_items) < role_page_size:
+                elif len(role_items) < page_size:
                     break
-                role_page_number += 1
+                page_number += 1
         except Exception as exc:
             logger.debug(
                 "KOOK guild role lookup failed for %s: %s",
                 guild_id,
                 safe_error("", exc),
             )
-        return guild_roles
+        return roles
 
-    def _collect_admin_role_ids(self, guild_roles: list[dict]) -> set[int]:
-        admin_role_ids: set[int] = set()
-        for role in guild_roles:
-            role_id = role.get("role_id") or role.get("id")
-            permissions = role.get("permissions")
-            if (
-                role_id is None
-                or not str(role_id).isdigit()
-                or not isinstance(permissions, int)
-            ):
-                continue
-            if permissions & 1:
-                admin_role_ids.add(int(role_id))
-        return admin_role_ids
-
-    async def _fetch_guild_members(
+    async def _collect_guild_members(
         self,
         guild_id: str,
         channel_id: str,
@@ -327,26 +364,23 @@ class KookEvent(AstrMessageEvent):
                 )
                 items = member_page.get("items") or []
                 page_items = [item for item in items if isinstance(item, dict)]
+                meta = member_page.get("meta") or {}
+                if isinstance(meta, dict) and isinstance(meta.get("total"), int):
+                    total = meta["total"]
                 if group_member_lookup_over_cap(
                     pages=page,
                     members=len(member_items) + len(page_items),
                 ):
-                    meta = member_page.get("meta") or {}
-                    if isinstance(meta, dict) and isinstance(meta.get("total"), int):
-                        total = meta["total"]
                     return member_items, total, False
                 member_items.extend(page_items)
-                meta = member_page.get("meta") or {}
-                if isinstance(meta, dict) and isinstance(meta.get("total"), int):
-                    total = meta["total"]
                 page_total = meta.get("page_total") if isinstance(meta, dict) else None
                 if isinstance(page_total, int):
                     if page >= page_total:
-                        break
+                        return member_items, total, True
                 elif len(items) < page_size:
-                    break
+                    return member_items, total, True
                 if total is not None and len(member_items) >= total:
-                    break
+                    return member_items, total, True
                 page += 1
         except Exception as exc:
             logger.debug(
@@ -355,13 +389,14 @@ class KookEvent(AstrMessageEvent):
                 safe_error("", exc),
             )
             return member_items, total, False
-        return member_items, total, True
 
-    def _build_group_members(
+    def _apply_guild_members(
         self,
+        group: Group,
         member_items: list[dict],
         admin_role_ids: set[int],
-    ) -> tuple[list[MessageMember], list[str]]:
+        total: int | None,
+    ) -> None:
         unique_members: dict[str, dict] = {}
         for member in member_items:
             user_id = str(member.get("id") or "")
@@ -386,57 +421,7 @@ class KookEvent(AstrMessageEvent):
             }
             if admin_role_ids.intersection(member_role_ids):
                 admins.append(user_id)
-        return members, admins
 
-    async def get_group(self, group_id=None, **kwargs):
-        """Gets KOOK channel and guild member information.
-
-        Args:
-            group_id: Optional KOOK channel identifier.
-            **kwargs: Reserved compatibility arguments.
-
-        Returns:
-            Enriched channel information, or a basic group if lookup fails.
-        """
-        channel_id = group_id or self.get_group_id()
-        if not channel_id:
-            return None
-
-        group = Group.from_inbound(self.message_obj.group, channel_id)
-
-        try:
-            channel = await self._client.get_channel(channel_id)
-            group.group_name = channel.get("name") or group.group_name
-        except Exception as exc:
-            logger.debug(
-                "KOOK channel lookup failed for %s: %s",
-                channel_id,
-                safe_error("", exc),
-            )
-            return group
-
-        guild_id = str(channel.get("guild_id") or "")
-        if not guild_id and channel_id == self.get_group_id():
-            extra_guild_id = self._raw_extra_guild_id()
-            if extra_guild_id:
-                guild_id = extra_guild_id
-        if not guild_id:
-            return group
-
-        guild_roles = await self._enrich_group_from_guild(group, guild_id)
-        admin_role_ids = self._collect_admin_role_ids(guild_roles)
-        member_items, total, complete = await self._fetch_guild_members(
-            guild_id,
-            channel_id,
-        )
-        if not complete:
-            group.members = None
-            if total is not None:
-                group.member_count = total
-            return group
-
-        members, admins = self._build_group_members(member_items, admin_role_ids)
         group.members = members
         group.group_admins = admins
         group.member_count = total if total is not None else len(members)
-        return group

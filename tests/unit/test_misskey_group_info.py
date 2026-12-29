@@ -214,6 +214,31 @@ def _memberships(count: int, *, prefix: str = "user") -> list[dict]:
 
 
 @pytest.mark.asyncio
+async def test_get_group_falls_back_when_room_response_is_not_a_mapping() -> None:
+    adapter = make_adapter()
+    message = await adapter.convert_room_message(
+        {
+            "id": "message-1",
+            "text": "hello",
+            "fromUserId": "sender-id",
+            "fromUser": {"id": "sender-id", "username": "sender"},
+            "toRoomId": "room-id",
+            "toRoom": {"name": "Cached room", "ownerId": "owner-id"},
+        },
+    )
+    adapter.api = AsyncMock()
+    adapter.api._make_request = AsyncMock(return_value=["unexpected"])
+
+    group = await adapter.create_event(message).get_group()
+
+    assert group is not None
+    assert group.group_id == "room-id"
+    assert group.group_name == "Cached room"
+    assert group.group_owner == "owner-id"
+    assert group.members is None
+
+
+@pytest.mark.asyncio
 async def test_get_group_omits_members_when_first_page_is_over_cap() -> None:
     adapter = make_adapter()
     message = await adapter.convert_room_message(

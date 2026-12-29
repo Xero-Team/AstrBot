@@ -7,6 +7,7 @@ from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import Group, MessageMember
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import group_member_lookup_over_cap
+from astrbot.core.platform.group_lookup import assemble_group
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
 
@@ -54,27 +55,18 @@ class MattermostMessageEvent(AstrMessageEvent):
         Returns:
             Enriched channel information, or a basic group if lookup fails.
         """
-        channel_id = group_id or self.get_group_id()
-        if not channel_id:
-            return None
-
-        group = Group.from_inbound(
-            getattr(self.message_obj, "group", None),
-            channel_id,
+        return await assemble_group(
+            self,
+            group_id,
+            fetch=self._fetch_group,
+            failure_label="Mattermost channel lookup",
         )
 
-        try:
-            channel = await self._client.get_channel(channel_id)
-            group.group_name = (
-                channel.get("display_name") or channel.get("name") or group.group_name
-            )
-        except Exception as exc:
-            logger.debug(
-                "Mattermost channel lookup failed for %s: %s",
-                channel_id,
-                safe_error("", exc),
-            )
-            return group
+    async def _fetch_group(self, group: Group, channel_id: str) -> Group:
+        channel = await self._client.get_channel(channel_id)
+        group.group_name = (
+            channel.get("display_name") or channel.get("name") or group.group_name
+        )
 
         try:
             stats = await self._client.get_channel_stats(channel_id)
@@ -86,18 +78,28 @@ class MattermostMessageEvent(AstrMessageEvent):
                 safe_error("", exc),
             )
 
+        memberships = await self._collect_memberships(group, channel_id)
+        if memberships is None:
+            group.members = None
+            return group
+        await self._apply_members(group, channel_id, memberships)
+        return group
+
+    async def _collect_memberships(
+        self,
+        group: Group,
+        channel_id: str,
+    ) -> list[dict] | None:
         memberships: list[dict] = []
         page = 0
         per_page = 200
-        members_incomplete = False
         try:
             while True:
                 if group_member_lookup_over_cap(
                     pages=page + 1,
                     members=len(memberships),
                 ):
-                    members_incomplete = True
-                    break
+                    return None
                 membership_page = await self._client.get_channel_members(
                     channel_id,
                     page=page,
@@ -108,13 +110,12 @@ class MattermostMessageEvent(AstrMessageEvent):
                     pages=page + 1,
                     members=len(memberships) + len(page_items),
                 ):
-                    members_incomplete = True
-                    break
+                    return None
                 memberships.extend(page_items)
                 if len(membership_page) < per_page:
-                    break
+                    return memberships
                 if group.member_count and len(memberships) >= group.member_count:
-                    break
+                    return memberships
                 page += 1
         except Exception as exc:
             logger.debug(
@@ -122,20 +123,13 @@ class MattermostMessageEvent(AstrMessageEvent):
                 channel_id,
                 safe_error("", exc),
             )
-            group.members = None
-            return group
+            return None
 
-        if members_incomplete:
-            group.members = None
-            return group
-
-        unique_memberships: dict[str, dict] = {}
-        for membership in memberships:
-            user_id = str(membership.get("user_id") or "")
-            if user_id:
-                unique_memberships[user_id] = membership
-
-        user_ids = list(unique_memberships)
+    async def _fetch_users_by_id(
+        self,
+        channel_id: str,
+        user_ids: list[str],
+    ) -> dict[str, dict]:
         users_by_id: dict[str, dict] = {}
         for offset in range(0, len(user_ids), 100):
             user_id_batch = user_ids[offset : offset + 100]
@@ -152,7 +146,24 @@ class MattermostMessageEvent(AstrMessageEvent):
                 user_id = str(user.get("id") or "")
                 if user_id:
                     users_by_id[user_id] = user
+        return users_by_id
 
+    async def _apply_members(
+        self,
+        group: Group,
+        channel_id: str,
+        memberships: list[dict],
+    ) -> None:
+        unique_memberships: dict[str, dict] = {}
+        for membership in memberships:
+            user_id = str(membership.get("user_id") or "")
+            if user_id:
+                unique_memberships[user_id] = membership
+
+        users_by_id = await self._fetch_users_by_id(
+            channel_id,
+            list(unique_memberships),
+        )
         members: list[MessageMember] = []
         admins: list[str] = []
         for user_id, membership in unique_memberships.items():
@@ -172,4 +183,3 @@ class MattermostMessageEvent(AstrMessageEvent):
         group.members = members
         group.group_admins = admins
         group.member_count = group.member_count or len(members)
-        return group

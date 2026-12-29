@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import copy
+import gc
+import inspect
 import json
 import os
 import sys
@@ -27,7 +29,11 @@ from astrbot.core.agent.message import (
     dump_messages_with_checkpoints,
 )
 from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.agent.runners.tool_loop_agent_runner import (
+    AgentStopRequested,
+    ToolLoopAgentRunner,
+    _ModelInterruptedBySteering,
+)
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_image_cache import ToolImageCache
 from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
@@ -2290,7 +2296,10 @@ async def test_steering_restarts_model_generation_in_the_same_step(
 
 
 @pytest.mark.asyncio
-@pytest.mark.filterwarnings("error::RuntimeWarning")
+@pytest.mark.filterwarnings(
+    "error::RuntimeWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+)
 async def test_streaming_steering_emits_segment_break_for_run_agent(
     runner, provider_request, mock_tool_executor, mock_hooks
 ):
@@ -2382,6 +2391,101 @@ async def test_streaming_steering_emits_segment_break_for_run_agent(
 
 
 @pytest.mark.asyncio
+@pytest.mark.filterwarnings(
+    "error::RuntimeWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+)
+@pytest.mark.parametrize("preflight", ["stop", "steering"])
+async def test_await_stop_interruptibly_closes_unawaited_coroutine_on_preflight(
+    runner, provider_request, mock_tool_executor, mock_hooks, preflight
+):
+    await runner.reset(
+        provider=MockProvider(),
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    async def operation():
+        return "unused"
+
+    if preflight == "stop":
+        runner.request_stop()
+        expected = AgentStopRequested
+    else:
+        assert runner.follow_up(message_text="change direction") is not None
+        expected = _ModelInterruptedBySteering
+
+    with pytest.raises(expected):
+        await runner._await_stop_interruptibly(operation(), interrupt_for_steering=True)
+
+    gc.collect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings(
+    "error::RuntimeWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+)
+async def test_steering_preempts_empty_output_retry_wait_without_coroutine_leak(
+    runner, provider_request, mock_tool_executor, mock_hooks, monkeypatch
+):
+    monkeypatch.setattr(runner, "EMPTY_OUTPUT_RETRY_WAIT_MIN_S", 1)
+    monkeypatch.setattr(runner, "EMPTY_OUTPUT_RETRY_WAIT_MAX_S", 1)
+
+    class EmptyOnceProvider(MockProvider):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def text_chat(self, **kwargs):
+            del kwargs
+            self.calls += 1
+            if self.calls == 1:
+                raise EmptyModelOutputError("model returned no usable output")
+            return LLMResponse(
+                role="assistant",
+                completion_text="updated reply",
+                usage=TokenUsage(input_other=10, output=5),
+            )
+
+    provider = EmptyOnceProvider()
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    original_await = runner._await_stop_interruptibly
+    steered_retry_wait = False
+
+    async def steer_inside_retry_wait(awaitable, **kwargs):
+        nonlocal steered_retry_wait
+        if inspect.iscoroutine(awaitable) and awaitable.cr_code.co_name == "sleep":
+            steered_retry_wait = True
+            assert runner.follow_up(message_text="change direction") is not None
+        return await original_await(awaitable, **kwargs)
+
+    monkeypatch.setattr(runner, "_await_stop_interruptibly", steer_inside_retry_wait)
+
+    await _drain_events(runner.step_until_done(1))
+
+    assert steered_retry_wait
+    assert provider.calls == 2
+    assert runner.get_final_llm_resp().completion_text == "updated reply"
+    gc.collect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings(
+    "error::RuntimeWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+)
 async def test_streaming_steering_during_skills_like_requery_emits_break(
     runner, provider_request, mock_tool_executor, mock_hooks
 ):

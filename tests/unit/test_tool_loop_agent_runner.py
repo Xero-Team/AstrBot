@@ -2935,6 +2935,87 @@ async def test_skills_like_requery_signature_round_trips_to_gemini(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_skills_like_requery_replaces_replay_origin_and_respects_fallback_model(
+    tmp_path: Path,
+):
+    from astrbot.core.agent.message import bind_checkpoint_messages
+    from astrbot.core.provider.provider import normalize_replay_endpoint
+
+    provider = RequeryMetadataProvider(
+        LLMResponse(
+            role="assistant",
+            completion_text="select",
+            reasoning_content="first",
+            reasoning_signature="sig-first",
+            replay_origin="v1:first",
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "select"}],
+            tools_call_ids=["c1"],
+        ),
+        LLMResponse(
+            role="assistant",
+            completion_text="call",
+            reasoning_content="second",
+            reasoning_signature="sig-second",
+            replay_origin=None,
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "actual"}],
+            tools_call_ids=["c2"],
+        ),
+    )
+    runner = await _run_skills_like_requery_step(provider, ["test_tool"], tmp_path)
+    turn = _recorded_tool_turn(runner)
+    think = next(part for part in turn.content if part.type == "think")
+    assert think.encrypted == "sig-second"
+    assert think.replay_origin is None
+
+    recorded_models: list[str | None] = []
+
+    class RecordingFallbackProvider(MockProvider):
+        async def text_chat(self, *args, **kwargs):
+            recorded_models.append(kwargs.get("model"))
+            return LLMResponse(
+                role="assistant",
+                completion_text="ok",
+                tools_call_name=["test_tool"],
+                tools_call_args=[{"query": "actual"}],
+                tools_call_ids=["c2"],
+            )
+
+    fallback = RecordingFallbackProvider()
+    runner.provider = fallback
+    runner.req.model = "primary-only-model"
+    assert runner.provider is not runner._primary_provider
+    await runner._resolve_tool_exec(
+        LLMResponse(
+            role="assistant",
+            tools_call_name=["test_tool"],
+            tools_call_args=[{"query": "select"}],
+            tools_call_ids=["c1"],
+        )
+    )
+    assert recorded_models == [None]
+
+    untagged = ThinkPart(think="plain")
+    tagged = ThinkPart(think="t", encrypted="sig", replay_origin="v1:abc")
+    dumped = dump_messages_with_checkpoints(
+        [Message(role="assistant", content=[untagged, tagged])]
+    )
+    assert "replay_origin" not in dumped[0]["content"][0]
+    assert dumped[0]["content"][1]["replay_origin"] == "v1:abc"
+    reloaded = bind_checkpoint_messages(dumped)
+    assert reloaded[0].content[0].replay_origin is None
+    assert reloaded[0].content[1].replay_origin == "v1:abc"
+
+    assert (
+        normalize_replay_endpoint(
+            "HTTPS://user:secret@Proxy.Example.COM:443/v1/openai/?key=tok#frag"
+        )
+        == "https://proxy.example.com/v1/openai"
+    )
+
+
+@pytest.mark.asyncio
 async def test_skills_like_requery_drops_selection_provider_state(tmp_path: Path):
     """Replay metadata from the discarded selection response must not survive."""
     from astrbot.core.provider.sources.openai_responses_source import (

@@ -758,16 +758,12 @@ class ProviderGoogleGenAI(Provider):
             if msg.get("_turn_continuation"):
                 return True
             msg_content = msg.get("content")
-            return (
-                isinstance(msg_content, list)
-                and bool(msg_content)
-                and all(
-                    isinstance(item, dict)
-                    and item.get("type") == "image_url"
-                    and isinstance(item.get("image_url"), dict)
-                    and item["image_url"].get("tool_result_index") is not None
-                    for item in msg_content
-                )
+            return isinstance(msg_content, list) and any(
+                isinstance(item, dict)
+                and item.get("type") == "image_url"
+                and isinstance(item.get("image_url"), dict)
+                and item["image_url"].get("tool_result_index") is not None
+                for item in msg_content
             )
 
         last_user_index = max(

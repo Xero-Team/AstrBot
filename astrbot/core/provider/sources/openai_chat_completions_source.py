@@ -6,7 +6,7 @@ import json
 import random
 import re
 from collections import Counter
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import aclosing, asynccontextmanager
 from typing import Any, Literal
 
@@ -560,6 +560,22 @@ class ProviderOpenAIChatCompletions(Provider):
             (getattr(self, "provider_config", None) or {}).get("api_base")
             or "https://api.openai.com/v1"
         )
+
+    def _resolve_replay_model(
+        self,
+        model: str | None = None,
+        extra_body: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Resolve the effective wire model for replay origin scoping.
+
+        ``custom_extra_body["model"]`` is a protected request field for this
+        provider and is stripped before dispatch, so only the request model or
+        configured default can reach the wire.
+        """
+        for candidate in (model, getattr(self, "model_name", "")):
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+        return ""
 
     def _request_client(self):
         """Return a request-scoped client only when a request selected a key."""

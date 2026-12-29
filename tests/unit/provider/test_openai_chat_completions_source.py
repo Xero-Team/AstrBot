@@ -3543,3 +3543,182 @@ async def test_handle_api_error_logs_configured_proxy_route(monkeypatch):
     assert connection_log[0][0] == "OpenAI"
     assert connection_log[0][2] == "http://proxy.test"
     assert isinstance(connection_log[0][1], OSError)
+
+
+@pytest.mark.asyncio
+async def test_openai_stamps_and_filters_google_extra_content_without_mutation():
+    provider = _make_provider({"model": "gemini-3.8-flash"})
+    non_gemini = _make_provider({"model": "gpt-4o"})
+    try:
+        origin = provider.get_replay_origin(model="gemini-3.8-flash")
+        other_origin = provider.get_replay_origin(model="gemini-2.5-pro")
+
+        completion = SimpleNamespace(
+            id="chatcmpl_1",
+            usage=None,
+            choices=[
+                SimpleNamespace(
+                    finish_reason="tool_calls",
+                    message=SimpleNamespace(
+                        content=None,
+                        reasoning_content=None,
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="call_1",
+                                type="function",
+                                function=SimpleNamespace(
+                                    name="lookup", arguments='{"q":"a"}'
+                                ),
+                                extra_content={
+                                    "google": {"thought_signature": "c2ln"},
+                                    "vendor": "keep",
+                                },
+                            )
+                        ],
+                    ),
+                )
+            ],
+        )
+
+        parsed = await provider._parse_openai_completion(
+            completion,
+            ToolSet(),
+            replay_origin=origin,
+        )
+        assert (
+            parsed.tools_call_extra_content["call_1"]["google"]["replay_origin"]
+            == origin
+        )
+
+        shared_google = {
+            "thought_signature": "c2ln",
+            "server_parts": [{"text": "srv"}],
+            "replay_origin": origin,
+        }
+        shared_tool_call = {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{}"},
+            "extra_content": {"google": shared_google, "vendor": "keep"},
+        }
+        other_tool_call = {
+            "id": "call_2",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{}"},
+            "extra_content": {
+                "google": {
+                    "thought_signature": "old",
+                    "replay_origin": other_origin,
+                }
+            },
+        }
+        shared_history = [
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [shared_tool_call, other_tool_call],
+            }
+        ]
+
+        non_gemini_payload, _ = await non_gemini._prepare_chat_payload(
+            prompt=None, contexts=shared_history, model="gpt-4o"
+        )
+        assert non_gemini_payload["messages"][0]["tool_calls"][0]["extra_content"] == {
+            "vendor": "keep"
+        }
+        assert "extra_content" not in non_gemini_payload["messages"][0]["tool_calls"][1]
+        assert "google" in shared_tool_call["extra_content"]
+        assert "replay_origin" in shared_google
+
+        gemini_payload, _ = await provider._prepare_chat_payload(
+            prompt=None, contexts=shared_history, model="gemini-3.8-flash"
+        )
+        assert gemini_payload["messages"][0]["tool_calls"][0]["extra_content"] == {
+            "google": {"thought_signature": "c2ln"},
+            "vendor": "keep",
+        }
+        assert "extra_content" not in gemini_payload["messages"][0]["tool_calls"][1]
+        assert "replay_origin" in shared_google
+        assert "server_parts" in shared_google
+
+        # A nested extra_body.model is a protected field and is ignored for
+        # both dispatch and replay-origin selection.
+        nested_override = {
+            "provider": "google",
+            "model": "gemini-3.8-flash",
+            "custom_extra_body": {"extra_body": {"model": "gpt-4o"}},
+        }
+        nested_snapshot = copy.deepcopy(nested_override["custom_extra_body"])
+        nested_provider = _make_provider(nested_override)
+        try:
+            nested_payload, _ = await nested_provider._prepare_chat_payload(
+                prompt=None, contexts=shared_history, model="gemini-3.8-flash"
+            )
+            assert nested_payload["messages"][0]["tool_calls"][0]["extra_content"] == {
+                "google": {"thought_signature": "c2ln"},
+                "vendor": "keep",
+            }
+            assert "extra_content" not in nested_payload["messages"][0]["tool_calls"][1]
+            assert (
+                nested_provider.provider_config["custom_extra_body"] == nested_snapshot
+            )
+        finally:
+            await nested_provider.terminate()
+    finally:
+        await provider.terminate()
+        await non_gemini.terminate()
+
+
+@pytest.mark.asyncio
+async def test_openai_custom_extra_body_model_does_not_drive_payload_conversion():
+    tool_payload = {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "plain"},
+        ],
+    }
+    provider = _make_provider(
+        {
+            "model": "gpt-4o",
+            "custom_extra_body": {"model": "gemini-2.5-pro"},
+        }
+    )
+    try:
+        provider._finally_convert_payload(tool_payload)
+        assert tool_payload["messages"][2]["content"] == "plain"
+        assert provider.get_replay_origin(
+            model="gemini-3.8-flash"
+        ) != provider.get_replay_origin(model="gpt-4o")
+    finally:
+        await provider.terminate()
+
+    deepseek_payload = {
+        "model": "deepseek-v4-pro",
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "answer"},
+        ],
+    }
+    deepseek = _make_provider(
+        {
+            "model": "deepseek-v4-pro",
+            "custom_extra_body": {"model": "gemini-2.5-pro"},
+        }
+    )
+    try:
+        deepseek._finally_convert_payload(deepseek_payload)
+        assert deepseek_payload["messages"][1]["reasoning_content"] == ""
+    finally:
+        await deepseek.terminate()

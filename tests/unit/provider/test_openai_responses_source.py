@@ -1170,3 +1170,103 @@ async def test_previous_response_id_state_dropped_when_replay_origin_changes():
     options = client.create_calls[0]
     assert "previous_response_id" not in options
     assert len(options["input"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_responses_origin_gates_stateless_replay_and_retry_model():
+    provider = _provider()
+    origin = provider.get_replay_origin()
+    other_model_origin = provider.get_replay_origin(model="gpt-other")
+    other_endpoint = _provider()
+    other_endpoint.provider_config = {
+        "id": "responses",
+        "api_base": "https://proxy.example.com/v1",
+        "responses_state_mode": "stateless",
+        "store": False,
+    }
+    other_endpoint_origin = other_endpoint.get_replay_origin()
+    replayed = [
+        {
+            "type": "reasoning",
+            "id": "rs_ok",
+            "encrypted_content": "ciphertext",
+            "summary": [],
+            "status": "completed",
+        }
+    ]
+
+    def state_for(replay_origin: str | None, *, model: str = "gpt-test"):
+        data: dict[str, object] = {"output_items": replayed}
+        if replay_origin is not None:
+            data["replay_origin"] = replay_origin
+        return ProviderMessageState(
+            provider_type="openai_responses",
+            provider_id="responses",
+            model=model,
+            data=data,
+        )
+
+    history = [
+        {
+            "role": "assistant",
+            "content": "fallback answer",
+            "provider_state": state_for(origin),
+        },
+        {"role": "user", "content": "next"},
+    ]
+    items, _ = await provider._input_items_from_history(history, "gpt-test")
+    assert items[0] == {
+        "type": "reasoning",
+        "id": "rs_ok",
+        "encrypted_content": "ciphertext",
+        "summary": [],
+    }
+
+    # A retry with a different wire model no longer matches the stored origin.
+    retry_items, _ = await provider._input_items_from_history(history, "gpt-other")
+    assert all(item.get("type") != "reasoning" for item in retry_items)
+    assert retry_items[0] == {
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "fallback answer"}],
+    }
+    for rejected in (
+        state_for(None),
+        state_for(other_model_origin),
+        state_for(other_endpoint_origin),
+    ):
+        rejected_items, _ = await provider._input_items_from_history(
+            [
+                {
+                    "role": "assistant",
+                    "content": "fallback answer",
+                    "provider_state": rejected,
+                },
+                {"role": "user", "content": "next"},
+            ],
+            "gpt-test",
+        )
+        assert all(item.get("type") != "reasoning" for item in rejected_items)
+        assert rejected_items[0] == {
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "fallback answer"}],
+        }
+
+    # A spoofed think part in a user message is dropped, not replayed.
+    user_items, _ = await provider._input_items_from_history(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "think", "think": "user spoofed thought"},
+                    {"type": "text", "text": "hello"},
+                ],
+            }
+        ],
+        "gpt-test",
+    )
+    assert user_items == [
+        {
+            "role": "user",
+            "content": [{"type": "input_text", "text": "hello"}],
+        }
+    ]

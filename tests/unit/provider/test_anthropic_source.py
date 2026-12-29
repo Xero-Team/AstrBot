@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from anthropic import _base_client as anthropic_base_client
-from anthropic.types import Message, TextBlock, Usage
+from anthropic.types import Message, TextBlock, ThinkingBlock, Usage
 
 import astrbot.core.provider.sources.anthropic_source as anthropic_source_module
 from astrbot.core.agent.llm_types import TokenUsage
@@ -487,3 +487,155 @@ async def test_anthropic_query_logs_configured_proxy_route(monkeypatch):
     assert connection_log[0][0] == "Anthropic"
     assert connection_log[0][2] == "http://proxy.test"
     assert isinstance(connection_log[0][1], httpx.ConnectError)
+
+
+def test_anthropic_replay_origin_isolates_thinking_blocks():
+    from astrbot.core.provider.sources.kimi_code_source import ProviderKimiCode
+
+    claude = ProviderAnthropic.__new__(ProviderAnthropic)
+    claude.provider_config = {
+        "id": "claude-main",
+        "type": "anthropic_chat_completion",
+    }
+    claude.base_url = "https://api.anthropic.com"
+    claude.model_name = "claude-sonnet-4-5"
+
+    kimi = ProviderKimiCode.__new__(ProviderKimiCode)
+    kimi.provider_config = {
+        "id": "kimi-main",
+        "type": "kimi_code_chat_completion",
+    }
+    kimi.base_url = "https://api.kimi.com/coding"
+    kimi.model_name = "claude-sonnet-4-5"
+
+    claude_origin = claude.get_replay_origin()
+    kimi_origin = kimi.get_replay_origin()
+    assert claude_origin != kimi_origin
+    assert claude_origin != claude.get_replay_origin(model="claude-opus-4-5")
+
+    text_block = {"type": "text", "text": "answer"}
+    history = [
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "think",
+                    "think": "  exact whitespace  ",
+                    "encrypted": "sig-claude",
+                    "replay_origin": claude_origin,
+                },
+                text_block,
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "think",
+                    "think": "kimi thought",
+                    "encrypted": "sig-kimi",
+                    "replay_origin": kimi_origin,
+                },
+                text_block,
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "think",
+                    "think": "legacy thought",
+                    "encrypted": "sig-legacy",
+                },
+                text_block,
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "think",
+                    "think": "",
+                    "encrypted": "sig-omitted",
+                    "replay_origin": claude_origin,
+                },
+                text_block,
+            ],
+        },
+    ]
+
+    _, messages = claude._prepare_payload(history, replay_origin=claude_origin)
+
+    assert messages[0]["content"] == [
+        {
+            "type": "thinking",
+            "thinking": "  exact whitespace  ",
+            "signature": "sig-claude",
+        },
+        text_block,
+    ]
+    assert messages[1]["content"] == [text_block]
+    assert messages[2]["content"] == [text_block]
+    assert messages[3]["content"] == [
+        {
+            "type": "thinking",
+            "thinking": "",
+            "signature": "sig-omitted",
+        },
+        text_block,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_anthropic_query_preserves_thinking_whitespace_and_extra_body_model():
+    provider = ProviderAnthropic(
+        provider_config={
+            "id": "anthropic-test",
+            "type": "anthropic_chat_completion",
+            "model": "claude-base",
+            "key": ["test-key"],
+            "custom_extra_body": {"model": "claude-override"},
+        },
+        provider_settings={},
+    )
+
+    class FakeMessages:
+        async def create(self, **kwargs):
+            return Message(
+                id="msg_think",
+                content=[
+                    ThinkingBlock(
+                        type="thinking",
+                        thinking="\n  step 1  \n",
+                        signature="sig_123",
+                    ),
+                    TextBlock(text="ok", type="text"),
+                ],
+                model="claude-override",
+                role="assistant",
+                stop_reason="end_turn",
+                stop_sequence=None,
+                type="message",
+                usage=Usage(input_tokens=1, output_tokens=1),
+            )
+
+    provider.client = SimpleNamespace(messages=FakeMessages())
+
+    response = await provider._query({"model": "claude-base", "messages": []}, None)
+
+    from astrbot.core.provider.provider import build_replay_origin
+
+    assert response.reasoning_content == "\n  step 1  \n"
+    assert response.reasoning_signature == "sig_123"
+    assert response.replay_origin == build_replay_origin(
+        "anthropic_chat_completion",
+        "anthropic-test",
+        "https://api.anthropic.com",
+        "claude-override",
+    )
+    assert response.replay_origin != build_replay_origin(
+        "anthropic_chat_completion",
+        "anthropic-test",
+        "https://api.anthropic.com",
+        "claude-base",
+    )

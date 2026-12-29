@@ -1,7 +1,7 @@
 import asyncio
 import base64
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, MagicMock, call
 
 import httpx
 import pytest
@@ -516,9 +516,7 @@ async def test_gemini_prepare_conversation_drops_leading_assistant_and_uses_plac
     monkeypatch,
 ):
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
-    logger_warning = call  # placeholder for type checkers
-    from unittest.mock import MagicMock
-
+    origin = provider.get_replay_origin()
     logger_warning = MagicMock()
     monkeypatch.setattr(gemini_source_module.logger, "warning", logger_warning)
 
@@ -527,7 +525,13 @@ async def test_gemini_prepare_conversation_drops_leading_assistant_and_uses_plac
             "messages": [
                 {
                     "role": "assistant",
-                    "content": [{"type": "think", "encrypted": "not-base64"}],
+                    "content": [
+                        {
+                            "type": "think",
+                            "encrypted": "not-base64",
+                            "replay_origin": origin,
+                        }
+                    ],
                 },
                 {
                     "role": "assistant",
@@ -545,10 +549,14 @@ async def test_gemini_prepare_conversation_drops_leading_assistant_and_uses_plac
     assert isinstance(conversation[0], google_types.UserContent)
     assert conversation[0].parts is not None
     assert [part.text for part in conversation[0].parts] == [" "]
-    assert logger_warning.call_count == 1
+    assert logger_warning.call_count == 2
+    assert (
+        "Failed to decode google gemini thinking signature"
+        in logger_warning.call_args_list[0].args[0]
+    )
     assert (
         "Text content is empty, added a space as placeholder."
-        in logger_warning.call_args_list[0].args[0]
+        in logger_warning.call_args_list[1].args[0]
     )
 
 
@@ -3201,3 +3209,239 @@ def test_gemini_image_fallback_uses_active_session_locale():
         current_message_event.reset(token)
 
     assert chain.chain[0].text == "Here is the image."
+
+
+@pytest.mark.asyncio
+async def test_gemini_isolates_foreign_legacy_and_malformed_signatures():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    origin = provider.get_replay_origin()
+    other_origin = provider.get_replay_origin(model="gemini-3.5-pro")
+    contents = await provider._prepare_conversation(
+        {
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "think",
+                            "think": "foreign",
+                            "encrypted": "c2ln",
+                            "replay_origin": other_origin,
+                        },
+                        {"type": "text", "text": "one"},
+                    ],
+                    "tool_calls": [
+                        {
+                            "id": "call_bad_b64",
+                            "function": {"name": "lookup", "arguments": "{}"},
+                            "extra_content": {
+                                "google": {
+                                    "replay_origin": origin,
+                                    "thought_signature": "not-valid-base64!!!",
+                                }
+                            },
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_bad_b64", "content": "ok"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "think",
+                            "think": "legacy",
+                            "encrypted": "c2ln",
+                        },
+                        {"type": "text", "text": "two"},
+                    ],
+                    "tool_calls": [
+                        {
+                            "id": "call_foreign_server",
+                            "function": {"name": "lookup", "arguments": "{}"},
+                            "extra_content": {
+                                "google": {
+                                    "replay_origin": other_origin,
+                                    "server_parts": [{"text": "foreign server"}],
+                                    "thought_signature": "c2ln",
+                                }
+                            },
+                        }
+                    ],
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_foreign_server",
+                    "content": "ok",
+                },
+                {"role": "user", "content": "follow-up"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "think",
+                            "think": "own",
+                            "encrypted": "c2ln",
+                            "replay_origin": origin,
+                        },
+                        {"type": "text", "text": "three"},
+                    ],
+                },
+            ]
+        }
+    )
+
+    first_parts = contents[1].parts
+    assert first_parts is not None
+    assert first_parts[0].text == "one"
+    assert first_parts[0].thought_signature is None
+    assert first_parts[1].function_call is not None
+    assert first_parts[1].thought_signature is None
+
+    second_parts = contents[3].parts
+    assert second_parts is not None
+    assert [p.text for p in second_parts if p.text] == ["two"]
+    assert all(p.thought_signature is None for p in second_parts)
+
+    third_parts = contents[5].parts
+    assert third_parts is not None
+    assert third_parts[0].thought_signature == b"sig"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "expect_bypass"),
+    [
+        ("gemini-3.8-flash", True),
+        ("gemini-2.5-pro", False),
+    ],
+)
+async def test_gemini_bypass_sentinel_applies_only_to_active_gemini_3_first_call(
+    model, expect_bypass
+):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.model_name = model
+    contents = await provider._prepare_conversation(
+        {
+            "model": model,
+            "messages": [
+                {"role": "user", "content": "turn 1"},
+                {
+                    "role": "assistant",
+                    "content": [],
+                    "tool_calls": [
+                        {"id": "old_call", "function": {"name": "a", "arguments": "{}"}}
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "old_call", "content": "r0"},
+                {"role": "user", "content": "turn 2"},
+                {
+                    "role": "assistant",
+                    "content": [],
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "a", "arguments": "{}"}},
+                        {"id": "c2", "function": {"name": "b", "arguments": "{}"}},
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "r1"},
+                {"role": "tool", "tool_call_id": "c2", "content": "r2"},
+            ],
+        }
+    )
+
+    assert contents[1].parts[0].thought_signature is None
+    active_parts = contents[3].parts
+    assert active_parts is not None
+    expected_first = b"skip_thought_signature_validator" if expect_bypass else None
+    assert active_parts[0].function_call is not None
+    assert active_parts[0].thought_signature == expected_first
+    assert active_parts[1].function_call is not None
+    assert active_parts[1].thought_signature is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_stream_server_parts_only_stamps_replay_origin(monkeypatch):
+    provider = _gemini_stream_provider()
+    server_part = google_types.Part(
+        executable_code=google_types.ExecutableCode(
+            language=google_types.Language.PYTHON, code="print(1)"
+        )
+    )
+    fc_part = google_types.Part(
+        function_call=google_types.FunctionCall(id="fc_1", name="run", args={})
+    )
+    responses = await _drain_gemini_stream(
+        provider,
+        monkeypatch,
+        [
+            _gemini_stream_chunk(parts=[server_part]),
+            _gemini_stream_chunk(parts=[fc_part]),
+        ],
+    )
+
+    final = responses[-1]
+    google_extra = final.tools_call_extra_content["fc_1"]["google"]
+    assert google_extra["replay_origin"] == provider.get_replay_origin(
+        model="gemini-3.7-flash"
+    )
+    assert google_extra["server_parts"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "continuation_content",
+    [
+        [
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": "data:image/png;base64,AAAA",
+                    "tool_result_index": 0,
+                },
+            }
+        ],
+        [
+            {"type": "text", "text": "[Image from tool 'capture', path='a.png']"},
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": "data:image/png;base64,AAAA",
+                    "tool_result_index": 0,
+                },
+            },
+        ],
+    ],
+)
+async def test_gemini_tool_image_continuation_keeps_bypass_sentinel_on_active_call(
+    continuation_content,
+):
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.model_name = "gemini-3.5-flash"
+    contents = await provider._prepare_conversation(
+        {
+            "model": "gemini-3.5-flash",
+            "messages": [
+                {"role": "user", "content": "capture screen"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_img",
+                            "function": {"name": "capture_screen", "arguments": "{}"},
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call_img", "content": "captured"},
+                {
+                    "role": "user",
+                    "content": continuation_content,
+                },
+            ],
+        }
+    )
+
+    active_parts = contents[1].parts
+    assert active_parts is not None
+    assert active_parts[0].function_call is not None
+    assert active_parts[0].thought_signature == b"skip_thought_signature_validator"

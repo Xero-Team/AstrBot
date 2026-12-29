@@ -267,6 +267,64 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 return "zh-CN"
         return "zh-CN"
 
+    def _reject_stage1_invalid_tool_calls(self, llm_resp: LLMResponse) -> bool:
+        """Propagate one stage-1 argument error to every tool call in the batch."""
+        if self.tool_schema_mode != "skills_like" or not (
+            llm_resp.is_truncated or bool(llm_resp.tools_call_errors)
+        ):
+            return False
+        if llm_resp.is_truncated:
+            return True
+        first_err = next(iter(llm_resp.tools_call_errors.values()))
+        for call_id in llm_resp.tools_call_ids:
+            llm_resp.tools_call_errors.setdefault(
+                call_id,
+                "Skipped because another tool call in the tool-selection stage "
+                f"had invalid arguments ({first_err})",
+            )
+        return True
+
+    async def _resolve_tool_calls_for_step(
+        self, llm_resp: LLMResponse
+    ) -> tuple[LLMResponse, bool]:
+        """Resolve the model's tool calls before executing or rejecting them."""
+        if self._reject_stage1_invalid_tool_calls(llm_resp):
+            return llm_resp, True
+        if self.tool_schema_mode == "skills_like":
+            self._usage_prefix_length = None
+        return await self._resolve_skills_like_tool_call(llm_resp)
+
+    def _record_tool_arg_error_round(self, llm_resp: LLMResponse) -> str | None:
+        """Track invalid tool-argument rounds and return the limit error text."""
+        all_tool_args_invalid = llm_resp.is_truncated or (
+            bool(llm_resp.tools_call_errors)
+            and bool(llm_resp.tools_call_ids)
+            and all(
+                call_id in llm_resp.tools_call_errors
+                for call_id in llm_resp.tools_call_ids
+            )
+        )
+        if not all_tool_args_invalid:
+            self._consecutive_tool_arg_error_rounds = 0
+            return None
+        self._consecutive_tool_arg_error_rounds += 1
+        if (
+            self._consecutive_tool_arg_error_rounds
+            < self.MAX_CONSECUTIVE_TOOL_ARG_ERROR_ROUNDS
+        ):
+            return None
+        if llm_resp.is_truncated:
+            return (
+                "Tool call failed repeatedly: model output reached the "
+                "output token limit (max_tokens) and truncated tool "
+                "arguments. Please shorten the request or increase "
+                "max_tokens."
+            )
+        first_error = next(iter(llm_resp.tools_call_errors.values()))
+        return (
+            f"Tool call failed repeatedly due to invalid tool arguments: {first_error}"
+        )
+
     async def _fail_step(self, error_resp: LLMResponse) -> AgentResponse:
         """Mark the run as failed and build its terminal error response."""
         self.final_llm_resp = error_resp
@@ -1770,34 +1828,18 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 yield response_event
             # 如果有工具调用，还需处理工具调用
             if llm_resp.tools_call_name:
-                reject_all_stage1 = self.tool_schema_mode == "skills_like" and (
-                    llm_resp.is_truncated or bool(llm_resp.tools_call_errors)
-                )
-                if reject_all_stage1 and not llm_resp.is_truncated:
-                    first_err = next(iter(llm_resp.tools_call_errors.values()))
-                    for call_id in llm_resp.tools_call_ids:
-                        llm_resp.tools_call_errors.setdefault(
-                            call_id,
-                            "Skipped because another tool call in the tool-selection stage "
-                            f"had invalid arguments ({first_err})",
-                        )
-                if reject_all_stage1:
-                    resolved_response, should_execute_tools = llm_resp, True
-                else:
-                    if self.tool_schema_mode == "skills_like":
-                        self._usage_prefix_length = None
-                    try:
-                        (
-                            resolved_response,
-                            should_execute_tools,
-                        ) = await self._resolve_skills_like_tool_call(llm_resp)
-                    except AgentStopRequested:
-                        yield await self._finalize_aborted_step()
-                        return
-                    except _ModelInterruptedBySteering:
-                        if streamed_output:
-                            yield self._streaming_segment_break()
-                        continue
+                try:
+                    (
+                        resolved_response,
+                        should_execute_tools,
+                    ) = await self._resolve_tool_calls_for_step(llm_resp)
+                except AgentStopRequested:
+                    yield await self._finalize_aborted_step()
+                    return
+                except _ModelInterruptedBySteering:
+                    if streamed_output:
+                        yield self._streaming_segment_break()
+                    continue
                 if not should_execute_tools:
                     self._consecutive_tool_arg_error_rounds = 0
                     async for response_event in self._fallback_assistant_response(
@@ -1807,41 +1849,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     return
                 llm_resp = resolved_response
 
-                all_tool_args_invalid = llm_resp.is_truncated or (
-                    bool(llm_resp.tools_call_errors)
-                    and bool(llm_resp.tools_call_ids)
-                    and all(
-                        call_id in llm_resp.tools_call_errors
-                        for call_id in llm_resp.tools_call_ids
+                error_text = self._record_tool_arg_error_round(llm_resp)
+                if error_text is not None:
+                    yield await self._fail_step(
+                        LLMResponse(role="err", completion_text=error_text)
                     )
-                )
-                if all_tool_args_invalid:
-                    self._consecutive_tool_arg_error_rounds += 1
-                    if (
-                        self._consecutive_tool_arg_error_rounds
-                        >= self.MAX_CONSECUTIVE_TOOL_ARG_ERROR_ROUNDS
-                    ):
-                        if llm_resp.is_truncated:
-                            error_text = (
-                                "Tool call failed repeatedly: model output reached the "
-                                "output token limit (max_tokens) and truncated tool "
-                                "arguments. Please shorten the request or increase "
-                                "max_tokens."
-                            )
-                        else:
-                            first_error = next(
-                                iter(llm_resp.tools_call_errors.values())
-                            )
-                            error_text = (
-                                "Tool call failed repeatedly due to invalid tool "
-                                f"arguments: {first_error}"
-                            )
-                        yield await self._fail_step(
-                            LLMResponse(role="err", completion_text=error_text)
-                        )
-                        return
-                else:
-                    self._consecutive_tool_arg_error_rounds = 0
+                    return
 
                 tool_call_result_blocks = []
                 image_parts: list[ContentPart] = []

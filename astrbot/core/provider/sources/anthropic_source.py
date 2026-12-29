@@ -765,6 +765,65 @@ class ProviderAnthropic(Provider):
         )
         return llm_response
 
+    @staticmethod
+    def _finalize_stream_tool_calls(
+        tool_use_buffer: dict[int, dict[str, Any]],
+        completed_tool_blocks: list[dict[str, Any]],
+        *,
+        stop_reason: str | None,
+        saw_message_stop: bool,
+    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """Validate streamed tool blocks and return parsed calls with errors."""
+        if stop_reason == "max_tokens" and tool_use_buffer:
+            for idx in sorted(tool_use_buffer):
+                completed_tool_blocks.append(tool_use_buffer[idx])
+            tool_use_buffer.clear()
+        elif tool_use_buffer:
+            raise ToolCallArgumentError(
+                "Anthropic stream ended with an incomplete tool call; tool "
+                "execution was skipped."
+            )
+        if completed_tool_blocks and not saw_message_stop and stop_reason is None:
+            raise ToolCallArgumentError(
+                "Anthropic stream ended without message_stop or stop_reason; tool "
+                "execution was skipped."
+            )
+
+        final_tool_calls: list[dict[str, Any]] = []
+        tool_call_errors: dict[str, str] = {}
+        seen_call_ids: set[str] = set()
+        has_ambiguous_ids = False
+        for tool_info in completed_tool_blocks:
+            raw_id = tool_info["id"]
+            stripped_id = raw_id.strip() if isinstance(raw_id, str) else ""
+            if not stripped_id or stripped_id in seen_call_ids:
+                has_ambiguous_ids = True
+            else:
+                seen_call_ids.add(stripped_id)
+            raw_input = (
+                tool_info["input_json"]
+                if tool_info["input_json"].strip()
+                else tool_info["start_input"]
+            )
+            parsed_input, arg_err = parse_tool_call_arguments(raw_input)
+            if arg_err is not None:
+                error_key = raw_id if isinstance(raw_id, str) else ""
+                tool_call_errors[error_key] = arg_err
+            final_tool_calls.append(
+                {
+                    "id": tool_info["id"],
+                    "name": tool_info["name"],
+                    "input": parsed_input,
+                }
+            )
+
+        if (tool_call_errors or stop_reason == "max_tokens") and has_ambiguous_ids:
+            raise ToolCallArgumentError(
+                "Anthropic stream returned truncated or invalid tool calls with "
+                "empty or duplicate tool call IDs; tool execution was skipped."
+            )
+        return final_tool_calls, tool_call_errors
+
     async def _query_stream(
         self,
         payloads: dict,
@@ -785,7 +844,6 @@ class ProviderAnthropic(Provider):
         completed_tool_blocks: list[dict[str, Any]] = []
         # 用于累积最终结果
         final_text = ""
-        final_tool_calls: list[dict[str, Any]] = []
         response_id = None
         usage = TokenUsage()
         extra_body = self.provider_config.get("custom_extra_body") or {}
@@ -908,53 +966,12 @@ class ProviderAnthropic(Provider):
                 elif event.type == "message_stop":
                     saw_message_stop = True
 
-        if stop_reason == "max_tokens" and tool_use_buffer:
-            for idx in sorted(tool_use_buffer):
-                completed_tool_blocks.append(tool_use_buffer[idx])
-            tool_use_buffer.clear()
-        elif tool_use_buffer:
-            raise ToolCallArgumentError(
-                "Anthropic stream ended with an incomplete tool call; tool "
-                "execution was skipped."
-            )
-        if completed_tool_blocks and not saw_message_stop and stop_reason is None:
-            raise ToolCallArgumentError(
-                "Anthropic stream ended without message_stop or stop_reason; tool "
-                "execution was skipped."
-            )
-
-        tool_call_errors: dict[str, str] = {}
-        seen_call_ids: set[str] = set()
-        has_ambiguous_ids = False
-        for tool_info in completed_tool_blocks:
-            raw_id = tool_info["id"]
-            stripped_id = raw_id.strip() if isinstance(raw_id, str) else ""
-            if not stripped_id or stripped_id in seen_call_ids:
-                has_ambiguous_ids = True
-            else:
-                seen_call_ids.add(stripped_id)
-            raw_input = (
-                tool_info["input_json"]
-                if tool_info["input_json"].strip()
-                else tool_info["start_input"]
-            )
-            parsed_input, arg_err = parse_tool_call_arguments(raw_input)
-            if arg_err is not None:
-                error_key = raw_id if isinstance(raw_id, str) else ""
-                tool_call_errors[error_key] = arg_err
-            final_tool_calls.append(
-                {
-                    "id": tool_info["id"],
-                    "name": tool_info["name"],
-                    "input": parsed_input,
-                }
-            )
-
-        if (tool_call_errors or stop_reason == "max_tokens") and has_ambiguous_ids:
-            raise ToolCallArgumentError(
-                "Anthropic stream returned truncated or invalid tool calls with "
-                "empty or duplicate tool call IDs; tool execution was skipped."
-            )
+        final_tool_calls, tool_call_errors = self._finalize_stream_tool_calls(
+            tool_use_buffer,
+            completed_tool_blocks,
+            stop_reason=stop_reason,
+            saw_message_stop=saw_message_stop,
+        )
 
         if stop_reason != "max_tokens":
             for tool_info in final_tool_calls:

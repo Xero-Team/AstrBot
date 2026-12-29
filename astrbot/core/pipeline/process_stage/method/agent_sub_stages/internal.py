@@ -374,6 +374,21 @@ class InternalAgentSubStage:
             return None
         return build_result
 
+    def _register_runner_stop_callback(self, event: AstrMessageEvent, agent_runner):
+        """Register the runner's stop hook and return the callback to unregister."""
+        candidate = getattr(agent_runner, "request_stop", None)
+        if not callable(candidate):
+            return None
+        registry = getattr(
+            self.ctx.execution_context,
+            "active_event_registry",
+            None,
+        )
+        if registry is None:
+            return None
+        registry.register_agent_stop_callback(event, candidate)
+        return candidate
+
     async def process(self, event: AstrMessageEvent) -> AsyncGenerator[None]:
         follow_up_capture: FollowUpCapture | None = None
         follow_up_consumed_marked = False
@@ -586,25 +601,9 @@ class InternalAgentSubStage:
                     if reset_coro:
                         await reset_coro
 
-                    candidate_stop_callback = getattr(
-                        agent_runner,
-                        "request_stop",
-                        None,
+                    runner_stop_callback = self._register_runner_stop_callback(
+                        event, agent_runner
                     )
-                    if callable(candidate_stop_callback):
-                        runner_stop_callback = candidate_stop_callback
-                        registry = getattr(
-                            self.ctx.execution_context,
-                            "active_event_registry",
-                            None,
-                        )
-                        if registry is not None:
-                            registry.register_agent_stop_callback(
-                                event,
-                                runner_stop_callback,
-                            )
-                        else:
-                            runner_stop_callback = None
                     if not is_detached_work:
                         self._register_follow_up_runner(event, agent_runner, concurrent)
                         runner_registered = True

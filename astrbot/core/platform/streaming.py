@@ -2,7 +2,8 @@
 
 import copy
 import re
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterable
+from dataclasses import dataclass, field
 
 from astrbot.core.message.components import (
     BaseMessageComponent,
@@ -23,65 +24,69 @@ def _same_meta(a: MessageChain, b: MessageChain) -> bool:
     )
 
 
+@dataclass
+class _StreamBuffer:
+    components: list[BaseMessageComponent] = field(default_factory=list)
+    text_parts: list[str] = field(default_factory=list)
+    has_body: bool = False
+    template: MessageChain | None = None
+
+    def flush(self, *, clear_replies: bool = True) -> MessageChain | None:
+        if self.text_parts:
+            text = "".join(self.text_parts)
+            self.text_parts.clear()
+            self.has_body = False
+            if text.strip() or (
+                self.components
+                and not all(
+                    isinstance(c, Reply)
+                    or (isinstance(c, Plain) and not c.text.strip())
+                    for c in self.components
+                )
+            ):
+                self.components.append(Plain(text))
+        no_payload = all(
+            isinstance(c, Reply) or (isinstance(c, Plain) and not c.text.strip())
+            for c in self.components
+        )
+        if not self.components or self.template is None or no_payload:
+            has_replies = any(isinstance(c, Reply) for c in self.components)
+            if clear_replies or not has_replies:
+                self.components.clear()
+                self.template = None
+            return None
+        out = self.template.derive(list(self.components))
+        self.components.clear()
+        self.template = None
+        return out
+
+    def append_owned(self, chain_items: list[BaseMessageComponent]) -> None:
+        for comp in chain_items:
+            if isinstance(comp, Plain):
+                if comp.text:
+                    self.text_parts.append(comp.text)
+            else:
+                if self.text_parts:
+                    self.components.append(Plain("".join(self.text_parts)))
+                    self.text_parts.clear()
+                self.components.append(copy.deepcopy(comp))
+
+
 async def _iter_stream(
     chunks: AsyncIterable[MessageChain],
     *,
     split_sentences: bool,
     split_segments: bool,
-) -> AsyncIterator[MessageChain]:
-    components: list[BaseMessageComponent] = []
-    text_parts: list[str] = []
-    has_body = False
-    template: MessageChain | None = None
+) -> AsyncGenerator[MessageChain]:
+    buffer = _StreamBuffer()
     iterator = chunks.__aiter__()
-
-    def flush(*, clear_replies: bool = True) -> MessageChain | None:
-        nonlocal has_body, template
-        if text_parts:
-            text = "".join(text_parts)
-            text_parts.clear()
-            has_body = False
-            if text.strip() or (
-                components
-                and not all(
-                    isinstance(c, Reply)
-                    or (isinstance(c, Plain) and not c.text.strip())
-                    for c in components
-                )
-            ):
-                components.append(Plain(text))
-        no_payload = all(
-            isinstance(c, Reply) or (isinstance(c, Plain) and not c.text.strip())
-            for c in components
-        )
-        if not components or template is None or no_payload:
-            has_replies = any(isinstance(c, Reply) for c in components)
-            if clear_replies or not has_replies:
-                components.clear()
-                template = None
-            return None
-        out = template.derive(list(components))
-        components.clear()
-        template = None
-        return out
-
-    def append_owned(chain_items: list[BaseMessageComponent]) -> None:
-        for comp in chain_items:
-            if isinstance(comp, Plain):
-                if comp.text:
-                    text_parts.append(comp.text)
-            else:
-                if text_parts:
-                    components.append(Plain("".join(text_parts)))
-                    text_parts.clear()
-                components.append(copy.deepcopy(comp))
 
     try:
         async for chain in iterator:
             if not isinstance(chain, MessageChain):
                 continue
             if chain.type == "break":
-                if split_segments and (out := flush()) is not None:
+                if split_segments and (out := buffer.flush()) is not None:
                     yield out
                 continue
             if not any(not isinstance(c, Plain) or c.text for c in chain.chain):
@@ -90,50 +95,50 @@ async def _iter_stream(
             meta = chain.derive()
             if (
                 split_segments
-                and template is not None
-                and not _same_meta(meta, template)
+                and buffer.template is not None
+                and not _same_meta(meta, buffer.template)
             ):
-                if (out := flush(clear_replies=not split_sentences)) is not None:
+                if (out := buffer.flush(clear_replies=not split_sentences)) is not None:
                     yield out
-                if components:
-                    template = meta
+                if buffer.components:
+                    buffer.template = meta
 
             if not split_sentences:
-                if template is None:
-                    template = meta
-                append_owned(chain.chain)
+                if buffer.template is None:
+                    buffer.template = meta
+                buffer.append_owned(chain.chain)
                 continue
 
             if any(isinstance(c, Reply) for c in chain.chain) and all(
                 isinstance(c, Reply) or (isinstance(c, Plain) and not c.text.strip())
                 for c in chain.chain
             ):
-                if (out := flush(clear_replies=False)) is not None:
+                if (out := buffer.flush(clear_replies=False)) is not None:
                     yield out
-                components[:] = [
+                buffer.components[:] = [
                     copy.deepcopy(c) for c in chain.chain if isinstance(c, Reply)
                 ]
-                template = meta
+                buffer.template = meta
                 continue
 
             if any(isinstance(c, _ATTACHED) for c in chain.chain):
-                if (out := flush(clear_replies=False)) is not None:
+                if (out := buffer.flush(clear_replies=False)) is not None:
                     yield out
                 if any(isinstance(c, Reply) for c in chain.chain):
-                    components.clear()
-                template = meta
-                append_owned(chain.chain)
-                if (out := flush()) is not None:
+                    buffer.components.clear()
+                buffer.template = meta
+                buffer.append_owned(chain.chain)
+                if (out := buffer.flush()) is not None:
                     yield out
                 continue
 
             for comp in chain.chain:
                 if not isinstance(comp, Plain):
-                    if (out := flush(clear_replies=False)) is not None:
+                    if (out := buffer.flush(clear_replies=False)) is not None:
                         yield out
-                    template = meta
-                    components.append(copy.deepcopy(comp))
-                    if (out := flush()) is not None:
+                    buffer.template = meta
+                    buffer.components.append(copy.deepcopy(comp))
+                    if (out := buffer.flush()) is not None:
                         yield out
                     continue
                 text = comp.text
@@ -142,21 +147,21 @@ async def _iter_stream(
                 start = 0
                 for match in _SENTENCE_END.finditer(text):
                     if match.start() > start:
-                        text_parts.append(text[start : match.start()])
-                        has_body = True
-                    text_parts.append(match.group())
-                    if template is None:
-                        template = meta
-                    if has_body and (out := flush()) is not None:
+                        buffer.text_parts.append(text[start : match.start()])
+                        buffer.has_body = True
+                    buffer.text_parts.append(match.group())
+                    if buffer.template is None:
+                        buffer.template = meta
+                    if buffer.has_body and (out := buffer.flush()) is not None:
                         yield out
                     start = match.end()
                 if start < len(text):
-                    if template is None:
-                        template = meta
-                    text_parts.append(text[start:])
-                    has_body = True
+                    if buffer.template is None:
+                        buffer.template = meta
+                    buffer.text_parts.append(text[start:])
+                    buffer.has_body = True
 
-        if (out := flush()) is not None:
+        if (out := buffer.flush()) is not None:
             yield out
     finally:
         aclose = getattr(iterator, "aclose", None)
@@ -168,7 +173,7 @@ def iter_stream_messages(
     chunks: AsyncIterable[MessageChain],
     *,
     split_sentences: bool,
-) -> AsyncIterator[MessageChain]:
+) -> AsyncGenerator[MessageChain]:
     """Yield owned, ordered MessageChain objects from a stream of deltas.
 
     Args:

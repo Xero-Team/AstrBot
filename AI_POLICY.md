@@ -41,6 +41,17 @@ AI **不可以**：
 
 人类维护者对合并决定负责。缺一不可：没有人审不得合；没有 AI 辅助评审也不得合。作者智能体不得以「CI 已绿」为由自行合并。
 
+## 仓库自动化与 AI 评审
+
+仓库用几条确定性工作流执行本政策。模型只做只读评审与分诊，标签、评论与 Issue 由固定脚本写入；模型运行不持有 GitHub 写权限。
+
+- **AI 评审（`.github/workflows/ai-review.yml`）**：同仓库 PR 打开、更新或重新就绪时自动跑 OpenCode。外部 fork PR 默认不自动跑，维护者加 `ai-review` 标签或评论 `/ai-review` 才触发；草稿 PR 同样需要手动触发。评审结果写入一条原地更新的机器人评论，正文含 `Reviewed head: <sha>`，并只加白名单内的建议标签（`needs: info`、`needs: reproduction`、`needs: tests`、`risk: security`、`risk: breaking`、`waiting-on-author`）与 `ai-reviewed`。head 变化后旧评论不再算数，后续推送会重新评审。评审任务只读，检出 base 提交（不检出、不执行 PR 代码），模型与搜索密钥放在受保护环境 `ai-automation`。
+- **PR 策略（`.github/workflows/pr-policy.yml`）**：检查 Conventional Commits 标题、恰好一个非空的 `## Human note` 或 `## Agent note`、`docs/zh` 与 `docs/en` 成对、OpenAPI 规范/生成客户端/公共 JSON 与测试同步、`pyproject.toml` 变更带 `uv.lock`（运行时依赖改动还需 `requirements.txt`），以及当前 head 存在 AI 辅助评审评论。检查全程只读，不写评论；失败只体现为工作流失败。
+- **分诊（`.github/workflows/triage.yml`）**：从 `.github/labels.yml` 同步标签定义；Issue 自动加 `needs: triage`、`area:*`、`ai-authored`；PR 自动维护 `size:*` 与 `area:*`，补齐类型、`risk:*`、`ai-authored`、`needs: tests`，并在当前 head 无匹配 AI 评审评论时移除 `ai-reviewed`。维护者（`OWNER` / `MEMBER` / `COLLABORATOR`）与带 `maintainer` 标签的 Issue / PR 完全跳过自动化。
+- **上游监测（`.github/workflows/upstream-watch.yml`）**：每天检测上游 `AstrBotDevs/AstrBot` 是否有超出 `upstream-sync.yaml` 游标的提交，维护固定标题的 `Upstream sync tracking` Issue 与 `upstream: pending` 标签；存在未决策提交时让 OpenCode 给出只读分诊评论。它不改 `upstream-sync.yaml` 与 `upstream-decisions.jsonl`，不 cherry-pick，也不开同步 PR；真正的同步仍走 `sync-upstream` 技能与人工评审。
+
+自动化产生的标签与评论都是建议性的：维护者可以改标签、忽略建议或手动重跑（`AI Review` 支持指定 PR 与 `force`，`Upstream Watch` 支持 `force_analysis`）。
+
 ## 理解，而不是照搬
 
 无论代码是否由 AI 生成，提交者必须能说明：这段改动解决什么问题、为什么这样写、边界与取舍是什么。评审时回答不出这些问题，就不应请求合并。
@@ -126,6 +137,50 @@ A pull request may land on `master` only when both are true:
 
 The human maintainer is accountable for the merge. Neither review is optional.
 The authoring agent must not merge because CI is green.
+
+## Repository automation and AI review
+
+Deterministic workflows enforce this policy. Models only produce read-only
+review and triage output; labels, comments, and issues are written by fixed
+scripts, and model runs hold no GitHub write permission.
+
+- **AI Review (`.github/workflows/ai-review.yml`)**: same-repository pull
+  requests run OpenCode automatically when opened, updated, or marked ready for
+  review. External fork PRs are gated by default; a maintainer adds the
+  `ai-review` label or comments `/ai-review` to trigger a run. Draft PRs also
+  need a manual trigger. The result lands in one rolling bot comment containing
+  `Reviewed head: <sha>`, and only whitelisted advisory labels (`needs: info`,
+  `needs: reproduction`, `needs: tests`, `risk: security`, `risk: breaking`,
+  `waiting-on-author`) plus `ai-reviewed` are applied. A new head invalidates
+  the old comment and triggers a fresh review. The review job is read-only,
+  checks out the base commit (never PR code), and reads model and search
+  credentials from the protected `ai-automation` environment.
+- **PR Policy (`.github/workflows/pr-policy.yml`)**: checks the Conventional
+  Commits title, exactly one non-empty `## Human note` or `## Agent note`,
+  paired `docs/zh` and `docs/en` changes, OpenAPI spec/generated
+  client/public JSON/test sync, `pyproject.toml` changes with `uv.lock` (plus
+  `requirements.txt` for runtime dependency edits), and an AI-assisted review
+  comment for the current head SHA. The check is read-only and never comments;
+  failures show up as a workflow failure.
+- **Triage (`.github/workflows/triage.yml`)**: syncs label definitions from
+  `.github/labels.yml`; adds `needs: triage`, `area:*`, and `ai-authored` to
+  issues; maintains `size:*` and `area:*` on PRs, fills in type, `risk:*`,
+  `ai-authored`, `needs: tests`, and drops `ai-reviewed` when the current head
+  has no matching AI review comment. Maintainer-authored items (`OWNER` /
+  `MEMBER` / `COLLABORATOR`) and items labeled `maintainer` skip automation
+  entirely.
+- **Upstream Watch (`.github/workflows/upstream-watch.yml`)**: detects daily
+  whether upstream `AstrBotDevs/AstrBot` has commits beyond the
+  `upstream-sync.yaml` cursor, maintains one fixed-title `Upstream sync
+tracking` issue with the `upstream: pending` label, and lets OpenCode post a
+  read-only triage comment when undecided commits exist. It never edits
+  `upstream-sync.yaml` or `upstream-decisions.jsonl`, never cherry-picks, and
+  never opens sync PRs; actual syncs still follow the `sync-upstream` skill and
+  human review.
+
+Labels and comments from automation are advisory: maintainers may override
+labels, ignore suggestions, or re-run manually (`AI Review` accepts a PR number
+and `force`; `Upstream Watch` accepts `force_analysis`).
 
 ## Understand, don't relay
 

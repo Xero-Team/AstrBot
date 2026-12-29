@@ -1,6 +1,7 @@
 # 本工作流用于标记并关闭长期不活跃的缺陷 Issue。
 # 仅针对带 `bug` 标签的 Issue；不处理 PR，也不自动关闭 enhancement / task Issue。
-# 带 `bug` 且需要长期跟进的 Issue 用 `no-stale` / `waiting-on-review` / `task` 豁免。
+# 带 `bug` 且需要长期跟进的 Issue 用 `no-stale` / `waiting-on-review` / `task` / `maintainer` 豁免。
+# 维护者创建或带 `maintainer` 标签的 Issue 由仓库 triage 自动化跳过，这里同样不处理。
 #
 # 文档: https://github.com/actions/stale
 name: Mark stale bug issues
@@ -35,7 +36,7 @@ jobs:
 
           # 只处理带 bug 标签的 Issue
           any-of-labels: 'bug'
-          exempt-issue-labels: 'no-stale,waiting-on-review,task'
+          exempt-issue-labels: 'no-stale,waiting-on-review,task,maintainer'
 
           # 不处理 PR
           days-before-pr-stale: -1

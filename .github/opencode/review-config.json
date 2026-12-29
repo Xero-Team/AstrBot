@@ -1,0 +1,46 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "astrbot-review/review",
+  "default_agent": "ai-reviewer",
+  "update": "disable",
+  "providers": {
+    "astrbot-review": {
+      "name": "AstrBot Review",
+      "env": ["ASTRBOT_REVIEW_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "{env:ASTRBOT_REVIEW_BASE_URL}"
+      },
+      "models": {
+        "review": {
+          "modelID": "__ASTRBOT_REVIEW_MODEL__",
+          "name": "AstrBot review model"
+        }
+      }
+    }
+  },
+  "websearch": {
+    "provider": "tavily"
+  },
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+    }
+  ],
+  "agents": {
+    "ai-reviewer": {
+      "description": "Read-only AI-assisted pull request reviewer",
+      "mode": "primary",
+      "model": "astrbot-review/review",
+      "system": "__ASTRBOT_REVIEWER_SYSTEM__"
+    },
+    "upstream-triage": {
+      "description": "Advisory upstream commit triage",
+      "mode": "primary",
+      "model": "astrbot-review/review",
+      "system": "__ASTRBOT_UPSTREAM_SYSTEM__"
+    }
+  }
+}

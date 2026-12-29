@@ -1,0 +1,252 @@
+name: AI Review
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+      - labeled
+  issue_comment:
+    types:
+      - created
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        required: true
+        type: string
+      force:
+        description: Review even when the current head was already reviewed
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  prepare:
+    name: Gate AI review request
+    if: >-
+      (github.event_name != 'issue_comment' ||
+       github.event.issue.pull_request != null) &&
+      (github.event_name != 'pull_request_target' ||
+       github.event.action != 'labeled' ||
+       github.event.label.name == 'ai-review')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      should_run: ${{ steps.gate.outputs.should_run }}
+      pr_number: ${{ steps.gate.outputs.pr_number }}
+      head_sha: ${{ steps.gate.outputs.head_sha }}
+      base_sha: ${{ steps.gate.outputs.base_sha }}
+      force: ${{ steps.gate.outputs.force }}
+      from_fork: ${{ steps.gate.outputs.from_fork }}
+    steps:
+      - name: Checkout trusted automation scripts
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.15.3'
+      - name: Evaluate review gate
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/github/prepare_ai_review.py --repo "$GITHUB_REPOSITORY"
+
+  review:
+    name: Run OpenCode review (read-only)
+    needs: prepare
+    if: needs.prepare.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    environment: ai-automation
+    timeout-minutes: 30
+    concurrency:
+      group: ai-review-${{ github.event.pull_request.number || github.event.issue.number || github.event.inputs.pr || github.run_id }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Checkout base commit (no PR code)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.base_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.15.3'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '26.15.1'
+          package-manager-cache: false
+
+      - name: Install OpenCode CLI
+        run: npm install -g @opencode/cli@2.6.7
+
+      - name: Verify review credentials
+        shell: bash
+        env:
+          ASTRBOT_REVIEW_API_KEY: ${{ secrets.ASTRBOT_REVIEW_API_KEY }}
+          ASTRBOT_REVIEW_BASE_URL: ${{ secrets.ASTRBOT_REVIEW_BASE_URL }}
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+          ASTRBOT_REVIEW_TAVILY_API_KEY: ${{ secrets.ASTRBOT_REVIEW_TAVILY_API_KEY }}
+        run: |
+          missing=""
+          for name in ASTRBOT_REVIEW_API_KEY ASTRBOT_REVIEW_BASE_URL \
+            ASTRBOT_REVIEW_MODEL ASTRBOT_REVIEW_TAVILY_API_KEY; do
+            if [ -z "${!name:-}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "error: missing ai-automation environment secrets:$missing"
+            exit 1
+          fi
+          echo "review credentials present"
+
+      - name: Collect pull request context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ai-review" "$RUNNER_TEMP/ai-review-artifact"
+          python scripts/github/collect_pr_context.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --pr "${{ needs.prepare.outputs.pr_number }}" \
+            --output "$RUNNER_TEMP/ai-review/context.md" \
+            --metadata-output "$RUNNER_TEMP/ai-review-artifact/metadata.json"
+
+      - name: Render OpenCode configuration
+        env:
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/opencode-home"
+          python scripts/github/render_opencode_config.py \
+            --template .github/opencode/review-config.json \
+            --instructions-dir .github/opencode \
+            --output "$RUNNER_TEMP/opencode/config.json"
+
+      - name: Run OpenCode review with yolo mode
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOME: ${{ runner.temp }}/opencode-home
+          OPENCODE_CONFIG: ${{ runner.temp }}/opencode/config.json
+          OPENCODE_DISABLE_AUTOUPDATE: '1'
+          ASTRBOT_REVIEW_API_KEY: ${{ secrets.ASTRBOT_REVIEW_API_KEY }}
+          ASTRBOT_REVIEW_BASE_URL: ${{ secrets.ASTRBOT_REVIEW_BASE_URL }}
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+          TAVILY_API_KEY: ${{ secrets.ASTRBOT_REVIEW_TAVILY_API_KEY }}
+        run: |
+          set +e
+          # --yolo is the hidden alias of the public --auto flag; both auto-approve
+          # ordinary ask prompts, which this non-interactive job requires.
+          timeout 1200 opencode --standalone run --yolo \
+            --agent ai-reviewer \
+            --format json \
+            --archived \
+            --file "$RUNNER_TEMP/ai-review/context.md" \
+            --title "AstrBot AI review PR #${{ needs.prepare.outputs.pr_number }}" \
+            "Review the attached pull request context and return only the sentinel JSON object." \
+            > "$RUNNER_TEMP/ai-review/stream.jsonl" \
+            2> "$RUNNER_TEMP/ai-review/stderr.txt"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "OpenCode exited with status $status"
+            if [ -s "$RUNNER_TEMP/ai-review/stderr.txt" ]; then
+              tail -n 40 "$RUNNER_TEMP/ai-review/stderr.txt" \
+                | python scripts/github/print_redacted.py
+            fi
+            exit "$status"
+          fi
+
+      - name: Parse and validate review result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASTRBOT_REVIEW_API_KEY: ${{ secrets.ASTRBOT_REVIEW_API_KEY }}
+          ASTRBOT_REVIEW_BASE_URL: ${{ secrets.ASTRBOT_REVIEW_BASE_URL }}
+          ASTRBOT_REVIEW_MODEL: ${{ secrets.ASTRBOT_REVIEW_MODEL }}
+          ASTRBOT_REVIEW_TAVILY_API_KEY: ${{ secrets.ASTRBOT_REVIEW_TAVILY_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.ASTRBOT_REVIEW_TAVILY_API_KEY }}
+        run: |
+          python scripts/github/parse_opencode_result.py \
+            --kind review \
+            --stream "$RUNNER_TEMP/ai-review/stream.jsonl" \
+            --output "$RUNNER_TEMP/ai-review-artifact/result.json"
+
+      - name: Upload validated review result
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ai-review-result
+          path: ${{ runner.temp }}/ai-review-artifact
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish review comment and labels
+    needs:
+      - prepare
+      - review
+    if: needs.prepare.outputs.should_run == 'true' && needs.review.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Checkout trusted automation scripts
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.15.3'
+
+      - name: Download validated review result
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ai-review-result
+          path: ${{ runner.temp }}/ai-review-artifact
+
+      - name: Publish review comment and advisory labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/github/publish_pr_review.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --result "$RUNNER_TEMP/ai-review-artifact/result.json" \
+            --metadata "$RUNNER_TEMP/ai-review-artifact/metadata.json" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  policy:
+    name: Re-evaluate PR policy
+    needs:
+      - prepare
+      - publish
+    if: needs.prepare.outputs.should_run == 'true' && needs.publish.result == 'success'
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: ./.github/workflows/pr-policy.yml
+    with:
+      pr: ${{ needs.prepare.outputs.pr_number }}

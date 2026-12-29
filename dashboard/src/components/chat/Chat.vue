@@ -297,25 +297,18 @@ import {
   onBeforeUnmount,
   onMounted,
   provide,
-  reactive,
   ref,
   watch,
 } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import { useDisplay } from 'vuetify';
-import { isAxiosError } from 'axios';
-import { chatApi } from '@/api/v1';
-import ProjectDialog, {
-  type ProjectFormData,
-} from '@/components/chat/ProjectDialog.vue';
-import type { Project } from '@/components/chat/ProjectList.vue';
+import ProjectDialog from '@/components/chat/ProjectDialog.vue';
 import ProjectView from '@/components/chat/ProjectView.vue';
 import ChatSidebar from '@/components/chat/ChatSidebar.vue';
 import ChatComposer from '@/components/chat/ChatComposer.vue';
 import SessionTitleDialog from '@/components/chat/SessionTitleDialog.vue';
 import {
   readStoredValue,
-  removeStoredValue,
   writeStoredValue,
 } from '@/components/chat/chatHelpers';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
@@ -323,49 +316,47 @@ import StyledMenu from '@/components/shared/StyledMenu.vue';
 import ChatMessageList from '@/components/chat/ChatMessageList.vue';
 import ChatLoadError from '@/components/chat/ChatLoadError.vue';
 import ShareSessionDialog from '@/components/chat/ShareSessionDialog.vue';
-import type { RegenerateModelSelection } from '@/components/chat/RegenerateMenu.vue';
 import ReasoningSidebar from '@/components/chat/ReasoningSidebar.vue';
 import ThreadPanel from '@/components/chat/ThreadPanel.vue';
 import RefsSidebar from '@/components/chat/message_list_comps/RefsSidebar.vue';
 import { useSessions, type Session } from '@/composables/useSessions';
 import type { MultiModelSelection } from '@/components/chat/MultiModelMenu.vue';
-import {
-  messageBlocks as buildMessageBlocks,
-  useMessages,
-  type TransportMode,
-} from '@/composables/useMessages';
-import type { ChatRecord, ChatThread, MessagePart } from '@/domain/chat';
+import { useMessages, type TransportMode } from '@/composables/useMessages';
+import type { ChatRecord } from '@/domain/chat';
 import { useMediaHandling } from '@/composables/useMediaHandling';
 import { useChatVoice } from '@/composables/useChatVoice';
 import { useProjects } from '@/composables/useProjects';
 import { useDragUpload } from '@/composables/useDragUpload';
-import { useProviderModelSelection } from '@/composables/useProviderModelSelection';
 import { useTokenUsage } from '@/components/chat/useTokenUsage';
 import { useCustomizerStore } from '@/stores/customizer';
 import ProviderChatCompletionPanel from '@/components/provider/ProviderChatCompletionPanel.vue';
 import ProviderPage from '@/views/ProviderPage.vue';
 import { useLanguageSwitcher, useModuleI18n } from '@/i18n/composables';
-import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
+import { useConfirmDialog } from '@/utils/confirmDialog';
 import { useToast } from '@/utils/toast';
-import { truncate } from '@/utils/text';
-import { readChatDraft, writeChatDraft } from '@/utils/chatDraftStorage';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
+import { useChatDraft } from '@/components/chat/useChatDraft';
+import { useChatMessageActions } from '@/components/chat/useChatMessageActions';
+import { useChatModels } from '@/components/chat/useChatModels';
+import { useChatScroll } from '@/components/chat/useChatScroll';
+import { useChatSend } from '@/components/chat/useChatSend';
+import { useChatSessions } from '@/components/chat/useChatSessions';
+import { useChatWorkspace } from '@/components/chat/useChatWorkspace';
 
 const props = withDefaults(defineProps<{ active?: boolean }>(), {
   active: true,
 });
 
 const route = useRoute();
-const router = useRouter();
 const { lgAndUp } = useDisplay();
 const customizer = useCustomizerStore();
 const { tm } = useModuleI18n('features/chat');
 const confirmDialog = useConfirmDialog();
 const toast = useToast();
 const webChatStepUpTokens = ref<Record<string, string> | null>(null);
-const webChatToolsEnabled = computed(() => webChatStepUpTokens.value !== null);
 const { languageOptions, currentLanguage, switchLanguage, locale } =
   useLanguageSwitcher();
+
 const {
   sessions,
   sessionsPagination,
@@ -377,10 +368,6 @@ const {
   deleteSession,
   updateSessionTitle,
 } = useSessions();
-
-function handleSessionSearch(value: string) {
-  void setSessionSearch(value);
-}
 
 const {
   projects,
@@ -413,143 +400,42 @@ const {
   cleanupMediaCache,
 } = useMediaHandling();
 
-type WorkspaceView = 'chat' | 'providers';
-
 const sidebarCollapsed = ref(false);
-
-const activeWorkspace = ref<WorkspaceView>('chat');
-const projectDialogOpen = ref(false);
-const editingProject = ref<Project | null>(null);
-const savingProject = ref(false);
-const sessionTitleDialogOpen = ref(false);
-const sessionTitleDraft = ref('');
-const editingSessionTitleId = ref('');
-const refreshProjectSessionsAfterTitleSave = ref(false);
-const savingSessionTitle = ref(false);
-const messageEditDraft = ref('');
-const editingMessage = ref<ChatRecord | null>(null);
-const savingMessageEdit = ref(false);
-const projectSessions = ref<Session[]>([]);
-const loadingSessions = ref(false);
-const draftOwner = readStoredValue('user');
-const draft = ref(readChatDraft(draftOwner, currSessionId.value));
-const messagesContainer = ref<HTMLElement | null>(null);
 const inputRef = ref<InstanceType<typeof ChatComposer> | null>(null);
-const shouldStickToBottom = ref(true);
-const suppressAutoScroll = ref(false);
-let autoScrollFrame: number | null = null;
-const LOAD_EARLIER_SCROLL_THRESHOLD = 120;
 const replyTarget = ref<ChatRecord | null>(null);
-const threadPanelOpen = ref(false);
-const activeThread = ref<ChatThread | null>(null);
-const reasoningPanelOpen = ref(false);
-const activeReasoningTarget = ref<{
-  message: ChatRecord;
-  blockIndex: number;
-} | null>(null);
-const deletingThread = ref(false);
-const refsSidebarOpen = ref(false);
-const selectedRefs = ref<Record<string, unknown> | undefined>(undefined);
-const threadSelection = reactive<{
-  visible: boolean;
-  left: number;
-  top: number;
-  message: ChatRecord | null;
-  selectedText: string;
-}>({
-  visible: false,
-  left: 0,
-  top: 0,
-  message: null,
-  selectedText: '',
-});
 const enableStreaming = ref(true);
 const enableReasoning = ref(true);
 const sendShortcut = ref<'enter' | 'shift_enter'>('enter');
-const DRAFT_SAVE_DELAY_MS = 300;
-let activeDraftSessionId = currSessionId.value;
-let draftSaveTimer: number | null = null;
-const {
-  mode: recordingMode,
-  busy: voiceBusy,
-  levels: audioLevels,
-  isRecording,
-  sttProviders,
-  selectedSttProvider,
-  loadProviders: loadSttProviders,
-  start: startRecording,
-  finish: stopRecording,
-  cancel: cancelRecording,
-} = useChatVoice({
-  draft,
-  stagedFiles,
-  contextKey: () =>
-    `${currSessionId.value}:${selectedProjectId.value}:${activeWorkspace.value}:${props.active}`,
-  send: sendCurrentMessage,
-  configureStt: () => {
-    void openProviderWorkspace('speech_to_text');
-  },
-});
-const isSidebarCollapsed = computed(() =>
-  lgAndUp.value ? sidebarCollapsed.value : !customizer.chatSidebarOpen,
+const transportMode = ref<TransportMode>(
+  (readStoredValue('chat.transportMode') as TransportMode) === 'websocket'
+    ? 'websocket'
+    : 'sse',
 );
-const sidebarNavigation = computed(() => customizer.chatNavigationInSidebar);
-const pairedNavigation = computed(
-  () => sidebarNavigation.value && lgAndUp.value,
-);
-const isProviderWorkspace = computed(
-  () => activeWorkspace.value === 'providers',
-);
-const providerWorkspaceType = computed(() =>
-  route.query?.type === 'speech_to_text' ||
-  route.query?.type === 'text_to_speech'
-    ? route.query.type
-    : 'chat_completion',
-);
-const providerWorkspaceTypes = computed(() => [
-  {
-    value: 'chat_completion',
-    label: tm('providerWorkspace.chatCompletion'),
-    icon: 'mdi-message-text',
-  },
-  {
-    value: 'speech_to_text',
-    label: tm('providerWorkspace.speechToText'),
-    icon: 'mdi-microphone-message',
-  },
-  {
-    value: 'text_to_speech',
-    label: tm('providerWorkspace.textToSpeech'),
-    icon: 'mdi-volume-high',
-  },
-]);
-const selectedProviderWorkspaceType = computed(
-  () =>
-    providerWorkspaceTypes.value.find(
-      (type) => type.value === providerWorkspaceType.value,
-    ) ?? providerWorkspaceTypes.value[0],
-);
-watch(isProviderWorkspace, (open) => {
-  if (!open) void loadSttProviders();
-});
-const { isDragging, dragEvents } = useDragUpload((files) => {
-  if (isProviderWorkspace.value) return;
-  void handleFilesSelected(files);
-});
-const activeReasoningParts = computed<MessagePart[]>(() => {
-  if (!activeReasoningTarget.value) return [];
-  const blocks = buildMessageBlocks(
-    activeReasoningTarget.value.message.content || { type: 'bot', message: [] },
-  );
-  const block = blocks[activeReasoningTarget.value.blockIndex];
-  return block?.kind === 'thinking' ? block.parts : [];
-});
 
-watch(reasoningPanelOpen, (open) => {
-  if (!open) {
-    activeReasoningTarget.value = null;
-  }
-});
+const {
+  draft,
+  flushDraft,
+  getDraftSessionId,
+  clearDraftAfterSend,
+  clearSessionDraft,
+} = useChatDraft({ currentSessionId: currSessionId });
+
+const {
+  dialogOpen: stepUpDialogOpen,
+  loading: stepUpLoading,
+  errorMessage: stepUpError,
+  webChatExpiresAt: webChatStepUpExpiresAt,
+  requestWebChatStepUp,
+  submitStepUp,
+  cancelStepUp,
+} = useDashboardStepUp();
+
+const selectedProject = computed(
+  () =>
+    projects.value.find(
+      (project) => project.project_id === selectedProjectId.value,
+    ) || null,
+);
 
 const {
   loadingMessages,
@@ -646,39 +532,235 @@ const {
 const { selectedTokenProviderId, tokenUsageIndicator, loadTokenProviders } =
   useTokenUsage({ tm, activeMessages, isUserMessage });
 
-const multiModelEnabled = ref(false);
-const multiModelMax = ref(3);
-const multiModelSelection = ref<MultiModelSelection[]>([]);
+const {
+  getSelectedProviderSelection,
+  restoreSessionProviderSelection,
+  writeSessionProviderSelection,
+  multiModelEnabled,
+  multiModelMax,
+  multiModelSelection,
+  loadChatFeatures,
+} = useChatModels({
+  currentSessionId: currSessionId,
+  selectedTokenProviderId,
+  getInputSelection: () => inputRef.value?.getCurrentSelection() ?? null,
+});
 
-async function loadChatFeatures() {
-  try {
-    const response = await chatApi.getFeatures();
-    const data = response.data.data;
-    multiModelEnabled.value = Boolean(data?.multi_model?.enable);
-    multiModelMax.value = data?.multi_model?.max_models || 3;
-    if (!multiModelEnabled.value) {
-      multiModelSelection.value = [];
-    }
-  } catch (error) {
-    console.error('Failed to load chat features:', error);
-  }
-}
-
-const activeSessionPagination = computed(() =>
-  currSessionId.value
-    ? paginationBySession.get(currSessionId.value)
-    : undefined,
+const canSend = computed(
+  () =>
+    Boolean(draft.value.trim() || stagedFiles.value.length) && !sending.value,
 );
 
+const scroll = useChatScroll({
+  currentSessionId: currSessionId,
+  activeMessages,
+  loadingMessages,
+  paginationBySession,
+  loadEarlierMessages,
+  loadSessionMessages,
+  hideThreadSelection: () => {
+    actions.hideThreadSelection();
+  },
+});
 const {
-  dialogOpen: stepUpDialogOpen,
-  loading: stepUpLoading,
-  errorMessage: stepUpError,
-  webChatExpiresAt: webChatStepUpExpiresAt,
+  messagesContainer,
+  shouldStickToBottom,
+  activeSessionPagination,
+  showScrollToBottom,
+  handleMessagesScroll,
+  retryCurrentSessionLoad,
+  scrollToBottom,
+  autoScrollOnMessagesChanged,
+  cleanupScroll,
+} = scroll;
+
+const actions = useChatMessageActions({
+  currentSessionId: currSessionId,
+  activeMessages,
+  messagesContainer,
+  isUserMessage,
+  messageParts,
+  editMessage,
+  continueEditedMessage,
+  regenerateMessage,
+  enableStreaming,
+  enableReasoning,
+  getSelectedProviderSelection,
+  writeSessionProviderSelection,
+  scrollToBottom,
+  toast,
+  confirmDialog,
+  tm,
+});
+const {
+  messageEditDraft,
+  editingMessage,
+  savingMessageEdit,
+  threadPanelOpen,
+  activeThread,
+  reasoningPanelOpen,
+  activeReasoningTarget,
+  deletingThread,
+  refsSidebarOpen,
+  selectedRefs,
+  threadSelection,
+  activeReasoningParts,
+  openMessageEdit,
+  cancelMessageEdit,
+  saveMessageEdit,
+  handleRegenerateMessage,
+  handleBotTextSelection,
+  createThreadFromSelection,
+  openThreadPanel,
+  openRefsSidebar,
+  openReasoningPanel,
+  deleteThread,
+  replyPreview,
+  closeSecondaryPanels,
+} = actions;
+
+const {
+  activeWorkspace,
+  isProviderWorkspace,
+  providerWorkspaceType,
+  providerWorkspaceTypes,
+  selectedProviderWorkspaceType,
+  showChatWorkspace,
+  openProviderWorkspace,
+  backToNavigation,
+} = useChatWorkspace({
+  closeSecondaryPanels,
+  closeMobileSidebar,
+  tm,
+});
+
+const {
+  projectDialogOpen,
+  editingProject,
+  savingProject,
+  sessionTitleDialogOpen,
+  sessionTitleDraft,
+  savingSessionTitle,
+  projectSessions,
+  loadingSessions,
+  handleSessionSearch,
+  handleLoadSessions,
+  sessionTitle,
+  startNewChat,
+  openCreateProjectDialog,
+  openEditProjectDialog,
+  selectProject,
+  loadProjectSessions,
+  handleDeleteProject,
+  saveSessionTitleDialog,
+  editSidebarSessionTitle,
+  deleteSidebarSession,
+  selectProjectSession,
+  editProjectSessionTitle,
+  deleteProjectSession,
+  saveProject,
+  selectSession,
+} = useChatSessions({
+  sessions,
+  currentSessionId: currSessionId,
+  loadedSessions,
+  sessionDetails,
+  getSessions,
+  setSessionSearch,
+  newChat,
+  deleteSession,
+  updateSessionTitle,
+  projects,
+  selectedProjectId,
+  createProject,
+  updateProject,
+  deleteProject: deleteProjectById,
+  getProjectSessions,
+  loadSessionMessages,
+  restoreSessionProviderSelection,
+  clearSessionDraft,
+  replyTarget,
+  showChatWorkspace,
+  closeMobileSidebar,
+  focusChatInput,
+  scrollToBottom,
+  tm,
+  confirmDialog,
+});
+
+const {
+  webChatToolsEnabled,
+  sendCurrentMessage,
+  toggleWebChatTools,
+  cancelWebChatTools,
+  handleChatConfigChange,
+} = useChatSend({
+  canSend,
+  draft,
+  getDraftSessionId,
+  clearDraftAfterSend,
+  sending,
+  currentSessionId: currSessionId,
+  selectedProjectId,
+  selectedProject,
+  sessions,
+  sessionProjects,
+  newSession,
+  addSessionToProject,
+  loadProjectSessions,
+  getSessions,
+  updateSessionTitle,
+  getSelectedProviderSelection,
+  writeSessionProviderSelection,
+  multiModelEnabled,
+  multiModelSelection,
+  createLocalExchange,
+  createLocalBranchRecord,
+  branchLabels,
+  sendMessageStream,
+  stagedFiles,
+  clearStaged,
+  replyTarget,
+  transportMode,
+  enableStreaming,
+  enableReasoning,
+  scrollToBottom,
+  focusChatInput,
+  webChatStepUpTokens,
   requestWebChatStepUp,
-  submitStepUp,
   cancelStepUp,
-} = useDashboardStepUp();
+});
+
+const {
+  mode: recordingMode,
+  busy: voiceBusy,
+  levels: audioLevels,
+  isRecording,
+  sttProviders,
+  selectedSttProvider,
+  loadProviders: loadSttProviders,
+  start: startRecording,
+  finish: stopRecording,
+  cancel: cancelRecording,
+} = useChatVoice({
+  draft,
+  stagedFiles,
+  contextKey: () =>
+    `${currSessionId.value}:${selectedProjectId.value}:${activeWorkspace.value}:${props.active}`,
+  send: sendCurrentMessage,
+  configureStt: () => {
+    void openProviderWorkspace('speech_to_text');
+  },
+});
+
+const { isDragging, dragEvents } = useDragUpload((files) => {
+  if (isProviderWorkspace.value) return;
+  void handleFilesSelected(files);
+});
+
+watch(isProviderWorkspace, (open) => {
+  if (!open) void loadSttProviders();
+});
 
 watch(webChatStepUpExpiresAt, (expiresAt) => {
   if (expiresAt === null) webChatStepUpTokens.value = null;
@@ -697,14 +779,6 @@ watch(currSessionId, (sessionId, previousSessionId) => {
   webChatStepUpTokens.value = null;
 });
 
-const activeConfigId = ref<string | null>(null);
-
-const transportMode = ref<TransportMode>(
-  (readStoredValue('chat.transportMode') as TransportMode) === 'websocket'
-    ? 'websocket'
-    : 'sse',
-);
-
 const pointerMediaQuery = window.matchMedia('(pointer: coarse)');
 const isTouchDevice = ref<boolean>(pointerMediaQuery.matches);
 const handlePointerChange = (event: MediaQueryListEvent) => {
@@ -716,26 +790,14 @@ watch(transportMode, (mode) => {
   writeStoredValue('chat.transportMode', mode);
 });
 
-watch(draft, (value) => {
-  if (draftSaveTimer !== null) window.clearTimeout(draftSaveTimer);
-  const sessionId = activeDraftSessionId;
-  draftSaveTimer = window.setTimeout(() => {
-    writeChatDraft(draftOwner, sessionId, value);
-    draftSaveTimer = null;
-  }, DRAFT_SAVE_DELAY_MS);
-});
-
-watch(currSessionId, (sessionId) => {
-  flushDraft();
-  activeDraftSessionId = sessionId;
-  draft.value = readChatDraft(draftOwner, sessionId);
-});
-
-const isDark = computed(() => customizer.uiTheme === 'AstrBotDark');
-const canSend = computed(
-  () =>
-    Boolean(draft.value.trim() || stagedFiles.value.length) && !sending.value,
+const isSidebarCollapsed = computed(() =>
+  lgAndUp.value ? sidebarCollapsed.value : !customizer.chatSidebarOpen,
 );
+const sidebarNavigation = computed(() => customizer.chatNavigationInSidebar);
+const pairedNavigation = computed(
+  () => sidebarNavigation.value && lgAndUp.value,
+);
+const isDark = computed(() => customizer.uiTheme === 'AstrBotDark');
 const currentSession = computed(
   () =>
     sessions.value.find(
@@ -765,12 +827,6 @@ const sidebarSessions = computed<Session[]>(() => {
 });
 const currentSessionTitle = computed(() =>
   currentSession.value ? sessionTitle(currentSession.value) : '',
-);
-const selectedProject = computed(
-  () =>
-    projects.value.find(
-      (project) => project.project_id === selectedProjectId.value,
-    ) || null,
 );
 const chatInputReplyTarget = computed(() =>
   replyTarget.value?.id === null || replyTarget.value?.id === undefined
@@ -848,75 +904,6 @@ const chatInputListeners = {
   },
 };
 
-function getSelectedProviderSelection() {
-  const inputSelection = inputRef.value?.getCurrentSelection();
-  if (
-    currentProviderId.value &&
-    inputSelection?.providerId === currentProviderId.value
-  ) {
-    selectedTokenProviderId.value = inputSelection.providerId;
-    return inputSelection;
-  }
-  selectedTokenProviderId.value = currentProviderId.value;
-  return {
-    providerId: currentProviderId.value,
-    modelName: currentModelName.value,
-  };
-}
-
-const {
-  selectedProviderId: currentProviderId,
-  selectedModelName: currentModelName,
-  setSelection: setProviderSelection,
-} = useProviderModelSelection();
-
-const SESSION_PROVIDER_STORAGE_PREFIX = 'chat.sessionProvider.';
-
-/** Read a validated provider/model choice for one chat session. */
-function readSessionProviderSelection(sessionId: string) {
-  try {
-    const raw = readStoredValue(SESSION_PROVIDER_STORAGE_PREFIX + sessionId);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.providerId === 'string' && parsed.providerId) {
-      return {
-        providerId: parsed.providerId,
-        modelName: typeof parsed.modelName === 'string' ? parsed.modelName : '',
-      };
-    }
-  } catch {
-    // Ignore corrupted entries.
-  }
-  return null;
-}
-
-/** Persist a provider/model choice without blocking chat interactions. */
-function writeSessionProviderSelection(
-  sessionId: string,
-  selection: { providerId?: string; modelName?: string } | null,
-) {
-  if (!sessionId) return;
-  if (!selection?.providerId) {
-    removeStoredValue(SESSION_PROVIDER_STORAGE_PREFIX + sessionId);
-    return;
-  }
-  writeStoredValue(
-    SESSION_PROVIDER_STORAGE_PREFIX + sessionId,
-    JSON.stringify({
-      providerId: selection.providerId,
-      modelName: selection.modelName || '',
-    }),
-  );
-}
-
-// Remember the model picked by the user for the active session.
-watch([currentProviderId, currentModelName], ([providerId, modelName]) => {
-  writeSessionProviderSelection(currSessionId.value, {
-    providerId,
-    modelName,
-  });
-});
-
 provide('isDark', isDark);
 
 onMounted(async () => {
@@ -943,10 +930,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   flushDraft();
   window.removeEventListener('beforeunload', flushDraft);
-  if (autoScrollFrame !== null) {
-    window.cancelAnimationFrame(autoScrollFrame);
-    autoScrollFrame = null;
-  }
+  cleanupScroll();
   pointerMediaQuery.removeEventListener('change', handlePointerChange);
   cleanupMediaCache();
 });
@@ -971,9 +955,7 @@ watch(
 );
 
 watch(activeMessages, () => {
-  if (!suppressAutoScroll.value && shouldStickToBottom.value) {
-    scrollToBottom();
-  }
+  autoScrollOnMessagesChanged();
 });
 
 function getRouteSessionId() {
@@ -987,662 +969,11 @@ function closeMobileSidebar() {
   }
 }
 
-async function backToNavigation() {
-  const previousRoute = sessionStorage.getItem('astrbot:last_bot_route') || '/';
-  await router.push(previousRoute.startsWith('/chat') ? '/' : previousRoute);
-  closeMobileSidebar();
-}
-
-function closeSecondaryPanels() {
-  threadSelection.visible = false;
-  threadPanelOpen.value = false;
-  activeThread.value = null;
-  reasoningPanelOpen.value = false;
-  activeReasoningTarget.value = null;
-  refsSidebarOpen.value = false;
-  selectedRefs.value = undefined;
-}
-
-function showChatWorkspace() {
-  activeWorkspace.value = 'chat';
-}
-
-async function openProviderWorkspace(type = 'chat_completion') {
-  closeSecondaryPanels();
-  activeWorkspace.value = 'providers';
-  await router.push({ path: '/chat/models', query: { type } });
-  closeMobileSidebar();
-}
-
-function sessionTitle(session: Session) {
-  return session.display_name?.trim() || tm('conversation.newConversation');
-}
-
-async function startNewChat() {
-  showChatWorkspace();
-  selectedProjectId.value = null;
-  replyTarget.value = null;
-  newChat();
-  closeMobileSidebar();
-  await focusChatInput();
-}
-
-function openCreateProjectDialog() {
-  editingProject.value = null;
-  projectDialogOpen.value = true;
-}
-
-function openEditProjectDialog(project: Project) {
-  editingProject.value = project;
-  projectDialogOpen.value = true;
-}
-
-/** Open a project and return keyboard focus to the composer. */
-async function selectProject(projectId: string) {
-  showChatWorkspace();
-  selectedProjectId.value = projectId;
-  currSessionId.value = '';
-  replyTarget.value = null;
-  await router.push('/chat');
-  await loadProjectSessions(projectId);
-  closeMobileSidebar();
-  await focusChatInput();
-}
-
-async function loadProjectSessions(projectId = selectedProjectId.value) {
-  if (!projectId) {
-    projectSessions.value = [];
-    return;
-  }
-  projectSessions.value = await getProjectSessions(projectId);
-}
-
-async function handleDeleteProject(projectId: string) {
-  const ok = await deleteProjectById(projectId);
-  if (!ok) return;
-  if (selectedProjectId.value === projectId) {
-    selectedProjectId.value = null;
-    projectSessions.value = [];
-  }
-}
-
-function openSessionTitleDialog(
-  sessionId: string,
-  title: string,
-  refreshProjectSessions = false,
-) {
-  editingSessionTitleId.value = sessionId;
-  sessionTitleDraft.value = title;
-  refreshProjectSessionsAfterTitleSave.value = refreshProjectSessions;
-  sessionTitleDialogOpen.value = true;
-}
-
-/** Save a session title and refresh the list that currently owns it. */
-async function saveSessionTitleDialog() {
-  if (!editingSessionTitleId.value) return;
-
-  savingSessionTitle.value = true;
-  try {
-    const sessionId = editingSessionTitleId.value;
-    const displayName = sessionTitleDraft.value.trim();
-    await chatApi.updateSession(sessionId, {
-      display_name: displayName,
-    });
-    updateSessionTitle(sessionId, displayName);
-    const sessionDetail = sessionDetails.get(sessionId);
-    if (sessionDetail) {
-      sessionDetail.display_name = displayName;
-    }
-    const projectSession = projectSessions.value.find(
-      (session) => session.session_id === sessionId,
-    );
-    if (projectSession) {
-      projectSession.display_name = displayName;
-    }
-    if (refreshProjectSessionsAfterTitleSave.value) {
-      await loadProjectSessions();
-    } else {
-      await getSessions();
-    }
-    sessionTitleDialogOpen.value = false;
-  } finally {
-    savingSessionTitle.value = false;
-  }
-}
-
-function editSidebarSessionTitle(session: Session) {
-  openSessionTitleDialog(session.session_id, session.display_name || '');
-}
-
-async function deleteSidebarSession(session: Session) {
-  const title = sessionTitle(session);
-  const message = tm('conversation.confirmDelete', { name: title });
-  if (!(await askForConfirmation(message, confirmDialog))) return;
-
-  const wasCurrent = currSessionId.value === session.session_id;
-  if (!(await deleteSession(session.session_id))) return;
-  writeChatDraft(draftOwner, session.session_id, '');
-  if (wasCurrent && !currSessionId.value) {
-    selectedProjectId.value = null;
-    await router.push('/chat');
-  }
-}
-
-async function selectProjectSession(sessionId: string) {
-  selectedProjectId.value = null;
-  await selectSession(sessionId);
-}
-
-async function editProjectSessionTitle(sessionId: string, title: string) {
-  openSessionTitleDialog(sessionId, title, true);
-}
-
-async function deleteProjectSession(sessionId: string) {
-  if (!(await deleteSession(sessionId))) return;
-  writeChatDraft(draftOwner, sessionId, '');
-  await loadProjectSessions();
-}
-
-async function saveProject(formData: ProjectFormData, projectId?: string) {
-  savingProject.value = true;
-  try {
-    const ok = projectId
-      ? await updateProject(
-          projectId,
-          formData.title,
-          formData.emoji,
-          formData.description,
-        )
-      : await createProject(
-          formData.title,
-          formData.emoji,
-          formData.description,
-        );
-    if (ok) {
-      projectDialogOpen.value = false;
-      editingProject.value = null;
-    }
-  } finally {
-    savingProject.value = false;
-  }
-}
-
-/** Select a session and restore its provider before any asynchronous loading. */
-async function selectSession(sessionId: string, pushRoute = true) {
-  showChatWorkspace();
-  selectedProjectId.value = null;
-  currSessionId.value = sessionId;
-  replyTarget.value = null;
-  const storedSelection = readSessionProviderSelection(sessionId);
-  setProviderSelection(
-    storedSelection?.providerId || '',
-    storedSelection?.modelName || '',
-  );
-  // Enter the loading state before route navigation can render an empty chat.
-  const messagesReady = loadedSessions.get(sessionId)
-    ? Promise.resolve()
-    : loadSessionMessages(sessionId);
-  if (pushRoute && route.path !== `/chat/${sessionId}`) {
-    await router.push(`/chat/${sessionId}`);
-    if (currSessionId.value !== sessionId) return;
-  }
-  await messagesReady;
-  if (currSessionId.value !== sessionId) return;
-  scrollToBottom();
-  closeMobileSidebar();
-  await focusChatInput();
-}
-
-/** Create the target session if needed, then start one chat request. */
-async function sendCurrentMessage() {
-  if (!canSend.value) return;
-
-  const draftSessionId = activeDraftSessionId;
-  const draftText = draft.value;
-  const text = draftText.trim();
-  const outgoingParts = buildOutgoingParts(text);
-  sending.value = true;
-  try {
-    let sessionId = currSessionId.value;
-    const targetProjectId = selectedProjectId.value;
-    const targetProject = selectedProject.value;
-    if (!sessionId) {
-      sessionId = await newSession();
-      await nextTick();
-      draft.value = draftText;
-      if (targetProjectId) {
-        await addSessionToProject(sessionId, targetProjectId);
-        sessionProjects.set(
-          sessionId,
-          targetProject
-            ? {
-                project_id: targetProject.project_id,
-                title: targetProject.title,
-                emoji: targetProject.emoji,
-              }
-            : null,
-        );
-        await loadProjectSessions(targetProjectId);
-        selectedProjectId.value = null;
-      }
-      // Refresh only after the project association completes. Otherwise the
-      // newly created project session briefly appears in the ordinary list.
-      await getSessions();
-    }
-
-    const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-    const selection = getSelectedProviderSelection();
-    const branchModels =
-      multiModelEnabled.value && multiModelSelection.value.length > 1
-        ? multiModelSelection.value
-        : [];
-    const primaryModel = branchModels[0];
-    if (primaryModel) {
-      writeSessionProviderSelection(sessionId, {
-        providerId: primaryModel.provider,
-        modelName: primaryModel.model,
-      });
-    } else {
-      writeSessionProviderSelection(sessionId, selection);
-    }
-    const { userRecord, botRecord } = createLocalExchange({
-      sessionId,
-      messageId,
-      parts: outgoingParts,
-    });
-    updateTitleFromText(sessionId, text);
-
-    if (draftSaveTimer !== null) {
-      window.clearTimeout(draftSaveTimer);
-      draftSaveTimer = null;
-    }
-    writeChatDraft(draftOwner, draftSessionId, '');
-    writeChatDraft(draftOwner, activeDraftSessionId, '');
-    draft.value = '';
-    replyTarget.value = null;
-    clearStaged({ revokeUrls: false });
-    scrollToBottom();
-
-    if (branchModels.length > 1) {
-      const groupId = messageId;
-      const total = branchModels.length;
-      const primaryBranch = {
-        group_id: groupId,
-        index: 0,
-        total,
-        provider: primaryModel.provider,
-        model: primaryModel.model,
-      };
-      botRecord.branchGroup = primaryBranch;
-      const labels = branchLabels.get(groupId) || [];
-      labels[0] = primaryModel.model || primaryModel.provider;
-      branchLabels.set(groupId, labels);
-
-      sendMessageStream({
-        sessionId,
-        messageId,
-        parts: outgoingParts,
-        transport: 'sse',
-        enableStreaming: enableStreaming.value,
-        enableReasoning: enableReasoning.value,
-        selectedProvider: primaryModel.provider,
-        selectedModel: primaryModel.model,
-        userRecord,
-        botRecord,
-        branch: primaryBranch,
-      });
-
-      branchModels.slice(1).forEach((model, offset) => {
-        const index = offset + 1;
-        const branchId = `${messageId}-branch-${index}`;
-        const branch = {
-          group_id: groupId,
-          index,
-          total,
-          provider: model.provider,
-          model: model.model,
-        };
-        const branchRecord = createLocalBranchRecord(
-          sessionId,
-          branchId,
-          branch,
-        );
-        sendMessageStream({
-          sessionId,
-          messageId: branchId,
-          parts: outgoingParts,
-          transport: 'sse',
-          enableStreaming: enableStreaming.value,
-          enableReasoning: enableReasoning.value,
-          selectedProvider: model.provider,
-          selectedModel: model.model,
-          botRecord: branchRecord,
-          skipUserHistory: true,
-          branch,
-        });
-      });
-    } else {
-      sendMessageStream({
-        sessionId,
-        messageId,
-        parts: outgoingParts,
-        transport: transportMode.value,
-        enableStreaming: enableStreaming.value,
-        enableReasoning: enableReasoning.value,
-        selectedProvider: selection?.providerId || '',
-        selectedModel: selection?.modelName || '',
-        userRecord,
-        botRecord,
-      });
-    }
-  } catch (error) {
-    console.error('Failed to send message:', error);
-  } finally {
-    sending.value = false;
-    await focusChatInput();
-  }
-}
-
-function flushDraft() {
-  if (draftSaveTimer !== null) {
-    window.clearTimeout(draftSaveTimer);
-    draftSaveTimer = null;
-  }
-  writeChatDraft(draftOwner, activeDraftSessionId, draft.value);
-}
-
-async function toggleWebChatTools() {
-  if (webChatToolsEnabled.value) {
-    cancelWebChatTools();
-    return;
-  }
-  const sessionId = currSessionId.value || (await newSession());
-  const tokens = await requestWebChatStepUp(sessionId);
-  if (tokens) webChatStepUpTokens.value = tokens;
-}
-
-function cancelWebChatTools() {
-  cancelStepUp();
-  webChatStepUpTokens.value = null;
-}
-
-function handleChatConfigChange(payload: {
-  configId: string;
-  agentRunnerType: string;
-}) {
-  const configId = payload.configId || 'default';
-  const previousConfigId = activeConfigId.value;
-  activeConfigId.value = configId;
-  if (!previousConfigId || previousConfigId === configId) return;
-  // A proof is bound to the config route as well as the WebChat session.
-  // Clear it immediately when the user changes the selected profile instead
-  // of relying on a later authorization failure.
-  cancelWebChatTools();
-}
-
-function buildOutgoingParts(text: string): MessagePart[] {
-  const parts: MessagePart[] = [];
-  if (replyTarget.value?.id !== null && replyTarget.value?.id !== undefined) {
-    parts.push({
-      type: 'reply',
-      message_id: replyTarget.value.id,
-      selected_text: '',
-    });
-  }
-  if (text) {
-    parts.push({ type: 'plain', text });
-  }
-  stagedFiles.value.forEach((file) => {
-    parts.push({
-      type: file.type,
-      attachment_id: file.attachment_id,
-      filename: file.filename,
-      embedded_url: file.url,
-    });
+async function focusChatInput() {
+  await nextTick();
+  window.requestAnimationFrame(() => {
+    inputRef.value?.focusInput();
   });
-  return parts;
-}
-
-function updateTitleFromText(sessionId: string, text: string) {
-  const session = sessions.value.find((item) => item.session_id === sessionId);
-  if (!session || session.display_name || !text) return;
-  updateSessionTitle(sessionId, text.slice(0, 40));
-}
-
-function replyPreview(messageId?: string | number, fallback?: string) {
-  if (fallback) return truncate(fallback, 80);
-  const found = activeMessages.value.find(
-    (message) => String(message.id) === String(messageId),
-  );
-  const text = found ? plainTextFromMessage(found) : '';
-  return text ? truncate(text, 80) : tm('reply.replyTo');
-}
-
-function plainTextFromMessage(message: ChatRecord) {
-  return messageParts(message)
-    .filter((part) => part.type === 'plain' && part.text)
-    .map((part) => part.text)
-    .join('\n');
-}
-
-function scrollToMessage(messageId?: string | number | null) {
-  if (!messageId) return;
-  const index = activeMessages.value.findIndex(
-    (message) => String(message.id) === String(messageId),
-  );
-  if (index < 0) return;
-  const rows = messagesContainer.value?.querySelectorAll('.message-row');
-  rows?.[index]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-}
-
-function openMessageEdit(message: ChatRecord) {
-  messageEditDraft.value = plainTextFromMessage(message);
-  editingMessage.value = message;
-  void nextTick(() => {
-    scrollToMessage(message.id);
-  });
-}
-
-function cancelMessageEdit() {
-  editingMessage.value = null;
-  messageEditDraft.value = '';
-}
-
-async function saveMessageEdit() {
-  if (!currSessionId.value || !editingMessage.value) return;
-  const sessionId = currSessionId.value;
-  const target = editingMessage.value;
-  savingMessageEdit.value = true;
-  try {
-    const result = await editMessage(sessionId, target, messageEditDraft.value);
-    if (
-      currSessionId.value !== sessionId ||
-      !activeMessages.value.includes(target)
-    ) {
-      cancelMessageEdit();
-      return;
-    }
-    cancelMessageEdit();
-
-    if (result.needsRegenerate && result.truncatedAfterMessage) {
-      const selection = getSelectedProviderSelection();
-      continueEditedMessage({
-        sessionId,
-        sourceRecord: target,
-        enableStreaming: enableStreaming.value,
-        enableReasoning: enableReasoning.value,
-        selectedProvider: selection?.providerId || '',
-        selectedModel: selection?.modelName || '',
-      });
-      scrollToBottom();
-    } else if (result.needsRegenerate) {
-      const index = activeMessages.value.findIndex(
-        (message) => String(message.id) === String(target.id),
-      );
-      const nextBot = activeMessages.value
-        .slice(index + 1)
-        .find((message) => !isUserMessage(message));
-      if (nextBot) {
-        await handleRegenerateMessage(nextBot);
-      }
-    }
-  } catch (error) {
-    console.error('Failed to edit message:', error);
-  } finally {
-    savingMessageEdit.value = false;
-  }
-}
-
-/** Regenerate a bot message with the selected or restored provider. */
-async function handleRegenerateMessage(
-  message: ChatRecord,
-  selection?: RegenerateModelSelection,
-) {
-  if (!currSessionId.value || isUserMessage(message)) return;
-  const resolvedSelection = selection ?? getSelectedProviderSelection();
-  writeSessionProviderSelection(currSessionId.value, resolvedSelection);
-  message.threads = [];
-  await regenerateMessage(
-    currSessionId.value,
-    message,
-    resolvedSelection?.providerId || '',
-    resolvedSelection?.modelName || '',
-    enableStreaming.value,
-    enableReasoning.value,
-  );
-}
-
-function handleBotTextSelection(event: MouseEvent, message: ChatRecord) {
-  if (
-    message.id === null ||
-    message.id === undefined ||
-    String(message.id).startsWith('local-')
-  )
-    return;
-  const container = event.currentTarget as HTMLElement | null;
-  window.setTimeout(() => {
-    const selection = window.getSelection();
-    const selectedText = selection?.toString().trim() || '';
-    if (!selection || !selectedText) {
-      threadSelection.visible = false;
-      return;
-    }
-    if (
-      !container ||
-      !container.contains(selection.anchorNode) ||
-      !container.contains(selection.focusNode)
-    ) {
-      threadSelection.visible = false;
-      return;
-    }
-    const range = selection.getRangeAt(0);
-    const rect = range.getBoundingClientRect();
-    threadSelection.message = message;
-    threadSelection.selectedText = selectedText;
-    threadSelection.left = Math.min(
-      window.innerWidth - 180,
-      Math.max(12, rect.left + rect.width / 2 - 70),
-    );
-    threadSelection.top = Math.max(12, rect.top - 42);
-    threadSelection.visible = true;
-  }, 0);
-}
-
-async function createThreadFromSelection() {
-  const message = threadSelection.message;
-  if (!currSessionId.value || !message?.id || !threadSelection.selectedText)
-    return;
-  try {
-    const response = await chatApi.createThread({
-      session_id: currSessionId.value,
-      parent_message_id: message.id,
-      selected_text: threadSelection.selectedText,
-    });
-    if (response.data?.status !== 'ok') {
-      toast.error(response.data?.message || tm('thread.createFailed'));
-      return;
-    }
-    const thread = response.data?.data as ChatThread | undefined;
-    if (!thread) {
-      toast.error(tm('thread.createFailed'));
-      return;
-    }
-    message.threads = message.threads || [];
-    if (!message.threads.some((item) => item.thread_id === thread.thread_id)) {
-      message.threads.push(thread);
-    }
-    openThreadPanel(thread);
-    window.getSelection()?.removeAllRanges();
-  } catch (error) {
-    toast.error(
-      isAxiosError(error)
-        ? error.response?.data?.message || error.message
-        : tm('thread.createFailed'),
-    );
-    console.error('Failed to create thread:', error);
-  } finally {
-    threadSelection.visible = false;
-  }
-}
-
-function openThreadPanel(thread: ChatThread) {
-  reasoningPanelOpen.value = false;
-  activeReasoningTarget.value = null;
-  refsSidebarOpen.value = false;
-  activeThread.value = thread;
-  threadPanelOpen.value = true;
-}
-
-function openRefsSidebar(refs: unknown) {
-  threadPanelOpen.value = false;
-  activeThread.value = null;
-  reasoningPanelOpen.value = false;
-  activeReasoningTarget.value = null;
-  selectedRefs.value =
-    refs && typeof refs === 'object'
-      ? (refs as Record<string, unknown>)
-      : undefined;
-  refsSidebarOpen.value = true;
-}
-
-function openReasoningPanel(payload: {
-  message: ChatRecord;
-  blockIndex: number;
-}) {
-  threadPanelOpen.value = false;
-  activeThread.value = null;
-  refsSidebarOpen.value = false;
-  selectedRefs.value = undefined;
-  activeReasoningTarget.value = payload;
-  reasoningPanelOpen.value = true;
-}
-
-async function deleteThread(thread: ChatThread) {
-  if (deletingThread.value) return;
-  if (!(await askForConfirmation(tm('thread.confirmDelete'), confirmDialog)))
-    return;
-  deletingThread.value = true;
-  try {
-    await chatApi.deleteThread(thread.thread_id);
-    removeThreadFromMessages(thread.thread_id);
-    if (activeThread.value?.thread_id === thread.thread_id) {
-      threadPanelOpen.value = false;
-      activeThread.value = null;
-    }
-  } catch (error) {
-    console.error('Failed to delete thread:', error);
-  } finally {
-    deletingThread.value = false;
-  }
-}
-
-function removeThreadFromMessages(threadId: string) {
-  for (const message of activeMessages.value) {
-    if (!message.threads?.length) continue;
-    message.threads = message.threads.filter(
-      (thread) => thread.thread_id !== threadId,
-    );
-  }
 }
 
 async function handleFilesSelected(files: FileList) {
@@ -1658,104 +989,6 @@ async function handleFilesSelected(files: FileList) {
 
 function toggleStreaming() {
   enableStreaming.value = !enableStreaming.value;
-}
-
-const showScrollToBottom = computed(
-  () =>
-    !shouldStickToBottom.value &&
-    activeMessages.value.length > 0 &&
-    !loadingMessages.value,
-);
-
-function handleMessagesScroll() {
-  threadSelection.visible = false;
-  const container = messagesContainer.value;
-  if (!container) return;
-  const distance =
-    container.scrollHeight - container.scrollTop - container.clientHeight;
-  shouldStickToBottom.value = distance < 80;
-  maybeLoadEarlierOnScroll(container);
-}
-
-async function loadEarlierWithAnchor() {
-  const sessionId = currSessionId.value;
-  if (!sessionId || activeSessionPagination.value?.loading) return;
-  const container = messagesContainer.value;
-  const firstMessage = activeMessages.value[0];
-  const firstId =
-    firstMessage?.id === undefined || firstMessage?.id === null
-      ? ''
-      : String(firstMessage.id);
-  const beforeScrollTop = Math.max(0, container?.scrollTop || 0);
-  const beforeTop = firstId
-    ? container
-        ?.querySelector<HTMLElement>(
-          `[data-message-id="${CSS.escape(firstId)}"]`,
-        )
-        ?.getBoundingClientRect().top
-    : undefined;
-  suppressAutoScroll.value = true;
-  try {
-    await loadEarlierMessages(sessionId);
-    if (currSessionId.value !== sessionId) return;
-    await nextTick();
-    if (beforeTop === undefined || !container || !firstId) return;
-    const row = container.querySelector<HTMLElement>(
-      `[data-message-id="${CSS.escape(firstId)}"]`,
-    );
-    if (row) {
-      const currentScrollTop = Math.max(0, container.scrollTop);
-      const userScrollDelta = currentScrollTop - beforeScrollTop;
-      container.scrollTop +=
-        row.getBoundingClientRect().top - beforeTop + userScrollDelta;
-    }
-  } finally {
-    suppressAutoScroll.value = false;
-  }
-}
-
-async function retryCurrentSessionLoad() {
-  const sessionId = currSessionId.value;
-  if (!sessionId || activeSessionPagination.value?.loading) return;
-  if (activeMessages.value.length && activeSessionPagination.value?.has_more) {
-    await loadEarlierWithAnchor();
-    return;
-  }
-  await loadSessionMessages(sessionId, true, true);
-}
-
-/** Load the next sidebar page when the sidebar requests more sessions. */
-function handleLoadSessions(append: boolean) {
-  void getSessions(append);
-}
-
-function maybeLoadEarlierOnScroll(container: HTMLElement) {
-  const sessionId = currSessionId.value;
-  const pagination = activeSessionPagination.value;
-  if (!sessionId || !pagination) return;
-  if (!pagination.has_more || pagination.loading || pagination.error) return;
-  if (container.scrollHeight <= container.clientHeight) return;
-  if (container.scrollTop > LOAD_EARLIER_SCROLL_THRESHOLD) return;
-  void loadEarlierWithAnchor();
-}
-
-function scrollToBottom() {
-  // Coalesce stream, mutation, and resize notifications into one scroll per frame.
-  if (autoScrollFrame !== null) return;
-  autoScrollFrame = window.requestAnimationFrame(() => {
-    autoScrollFrame = null;
-    const container = messagesContainer.value;
-    if (!container || suppressAutoScroll.value) return;
-    container.scrollTop = container.scrollHeight;
-    shouldStickToBottom.value = true;
-  });
-}
-
-async function focusChatInput() {
-  await nextTick();
-  window.requestAnimationFrame(() => {
-    inputRef.value?.focusInput();
-  });
 }
 
 async function stopCurrentSession() {

@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import random
+from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -547,6 +548,76 @@ class ProviderOpenAIResponses(Provider):
         result.extend(reconciled_calls[call_cursor:])
         return result
 
+    @staticmethod
+    def _matching_state_call_ids(
+        original_message: dict,
+        sanitized_message: dict,
+        state: ProviderMessageState,
+    ) -> dict[str, str] | None:
+        """Map sanitized matching-message call IDs back to stored state IDs.
+
+        Args:
+            original_message: Matching history message before sanitization.
+            sanitized_message: Matching history message after sanitization.
+            state: Provider state attached to the matching message.
+
+        Returns:
+            A mapping from sanitized call ID to stored state call ID, or
+            ``None`` when the sanitized message no longer matches the state.
+        """
+
+        def normalized_calls(message: dict) -> list[dict[str, Any]] | None:
+            calls: list[dict[str, Any]] = []
+            for call in message.get("tool_calls") or []:
+                if hasattr(call, "model_dump"):
+                    call = call.model_dump()
+                if not isinstance(call, dict):
+                    return None
+                function = call.get("function")
+                if not isinstance(function, dict):
+                    function = {}
+                call_id = call.get("id")
+                if not isinstance(call_id, str) or not call_id:
+                    return None
+                calls.append(
+                    {
+                        "id": call_id,
+                        "name": function.get("name"),
+                        "arguments": function.get("arguments") or "{}",
+                    }
+                )
+            return calls
+
+        original_calls = normalized_calls(original_message)
+        sanitized_calls = normalized_calls(sanitized_message)
+        if original_calls is None or sanitized_calls is None:
+            return None
+        original_counts = Counter(call["id"] for call in original_calls)
+        if any(count > 1 for count in original_counts.values()):
+            return None
+        if len(original_calls) != len(sanitized_calls):
+            return None
+        output_items = state.data.get("output_items")
+        if isinstance(output_items, list):
+            state_call_ids = [
+                item.get("call_id")
+                for item in output_items
+                if isinstance(item, dict) and item.get("type") == "function_call"
+            ]
+            if state_call_ids and set(state_call_ids) != {
+                call["id"] for call in original_calls
+            }:
+                return None
+        call_id_map: dict[str, str] = {}
+        for original, sanitized in zip(original_calls, sanitized_calls, strict=True):
+            if (
+                original["name"] != sanitized["name"]
+                or original["arguments"] != sanitized["arguments"]
+            ):
+                return None
+            call_id_map[sanitized["id"]] = original["id"]
+        return call_id_map
+
     async def _input_items_from_history(
         self,
         messages: list[dict],
@@ -1008,6 +1079,7 @@ class ProviderOpenAIResponses(Provider):
                 matching_index = index
                 matching_state = state
                 break
+        call_id_map: dict[str, str] = {}
         if sanitized_history is None or sanitized_index_map is None:
             sanitized_history, sanitized_index_map = self._sanitize_history(history)
         if matching_state is not None and matching_index is not None:
@@ -1019,6 +1091,16 @@ class ProviderOpenAIResponses(Provider):
                 matching_sanitized_index = sanitized_index_map.get(matching_index)
                 if matching_sanitized_index is None:
                     matching_state = None
+                else:
+                    computed_call_ids = self._matching_state_call_ids(
+                        history[matching_index],
+                        sanitized_history[matching_sanitized_index],
+                        matching_state,
+                    )
+                    if computed_call_ids is None:
+                        matching_state = None
+                    else:
+                        call_id_map = computed_call_ids
 
         if mode == "previous_response_id" and matching_state is not None:
             response_id = matching_state.data.get("response_id")
@@ -1040,11 +1122,18 @@ class ProviderOpenAIResponses(Provider):
             use_incremental_input = matching_state is not None
 
         if use_incremental_input and matching_sanitized_index is not None:
-            options["input"], _ = await self._input_items_from_history(
+            incremental_input, _ = await self._input_items_from_history(
                 sanitized_history[matching_sanitized_index + 1 :],
                 model,
                 sanitize=False,
             )
+            for item in incremental_input:
+                if item.get("type") != "function_call_output":
+                    continue
+                stored_call_id = call_id_map.get(item.get("call_id"))
+                if stored_call_id:
+                    item["call_id"] = stored_call_id
+            options["input"] = incremental_input
 
     @staticmethod
     def _remember_stream_response_id(state: _ResponsesStreamState, event: Any) -> None:

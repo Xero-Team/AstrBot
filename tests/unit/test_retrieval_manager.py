@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -330,6 +331,66 @@ async def test_retrieval_manager_cooldown_skips_repeated_auth_failures():
     assert results[0].score == 0.9
     replacement.rerank.assert_awaited_once()
     assert "rerank-1" not in manager._rerank_cooldowns
+
+
+@pytest.mark.asyncio
+async def test_retrieval_manager_concurrent_success_keeps_newer_auth_cooldown():
+    error = RuntimeError("HTTP 401")
+    error.response = SimpleNamespace(status_code=401)
+    first_entered = asyncio.Event()
+    second_entered = asyncio.Event()
+    allow_fail = asyncio.Event()
+    allow_success = asyncio.Event()
+    call_count = 0
+
+    async def rerank(**_kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            first_entered.set()
+            await allow_fail.wait()
+            raise error
+        second_entered.set()
+        await allow_success.wait()
+        return [SimpleNamespace(index=0, relevance_score=0.9)]
+
+    rerank_provider = MagicMock()
+    rerank_provider.meta.return_value = SimpleNamespace(id="rerank-1")
+    rerank_provider.rerank = AsyncMock(side_effect=rerank)
+    manager = _make_retrieval_manager()
+    kb_helper = _make_kb_helper(
+        kb_id="kb-1", kb_name="Knowledge Base 1", rerank_provider=rerank_provider
+    )
+
+    failed_retrieval = asyncio.create_task(
+        manager.retrieve(
+            query="test query",
+            kb_ids=["kb-1"],
+            kb_id_helper_map={"kb-1": kb_helper},
+            top_m_final=2,
+        )
+    )
+    await first_entered.wait()
+    in_flight_retrieval = asyncio.create_task(
+        manager.retrieve(
+            query="test query",
+            kb_ids=["kb-1"],
+            kb_id_helper_map={"kb-1": kb_helper},
+            top_m_final=2,
+        )
+    )
+    await second_entered.wait()
+
+    allow_fail.set()
+    await failed_retrieval
+    assert manager._rerank_cooldowns["rerank-1"].status_code == 401
+
+    allow_success.set()
+    results = await in_flight_retrieval
+
+    assert [result.doc_id for result in results] == ["doc-1"]
+    assert results[0].score == 0.9
+    assert manager._rerank_cooldowns["rerank-1"].status_code == 401
 
 
 @pytest.mark.asyncio

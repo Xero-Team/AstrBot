@@ -5,6 +5,7 @@ import pytest
 from astrbot.core.agent.message import TextPart
 from astrbot.core.astr_agent_runtime.main_agent import MainAgentBuildConfig
 from astrbot.core.message.components import File, Json, Reply
+from astrbot.core.utils.session_lock import SessionLockManager
 from tests.unit.agent_sub_stage_support import *  # noqa: F403
 
 
@@ -225,7 +226,7 @@ async def test_internal_process_skips_overflowing_queue_mode_turn(monkeypatch):
             return False
 
     class _LockManager:
-        def acquire_lock(self, key, *, max_pending=None):
+        def acquire_lock(self, key, *, max_pending=None, should_abort=None):
             acquired.append((key, max_pending))
             return _FullLock()
 
@@ -246,10 +247,10 @@ async def test_internal_process_skips_overflowing_queue_mode_turn(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop_mode", ["stopped", "agent_stop_requested"])
+@pytest.mark.parametrize("stop_signal", ["event", "agent_stop_requested"])
 async def test_internal_process_skips_queued_turn_stopped_while_waiting_for_lock(
     monkeypatch,
-    stop_mode,
+    stop_signal,
 ):
     stage = internal.InternalAgentSubStage.__new__(internal.InternalAgentSubStage)
     stage.streaming_response = False
@@ -260,6 +261,7 @@ async def test_internal_process_skips_queued_turn_stopped_while_waiting_for_lock
     stage.max_step = 5
     stage.unsupported_streaming_strategy = "turn_off"
     stage.conv_manager = SimpleNamespace(update_conversation=AsyncMock())
+    stage.main_agent_cfg = MainAgentBuildConfig(tool_call_timeout=60)
     stage.ctx = _pipeline_context(_internal_plugin_context())
     config = {
         "agent_runner": {
@@ -268,43 +270,47 @@ async def test_internal_process_skips_queued_turn_stopped_while_waiting_for_lock
         }
     }
     stage.ctx.execution_context.get_config = lambda umo=None: config
-    waiting = asyncio.Event()
-    release = asyncio.Event()
+    manager = SessionLockManager()
+    stage.ctx.execution_context.session_lock_manager = manager
+    event = FakeInternalProcessEvent(message_str="queued while active")
+    typing_started = asyncio.Event()
 
-    class _BlockingLock:
-        async def __aenter__(self):
-            waiting.set()
-            await release.wait()
+    async def mark_typing_started():
+        typing_started.set()
 
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-    class _LockManager:
-        def acquire_lock(self, key, *, max_pending=None):
-            return _BlockingLock()
-
-    stage.ctx.execution_context.session_lock_manager = _LockManager()
+    event.send_typing.side_effect = mark_typing_started
     build_main_agent = AsyncMock()
-    run_agent = AsyncMock()
     monkeypatch.setattr(internal, "call_event_hook", AsyncMock(return_value=False))
     monkeypatch.setattr(internal, "build_main_agent", build_main_agent)
-    monkeypatch.setattr(internal, "run_agent", run_agent)
-    event = FakeInternalProcessEvent(message_str="stopped while queued")
 
     async def collect():
         return [item async for item in stage.process(event)]
 
-    task = asyncio.create_task(collect())
-    await asyncio.wait_for(waiting.wait(), 1)
-    if stop_mode == "stopped":
-        event.stop_event()
-    else:
-        event.set_extra("agent_stop_requested", True)
-    release.set()
+    async with manager.acquire_lock(event.unified_msg_origin):
+        task = asyncio.create_task(collect())
+        await asyncio.wait_for(typing_started.wait(), timeout=1)
+        state = manager._get_loop_manager()
+        for _ in range(100):
+            if state._lock_count.get(event.unified_msg_origin, 0) == 2:
+                break
+            await asyncio.sleep(0)
+        assert state._lock_count[event.unified_msg_origin] == 2
+        if stop_signal == "event":
+            event.stop_event()
+        else:
+            event.set_extra("agent_stop_requested", True)
 
-    assert await asyncio.wait_for(task, 1) == []
+    yielded = await asyncio.wait_for(task, timeout=1)
+
+    assert yielded == []
     build_main_agent.assert_not_awaited()
-    run_agent.assert_not_awaited()
+    event.send_typing.assert_awaited_once()
+    event.stop_typing.assert_awaited_once()
+    event.send.assert_not_awaited()
+    assert event.result_history == []
+    assert event.unified_msg_origin not in state._locks
+    assert event.unified_msg_origin not in state._lock_count
+    assert event.unified_msg_origin not in state._waiters
 
 
 @pytest.mark.asyncio

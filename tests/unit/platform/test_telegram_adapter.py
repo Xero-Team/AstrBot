@@ -4797,3 +4797,41 @@ async def test_telegram_skips_blank_plain_and_whitespace_chunks():
     assert sent == [body[:limit], body[limit:]]
     assert "reply_markup" not in client.send_message.await_args.kwargs
     assert result.message_count == 2
+
+
+@pytest.mark.asyncio
+async def test_telegram_skips_whitespace_only_split_chunk():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    limit = TelegramPlatformEvent.MAX_MESSAGE_LENGTH
+    body = "A" * limit + "   "
+
+    result = await TelegramPlatformEvent.send_with_client(
+        client,
+        MessageChain([Comp.Plain(body)]),
+        "123456",
+    )
+
+    sent = [call.kwargs["text"] for call in client.send_message.await_args_list]
+    assert sent == [body[:limit]]
+    assert result.message_count == 1
+
+
+@pytest.mark.asyncio
+async def test_telegram_message_count_fallback_ignores_blank_chunks():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_message.return_value = SimpleNamespace()
+    limit = TelegramPlatformEvent.MAX_MESSAGE_LENGTH
+    body = "A" * limit + " " * limit + "B" * 10
+
+    result = await TelegramPlatformEvent.send_with_client(
+        client,
+        MessageChain([Comp.Plain(body)]),
+        "123456",
+    )
+
+    sent = [call.kwargs["text"] for call in client.send_message.await_args_list]
+    assert sent == [body[:limit], body[-10:]]
+    assert result.message_ids == ()
+    assert result.message_count == 2

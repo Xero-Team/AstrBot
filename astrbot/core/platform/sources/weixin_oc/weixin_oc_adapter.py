@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 from urllib.parse import quote
 
 import qrcode as qrcode_lib
@@ -23,10 +23,10 @@ from astrbot.core.platform import (
     AstrBotMessage,
     MessageMember,
     MessageType,
-    Platform,
     PlatformMetadata,
 )
 from astrbot.core.platform.astr_message_event import AstrMessageEvent, MessageSession
+from astrbot.core.platform.platform import StatefulPlatform
 from astrbot.core.platform.register import register_platform_adapter
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.media_utils import (
@@ -47,6 +47,14 @@ from .weixin_oc_text import (
     parse_tool_progress,
     split_plain_text,
 )
+
+
+class WeixinOCAccountState(TypedDict):
+    weixin_oc_token: str
+    weixin_oc_account_id: str
+    weixin_oc_sync_buf: str
+    weixin_oc_base_url: str
+    weixin_oc_context_tokens: dict[str, str]
 
 
 @dataclass
@@ -112,15 +120,8 @@ class WeixinOCReplyMeta:
     support_streaming_message=True,
     provisioner=provision_weixin_oc_registration,
 )
-class WeixinOCAdapter(Platform):
+class WeixinOCAdapter(StatefulPlatform[WeixinOCAccountState]):
     DEFAULT_BASE_URL = ILINK_FIXED_BASE_URL
-    ACCOUNT_STATE_KEYS = (
-        "weixin_oc_token",
-        "weixin_oc_account_id",
-        "weixin_oc_sync_buf",
-        "weixin_oc_base_url",
-        "weixin_oc_context_tokens",
-    )
     SESSION_TIMEOUT_ERRCODE = -14
     IMAGE_ITEM_TYPE = 2
     VOICE_ITEM_TYPE = 3
@@ -634,71 +635,30 @@ class WeixinOCAdapter(Platform):
             raw_context_tokens if isinstance(raw_context_tokens, Mapping) else {}
         )
 
-    @classmethod
-    def _restore_owned_account_state(
-        cls,
-        config: dict[str, Any],
-        previous_state: Mapping[str, Any],
-        attempted_state: Mapping[str, Any],
-    ) -> None:
-        for key in cls.ACCOUNT_STATE_KEYS:
-            if config.get(key) != attempted_state[key]:
-                continue
-            if key in previous_state:
-                config[key] = previous_state[key]
-            else:
-                config.pop(key, None)
-
     async def _save_account_state(self) -> None:
         normalized_context_tokens = self._normalize_context_tokens(self._context_tokens)
         context_tokens_revision = self._context_tokens_revision
-        attempted_state = {
+        state: WeixinOCAccountState = {
             "weixin_oc_token": self.token or "",
             "weixin_oc_account_id": self.account_id or "",
             "weixin_oc_sync_buf": self._sync_buf,
             "weixin_oc_base_url": self.base_url,
             "weixin_oc_context_tokens": normalized_context_tokens,
         }
-        runtime_platform_config = self._find_runtime_platform_config()
-        state_targets = [self.config]
-        if (
-            runtime_platform_config is not None
-            and runtime_platform_config is not self.config
-        ):
-            state_targets.append(runtime_platform_config)
-        previous_states = [
-            (
-                target,
-                {
-                    key: copy.deepcopy(target[key])
-                    for key in self.ACCOUNT_STATE_KEYS
-                    if key in target
-                },
-            )
-            for target in state_targets
-        ]
-        for target in state_targets:
-            target.update(copy.deepcopy(attempted_state))
-
+        self.config.update(copy.deepcopy(state))
+        self._sync_client_state()
+        if self.persist_state is None:
+            return
         committed = False
         try:
-            committed = await self.runtime_config.save_config_async()
+            committed = await self.persist_state(state)
         finally:
             if not committed:
-                for target, previous_state in previous_states:
-                    self._restore_owned_account_state(
-                        target,
-                        previous_state,
-                        attempted_state,
-                    )
                 current_state = self._find_runtime_platform_config() or self.config
                 self._account_state_from_config(current_state)
                 self._sync_client_state()
-
-        if context_tokens_revision == self._context_tokens_revision:
+        if committed and context_tokens_revision == self._context_tokens_revision:
             self._context_tokens_dirty = False
-        if committed:
-            self._sync_client_state()
 
     def _is_login_session_valid(
         self, login_session: OpenClawLoginSession | None

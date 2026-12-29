@@ -128,7 +128,7 @@
       :loading-file="editorDialog.loadingFile"
       :saving="editorDialog.saving"
       :error="editorDialog.error"
-      @update:show="editorDialog.show = $event"
+      @update:show="handleEditorShowChange"
       @update:content="editorDialog.content = $event"
       @dirty="editorDialog.fileDirty = true"
       @open-entry="openSkillEntry"
@@ -866,6 +866,14 @@ function closeSkillEditor() {
   resetEditorDialog();
 }
 
+function handleEditorShowChange(show: boolean) {
+  if (show) {
+    editorDialog.show = true;
+    return;
+  }
+  closeSkillEditor();
+}
+
 async function openSkillEntry(entry: SkillEntry) {
   if (entry.type === 'directory') {
     if (
@@ -900,26 +908,37 @@ async function saveSkillFile() {
   }
   editorDialog.saving = true;
   editorDialog.error = '';
+  const { filePath, content } = editorDialog;
+  let saveError = '';
   try {
     const res = await skillApi.updateFile(
       editorDialog.skillName,
-      editorDialog.filePath,
-      editorDialog.content,
+      filePath,
+      content,
     );
-    if (res.data.status !== 'ok') {
-      editorDialog.error = res.data.message || tm('skills.editorSaveFailed');
-      showMessage(editorDialog.error, 'error');
+    if (res.data.status === 'ok') {
+      if (
+        editorDialog.filePath === filePath &&
+        editorDialog.content === content
+      ) {
+        editorDialog.fileDirty = false;
+        showMessage(tm('skills.editorSaveSuccess'), 'success');
+      }
+      await fetchSkills();
       return;
     }
-    editorDialog.fileDirty = false;
-    showMessage(tm('skills.editorSaveSuccess'), 'success');
-    await fetchSkills();
+    saveError = res.data.message || tm('skills.editorSaveFailed');
   } catch {
-    editorDialog.error = tm('skills.editorSaveFailed');
-    showMessage(tm('skills.editorSaveFailed'), 'error');
+    saveError = tm('skills.editorSaveFailed');
   } finally {
     editorDialog.saving = false;
   }
+  if (editorDialog.filePath === filePath && !editorDialog.loadingFile) {
+    editorDialog.error = saveError;
+  } else {
+    saveError = `${filePath}: ${saveError}`;
+  }
+  showMessage(saveError, 'error');
 }
 
 // Keep the batch selection in sync with the active filter so skills hidden

@@ -265,7 +265,11 @@ async def _emit_agent_response(
                 )
         return
 
-    if resp.type == "tool_call" and agent_runner.streaming and show_tool_use:
+    if (
+        resp.type == "tool_call"
+        and agent_runner.streaming
+        and (show_tool_use or astr_event.requires_stream_break_on_tool_start)
+    ):
         yield MessageChain(chain=[], type="break")
 
     if await _handle_tool_event(

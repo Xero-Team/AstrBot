@@ -264,9 +264,17 @@ class ResultDecorateStage(Stage):
                 parts = self._split_text_by_words(component.text)
             else:
                 try:
-                    parts = re.findall(
-                        self.regex, component.text, re.DOTALL | re.MULTILINE
-                    )
+                    pattern = re.compile(self.regex, re.DOTALL | re.MULTILINE)
+                    # Preserve single-group extraction. With multiple
+                    # groups findall returns tuples, not reply text.
+                    if pattern.groups > 1:
+                        parts = [
+                            match.group(0)
+                            for match in pattern.finditer(component.text)
+                            if match.end() > match.start()
+                        ]
+                    else:
+                        parts = pattern.findall(component.text)
                 except re.error:
                     logger.error(
                         "分段回复正则表达式错误，使用默认分段方式: %s",
@@ -287,8 +295,6 @@ class ResultDecorateStage(Stage):
             cleanup_rule = self.content_cleanup_rule
             cleaned_parts = []
             for part in parts:
-                if isinstance(part, tuple):
-                    part = str(next((item for item in part if item), ""))
                 if cleanup_rule:
                     try:
                         part = re.sub(cleanup_rule, "", part)

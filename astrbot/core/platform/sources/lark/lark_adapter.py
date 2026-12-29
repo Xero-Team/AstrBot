@@ -3,6 +3,7 @@ import base64
 import json
 import re
 import time
+from functools import cached_property
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -30,6 +31,7 @@ from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import MediaResolver
+from astrbot.core.utils.session_lock import SessionLockManager
 from astrbot.core.utils.task_utils import create_tracked_task
 from astrbot.core.utils.webhook_utils import log_webhook_info
 
@@ -272,8 +274,10 @@ class LarkPlatformAdapter(Platform):
         return result
 
     @staticmethod
-    def _build_at_map(mentions: list[Any] | None) -> dict[str, Comp.Mention]:
-        at_map: dict[str, Comp.Mention] = {}
+    def _build_at_map(
+        mentions: list[Any] | None,
+    ) -> dict[str, Comp.BaseMessageComponent]:
+        at_map: dict[str, Comp.BaseMessageComponent] = {}
         if not mentions:
             return at_map
 
@@ -291,6 +295,9 @@ class LarkPlatformAdapter(Platform):
                     open_id = str(mention_id)
 
             mention_name = str(getattr(mention, "name", "") or "")
+            if key == "@_all":
+                at_map[key] = Comp.MentionAll()
+                continue
             at_map[key] = Comp.Mention(target=open_id, name=mention_name)
 
         return at_map
@@ -298,15 +305,17 @@ class LarkPlatformAdapter(Platform):
     @staticmethod
     def _parse_text_message_components(
         content: dict[str, Any],
-        at_map: dict[str, Comp.Mention],
+        at_map: dict[str, Comp.BaseMessageComponent],
     ) -> list[Comp.BaseMessageComponent]:
         components: list[Comp.BaseMessageComponent] = []
-        parts = re.split(r"(@_user_\d+|@_all(?:_\d+)?)", str(content.get("text", "")))
+        parts = re.split(
+            r"(@_user_\d+|@_all(?![A-Za-z0-9_]))", str(content.get("text", ""))
+        )
         for part in parts:
             segment = part.strip()
             if not segment:
                 continue
-            if re.fullmatch(r"@_all(?:_\d+)?", segment):
+            if segment == "@_all":
                 components.append(Comp.MentionAll())
                 continue
             components.append(at_map.get(segment, Comp.Plain(segment)))
@@ -318,7 +327,7 @@ class LarkPlatformAdapter(Platform):
         message_id: str | None,
         message_type: str,
         content: dict[str, Any],
-        at_map: dict[str, Comp.Mention],
+        at_map: dict[str, Comp.BaseMessageComponent],
         tracked_paths: list[str],
     ) -> list[Comp.BaseMessageComponent]:
         components: list[Comp.BaseMessageComponent] = []
@@ -331,7 +340,7 @@ class LarkPlatformAdapter(Platform):
             tag = comp.get("tag")
             if tag == "at":
                 user_key = str(comp.get("user_id", ""))
-                if user_key == "all":
+                if user_key in ("@_all", "all"):
                     components.append(Comp.MentionAll())
                 elif mention := at_map.get(user_key):
                     components.append(mention)
@@ -513,7 +522,7 @@ class LarkPlatformAdapter(Platform):
         message_id: str | None,
         message_type: str,
         content: dict[str, Any],
-        at_map: dict[str, Comp.Mention],
+        at_map: dict[str, Comp.BaseMessageComponent],
         temporary_file_paths: list[str] | None = None,
     ) -> list[Comp.BaseMessageComponent]:
         tracked_paths = temporary_file_paths if temporary_file_paths is not None else []
@@ -724,39 +733,45 @@ class LarkPlatformAdapter(Platform):
         self.event_id_timestamps[event_id] = time.time()
         return False
 
+    @cached_property
+    def _send_locks(self) -> SessionLockManager:
+        return SessionLockManager()
+
     async def send_by_session(
         self,
         session: MessageSession,
         message_chain: MessageChain,
     ) -> PlatformSendResult | None:
-        fallback_chat_id = None
+        receive_id = session.session_id
         if session.message_type == MessageType.GROUP_MESSAGE:
             id_type = "chat_id"
-            receive_id = session.session_id
             if "%" in receive_id:
                 receive_id = receive_id.split("%")[1]
         else:
             id_type = "open_id"
-            receive_id = session.session_id
-            try:
-                if self.preferences is not None:
-                    fallback_chat_id = await self.preferences.get_async(
-                        "lark",
-                        f"{self.meta().id}:{self.appid}",
-                        f"private_chat:{receive_id}",
-                        None,
-                    )
-            except Exception as exc:
-                logger.warning("[Lark] Failed to load private chat route: %s", exc)
 
-        # 复用 LarkMessageEvent 中的通用发送逻辑
-        await LarkMessageEvent.send_message_chain(
-            message_chain,
-            self.lark_api,
-            receive_id=receive_id,
-            receive_id_type=id_type,
-            fallback_chat_id=fallback_chat_id,
-        )
+        async with self._send_locks.acquire_lock(f"{id_type}:{receive_id}"):
+            fallback_chat_id = None
+            if id_type == "open_id":
+                try:
+                    if self.preferences is not None:
+                        fallback_chat_id = await self.preferences.get_async(
+                            "lark",
+                            f"{self.meta().id}:{self.appid}",
+                            f"private_chat:{receive_id}",
+                            None,
+                        )
+                except Exception as exc:
+                    logger.warning("[Lark] Failed to load private chat route: %s", exc)
+
+            # 复用 LarkMessageEvent 中的通用发送逻辑
+            await LarkMessageEvent.send_message_chain(
+                message_chain,
+                self.lark_api,
+                receive_id=receive_id,
+                receive_id_type=id_type,
+                fallback_chat_id=fallback_chat_id,
+            )
 
         return await super().send_by_session(session, message_chain)
 
@@ -810,6 +825,9 @@ class LarkPlatformAdapter(Platform):
 
         if message.mentions:
             for m in message.mentions:
+                if m.key == "@_all":
+                    at_list[m.key] = Comp.MentionAll()
+                    continue
                 if m.id is None:
                     continue
                 # 飞书 open_id 可能是 None，这里做个防护
@@ -963,6 +981,7 @@ class LarkPlatformAdapter(Platform):
             platform_meta=self.meta(),
             session_id=message.session_id,
             bot=self.lark_api,
+            send_locks=self._send_locks,
         )
 
     async def handle_msg(

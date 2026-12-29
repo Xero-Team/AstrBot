@@ -2,12 +2,16 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 import astrbot.api.message_components as Comp
 import astrbot.core.platform.sources.lark.lark_adapter as lark_adapter_module
+import astrbot.core.platform.sources.lark.lark_event as lark_event_module
 from astrbot.api.platform import MessageType
 from astrbot.core.platform.sources.lark.lark_adapter import LarkPlatformAdapter
+from astrbot.core.platform.sources.lark.lark_event import LarkMessageEvent
+from astrbot.core.utils.session_lock import SessionLockManager
 
 pytestmark = pytest.mark.platform
 
@@ -193,6 +197,95 @@ def test_lark_parse_text_treats_all_placeholder_as_mention_all():
         Comp.Plain,
     ]
     assert adapter._build_message_str_from_components(components) == "hello @all world"
+
+
+def test_lark_build_at_map_maps_at_all_mention_to_mention_all():
+    adapter = _adapter()
+    at_map = adapter._build_at_map(
+        [SimpleNamespace(key="@_all", id=None, name="所有人")]
+    )
+
+    assert isinstance(at_map["@_all"], Comp.MentionAll)
+
+
+def test_lark_parse_text_at_all_without_mention_entry_is_mention_all():
+    adapter = _adapter()
+    components = adapter._parse_text_message_components(
+        {"text": "@_all hello"},
+        {},
+    )
+
+    assert [type(component) for component in components] == [
+        Comp.MentionAll,
+        Comp.Plain,
+    ]
+    assert components[1].text == "hello"
+
+
+def test_lark_parse_text_does_not_split_at_all_prefixed_identifier():
+    adapter = _adapter()
+    components = adapter._parse_text_message_components(
+        {"text": "@_all_employees hello"},
+        {},
+    )
+
+    assert components == [Comp.Plain("@_all_employees hello")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", ["@_all", "all"])
+async def test_lark_parse_post_at_all_placeholder_is_mention_all(user_id):
+    adapter = _adapter()
+    components = await adapter._parse_post_or_image_message_components(
+        message_id="msg-all",
+        message_type="post",
+        content={
+            "content": [
+                [
+                    {"tag": "at", "user_id": user_id},
+                    {"tag": "text", "text": "hi"},
+                ]
+            ]
+        },
+        at_map={},
+        tracked_paths=[],
+    )
+
+    assert [type(component) for component in components] == [
+        Comp.MentionAll,
+        Comp.Plain,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_msg_maps_at_all_mentions_to_mention_all():
+    adapter = _adapter()
+    adapter.handle_msg = AsyncMock()
+    event = SimpleNamespace(
+        event=SimpleNamespace(
+            message=SimpleNamespace(
+                create_time="1710000000123",
+                chat_type="group",
+                chat_id="chat-group-1",
+                parent_id=None,
+                mentions=[SimpleNamespace(key="@_all", id=None, name="所有人")],
+                content='{"text":"@_all hello"}',
+                message_type="text",
+                message_id="msg-at-all",
+            ),
+            sender=SimpleNamespace(
+                sender_id=SimpleNamespace(open_id="user-open-1"),
+            ),
+        )
+    )
+
+    await adapter.convert_msg(event)
+
+    abm = adapter.handle_msg.await_args.args[0]
+    assert any(isinstance(part, Comp.MentionAll) for part in abm.message)
+    assert "@_all" not in abm.message_str
+    assert "hello" in abm.message_str
+    assert all("@_all" not in getattr(part, "text", "") for part in abm.message)
 
 
 @pytest.mark.asyncio
@@ -966,6 +1059,7 @@ async def test_lark_streaming_card_returns_platform_send_result():
     event.message_obj = SimpleNamespace(message_id="msg-1")
     event._metrics = None
     event._has_send_oper = False
+    event._send_locks = None
     event._create_streaming_card = AsyncMock(return_value="card-1")
     event._send_card_message = AsyncMock(return_value=True)
     event._update_streaming_text = AsyncMock(return_value=True)
@@ -992,6 +1086,7 @@ async def test_lark_streaming_sends_non_plain_components():
     event.message_obj = SimpleNamespace(message_id="msg-1")
     event._metrics = None
     event._has_send_oper = False
+    event._send_locks = None
     event._send_reply = AsyncMock()
 
     async def generator():
@@ -1025,3 +1120,240 @@ async def test_lark_file_message_resolves_url_sources(monkeypatch):
     upload.assert_awaited_once()
     assert upload.await_args.kwargs["path"] == "/tmp/report.pdf"
     send_im.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_lark_reply_retries_connect_failures_and_reuses_request(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(lark_event_module, "asyncio", SimpleNamespace(sleep=sleep))
+    success = SimpleNamespace(success=lambda: True, code=0, msg="success")
+    reply = AsyncMock(
+        side_effect=[
+            httpx.ConnectError("connect failed"),
+            httpx.ConnectTimeout("connect timeout"),
+            success,
+        ]
+    )
+    client = SimpleNamespace(
+        im=SimpleNamespace(v1=SimpleNamespace(message=SimpleNamespace(areply=reply)))
+    )
+
+    result = await LarkMessageEvent._send_im_message(
+        client,
+        content='{"text":"hello"}',
+        msg_type="text",
+        reply_message_id="om_1",
+    )
+
+    assert result is True
+    assert reply.await_count == 3
+    requests = [call.args[0] for call in reply.await_args_list]
+    assert len({id(request) for request in requests}) == 1
+    assert len({request.request_body.uuid for request in requests}) == 1
+    assert sleep.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_lark_proactive_send_retries_connect_timeout_and_reuses_request(
+    monkeypatch,
+):
+    sleep = AsyncMock()
+    monkeypatch.setattr(lark_event_module, "asyncio", SimpleNamespace(sleep=sleep))
+    success = SimpleNamespace(success=lambda: True, code=0, msg="success")
+    create = AsyncMock(side_effect=[httpx.ConnectTimeout("timeout"), success])
+    client = SimpleNamespace(
+        im=SimpleNamespace(v1=SimpleNamespace(message=SimpleNamespace(acreate=create)))
+    )
+
+    result = await LarkMessageEvent._send_im_message(
+        client,
+        content='{"text":"hello"}',
+        msg_type="text",
+        receive_id="ou_user",
+        receive_id_type="open_id",
+    )
+
+    assert result is True
+    assert create.await_count == 2
+    requests = [call.args[0] for call in create.await_args_list]
+    assert requests[0] is requests[1]
+    assert requests[0].request_body.uuid == requests[1].request_body.uuid
+    assert sleep.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_lark_send_stops_after_two_connect_retries(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(lark_event_module, "asyncio", SimpleNamespace(sleep=sleep))
+    create = AsyncMock(
+        side_effect=[
+            httpx.ConnectError("first"),
+            httpx.ConnectError("second"),
+            httpx.ConnectError("third"),
+        ]
+    )
+    client = SimpleNamespace(
+        im=SimpleNamespace(v1=SimpleNamespace(message=SimpleNamespace(acreate=create)))
+    )
+
+    with pytest.raises(httpx.ConnectError):
+        await LarkMessageEvent._send_im_message(
+            client,
+            content='{"text":"hello"}',
+            msg_type="text",
+            receive_id="ou_user",
+            receive_id_type="open_id",
+        )
+
+    assert create.await_count == 3
+    assert sleep.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [httpx.ReadTimeout("read timeout"), TimeoutError("builtin timeout")],
+)
+async def test_lark_send_does_not_retry_non_connect_failures(error, monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(lark_event_module, "asyncio", SimpleNamespace(sleep=sleep))
+    reply = AsyncMock(side_effect=error)
+    client = SimpleNamespace(
+        im=SimpleNamespace(v1=SimpleNamespace(message=SimpleNamespace(areply=reply)))
+    )
+
+    with pytest.raises(type(error)):
+        await LarkMessageEvent._send_im_message(
+            client,
+            content='{"text":"hello"}',
+            msg_type="text",
+            reply_message_id="om_1",
+        )
+
+    assert reply.await_count == 1
+    sleep.assert_not_awaited()
+
+
+def _event_with_send_locks(
+    locks: SessionLockManager,
+    *,
+    group_id: str = "",
+    sender_id: str | None = None,
+) -> LarkMessageEvent:
+    event = LarkMessageEvent.__new__(LarkMessageEvent)
+    if sender_id is not None:
+        event.message_obj = SimpleNamespace(
+            type=MessageType.FRIEND_MESSAGE,
+            group_id="",
+            sender=SimpleNamespace(user_id=sender_id),
+            message_id="om_1",
+        )
+        event.session = SimpleNamespace(session_id=sender_id)
+    else:
+        event.message_obj = SimpleNamespace(
+            type=MessageType.GROUP_MESSAGE,
+            group_id=group_id,
+            sender=SimpleNamespace(user_id="ou_sender"),
+            message_id="om_1",
+        )
+        event.session = SimpleNamespace(session_id=group_id)
+    event._send_locks = locks
+    event._bot = SimpleNamespace()
+    return event
+
+
+@pytest.mark.asyncio
+async def test_lark_reply_send_lock_serializes_same_conversation():
+    locks = SessionLockManager()
+    event = _event_with_send_locks(locks, group_id="chat-1")
+    order: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def first() -> None:
+        async with event._reply_send_lock():
+            order.append("first-enter")
+            entered.set()
+            await release.wait()
+            order.append("first-leave")
+
+    async def second() -> None:
+        await entered.wait()
+        async with event._reply_send_lock():
+            order.append("second-enter")
+
+    first_task = asyncio.create_task(first())
+    second_task = asyncio.create_task(second())
+    await entered.wait()
+    await asyncio.sleep(0)
+    assert order == ["first-enter"]
+    assert not second_task.done()
+    release.set()
+    await asyncio.gather(first_task, second_task)
+    assert order == ["first-enter", "first-leave", "second-enter"]
+
+
+@pytest.mark.asyncio
+async def test_lark_reply_send_lock_allows_different_conversations():
+    locks = SessionLockManager()
+    first_event = _event_with_send_locks(locks, group_id="chat-1")
+    second_event = _event_with_send_locks(locks, group_id="chat-2")
+    order: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def first() -> None:
+        async with first_event._reply_send_lock():
+            order.append("first-enter")
+            entered.set()
+            await release.wait()
+            order.append("first-leave")
+
+    async def second() -> None:
+        await entered.wait()
+        async with second_event._reply_send_lock():
+            order.append("second-enter")
+
+    first_task = asyncio.create_task(first())
+    second_task = asyncio.create_task(second())
+    await entered.wait()
+    await asyncio.sleep(0)
+    assert order == ["first-enter", "second-enter"]
+    release.set()
+    await asyncio.gather(first_task, second_task)
+    assert order == ["first-enter", "second-enter", "first-leave"]
+
+
+@pytest.mark.asyncio
+async def test_lark_send_reply_serializes_concurrent_sends(monkeypatch):
+    locks = SessionLockManager()
+    event = _event_with_send_locks(locks, sender_id="ou_user")
+    order: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def fake_send_chain(message, lark_client, **kwargs):
+        nonlocal calls
+        calls += 1
+        order.append(f"enter-{calls}")
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        order.append(f"leave-{calls}")
+
+    monkeypatch.setattr(LarkMessageEvent, "send_message_chain", fake_send_chain)
+
+    async def send() -> None:
+        from astrbot.core.message.message_event_result import MessageChain
+
+        await event._send_reply(MessageChain([Comp.Plain("hello")]))
+
+    first_task = asyncio.create_task(send())
+    second_task = asyncio.create_task(send())
+    await entered.wait()
+    await asyncio.sleep(0)
+    assert order == ["enter-1"]
+    release.set()
+    await asyncio.gather(first_task, second_task)
+    assert order == ["enter-1", "leave-1", "enter-2", "leave-2"]

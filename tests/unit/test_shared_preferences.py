@@ -228,21 +228,37 @@ async def test_initialize_creates_bounded_write_queue(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_terminate_stops_scheduler_thread_once(tmp_path):
+async def test_terminate_cancels_temporary_cache_cleanup_once(tmp_path):
     preferences = SharedPreferences(
         db_helper=MagicMock(),
         json_storage_path=str(tmp_path / "preferences.json"),
     )
-    scheduler_thread = preferences._scheduler._thread  # noqa: SLF001
+    await preferences.initialize()
+    cleanup = preferences._cache_cleanup  # noqa: SLF001
 
+    assert cleanup is not None
+    assert not cleanup.cancelled()
+
+    await preferences.terminate()
+    await preferences.terminate()
+
+    assert cleanup.cancelled()
+    assert preferences._cache_cleanup is None  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_temporary_cache_cleanup_reschedules_on_loop(tmp_path):
+    preferences = SharedPreferences(
+        db_helper=MagicMock(),
+        json_storage_path=str(tmp_path / "preferences.json"),
+    )
+    await preferences.initialize()
     try:
-        assert scheduler_thread is not None
-        assert scheduler_thread.is_alive()
+        preferences.temporary_cache["scope"]["key"] = "value"
+        preferences._clear_temporary_cache()  # noqa: SLF001
 
-        await preferences.terminate()
-        await preferences.terminate()
-
-        assert scheduler_thread.is_alive() is False
-        assert preferences._scheduler.running is False  # noqa: SLF001
+        assert preferences.temporary_cache == {}
+        assert preferences._cache_cleanup is not None  # noqa: SLF001
+        assert not preferences._cache_cleanup.cancelled()  # noqa: SLF001
     finally:
         await preferences.terminate()

@@ -455,6 +455,8 @@
         },
         "runtimeUnknown": "Runtime information is unavailable.",
         "memberWarning": "Members have network access or file access across the entire environment.",
+        "mcpPluginScopeNotice": "\"File access scope\" applies only to AstrBot's built-in local file and code-execution tools. Plugins run in AstrBot, local MCP servers (stdio) run as child processes, and remote MCP tools (Streamable HTTP or SSE) run on their servers. This fork provides only the local runtime for Agent Computer Use, and it does not automatically isolate plugins or MCP servers.",
+        "mcpPluginScopeNoticeAction": "Under Extensions → Handlers → Function Tools, disable plugin and MCP tools you do not need and restrict who can use each remaining tool.",
         "executionInactive": "Inactive",
         "executionInactiveHelp": "Why execution is inactive",
         "executionBlocked": "Code execution is enabled for {role}, but the configured isolation requirements cannot currently be met. {reason}",
@@ -1075,11 +1077,11 @@
       },
       "telegram_delivery_max_retries": {
         "description": "Telegram Rate Limit Retries",
-        "hint": "Maximum retries for idempotent draft, edit, and status requests after RetryAfter. Ordinary sends and media are never retried. Defaults to 2."
+        "hint": "Maximum retries for idempotent draft, edit, and status requests after RetryAfter or transient network errors. Ordinary sends and media are never retried. Defaults to 2."
       },
       "telegram_delivery_retry_budget": {
         "description": "Telegram Rate Limit Retry Budget",
-        "hint": "Maximum total wait for RetryAfter recovery on idempotent requests, in seconds. Defaults to 10s."
+        "hint": "Maximum total wait for RetryAfter or transient network error recovery on idempotent requests, in seconds. Defaults to 10s."
       },
       "telegram_file_base_url": {
         "description": "Telegram File API Base URL",

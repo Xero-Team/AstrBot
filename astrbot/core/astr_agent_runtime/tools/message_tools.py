@@ -3,7 +3,6 @@ import io
 import os
 from dataclasses import replace
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
 
 from pydantic import Field
 from pydantic.dataclasses import dataclass
@@ -247,8 +246,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
             return Comp.Record.fromURL(url=url)
         if component_type == "video":
             return Comp.Video.fromURL(url=url)
-        name = os.path.basename(unquote(urlsplit(url).path)) or "file"
-        return Comp.File(name=name, url=url)
+        return Comp.File.fromURL(url=url)
 
     async def call(
         self, context: ContextWrapper[AstrAgentContext], **kwargs

@@ -58,6 +58,11 @@ The source entry point also supports password reset:
 uv run main.py --reset-password
 ```
 
+You can also set `ASTRBOT_RESET_DASHBOARD_PASSWORD=1` for a single launch of `astrbot run` or `python main.py`. Restarting from the WebUI will not reset the password again.
+
+> [!WARNING]
+> If your shell or container configuration keeps this variable set, each new launch from that environment will reset the password again. Remove it from the launch environment after the reset.
+
 ## Local T2I Browser
 
 Run this once before enabling T2I or plugin HTML rendering:

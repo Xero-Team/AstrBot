@@ -12,7 +12,7 @@ from datetime import timedelta
 from functools import partial
 from typing import Any
 
-from telegram.error import RetryAfter
+from telegram.error import BadRequest, NetworkError, RetryAfter
 
 from astrbot import logger
 from astrbot.core.utils.error_redaction import safe_error
@@ -26,8 +26,9 @@ class TelegramDeliveryLimiter:
 
     Slots are reserved before a request starts, so concurrent chats share the
     bot budget while each chat also receives its own minimum interval. Only
-    idempotent operations are retried after ``RetryAfter``; sends and uploads
-    remain single attempt because a timeout can leave an ambiguous message.
+    idempotent operations are retried after ``RetryAfter`` or a transient
+    network failure; sends and uploads remain single attempt because a timeout
+    can leave an ambiguous message.
     """
 
     def __init__(
@@ -176,6 +177,33 @@ class TelegramDeliveryLimiter:
                         delay,
                         retries,
                         self.max_retries,
+                    )
+                    await self._sleep(delay)
+                except BadRequest as error:
+                    self._stats["failed"] += 1
+                    logger.debug(
+                        "[Telegram] delivery call rejected: %s", safe_error("", error)
+                    )
+                    raise
+                except NetworkError as error:
+                    self._stats["network_error"] += 1
+                    if not retryable or retries >= self.max_retries:
+                        self._stats["retry_exhausted"] += 1
+                        raise
+                    elapsed = self._clock() - started
+                    remaining = self.retry_budget - elapsed
+                    delay = 0.5 * (2**retries)
+                    if remaining <= 0 or delay > remaining:
+                        self._stats["retry_exhausted"] += 1
+                        raise
+                    retries += 1
+                    self._stats["retried"] += 1
+                    logger.warning(
+                        "[Telegram] delivery network error; waiting %.2fs before retry (%s/%s): %s",
+                        delay,
+                        retries,
+                        self.max_retries,
+                        safe_error("", error),
                     )
                     await self._sleep(delay)
                 except Exception as error:

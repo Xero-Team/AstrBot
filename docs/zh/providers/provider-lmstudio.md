@@ -16,9 +16,9 @@ LM Studio 可以在本机启动兼容 OpenAI 的本地模型服务（需要电�
 
 在 AstrBot 的 **提供商** 页面新增 Provider 来源，选择 **OpenAI Chat Completions** 或 LM Studio 预设。
 
-API Base URL 填写 `http://localhost:1234/v1`
+API Base URL 填写 `http://127.0.0.1:1234/v1`
 
-API Key 填写 `lm-studio`
+API Key 默认填写 `lmstudio`
 
 > 对于 Mac/Windows 使用 Docker Desktop 部署 AstrBot 的用户，API Base URL 请填写为 `http://host.docker.internal:1234/v1`。
 > 对于 Linux Docker，可将容器加入与 LM Studio 代理相同的受控网络，或显式配置 host-gateway 后使用宿主机别名。不要为此把 1234 端口直接开放到公网。

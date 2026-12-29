@@ -6,11 +6,12 @@ import openai
 import pytest
 
 import astrbot.core.provider.sources.request_retry as request_retry
+from astrbot.core.exceptions import KnowledgeBaseUploadError
 from astrbot.core.knowledge_base._kb_helper_cleaning import (
     RateLimiter,
     repair_and_translate_chunk_with_retry,
 )
-from astrbot.core.platform.astr_message_event import current_message_event
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.provider.sources.openai_chat_completions_source import (
     ProviderOpenAIChatCompletions,
 )
@@ -149,16 +150,16 @@ async def test_kb_chunk_repair_does_not_stack_transport_retries(monkeypatch):
 
     _patch_request_client(monkeypatch, provider, failing_create)
     try:
-        result = await repair_and_translate_chunk_with_retry(
-            "raw chunk",
-            provider,
-            RateLimiter(0),
-            max_retries=2,
-        )
+        with pytest.raises(KnowledgeBaseUploadError):
+            await repair_and_translate_chunk_with_retry(
+                "raw chunk",
+                provider,
+                RateLimiter(0),
+                max_retries=2,
+            )
     finally:
         await provider.terminate()
 
-    assert result == ["raw chunk"]
     assert calls == 3
 
 

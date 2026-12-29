@@ -54,7 +54,7 @@ def _dingtalk_reconnect_delay(retry_count: int) -> int:
 @register_platform_adapter(
     "dingtalk",
     "钉钉机器人官方 API 适配器",
-    support_streaming_message=True,
+    support_streaming_message=False,
     provisioner=provision_dingtalk_registration,
 )
 class DingtalkPlatformAdapter(Platform):
@@ -163,7 +163,7 @@ class DingtalkPlatformAdapter(Platform):
             name="dingtalk",
             description="钉钉机器人官方 API 适配器",
             id=cast(str, self.config.get("id")),
-            support_streaming_message=True,
+            support_streaming_message=False,
             support_proactive_message=True,
         )
 

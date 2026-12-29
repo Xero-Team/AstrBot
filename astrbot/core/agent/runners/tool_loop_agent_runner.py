@@ -27,7 +27,7 @@ from tenacity import (
 )
 
 from astrbot import logger
-from astrbot.core.agent.message import ImageURLPart, TextPart, ThinkPart
+from astrbot.core.agent.message import ImageURLPart, TextPart
 from astrbot.core.agent.tool import (
     FunctionTool,
     ToolSet,
@@ -179,6 +179,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     EMPTY_OUTPUT_RETRY_ATTEMPTS = 3
     EMPTY_OUTPUT_RETRY_WAIT_MIN_S = 1
     EMPTY_OUTPUT_RETRY_WAIT_MAX_S = 4
+    MAX_CONSECUTIVE_TOOL_ARG_ERROR_ROUNDS = 2
     STOP_HISTORY_USER_TEXT = "Stop output."
     STOP_HISTORY_ASSISTANT_TEXT = "Output stopped."
     STOP_CLEANUP_GRACE_SECONDS = 0.25
@@ -266,6 +267,72 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 return "zh-CN"
         return "zh-CN"
 
+    def _reject_stage1_invalid_tool_calls(self, llm_resp: LLMResponse) -> bool:
+        """Propagate one stage-1 argument error to every tool call in the batch."""
+        if self.tool_schema_mode != "skills_like" or not (
+            llm_resp.is_truncated or bool(llm_resp.tools_call_errors)
+        ):
+            return False
+        if llm_resp.is_truncated:
+            return True
+        first_err = next(iter(llm_resp.tools_call_errors.values()))
+        for call_id in llm_resp.tools_call_ids:
+            llm_resp.tools_call_errors.setdefault(
+                call_id,
+                "Skipped because another tool call in the tool-selection stage "
+                f"had invalid arguments ({first_err})",
+            )
+        return True
+
+    async def _resolve_tool_calls_for_step(
+        self, llm_resp: LLMResponse
+    ) -> tuple[LLMResponse, bool]:
+        """Resolve the model's tool calls before executing or rejecting them."""
+        if self._reject_stage1_invalid_tool_calls(llm_resp):
+            return llm_resp, True
+        if self.tool_schema_mode == "skills_like":
+            self._usage_prefix_length = None
+        return await self._resolve_skills_like_tool_call(llm_resp)
+
+    def _record_tool_arg_error_round(self, llm_resp: LLMResponse) -> str | None:
+        """Track invalid tool-argument rounds and return the limit error text."""
+        all_tool_args_invalid = llm_resp.is_truncated or (
+            bool(llm_resp.tools_call_errors)
+            and bool(llm_resp.tools_call_ids)
+            and all(
+                call_id in llm_resp.tools_call_errors
+                for call_id in llm_resp.tools_call_ids
+            )
+        )
+        if not all_tool_args_invalid:
+            self._consecutive_tool_arg_error_rounds = 0
+            return None
+        self._consecutive_tool_arg_error_rounds += 1
+        if (
+            self._consecutive_tool_arg_error_rounds
+            < self.MAX_CONSECUTIVE_TOOL_ARG_ERROR_ROUNDS
+        ):
+            return None
+        if llm_resp.is_truncated:
+            return (
+                "Tool call failed repeatedly: model output reached the "
+                "output token limit (max_tokens) and truncated tool "
+                "arguments. Please shorten the request or increase "
+                "max_tokens."
+            )
+        first_error = next(iter(llm_resp.tools_call_errors.values()))
+        return (
+            f"Tool call failed repeatedly due to invalid tool arguments: {first_error}"
+        )
+
+    async def _fail_step(self, error_resp: LLMResponse) -> AgentResponse:
+        """Mark the run as failed and build its terminal error response."""
+        self.final_llm_resp = error_resp
+        self.stats.end_time = time.time()
+        self._transition_state(AgentState.ERROR)
+        self._resolve_unconsumed_follow_ups()
+        return await self._error_response(error_resp)
+
     async def _error_response(self, llm_resp: LLMResponse) -> AgentResponse:
         """Build the terminal error response for a failed model call."""
         custom_error_message = self._get_prompt_custom_error_message()
@@ -292,13 +359,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.stats.end_time = time.time()
 
         parts = []
-        if llm_resp.reasoning_content or llm_resp.reasoning_signature:
-            parts.append(
-                ThinkPart(
-                    think=llm_resp.reasoning_content or "",
-                    encrypted=llm_resp.reasoning_signature,
-                )
-            )
+        if think_part := llm_resp.to_think_part():
+            parts.append(think_part)
         history_text = (
             llm_resp.result_chain.get_plain_text(with_other_comps_mark=True)
             if llm_resp.result_chain
@@ -417,6 +479,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._last_tool_name: str | None = None
         self._last_tool_args: dict[str, T.Any] | None = None
         self._same_tool_streak = 0
+        self._consecutive_tool_arg_error_rounds = 0
         self._step_budget_max: int | None = None
         self._step_budget_used = 0
         self._step_budget_notified: set[int] = set()
@@ -1417,13 +1480,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     ) -> None:
         """Record tool calls and their results for the next provider round."""
         parts = []
-        if response.reasoning_content or response.reasoning_signature:
-            parts.append(
-                ThinkPart(
-                    think=response.reasoning_content or "",
-                    encrypted=response.reasoning_signature,
-                )
-            )
+        if think_part := response.to_think_part():
+            parts.append(think_part)
         if response.completion_text:
             parts.append(TextPart(text=response.completion_text))
         tool_calls_result = ToolCallsResult(
@@ -1624,8 +1682,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         response.tools_call_args = requery_response.tools_call_args
         response.tools_call_ids = requery_response.tools_call_ids
         response.tools_call_extra_content = requery_response.tools_call_extra_content
+        response.finish_reason = requery_response.finish_reason
+        response.tools_call_errors = requery_response.tools_call_errors
         response.reasoning_content = requery_response.reasoning_content
         response.reasoning_signature = requery_response.reasoning_signature
+        response.replay_origin = requery_response.replay_origin
         # The merged assistant turn keeps the selection response's narration but
         # replays the re-query's calls, so neither response's provider state matches
         # it. Drop the selection state instead of continuing from discarded calls.
@@ -1756,27 +1817,22 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
             if llm_resp.role == "err":
                 # 如果 LLM 响应错误，转换到错误状态
-                self.final_llm_resp = llm_resp
-                self.stats.end_time = time.time()
-                self._transition_state(AgentState.ERROR)
-                self._resolve_unconsumed_follow_ups()
-                yield await self._error_response(llm_resp)
+                yield await self._fail_step(llm_resp)
                 return
 
             if not llm_resp.tools_call_name:
+                self._consecutive_tool_arg_error_rounds = 0
                 await self._complete_with_assistant_response(llm_resp)
 
             for response_event in self._final_response_events(llm_resp):
                 yield response_event
             # 如果有工具调用，还需处理工具调用
             if llm_resp.tools_call_name:
-                if self.tool_schema_mode == "skills_like":
-                    self._usage_prefix_length = None
                 try:
                     (
                         resolved_response,
                         should_execute_tools,
-                    ) = await self._resolve_skills_like_tool_call(llm_resp)
+                    ) = await self._resolve_tool_calls_for_step(llm_resp)
                 except AgentStopRequested:
                     yield await self._finalize_aborted_step()
                     return
@@ -1785,12 +1841,20 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         yield self._streaming_segment_break()
                     continue
                 if not should_execute_tools:
+                    self._consecutive_tool_arg_error_rounds = 0
                     async for response_event in self._fallback_assistant_response(
                         resolved_response
                     ):
                         yield response_event
                     return
                 llm_resp = resolved_response
+
+                error_text = self._record_tool_arg_error_round(llm_resp)
+                if error_text is not None:
+                    yield await self._fail_step(
+                        LLMResponse(role="err", completion_text=error_text)
+                    )
+                    return
 
                 tool_call_result_blocks = []
                 image_parts: list[ContentPart] = []
@@ -2077,6 +2141,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         names = llm_response.tools_call_name
         if (
             not enabled
+            or llm_response.is_truncated
+            or llm_response.tools_call_errors
             or len(names) < 2
             or len(names) > max_calls
             or len(llm_response.tools_call_args) != len(names)
@@ -2431,8 +2497,41 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 )
             )
             try:
+                arg_error = llm_response.tools_call_errors.get(func_tool_id)
+                if llm_response.is_truncated or arg_error:
+                    error_code = (
+                        "tool_call_truncated"
+                        if llm_response.is_truncated
+                        else "invalid_tool_arguments"
+                    )
+                    if llm_response.is_truncated:
+                        tool_err_msg = (
+                            f"error: Tool '{func_tool_name}' was not executed because "
+                            "the response reached the output token limit (max_tokens) "
+                            "and its arguments may be truncated. Re-issue the tool "
+                            "call with shorter, complete arguments, or split the work "
+                            "into smaller tool calls."
+                        )
+                    else:
+                        tool_err_msg = (
+                            f"error: Tool '{func_tool_name}' was not executed because "
+                            f"its arguments are invalid ({arg_error}). Fix the JSON "
+                            "arguments and re-issue the tool call."
+                        )
+                    logger.warning(
+                        "Skipping execution of tool '%s' (%s): %s",
+                        func_tool_name,
+                        error_code,
+                        arg_error or f"finish_reason={llm_response.finish_reason}",
+                    )
+                    _append_tool_call_result(func_tool_id, tool_err_msg)
+                    continue
+
                 if not req.func_tool:
-                    return
+                    _append_tool_call_result(
+                        func_tool_id, "error: No tools are available."
+                    )
+                    continue
 
                 func_tool, valid_params, available_tools = self._resolve_function_tool(
                     req,
@@ -2672,12 +2771,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 self._tool_schema_param_set, tool_names
             )
             if param_subset.tools and tool_names:
+                is_primary = self.provider is self._primary_provider
+                requery_model = self.req.model if is_primary else None
                 contexts = self._build_tool_requery_context(tool_names)
                 requery_resp = await self._await_stop_interruptibly(
                     self.provider.text_chat(
                         contexts=self._sanitize_contexts_for_provider(contexts),
                         func_tool=param_subset,
-                        model=self.req.model,
+                        model=requery_model,
                         session_id=self.req.session_id,
                         extra_user_content_parts=self.req.extra_user_content_parts,
                         # tool_choice="required",
@@ -2710,7 +2811,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                 repair_contexts
                             ),
                             func_tool=param_subset,
-                            model=self.req.model,
+                            model=requery_model,
                             session_id=self.req.session_id,
                             extra_user_content_parts=self.req.extra_user_content_parts,
                             # tool_choice="required",

@@ -110,7 +110,7 @@ async def test_line_send_skips_parent_send_when_no_message_objects(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_line_build_line_messages_drops_unsendable_segments_after_limit(
+async def test_line_build_line_messages_keeps_all_segments_for_batching(
     monkeypatch,
 ):
     image = Image.fromURL("https://example.test/a.png")
@@ -145,14 +145,16 @@ async def test_line_build_line_messages_drops_unsendable_segments_after_limit(
 
     messages = await LineMessageEvent.build_line_messages(chain)
 
-    assert len(messages) == 5
-    assert [message["text"] for message in messages] == [
+    assert len(messages) == 7
+    assert [message.get("text") for message in messages[:5]] == [
         "one",
         "two",
         "three",
         "four",
         "five",
     ]
+    assert messages[5]["type"] == "image"
+    assert messages[6]["type"] == "file"
 
 
 @pytest.mark.asyncio

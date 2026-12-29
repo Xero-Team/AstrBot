@@ -3,7 +3,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.error import RetryAfter
+from telegram.error import BadRequest, NetworkError, RetryAfter
 
 from astrbot.core.platform.sources.telegram.rate_limit import (
     LimitedTelegramClient,
@@ -120,6 +120,70 @@ async def test_limiter_does_not_retry_ambiguous_send():
         await limiter.call("chat", send, retryable=False)
     assert operation == 1
     assert clock.now == 0
+
+
+@pytest.mark.asyncio
+async def test_limiter_retries_idempotent_edit_after_network_error():
+    clock = FakeClock()
+    limiter = TelegramDeliveryLimiter(
+        global_interval=0.0,
+        chat_interval=0.0,
+        max_retries=2,
+        retry_budget=5.0,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    attempts = 0
+
+    async def edit() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise NetworkError("offline")
+        return "ok"
+
+    assert await limiter.call("chat", edit, retryable=True) == "ok"
+    assert attempts == 3
+    assert clock.now == 1.5
+    assert limiter.diagnostics["retried"] == 2
+    assert limiter.diagnostics["network_error"] == 2
+
+
+@pytest.mark.asyncio
+async def test_limiter_does_not_retry_rejected_or_ambiguous_network_failures():
+    clock = FakeClock()
+    limiter = TelegramDeliveryLimiter(
+        global_interval=0.0,
+        chat_interval=0.0,
+        max_retries=2,
+        retry_budget=5.0,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    attempts = 0
+
+    async def rejected() -> None:
+        nonlocal attempts
+        attempts += 1
+        raise BadRequest("Message is not modified")
+
+    with pytest.raises(BadRequest):
+        await limiter.call("chat", rejected, retryable=True)
+    assert attempts == 1
+    assert clock.now == 0
+
+    attempts = 0
+
+    async def send() -> None:
+        nonlocal attempts
+        attempts += 1
+        raise NetworkError("ambiguous send")
+
+    with pytest.raises(NetworkError):
+        await limiter.call("chat", send, retryable=False)
+    assert attempts == 1
+    assert clock.now == 0
+    assert limiter.diagnostics["retry_exhausted"] == 1
 
 
 @pytest.mark.asyncio

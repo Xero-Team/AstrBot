@@ -122,7 +122,7 @@ Telegram 平台支持流式输出。需要在 **配置文件 -> 选择配置文�
 
 在群聊中，由于 `sendMessageDraft` API 仅支持私聊，AstrBot 会自动回退到传统的 `send_message` + `edit_message_text` 方案。超过 Telegram 单条 4096 字符限制的回答会按顺序完成并发送为多条消息。若分段提交失败，AstrBot 会停止发送，并在投递回执中记录已接受的前缀、提交失败的片段以及缓冲区中尚未发送的文本，不会自动重试这些文本。若可选的 Markdown 格式化步骤失败，已接受的纯文本分段会保留，流式发送继续进行。
 
-所有 Telegram 出站请求由适配器共享的限流器调度：`telegram_delivery_global_interval` 控制机器人全局间隔，`telegram_delivery_chat_interval` 控制单聊天间隔。草稿、编辑、输入状态和反应遇到 `RetryAfter` 时，会在 `telegram_delivery_retry_budget` 内最多重试 `telegram_delivery_max_retries` 次；普通消息和媒体发送不会自动重试，以避免网络超时造成重复消息。草稿和过期的流式预览会合并，限流等待可被取消。
+所有 Telegram 出站请求由适配器共享的限流器调度：`telegram_delivery_global_interval` 控制机器人全局间隔，`telegram_delivery_chat_interval` 控制单聊天间隔。草稿、编辑、输入状态和反应遇到 `RetryAfter` 或临时网络错误时，会在 `telegram_delivery_retry_budget` 内最多重试 `telegram_delivery_max_retries` 次。超时后重试的编辑若被 Telegram 以「message is not modified」拒绝，会按已接受处理并继续流式发送。普通消息和媒体发送不会自动重试，以避免网络超时造成重复消息。草稿和过期的流式预览会合并，限流等待可被取消。
 
 ## 主题会话与路由
 

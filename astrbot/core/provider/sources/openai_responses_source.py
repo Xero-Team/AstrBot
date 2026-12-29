@@ -26,10 +26,11 @@ from astrbot.core.agent.llm_types import (
     LLMSource,
     TokenUsage,
     ToolCallsResult,
+    parse_tool_call_arguments,
 )
 from astrbot.core.agent.message import ContentPart, Message, ProviderMessageState
 from astrbot.core.agent.tool import ToolSet
-from astrbot.core.exceptions import MalformedToolCallError, ProviderResponseError
+from astrbot.core.exceptions import ProviderResponseError, ToolCallArgumentError
 from astrbot.core.provider.provider import Provider
 from astrbot.core.utils.media_utils import resolve_media_ref_to_base64_data
 from astrbot.core.utils.network_utils import create_proxy_client
@@ -157,10 +158,10 @@ def _merge_responses_stream_event(
                 is_chunk=True,
             )
         ]
-    if event_type == "response.completed":
+    if event_type in {"response.completed", "response.incomplete", "response.failed"}:
         state.final = event_response
         return []
-    if event_type in {"response.failed", "response.incomplete", "error"}:
+    if event_type == "error":
         raise ProviderResponseError(
             f"OpenAI Responses stream event {event_type}: "
             f"{_value(event, 'error') or _value(event, 'response')}"
@@ -277,16 +278,35 @@ class ProviderOpenAIResponses(Provider):
     async def terminate(self) -> None:
         await self.client.close()
 
-    def _matching_state(self, message: dict, model: str) -> ProviderMessageState | None:
+    def _get_replay_endpoint(self) -> str:
+        """Return the effective Responses endpoint URL for replay origin scoping."""
+        client = getattr(self, "client", None)
+        base_url = getattr(client, "base_url", None) if client is not None else None
+        if base_url:
+            return str(base_url)
+        return str(
+            (getattr(self, "provider_config", None) or {}).get("api_base")
+            or "https://api.openai.com/v1"
+        )
+
+    def _matching_state(
+        self,
+        message: dict,
+        model: str,
+        *,
+        replay_origin: str | None = None,
+    ) -> ProviderMessageState | None:
         state = message.get("provider_state")
         if isinstance(state, dict):
             state = ProviderMessageState.model_validate(state)
         if not isinstance(state, ProviderMessageState):
             return None
+        expected_origin = replay_origin or self.get_replay_origin(model=model)
         if (
             state.provider_type != "openai_responses"
             or state.provider_id != str(self.provider_config.get("id", ""))
             or state.model != model
+            or state.data.get("replay_origin") != expected_origin
         ):
             return None
         return state
@@ -422,6 +442,8 @@ class ProviderOpenAIResponses(Provider):
         tool_calls_result: ToolCallsResult | list[ToolCallsResult] | None,
         model: str,
         extra_user_content_parts: list[ContentPart] | None = None,
+        *,
+        replay_origin: str | None = None,
     ) -> tuple[list[dict], str]:
         return await self._input_items_from_history(
             self._build_history(
@@ -432,6 +454,7 @@ class ProviderOpenAIResponses(Provider):
                 extra_user_content_parts,
             ),
             model,
+            replay_origin=replay_origin,
         )
 
     @staticmethod
@@ -553,6 +576,7 @@ class ProviderOpenAIResponses(Provider):
         model: str,
         *,
         sanitize: bool = True,
+        replay_origin: str | None = None,
     ) -> tuple[list[dict], str]:
         if sanitize:
             messages, _ = self._sanitize_history(messages)
@@ -567,7 +591,11 @@ class ProviderOpenAIResponses(Provider):
                 if isinstance(content, str):
                     instructions.append(content)
                 continue
-            state = self._matching_state(message, model)
+            state = self._matching_state(
+                message,
+                model,
+                replay_origin=replay_origin,
+            )
             if (
                 state
                 and self.provider_config.get("responses_state_mode", "stateless")
@@ -773,6 +801,7 @@ class ProviderOpenAIResponses(Provider):
         response: Response,
         *,
         requested_model: str | None = None,
+        replay_origin: str | None = None,
     ) -> LLMResponse:
         text: list[str] = []
         reasoning: list[str] = []
@@ -780,30 +809,58 @@ class ProviderOpenAIResponses(Provider):
         args: list[dict] = []
         names: list[str] = []
         ids: list[str] = []
+        tool_call_errors: dict[str, str] = {}
         citations: list[LLMCitation] = []
         sources: list[LLMSource] = []
         output = _value(response, "output", []) or []
+        status = _value(response, "status")
+        incomplete_details = _value(response, "incomplete_details")
+        incomplete_reason = _value(incomplete_details, "reason")
+        if status in {"failed", "cancelled"}:
+            error = _value(response, "error")
+            raise ProviderResponseError(
+                f"OpenAI Responses ended with status={status}: {error or 'unknown error'}"
+            )
+        if incomplete_reason == "content_filter":
+            raise ProviderResponseError(
+                "OpenAI Responses was blocked by content filtering."
+            )
+        finish_reason = (
+            "length"
+            if status == "incomplete" and incomplete_reason == "max_output_tokens"
+            else (str(status) if status is not None else None)
+        )
+        is_truncated = finish_reason in {"length", "max_tokens"}
+        seen_call_ids: set[str] = set()
+        has_ambiguous_ids = False
         for item in output:
             kind = _value(item, "type")
             if kind == "function_call":
-                raw_args = _value(item, "arguments", "{}")
-                try:
-                    parsed = (
-                        json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                raw_call_id = _value(item, "call_id", None)
+                call_id = raw_call_id if isinstance(raw_call_id, str) else ""
+                stripped_id = call_id.strip()
+                if not stripped_id or stripped_id in seen_call_ids:
+                    has_ambiguous_ids = True
+                else:
+                    seen_call_ids.add(stripped_id)
+                tool_name = str(_value(item, "name", ""))
+                item_status = _value(item, "status")
+                parsed_arguments, arg_err = parse_tool_call_arguments(
+                    _value(item, "arguments", None)
+                )
+                if arg_err is not None:
+                    tool_call_errors[call_id] = arg_err
+                if (
+                    item_status in {"incomplete", "in_progress"}
+                    and call_id not in tool_call_errors
+                ):
+                    tool_call_errors[call_id] = (
+                        f"Tool call is unfinished (status={item_status})."
                     )
-                except json.JSONDecodeError as exc:
-                    raise MalformedToolCallError(
-                        "Responses returned malformed function arguments"
-                    ) from exc
-                if parsed is None:
-                    parsed = {}
-                if not isinstance(parsed, dict):
-                    raise MalformedToolCallError(
-                        "Responses function arguments must be a JSON object"
-                    )
-                args.append(parsed)
-                names.append(_value(item, "name", ""))
-                ids.append(_value(item, "call_id", ""))
+                    parsed_arguments = {}
+                args.append(parsed_arguments)
+                names.append(tool_name)
+                ids.append(call_id)
             if kind == "reasoning":
                 for summary in _value(item, "summary", []) or []:
                     reasoning.append(_value(summary, "text", ""))
@@ -848,16 +905,18 @@ class ProviderOpenAIResponses(Provider):
                                 end_index=_value(annotation, "end_index"),
                             )
                         )
-        status = _value(response, "status")
-        if status in {"failed", "cancelled"}:
-            error = _value(response, "error")
-            raise ProviderResponseError(
-                f"OpenAI Responses ended with status={status}: {error or 'unknown error'}"
+        if (tool_call_errors or is_truncated) and has_ambiguous_ids:
+            raise ToolCallArgumentError(
+                "OpenAI Responses returned truncated or invalid tool calls with "
+                "empty or duplicate tool call IDs; tool execution was skipped."
             )
         usage = self._extract_response_usage(response)
+        state_model = requested_model or _value(response, "model")
+        origin = replay_origin or self.get_replay_origin(model=state_model)
         state_data: dict[str, Any] = {
             "response_id": _value(response, "id"),
             "context_fingerprint": "",
+            "replay_origin": origin,
         }
         if self.provider_config.get("responses_state_mode", "stateless") == "stateless":
             state_data["output_items"] = [
@@ -870,28 +929,25 @@ class ProviderOpenAIResponses(Provider):
             tools_call_args=args,
             tools_call_name=names,
             tools_call_ids=ids,
+            tools_call_errors=tool_call_errors,
             reasoning_content="\n".join(reasoning) or None,
             raw_completion=response,
             id=_value(response, "id"),
             usage=usage or TokenUsage(),
-            finish_reason=status,
-            incomplete_details=_value(response, "incomplete_details"),
+            finish_reason=finish_reason,
+            incomplete_details=incomplete_details,
             refusal="".join(refusal) or None,
             citations=self._dedupe(citations, lambda item: item.url),
             sources=self._dedupe(sources, lambda item: item.url),
+            replay_origin=origin,
             provider_state=ProviderMessageState(
                 provider_type="openai_responses",
                 provider_id=str(self.provider_config.get("id", "")),
-                model=requested_model or _value(response, "model"),
+                model=state_model,
                 data=state_data,
             ),
         )
         if status == "incomplete":
-            reason = _value(_value(response, "incomplete_details"), "reason")
-            if reason == "content_filter":
-                raise ProviderResponseError(
-                    "OpenAI Responses was blocked by content filtering."
-                )
             if not (
                 result.completion_text
                 or result.reasoning_content
@@ -995,6 +1051,7 @@ class ProviderOpenAIResponses(Provider):
         *,
         sanitized_history: list[dict] | None = None,
         sanitized_index_map: dict[int, int] | None = None,
+        replay_origin: str | None = None,
     ) -> None:
         """Attach valid stored Responses state and limit input to new history."""
         mode = self.provider_config.get("responses_state_mode", "stateless")
@@ -1003,7 +1060,11 @@ class ProviderOpenAIResponses(Provider):
         matching_sanitized_index: int | None = None
         matching_state: ProviderMessageState | None = None
         for index in range(len(history) - 1, -1, -1):
-            state = self._matching_state(history[index], model)
+            state = self._matching_state(
+                history[index],
+                model,
+                replay_origin=replay_origin,
+            )
             if state is not None:
                 matching_index = index
                 matching_state = state
@@ -1044,6 +1105,7 @@ class ProviderOpenAIResponses(Provider):
                 sanitized_history[matching_sanitized_index + 1 :],
                 model,
                 sanitize=False,
+                replay_origin=replay_origin,
             )
 
     @staticmethod
@@ -1139,11 +1201,13 @@ class ProviderOpenAIResponses(Provider):
             tool_calls_result,
             extra_user_content_parts,
         )
+        replay_origin = self.get_replay_origin(model=model)
         sanitized_history, sanitized_index_map = self._sanitize_history(history)
         items, instructions = await self._input_items_from_history(
             sanitized_history,
             model,
             sanitize=False,
+            replay_origin=replay_origin,
         )
         if system_prompt:
             instructions = "\n\n".join(filter(None, [system_prompt, instructions]))
@@ -1165,6 +1229,7 @@ class ProviderOpenAIResponses(Provider):
             options,
             sanitized_history=sanitized_history,
             sanitized_index_map=sanitized_index_map,
+            replay_origin=replay_origin,
         )
         async with self._create(
             client,
@@ -1185,7 +1250,11 @@ class ProviderOpenAIResponses(Provider):
             request.usage = self._extract_response_usage(response)
             if _value(response, "status") == "failed":
                 request.status = "error"
-        result = self._parse(response, requested_model=model)
+        result = self._parse(
+            response,
+            requested_model=model,
+            replay_origin=replay_origin,
+        )
         if result.provider_state:
             result.provider_state.data["context_fingerprint"] = self._fingerprint(
                 history
@@ -1307,11 +1376,13 @@ class ProviderOpenAIResponses(Provider):
             kwargs.get("tool_calls_result"),
             kwargs.get("extra_user_content_parts"),
         )
+        replay_origin = self.get_replay_origin(model=model)
         sanitized_history, sanitized_index_map = self._sanitize_history(history)
         items, instructions = await self._input_items_from_history(
             sanitized_history,
             model,
             sanitize=False,
+            replay_origin=replay_origin,
         )
         if kwargs.get("system_prompt"):
             instructions = "\n\n".join(
@@ -1335,6 +1406,7 @@ class ProviderOpenAIResponses(Provider):
             options,
             sanitized_history=sanitized_history,
             sanitized_index_map=sanitized_index_map,
+            replay_origin=replay_origin,
         )
         async with self._create(
             client,
@@ -1418,7 +1490,11 @@ class ProviderOpenAIResponses(Provider):
             raise ProviderResponseError(
                 "OpenAI Responses stream ended without response.completed"
             )
-        result = self._parse(state.final, requested_model=model)
+        result = self._parse(
+            state.final,
+            requested_model=model,
+            replay_origin=replay_origin,
+        )
         if result.provider_state:
             result.provider_state.data["sequence_number"] = state.last_sequence_number
             result.provider_state.data["context_fingerprint"] = self._fingerprint(

@@ -213,19 +213,22 @@ class QQOfficialWebhook:
         body = await request.get_data()
         try:
             msg = json.loads(body.decode("utf-8"))
-        except json.JSONDecodeError:
+        except UnicodeDecodeError, json.JSONDecodeError:
             logger.warning("qq_official_webhook callback body is not valid JSON.")
             return {"error": "Invalid JSON"}, 400
         if not isinstance(msg, dict):
             return {"error": "Invalid JSON"}, 400
 
-        logger.debug(f"收到 qq_official_webhook 回调: {msg}")
-
         event = msg.get("t")
         opcode = msg.get("op")
         data = msg.get("d")
+        logger.debug(
+            "Received qq_official_webhook callback: op=%r, event=%r",
+            opcode,
+            event,
+        )
 
-        if opcode == 13:
+        if type(opcode) is int and opcode == 13:
             if not isinstance(data, dict):
                 return {"error": "Invalid validation payload"}, 400
             appid = request.headers.get(_BOT_APPID_HEADER)

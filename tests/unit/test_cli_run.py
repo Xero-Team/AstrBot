@@ -2,49 +2,48 @@ import os
 import subprocess
 import sys
 
+import pytest
 from click.testing import CliRunner
 
 from astrbot.cli.commands import cmd_run
 
 
-def test_run_reset_password_sets_startup_env(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("flags", "env_reset", "expected"),
+    [
+        (["--reset-password"], "0", True),
+        ([], " True ", True),
+        ([], "off", False),
+    ],
+)
+def test_run_forwards_dashboard_password_reset_once(
+    monkeypatch, tmp_path, flags, env_reset, expected
+):
     (tmp_path / ".astrbot").touch()
     monkeypatch.delenv("ASTRBOT_ROOT", raising=False)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv(cmd_run.DASHBOARD_RESET_PASSWORD_ENV, raising=False)
-    original_env = {
-        "ASTRBOT_CLI": os.environ.get("ASTRBOT_CLI"),
-        "ASTRBOT_ROOT": os.environ.get("ASTRBOT_ROOT"),
-        cmd_run.DASHBOARD_RESET_PASSWORD_ENV: os.environ.get(
-            cmd_run.DASHBOARD_RESET_PASSWORD_ENV
-        ),
-    }
+    monkeypatch.setenv(cmd_run.DASHBOARD_RESET_PASSWORD_ENV, env_reset)
     original_sys_path = list(sys.path)
 
     called = False
-
     calls: list[str] = []
 
     def fake_bootstrap() -> None:
         calls.append("bootstrap")
 
-    async def fake_run_application():
+    async def fake_run_application(*, reset_password: bool = False) -> None:
         nonlocal called
         called = True
         calls.append("application")
-        assert os.environ[cmd_run.DASHBOARD_RESET_PASSWORD_ENV] == "1"
+        assert reset_password is expected
+        assert cmd_run.DASHBOARD_RESET_PASSWORD_ENV not in os.environ
 
     monkeypatch.setattr(cmd_run, "_initialize_runtime_bootstrap", fake_bootstrap)
     monkeypatch.setattr(cmd_run, "_run_application", fake_run_application)
 
     try:
-        result = CliRunner().invoke(cmd_run.run, ["--reset-password"])
+        result = CliRunner().invoke(cmd_run.run, flags)
     finally:
-        for key, value in original_env.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
         sys.path[:] = original_sys_path
 
     assert result.exit_code == 0, result.output
@@ -61,7 +60,7 @@ def test_run_redacts_sensitive_runtime_traceback(monkeypatch, tmp_path):
     def fake_bootstrap() -> None:
         return None
 
-    async def failing_run_application() -> None:
+    async def failing_run_application(**kwargs) -> None:
         raise RuntimeError("api_key=super-secret-token")
 
     monkeypatch.setattr(cmd_run, "_initialize_runtime_bootstrap", fake_bootstrap)

@@ -28,9 +28,9 @@ from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
     MessageSession,
-    current_message_event,
     streaming_response_event,
 )
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.platform.message_protocol import (
     MessageDeliveryCapabilities,
     MessageEnvelope,

@@ -14,8 +14,8 @@ class ProviderResponseError(AstrBotError):
     """Raised when an upstream provider returns a terminal error response."""
 
 
-class MalformedToolCallError(ProviderResponseError):
-    """Raised when a provider returns a function call with invalid JSON arguments."""
+class ToolCallArgumentError(AstrBotError):
+    """Raised when tool call arguments are malformed or truncated."""
 
 
 class KnowledgeBaseUploadError(AstrBotError):

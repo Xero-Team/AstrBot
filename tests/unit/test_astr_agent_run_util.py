@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import astrbot.core.astr_agent_runtime.runner as util
-from astrbot.core.agent.context.truncator import ContextTruncator
 from astrbot.core.agent.message import Message, ToolCall
 from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
 from astrbot.core.message.components import Json
@@ -17,6 +16,8 @@ from astrbot.core.message.message_event_result import (
 
 
 class FakeEvent:
+    requires_stream_break_on_tool_start = False
+
     def __init__(self, *, platform_name: str = "test", platform_id: str = "test"):
         self._platform_name = platform_name
         self._platform_id = platform_id
@@ -776,6 +777,37 @@ async def test_run_agent_streaming_tool_call_without_status_does_not_yield_break
 
 
 @pytest.mark.asyncio
+async def test_run_agent_streaming_tool_call_yields_break_when_event_requests_it():
+    event = FakeEvent()
+    event.requires_stream_break_on_tool_start = True
+    runner = FakeRunner(
+        [
+            _response(
+                "tool_call",
+                MessageChain(chain=[Json(data={"id": "call-1", "name": "search"})]),
+            ),
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    outputs = [
+        chain
+        async for chain in util.run_agent(
+            runner,
+            show_tool_use=False,
+            show_tool_call_result=False,
+        )
+    ]
+
+    assert len(outputs) == 1
+    assert outputs[0].type == "break"
+    assert outputs[0].chain == []
+    event.send.assert_not_awaited()
+    assert event.result_history == []
+
+
+@pytest.mark.asyncio
 async def test_run_agent_sends_generic_tool_call_status_for_unstructured_payload():
     event = FakeEvent()
     runner = FakeRunner(
@@ -935,9 +967,7 @@ async def test_run_agent_max_step_notice_stays_with_originating_turn():
     notice = runner.run_context.messages[-1]
     assert notice.content == ToolLoopAgentRunner.MAX_STEPS_REACHED_PROMPT
     assert notice._turn_continuation is True
-    assert ContextTruncator().truncate_by_turns(
-        runner.run_context.messages, keep_most_recent_turns=1
-    ) == current_turn + [notice]
+    assert runner.run_context.messages == older_turn + current_turn + [notice]
 
 
 @pytest.mark.asyncio

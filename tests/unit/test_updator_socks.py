@@ -138,6 +138,37 @@ def test_process_rebooter_exec_reboot_spawns_new_console_on_windows(
     assert execv_calls == []
 
 
+@pytest.mark.parametrize(
+    ("cli", "argv", "expected"),
+    [
+        (
+            "0",
+            ["main.py", "--webui-dir", "my ui", "--reset-password"],
+            ["python", "main.py", "--webui-dir", "my ui"],
+        ),
+        (
+            "1",
+            ["astrbot", "run", "--reset-password", "--port", "6190", "--reload"],
+            [
+                "python",
+                "-m",
+                "astrbot.cli.__main__",
+                "run",
+                "--port",
+                "6190",
+                "--reload",
+            ],
+        ),
+    ],
+)
+def test_reboot_drops_one_time_password_reset(monkeypatch, cli, argv, expected):
+    monkeypatch.setenv("ASTRBOT_CLI", cli)
+    monkeypatch.setattr(process_reboot_module.sys, "argv", argv)
+    monkeypatch.setattr(process_reboot_module.sys, "frozen", False, raising=False)
+
+    assert ProcessRebooter()._build_reboot_argv("python") == expected
+
+
 @dataclass
 class _FakeAsyncClientState:
     json_payload: object = field(default_factory=list)

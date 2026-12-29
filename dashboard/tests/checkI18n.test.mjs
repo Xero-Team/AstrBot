@@ -102,7 +102,6 @@ test('inspectI18n reports a source key missing from zh-CN', () => {
   const report = inspectI18n({
     srcRoot: fixture.srcRoot,
     localesRoot: fixture.localesRoot,
-    checkTranslationsImports: false,
   });
 
   assert.equal(report.ok, false);
@@ -123,7 +122,6 @@ test('inspectI18n accepts matching catalogs and module-prefixed keys', () => {
   const report = inspectI18n({
     srcRoot: fixture.srcRoot,
     localesRoot: fixture.localesRoot,
-    checkTranslationsImports: false,
   });
   assert.equal(report.ok, true, report.errors.join('\n'));
 });
@@ -141,7 +139,6 @@ test('inspectI18n resolves same-file labelKey literals', () => {
   const report = inspectI18n({
     srcRoot: fixture.srcRoot,
     localesRoot: fixture.localesRoot,
-    checkTranslationsImports: false,
   });
   assert.equal(report.ok, true, report.errors.join('\n'));
 });

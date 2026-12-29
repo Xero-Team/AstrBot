@@ -531,3 +531,64 @@ async def test_qqofficial_webhook_run_starts_polling_when_not_in_unified_mode(
 
     helper.initialize.assert_awaited_once()
     helper.start_polling.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_qq_webhook_callback_rejects_invalid_utf8_body() -> None:
+    webhook = object.__new__(QQOfficialWebhook)
+    webhook.secret = "test-secret"
+
+    result = await webhook.handle_callback(FakeRequest(b"\xff\xfe"))
+
+    assert result == ({"error": "Invalid JSON"}, 400)
+
+
+@pytest.mark.asyncio
+async def test_qq_webhook_callback_requires_integer_opcode_for_validation() -> None:
+    webhook = object.__new__(QQOfficialWebhook)
+    webhook.secret = "test-secret"
+    body = json.dumps(
+        {
+            "op": 13.0,
+            "d": {"event_ts": _now_ts(), "plain_token": "plain-token"},
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    result = await webhook.handle_callback(FakeRequest(body))
+
+    assert result == ({"error": "Invalid signature"}, 401)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        "not-a-dict",
+        {},
+        {"event_ts": 1710000000, "plain_token": "plain-token"},
+        {"event_ts": "1710000000", "plain_token": '{"op":0,"t":"C2C_MESSAGE_CREATE"}'},
+        {"event_ts": '1710000000{"op":0}', "plain_token": "plain-token"},
+        {"event_ts": "1710000000\n", "plain_token": "plain-token"},
+        {"event_ts": "1710000000", "plain_token": "plain-token\n"},
+        {"event_ts": "1710000000", "plain_token": "a" * 129},
+        {"event_ts": "1" * 17, "plain_token": "plain-token"},
+    ],
+)
+async def test_qq_webhook_validation_rejects_invalid_payloads(monkeypatch, payload):
+    webhook = object.__new__(QQOfficialWebhook)
+    webhook.secret = "test-secret"
+
+    def _forbid_signing(*_args, **_kwargs):
+        raise AssertionError("signing must not run for invalid validation payloads")
+
+    monkeypatch.setattr(
+        "astrbot.core.platform.sources.qqofficial_webhook.qo_webhook_server._sign_qq_webhook_payload",
+        _forbid_signing,
+    )
+    body = json.dumps({"op": 13, "d": payload}, separators=(",", ":")).encode("utf-8")
+
+    result = await webhook.handle_callback(FakeRequest(body))
+
+    assert result == ({"error": "Invalid validation payload"}, 400)

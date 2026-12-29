@@ -12,10 +12,14 @@ from anthropic.types.message_delta_usage import MessageDeltaUsage
 from anthropic.types.usage import Usage
 
 from astrbot import logger
-from astrbot.core.agent.llm_types import LLMResponse, TokenUsage
+from astrbot.core.agent.llm_types import (
+    LLMResponse,
+    TokenUsage,
+    parse_tool_call_arguments,
+)
 from astrbot.core.agent.message import AudioURLPart, ContentPart, ImageURLPart, TextPart
 from astrbot.core.agent.tool import ToolSet
-from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.exceptions import EmptyModelOutputError, ToolCallArgumentError
 from astrbot.core.provider.provider import Provider
 from astrbot.core.utils.media_utils import (
     describe_media_ref,
@@ -182,11 +186,28 @@ class ProviderAnthropic(Provider):
                 "type": "enabled",
             }
 
-    def _prepare_payload(self, messages: list[dict]):
+    def _get_replay_endpoint(self) -> str:
+        """Return the effective Anthropic endpoint URL for replay origin scoping."""
+        base_url = getattr(self, "base_url", None)
+        if isinstance(base_url, str) and base_url.strip():
+            return base_url.strip().rstrip("/")
+        raw_api_base = str(
+            (getattr(self, "provider_config", None) or {}).get("api_base")
+            or "https://api.anthropic.com"
+        ).strip()
+        return raw_api_base.rstrip("/").removesuffix("/v1")
+
+    def _prepare_payload(
+        self,
+        messages: list[dict],
+        *,
+        replay_origin: str | None = None,
+    ):
         """准备 Anthropic API 的请求 payload
 
         Args:
             messages: OpenAI 格式的消息列表，包含用户输入和系统提示等信息
+            replay_origin: Expected replay origin fingerprint for this request.
         Returns:
             system_prompt: 系统提示内容
             new_messages: 处理后的消息列表，去除系统提示
@@ -195,6 +216,7 @@ class ProviderAnthropic(Provider):
         # Anthropic takes a single system field, so every system message
         # (persona, file extract results, plugin additions) must be merged
         # instead of letting the last one replace the others.
+        expected_origin = replay_origin or self.get_replay_origin()
         system_parts: list[str | list] = []
         new_messages = []
         for message in messages:
@@ -209,13 +231,17 @@ class ProviderAnthropic(Provider):
                 elif isinstance(message["content"], list):
                     for part in message["content"]:
                         if part.get("type") == "think":
-                            # only pick the last think part for now
-                            reasoning_content = part.get("think")
-                            thinking_signature = part.get("encrypted")
+                            if part.get("replay_origin") != expected_origin:
+                                continue
+                            raw_sig = part.get("encrypted")
+                            if isinstance(raw_sig, str) and raw_sig:
+                                # only pick the last matching signed think part for now
+                                reasoning_content = str(part.get("think") or "")
+                                thinking_signature = raw_sig
                         else:
                             blocks.append(part)
 
-                if reasoning_content and thinking_signature:
+                if thinking_signature:
                     blocks.insert(
                         0,
                         {
@@ -660,22 +686,54 @@ class ProviderAnthropic(Provider):
                 f"Anthropic completion is empty. completion_id={completion.id}"
             )
 
+        replay_origin = self.get_replay_origin(
+            model=payloads.get("model"),
+            extra_body=extra_body,
+        )
         llm_response = LLMResponse(role="assistant")
+        llm_response.finish_reason = (
+            "length"
+            if completion.stop_reason == "max_tokens"
+            else completion.stop_reason
+        )
 
         completion_text = ""
+        seen_call_ids: set[str] = set()
+        has_ambiguous_ids = False
         for content_block in completion.content:
             if content_block.type == "text":
                 completion_text += str(content_block.text)
 
             if content_block.type == "thinking":
-                reasoning_content = str(content_block.thinking).strip()
-                llm_response.reasoning_content = reasoning_content
+                # Preserve exact signed text without stripping whitespace.
+                llm_response.reasoning_content = str(content_block.thinking)
                 llm_response.reasoning_signature = content_block.signature
+                llm_response.replay_origin = (
+                    replay_origin if content_block.signature else None
+                )
 
             if content_block.type == "tool_use":
-                llm_response.tools_call_args.append(content_block.input)
+                raw_id = content_block.id
+                stripped_id = raw_id.strip() if isinstance(raw_id, str) else ""
+                if not stripped_id or stripped_id in seen_call_ids:
+                    has_ambiguous_ids = True
+                else:
+                    seen_call_ids.add(stripped_id)
+                tool_input, arg_err = parse_tool_call_arguments(content_block.input)
+                if arg_err is not None:
+                    error_key = raw_id if isinstance(raw_id, str) else ""
+                    llm_response.tools_call_errors[error_key] = arg_err
+                llm_response.tools_call_args.append(tool_input)
                 llm_response.tools_call_name.append(content_block.name)
                 llm_response.tools_call_ids.append(content_block.id)
+
+        if (
+            llm_response.tools_call_errors or llm_response.is_truncated
+        ) and has_ambiguous_ids:
+            raise ToolCallArgumentError(
+                "Anthropic returned truncated or invalid tool calls with empty or "
+                "duplicate tool call IDs; tool execution was skipped."
+            )
 
         if completion_text:
             llm_response.completion_text = completion_text.strip()
@@ -707,6 +765,65 @@ class ProviderAnthropic(Provider):
         )
         return llm_response
 
+    @staticmethod
+    def _finalize_stream_tool_calls(
+        tool_use_buffer: dict[int, dict[str, Any]],
+        completed_tool_blocks: list[dict[str, Any]],
+        *,
+        stop_reason: str | None,
+        saw_message_stop: bool,
+    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """Validate streamed tool blocks and return parsed calls with errors."""
+        if stop_reason == "max_tokens" and tool_use_buffer:
+            for idx in sorted(tool_use_buffer):
+                completed_tool_blocks.append(tool_use_buffer[idx])
+            tool_use_buffer.clear()
+        elif tool_use_buffer:
+            raise ToolCallArgumentError(
+                "Anthropic stream ended with an incomplete tool call; tool "
+                "execution was skipped."
+            )
+        if completed_tool_blocks and not saw_message_stop and stop_reason is None:
+            raise ToolCallArgumentError(
+                "Anthropic stream ended without message_stop or stop_reason; tool "
+                "execution was skipped."
+            )
+
+        final_tool_calls: list[dict[str, Any]] = []
+        tool_call_errors: dict[str, str] = {}
+        seen_call_ids: set[str] = set()
+        has_ambiguous_ids = False
+        for tool_info in completed_tool_blocks:
+            raw_id = tool_info["id"]
+            stripped_id = raw_id.strip() if isinstance(raw_id, str) else ""
+            if not stripped_id or stripped_id in seen_call_ids:
+                has_ambiguous_ids = True
+            else:
+                seen_call_ids.add(stripped_id)
+            raw_input = (
+                tool_info["input_json"]
+                if tool_info["input_json"].strip()
+                else tool_info["start_input"]
+            )
+            parsed_input, arg_err = parse_tool_call_arguments(raw_input)
+            if arg_err is not None:
+                error_key = raw_id if isinstance(raw_id, str) else ""
+                tool_call_errors[error_key] = arg_err
+            final_tool_calls.append(
+                {
+                    "id": tool_info["id"],
+                    "name": tool_info["name"],
+                    "input": parsed_input,
+                }
+            )
+
+        if (tool_call_errors or stop_reason == "max_tokens") and has_ambiguous_ids:
+            raise ToolCallArgumentError(
+                "Anthropic stream returned truncated or invalid tool calls with "
+                "empty or duplicate tool call IDs; tool execution was skipped."
+            )
+        return final_tool_calls, tool_call_errors
+
     async def _query_stream(
         self,
         payloads: dict,
@@ -723,10 +840,10 @@ class ProviderAnthropic(Provider):
                 )
 
         # 用于累积工具调用信息
-        tool_use_buffer = {}
+        tool_use_buffer: dict[int, dict[str, Any]] = {}
+        completed_tool_blocks: list[dict[str, Any]] = []
         # 用于累积最终结果
         final_text = ""
-        final_tool_calls = []
         response_id = None
         usage = TokenUsage()
         extra_body = self.provider_config.get("custom_extra_body") or {}
@@ -744,19 +861,28 @@ class ProviderAnthropic(Provider):
             }
         reasoning_content = ""
         reasoning_signature = ""
+        stop_reason: str | None = None
+        saw_message_stop = False
 
         if "max_tokens" not in payloads:
             payloads["max_tokens"] = self._default_max_tokens()
         self._apply_explicit_prompt_cache_breakpoints(payloads)
         self._apply_thinking_config(payloads)
         self._sanitize_assistant_messages(payloads)
+        replay_origin = self.get_replay_origin(
+            model=payloads.get("model"),
+            extra_body=extra_body,
+        )
 
+        # Use the raw SSE stream so the Anthropic SDK's incremental JSON parser
+        # cannot raise ahead of AstrBot's tool-call argument validation.
         async with chat_request(
             self,
             "Anthropic",
             extra_body.get("model") or payloads.get("model") or self.get_model(),
-            lambda: self.client.messages.stream(
+            lambda: self.client.messages.create(
                 **payloads,
+                stream=True,
                 extra_body=extra_body,
                 **self._request_extra_headers_kwargs(conversation_id),
             ),
@@ -771,7 +897,7 @@ class ProviderAnthropic(Provider):
                     usage = self._extract_usage(event.message.usage)
                     if event.message.usage is not None:
                         request.usage = usage
-                if event.type == "content_block_start":
+                elif event.type == "content_block_start":
                     if event.content_block.type == "text":
                         # 文本块开始
                         yield LLMResponse(
@@ -782,15 +908,11 @@ class ProviderAnthropic(Provider):
                             id=response_id,
                         )
                     elif event.content_block.type == "tool_use":
-                        # 工具使用块开始，初始化缓冲区
-                        # Keep the start-event input when no JSON deltas follow.
-                        start_input = event.content_block.input
                         tool_use_buffer[event.index] = {
                             "id": event.content_block.id,
                             "name": event.content_block.name,
-                            "input": start_input
-                            if isinstance(start_input, dict)
-                            else {},
+                            "start_input": event.content_block.input,
+                            "input_json": "",
                         }
 
                 elif event.type == "content_block_delta":
@@ -816,6 +938,9 @@ class ProviderAnthropic(Provider):
                                 usage=usage,
                                 id=response_id,
                                 reasoning_signature=reasoning_signature or None,
+                                replay_origin=replay_origin
+                                if reasoning_signature
+                                else None,
                             )
                             reasoning_content += reasoning
                     elif event.delta.type == "signature_delta":
@@ -823,52 +948,45 @@ class ProviderAnthropic(Provider):
                     elif event.delta.type == "input_json_delta":
                         # 工具调用参数增量
                         if event.index in tool_use_buffer:
-                            # 累积 JSON 输入
-                            if "input_json" not in tool_use_buffer[event.index]:
-                                tool_use_buffer[event.index]["input_json"] = ""
                             tool_use_buffer[event.index]["input_json"] += (
                                 event.delta.partial_json
                             )
 
                 elif event.type == "content_block_stop":
-                    # 内容块结束
                     if event.index in tool_use_buffer:
-                        # 解析完整的工具调用
-                        tool_info = tool_use_buffer[event.index]
-                        try:
-                            if tool_info.get("input_json"):
-                                tool_info["input"] = json.loads(tool_info["input_json"])
-
-                            # 添加到最终结果
-                            final_tool_calls.append(
-                                {
-                                    "id": tool_info["id"],
-                                    "name": tool_info["name"],
-                                    "input": tool_info["input"],
-                                },
-                            )
-
-                            yield LLMResponse(
-                                role="tool",
-                                completion_text="",
-                                tools_call_args=[tool_info["input"]],
-                                tools_call_name=[tool_info["name"]],
-                                tools_call_ids=[tool_info["id"]],
-                                is_chunk=True,
-                                usage=usage,
-                                id=response_id,
-                            )
-                        except json.JSONDecodeError:
-                            # JSON 解析失败，跳过这个工具调用
-                            logger.warning(f"工具调用参数 JSON 解析失败: {tool_info}")
-
-                        # 清理缓冲区
-                        del tool_use_buffer[event.index]
+                        completed_tool_blocks.append(tool_use_buffer.pop(event.index))
 
                 elif event.type == "message_delta":
+                    if event.delta.stop_reason is not None:
+                        stop_reason = event.delta.stop_reason
                     if event.usage:
                         self._update_usage(usage, event.usage)
                         request.usage = usage
+
+                elif event.type == "message_stop":
+                    saw_message_stop = True
+
+        final_tool_calls, tool_call_errors = self._finalize_stream_tool_calls(
+            tool_use_buffer,
+            completed_tool_blocks,
+            stop_reason=stop_reason,
+            saw_message_stop=saw_message_stop,
+        )
+
+        if stop_reason != "max_tokens":
+            for tool_info in final_tool_calls:
+                if tool_info["id"] in tool_call_errors:
+                    continue
+                yield LLMResponse(
+                    role="tool",
+                    completion_text="",
+                    tools_call_args=[tool_info["input"]],
+                    tools_call_name=[tool_info["name"]],
+                    tools_call_ids=[tool_info["id"]],
+                    is_chunk=True,
+                    usage=usage,
+                    id=response_id,
+                )
 
         # 返回最终的完整结果
         final_response = LLMResponse(
@@ -879,6 +997,9 @@ class ProviderAnthropic(Provider):
             id=response_id,
             reasoning_content=reasoning_content,
             reasoning_signature=reasoning_signature or None,
+            replay_origin=replay_origin if reasoning_signature else None,
+            tools_call_errors=tool_call_errors,
+            finish_reason="length" if stop_reason == "max_tokens" else stop_reason,
         )
 
         if final_tool_calls:
@@ -891,7 +1012,7 @@ class ProviderAnthropic(Provider):
         self._ensure_usable_response(
             final_response,
             completion_id=response_id,
-            stop_reason=None,
+            stop_reason=stop_reason,
         )
         yield final_response
 
@@ -943,9 +1064,12 @@ class ProviderAnthropic(Provider):
                 for tool_call_result in tool_calls_result:
                     context_query.extend(tool_call_result.to_messages())
 
-        system_prompt, new_messages = self._prepare_payload(context_query)
-
         model = model or self.get_model()
+        replay_origin = self.get_replay_origin(model=model)
+        system_prompt, new_messages = self._prepare_payload(
+            context_query,
+            replay_origin=replay_origin,
+        )
 
         payloads = {"messages": new_messages, "model": model}
         if func_tool and not func_tool.empty():
@@ -1022,9 +1146,12 @@ class ProviderAnthropic(Provider):
                 for tool_call_result in tool_calls_result:
                     context_query.extend(tool_call_result.to_messages())
 
-        system_prompt, new_messages = self._prepare_payload(context_query)
-
         model = model or self.get_model()
+        replay_origin = self.get_replay_origin(model=model)
+        system_prompt, new_messages = self._prepare_payload(
+            context_query,
+            replay_origin=replay_origin,
+        )
 
         payloads = {"messages": new_messages, "model": model}
         if func_tool and not func_tool.empty():

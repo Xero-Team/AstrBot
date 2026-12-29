@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import aiohttp
@@ -32,6 +33,9 @@ class _CapturingResponse:
 
     async def json(self):
         return self._payload
+
+    async def text(self):
+        return json.dumps(self._payload)
 
     def raise_for_status(self):
         return None
@@ -96,7 +100,7 @@ async def test_coze_requests_pass_resolved_proxy():
     client = CozeAPIClient("key", proxy_route=route)
     session = _CapturingSession(_CapturingResponse(payload={"data": []}))
     client.session = session
-    await client.get_message_list("conv-1")
+    await client.clear_context("conv-1")
     assert session.calls[0]["proxy"] == "http://proxy.example:8080"
 
 
@@ -106,7 +110,7 @@ async def test_coze_direct_mode_omits_proxy():
     client = CozeAPIClient("key", proxy_route=route)
     session = _CapturingSession(_CapturingResponse(payload={"data": []}))
     client.session = session
-    await client.get_message_list("conv-1")
+    await client.clear_context("conv-1")
     assert session.calls[0]["proxy"] is None
 
 

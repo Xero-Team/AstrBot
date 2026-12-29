@@ -8,6 +8,7 @@ import os
 import tempfile
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 from astrbot.core.config.agent_runner import normalize_agent_runner_for_load
 from astrbot.core.config.migrations import migrate_config_dict
@@ -21,9 +22,7 @@ from astrbot.core.utils.auth_password import (
 
 from .default import DEFAULT_CONFIG, DEFAULT_VALUE_MAP
 
-ASTRBOT_CONFIG_PATH = os.path.join(get_astrbot_data_path(), "cmd_config.json")
 DASHBOARD_INITIAL_PASSWORD_ENV = "ASTRBOT_DASHBOARD_INITIAL_PASSWORD"  # noqa: S105  # constant/name, not a credential
-DASHBOARD_RESET_PASSWORD_ENV = "ASTRBOT_RESET_DASHBOARD_PASSWORD"  # noqa: S105  # constant/name, not a credential
 logger = logging.getLogger("astrbot")
 
 
@@ -83,11 +82,13 @@ class AstrBotConfig(dict):
 
     def __init__(
         self,
-        config_path: str = ASTRBOT_CONFIG_PATH,
+        config_path: str | None = None,
         default_config: dict = DEFAULT_CONFIG,
         schema: dict | None = None,
     ) -> None:
         super().__init__()
+        if config_path is None:
+            config_path = str(Path(get_astrbot_data_path()) / "cmd_config.json")
 
         # 调用父类的 __setattr__ 方法，防止保存配置时将此属性写入配置文件
         object.__setattr__(self, "config_path", config_path)
@@ -129,14 +130,14 @@ class AstrBotConfig(dict):
                 conf["agent_runner"] = normalized_runner
                 has_new = True
         has_new |= self.check_config_integrity(default_config, conf, schema=schema)
-        if self._should_reset_dashboard_password(conf):
-            self._reset_generated_dashboard_password(conf)
-            has_new = True
         self.update(conf)
-        if has_new:
+        dashboard = self.get("dashboard")
+        if isinstance(dashboard, dict) and not is_pbkdf2_dashboard_password(
+            dashboard.get("pbkdf2_password", "")
+        ):
+            self.reset_dashboard_password()
+        elif has_new:
             self.save_config()
-
-        self.update(conf)
 
     def _resolve_default_config(
         self, default_config: dict, schema: dict | None
@@ -160,26 +161,23 @@ class AstrBotConfig(dict):
             conf_str = conf_str[1:]
         return json.loads(conf_str)
 
-    def _should_reset_dashboard_password(self, conf: dict) -> bool:
-        dashboard_conf = conf.get("dashboard")
-        if not isinstance(dashboard_conf, dict):
-            return False
-        if self._consume_reset_dashboard_password_flag():
-            return True
-        # Legacy plaintext-free MD5 values no longer count as a usable password;
-        # rotate to a generated PBKDF2 password so the old format can be removed.
-        return not is_pbkdf2_dashboard_password(
-            dashboard_conf.get("pbkdf2_password", "")
-        )
+    def reset_dashboard_password(self) -> None:
+        """Generate and persist a temporary WebUI password for this startup.
 
-    def _reset_generated_dashboard_password(self, conf: dict) -> None:
+        Reuse a password already generated while loading an empty or legacy
+        configuration so the startup banner shows the same password that was
+        saved. An explicit startup reset rotates a previously stored password.
+        """
+        if getattr(self, "_generated_dashboard_password", None) is not None:
+            return
+        dashboard = self.get("dashboard")
+        if not isinstance(dashboard, dict):
+            return
         generated_password = self._resolve_initial_dashboard_password()
-        conf["dashboard"]["pbkdf2_password"] = hash_dashboard_password(
-            generated_password
-        )
-        conf["dashboard"]["password"] = ""
-        conf["dashboard"]["password_storage_upgraded"] = True
-        conf["dashboard"]["password_change_required"] = True
+        dashboard["pbkdf2_password"] = hash_dashboard_password(generated_password)
+        dashboard["password"] = ""
+        dashboard["password_storage_upgraded"] = True
+        dashboard["password_change_required"] = True
         object.__setattr__(
             self,
             "_generated_dashboard_password",
@@ -190,11 +188,7 @@ class AstrBotConfig(dict):
             "_generated_dashboard_password_change_required",
             True,
         )
-
-    @staticmethod
-    def _consume_reset_dashboard_password_flag() -> bool:
-        raw_value = os.environ.pop(DASHBOARD_RESET_PASSWORD_ENV, "")
-        return raw_value.strip().lower() in {"1", "true", "yes", "on"}
+        self.save_config()
 
     @staticmethod
     def _resolve_initial_dashboard_password() -> str:

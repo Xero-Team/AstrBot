@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from astrbot.core.agent.llm_types import TokenUsage
 from astrbot.core.db.po import ChatRequestStat
-from astrbot.core.platform.astr_message_event import current_message_event
+from astrbot.core.platform.current_event import current_message_event
 from astrbot.core.utils.plugin_scope import current_plugin_id
 
 from .request_retry import retry_provider_request_context

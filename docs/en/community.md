@@ -25,7 +25,7 @@ The QQ groups, Tencent Channel, questionnaire, Discord, Astrbook, and Jiupamiao 
 - Group 10: 1078079676 (full)
 - Group 11: 704659519 (full)
 - Group 12: 916228568 (full)
-- Group 13: 1092185289
+- Group 13: 1092185289 (full)
 - Group 14: 1103419483
 - Group 15: 258637629
 - Group 16: 1044542496

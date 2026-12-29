@@ -1517,7 +1517,14 @@ async def test_send_streaming_group_use_fallback_sends_sentence_segments(monkeyp
     with patch.object(
         AstrMessageEvent,
         "send_streaming",
-        AsyncMock(return_value=None),
+        AsyncMock(
+            return_value=PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="group-1",
+                status="accepted",
+            )
+        ),
     ):
         result = await event.send_streaming(generator(), use_fallback=True)
 
@@ -1586,7 +1593,14 @@ async def test_send_streaming_group_use_fallback_flushes_text_before_media(monke
     with patch.object(
         AstrMessageEvent,
         "send_streaming",
-        AsyncMock(return_value=None),
+        AsyncMock(
+            return_value=PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="group-1",
+                status="accepted",
+            )
+        ),
     ):
         result = await event.send_streaming(generator(), use_fallback=True)
 
@@ -1670,6 +1684,8 @@ def test_qqofficial_event_streaming_support_depends_on_source():
     assert group_event.platform_meta.support_streaming_message is False
     assert c2c_meta.support_streaming_message is True
     assert group_meta.support_streaming_message is True
+    assert c2c_event.requires_stream_break_on_tool_start is True
+    assert group_event.requires_stream_break_on_tool_start is False
 
 
 @pytest.mark.asyncio

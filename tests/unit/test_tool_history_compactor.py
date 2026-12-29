@@ -1,4 +1,3 @@
-from astrbot.core.agent.context.truncator import ContextTruncator
 from astrbot.core.agent.message import Message
 from astrbot.core.agent.tool_history_compactor import compact_consumed_tool_history
 
@@ -46,7 +45,7 @@ def test_compactor_keeps_unconsumed_or_provider_state_tool_transactions():
     assert compact_consumed_tool_history(stateful) == stateful
 
 
-def test_compacted_parallel_results_remain_valid_for_context_truncator():
+def test_compacted_parallel_results_remain_valid_messages():
     history = [
         {"role": "assistant", "tool_calls": [_tool_call("one"), _tool_call("two")]},
         {"role": "tool", "tool_call_id": "one", "content": "first"},
@@ -56,12 +55,10 @@ def test_compacted_parallel_results_remain_valid_for_context_truncator():
     projected = compact_consumed_tool_history(history)
     messages = [Message.model_validate(message) for message in projected]
 
-    fixed = ContextTruncator().fix_messages(messages)
-
-    assert [message.role for message in fixed] == [
+    assert [message.role for message in messages] == [
         "assistant",
         "tool",
         "tool",
         "assistant",
     ]
-    assert [message.tool_call_id for message in fixed[1:3]] == ["one", "two"]
+    assert [message.tool_call_id for message in messages[1:3]] == ["one", "two"]

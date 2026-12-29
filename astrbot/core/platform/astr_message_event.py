@@ -125,6 +125,7 @@ def event_context(
 
 class AstrMessageEvent(abc.ABC):
     requires_empty_completion = False
+    requires_stream_break_on_tool_start = False
 
     @staticmethod
     def _resolve_route_target_id(

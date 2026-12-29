@@ -1670,6 +1670,8 @@ def test_qqofficial_event_streaming_support_depends_on_source():
     assert group_event.platform_meta.support_streaming_message is False
     assert c2c_meta.support_streaming_message is True
     assert group_meta.support_streaming_message is True
+    assert c2c_event.requires_stream_break_on_tool_start is True
+    assert group_event.requires_stream_break_on_tool_start is False
 
 
 @pytest.mark.asyncio

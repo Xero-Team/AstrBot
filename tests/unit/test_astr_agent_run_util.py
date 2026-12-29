@@ -17,6 +17,8 @@ from astrbot.core.message.message_event_result import (
 
 
 class FakeEvent:
+    requires_stream_break_on_tool_start = False
+
     def __init__(self, *, platform_name: str = "test", platform_id: str = "test"):
         self._platform_name = platform_name
         self._platform_id = platform_id
@@ -771,6 +773,37 @@ async def test_run_agent_streaming_tool_call_without_status_does_not_yield_break
     ]
 
     assert outputs == []
+    event.send.assert_not_awaited()
+    assert event.result_history == []
+
+
+@pytest.mark.asyncio
+async def test_run_agent_streaming_tool_call_yields_break_when_event_requests_it():
+    event = FakeEvent()
+    event.requires_stream_break_on_tool_start = True
+    runner = FakeRunner(
+        [
+            _response(
+                "tool_call",
+                MessageChain(chain=[Json(data={"id": "call-1", "name": "search"})]),
+            ),
+        ],
+        event=event,
+        streaming=True,
+    )
+
+    outputs = [
+        chain
+        async for chain in util.run_agent(
+            runner,
+            show_tool_use=False,
+            show_tool_call_result=False,
+        )
+    ]
+
+    assert len(outputs) == 1
+    assert outputs[0].type == "break"
+    assert outputs[0].chain == []
     event.send.assert_not_awaited()
     assert event.result_history == []
 

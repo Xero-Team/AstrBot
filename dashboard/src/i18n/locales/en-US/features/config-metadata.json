@@ -472,7 +472,7 @@
           },
           "close": "Close",
           "windowsSetupHint": "Save the configuration and restart AstrBot. If prompted for administrator approval, allow it to initialize the sandbox.",
-          "isolationUnavailableNotice": "{reason} Workspace file access restrictions remain active, while workspace code execution and network restrictions are unavailable. For isolated execution, configure local isolation and restart AstrBot, or use a third-party sandbox.",
+          "isolationUnavailableNotice": "{reason} Workspace file access restrictions remain active, while workspace code execution and network restrictions are unavailable. For isolated execution, configure local isolation and restart AstrBot.",
           "errorDetails": "View diagnostic details",
           "setupHint": {
             "missing": "Install {dependency} to enable all local isolation features.",

@@ -2351,7 +2351,10 @@ async def test_telegram_send_with_client_prefixes_at_and_reuses_reply_and_thread
         text="@alice hello there",
         parse_mode="MarkdownV2",
         chat_id="123",
-        reply_to_message_id="42",
+        reply_parameters=SimpleNamespace(
+            message_id=42,
+            allow_sending_without_reply=True,
+        ),
         message_thread_id="99",
     )
 
@@ -5052,3 +5055,437 @@ async def test_telegram_message_count_fallback_ignores_blank_chunks():
     assert sent == [body[:limit], body[-10:]]
     assert result.message_ids == ()
     assert result.message_count == 2
+
+
+def _real_content_update(**message_fields) -> Update:
+    return Update.de_json(
+        {
+            "update_id": 1,
+            "message": {
+                "message_id": 1,
+                "date": 1_700_000_000,
+                "chat": {"id": 99, "type": "private"},
+                "from": {"id": 99, "first_name": "Customer", "is_bot": False},
+                **message_fields,
+            },
+        },
+        bot=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_telegram_inbound_location_venue_and_dice_components():
+    adapter = _load_telegram_adapter()(
+        make_platform_config("telegram"), {}, asyncio.Queue()
+    )
+    adapter.client = MockTelegramBuilder.create_bot()
+
+    location_message = await adapter.convert_message(
+        _real_content_update(location={"latitude": 52.52, "longitude": 13.405}),
+        _build_context(),
+    )
+    assert location_message is not None
+    assert location_message.message_str == ""
+    location = location_message.message[0]
+    assert isinstance(location, Comp.Location)
+    assert location.lat == pytest.approx(52.52)
+    assert location.lon == pytest.approx(13.405)
+    assert location.title == ""
+    assert location.content == ""
+
+    venue_message = await adapter.convert_message(
+        _real_content_update(
+            venue={
+                "location": {"latitude": 52.52, "longitude": 13.405},
+                "title": "Museum",
+                "address": "1 Main St",
+            }
+        ),
+        _build_context(),
+    )
+    assert venue_message is not None
+    assert venue_message.message_str == ""
+    venue = venue_message.message[0]
+    assert isinstance(venue, Comp.Location)
+    assert venue.title == "Museum"
+    assert venue.content == "1 Main St"
+
+    dice_message = await adapter.convert_message(
+        _real_content_update(dice={"emoji": "🎲", "value": 4}),
+        _build_context(),
+    )
+    assert dice_message is not None
+    assert dice_message.message_str == ""
+    assert isinstance(dice_message.message[0], Comp.Dice)
+
+
+@pytest.mark.asyncio
+async def test_telegram_send_with_client_sends_location_venue_and_dice():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_location.side_effect = [
+        SimpleNamespace(message_id=81),
+        SimpleNamespace(message_id=83),
+    ]
+    client.send_venue.return_value = SimpleNamespace(message_id=82)
+    client.send_dice.return_value = SimpleNamespace(message_id=84)
+
+    result = await TelegramPlatformEvent.send_with_client(
+        client,
+        MessageChain(
+            [
+                Comp.Location(lat=1.25, lon=2.5),
+                Comp.Location(lat=3.5, lon=4.25, title="Museum", content="1 Main St"),
+                Comp.Location(lat=5.0, lon=6.0, title="Only title"),
+                Comp.Dice(),
+            ]
+        ),
+        "123",
+    )
+
+    assert [item.kwargs for item in client.send_location.await_args_list] == [
+        {"latitude": 1.25, "longitude": 2.5, "chat_id": "123"},
+        {"latitude": 5.0, "longitude": 6.0, "chat_id": "123"},
+    ]
+    client.send_venue.assert_awaited_once_with(
+        latitude=3.5,
+        longitude=4.25,
+        title="Museum",
+        address="1 Main St",
+        chat_id="123",
+    )
+    client.send_dice.assert_awaited_once_with(chat_id="123")
+    assert result.message_ids == ("81", "82", "83", "84")
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_chain_items_send_location_and_dice():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    appended: list[str] = []
+
+    await event._process_chain_items(
+        MessageChain([Comp.Location(lat=1.5, lon=2.5), Comp.Dice()]),
+        {"chat_id": "123"},
+        "123",
+        None,
+        appended.append,
+    )
+
+    client.send_location.assert_awaited_once_with(
+        latitude=1.5, longitude=2.5, chat_id="123"
+    )
+    client.send_dice.assert_awaited_once_with(chat_id="123")
+    assert appended == []
+
+
+@pytest.mark.asyncio
+async def test_telegram_reply_with_non_numeric_id_omits_reply_parameters():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+
+    await TelegramPlatformEvent.send_with_client(
+        client,
+        MessageChain([Comp.Reply(id="not-a-number", chain=[]), Comp.Plain("hi")]),
+        "123",
+    )
+
+    client.send_message.assert_awaited_once_with(
+        text="hi", parse_mode="MarkdownV2", chat_id="123"
+    )
+
+
+@pytest.mark.asyncio
+async def test_telegram_voice_fallback_caption_truncates_and_sends_overflow_text():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_message.return_value = SimpleNamespace(message_id=92)
+    client.send_document.return_value = SimpleNamespace(message_id=91)
+    caption = "A" * TelegramPlatformEvent.MAX_CAPTION_LENGTH + "overflow tail"
+    tg_event_module = _load_telegram_module(
+        "astrbot.core.platform.sources.telegram.tg_event"
+    )
+
+    class FakeBadRequest(Exception):
+        def __init__(self, message: str):
+            super().__init__(message)
+            self.message = message
+
+    client.send_voice.side_effect = FakeBadRequest("Voice_messages_forbidden")
+    with patch.object(tg_event_module, "BadRequest", FakeBadRequest):
+        result = await TelegramPlatformEvent._send_voice_with_fallback(
+            client,
+            "voice.wav",
+            {"chat_id": "123"},
+            caption=caption,
+        )
+
+    client.send_document.assert_awaited_once_with(
+        document="voice.wav",
+        caption="A" * TelegramPlatformEvent.MAX_CAPTION_LENGTH,
+        chat_id="123",
+    )
+    client.send_message.assert_awaited_once_with(text="overflow tail", chat_id="123")
+    assert result.message_id == 91
+
+
+@pytest.mark.asyncio
+async def test_telegram_album_caption_truncates_and_sends_overflow_after_album(
+    tmp_path,
+):
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_media_group.return_value = [
+        SimpleNamespace(message_id=101),
+        SimpleNamespace(message_id=102),
+    ]
+    client.send_message.return_value = SimpleNamespace(message_id=103)
+    first = Comp.Image(file="first.jpg")
+    second = Comp.Image(file="second.jpg")
+    first_path = tmp_path / "first.jpg"
+    second_path = tmp_path / "second.jpg"
+    first_path.write_bytes(b"first")
+    second_path.write_bytes(b"second")
+    caption = "B" * TelegramPlatformEvent.MAX_CAPTION_LENGTH + "tail"
+    tg_event_module = _load_telegram_module(
+        "astrbot.core.platform.sources.telegram.tg_event"
+    )
+
+    with patch.object(
+        type(first),
+        "convert_to_file_path",
+        AsyncMock(side_effect=[str(first_path), str(second_path)]),
+    ):
+        result = await TelegramPlatformEvent.send_with_client(
+            client,
+            MessageChain([first, second, Comp.Plain(caption)]),
+            "123",
+        )
+
+    assert [
+        item.kwargs["caption"]
+        for item in tg_event_module.InputMediaPhoto.call_args_list[-2:]
+    ] == ["B" * TelegramPlatformEvent.MAX_CAPTION_LENGTH, None]
+    client.send_message.assert_awaited_once_with(text="tail", chat_id="123")
+    assert result.message_ids == ("101", "102", "103")
+
+
+@pytest.mark.asyncio
+async def test_telegram_send_with_client_batches_mixed_media_album(tmp_path):
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_media_group.return_value = [
+        SimpleNamespace(message_id=1),
+        SimpleNamespace(message_id=2),
+        SimpleNamespace(message_id=3),
+    ]
+    photo_path = tmp_path / "photo.jpg"
+    video_path = tmp_path / "clip.mp4"
+    document_path = tmp_path / "report.txt"
+    for path, content in (
+        (photo_path, b"photo"),
+        (video_path, b"video"),
+        (document_path, b"report"),
+    ):
+        path.write_bytes(content)
+    photo = Comp.Image(file="photo.jpg")
+    video = Comp.Video(file="clip.mp4")
+    document = Comp.File(file="report.txt", name="report.txt")
+    tg_event_module = _load_telegram_module(
+        "astrbot.core.platform.sources.telegram.tg_event"
+    )
+
+    with (
+        patch.object(
+            type(photo),
+            "convert_to_file_path",
+            AsyncMock(return_value=str(photo_path)),
+        ),
+        patch.object(
+            type(video),
+            "convert_to_file_path",
+            AsyncMock(return_value=str(video_path)),
+        ),
+        patch.object(
+            type(document),
+            "get_file",
+            AsyncMock(return_value=str(document_path)),
+        ),
+    ):
+        result = await TelegramPlatformEvent.send_with_client(
+            client,
+            MessageChain([photo, video, document, Comp.Plain("caption")]),
+            "123",
+        )
+
+    media = client.send_media_group.await_args.kwargs["media"]
+    assert len(media) == 3
+    assert tg_event_module.InputMediaPhoto.call_args.kwargs["caption"] == "caption"
+    assert tg_event_module.InputMediaVideo.call_args.kwargs["caption"] is None
+    assert tg_event_module.InputMediaDocument.call_args.kwargs["caption"] is None
+    client.send_photo.assert_not_awaited()
+    client.send_video.assert_not_awaited()
+    client.send_document.assert_not_awaited()
+    assert result.message_ids == ("1", "2", "3")
+
+
+@pytest.mark.asyncio
+async def test_telegram_media_album_excludes_animation_and_falls_back(tmp_path):
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_photo.return_value = SimpleNamespace(message_id=201)
+    client.send_animation.return_value = SimpleNamespace(message_id=202)
+    photo_path = tmp_path / "photo.jpg"
+    gif_path = tmp_path / "anim.gif"
+    photo_path.write_bytes(b"photo")
+    gif_path.write_bytes(b"GIF89a")
+    photo = Comp.Image(file="photo.jpg")
+    animation = Comp.Image(file="anim.gif", _type="animation")
+
+    with patch.object(
+        type(photo),
+        "convert_to_file_path",
+        AsyncMock(side_effect=[str(photo_path), str(gif_path)]),
+    ):
+        result = await TelegramPlatformEvent.send_with_client(
+            client,
+            MessageChain([photo, animation, Comp.Plain("caption")]),
+            "123",
+        )
+
+    client.send_media_group.assert_not_awaited()
+    client.send_photo.assert_awaited_once_with(
+        photo=str(photo_path), caption="caption", chat_id="123"
+    )
+    client.send_animation.assert_awaited_once_with(
+        animation=str(gif_path), chat_id="123"
+    )
+    assert result.message_ids == ("201", "202")
+
+
+@pytest.mark.asyncio
+async def test_telegram_album_failure_falls_back_from_failed_chunk(tmp_path):
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    paths = []
+    images = []
+    for index in range(12):
+        path = tmp_path / f"image-{index}.jpg"
+        path.write_bytes(b"image")
+        paths.append(str(path))
+        images.append(Comp.Image(file=f"image-{index}.jpg"))
+    client.send_media_group.side_effect = [
+        [SimpleNamespace(message_id=100 + index) for index in range(10)],
+        Exception("media group failed"),
+    ]
+    client.send_photo.side_effect = [
+        SimpleNamespace(message_id=201),
+        SimpleNamespace(message_id=202),
+    ]
+
+    with patch.object(
+        type(images[0]),
+        "convert_to_file_path",
+        AsyncMock(side_effect=paths),
+    ):
+        result = await TelegramPlatformEvent.send_with_client(
+            client,
+            MessageChain([*images, Comp.Plain("caption")]),
+            "123",
+        )
+
+    assert client.send_media_group.await_count == 2
+    assert client.send_photo.await_count == 2
+    assert all(
+        "caption" not in item.kwargs for item in client.send_photo.await_args_list
+    )
+    assert result.message_ids == (
+        *(str(100 + index) for index in range(10)),
+        "201",
+        "202",
+    )
+
+
+@pytest.mark.asyncio
+async def test_telegram_interactive_url_button_skips_callback_binding():
+    adapter = _interaction_adapter()
+    receipt = await adapter.invoke_capability(
+        TELEGRAM_CAPABILITY_NAME,
+        "send_interactive",
+        target="99",
+        text="Docs",
+        buttons=[
+            [
+                {"text": "Docs", "url": "https://example.com"},
+                {"text": "Yes", "value": "confirm"},
+            ]
+        ],
+    )
+
+    assert receipt.success
+    assert len(adapter._callback_bindings) == 1
+    tg_adapter_module = _load_telegram_module(
+        "astrbot.core.platform.sources.telegram.tg_adapter"
+    )
+    url_button, callback_button = (
+        item.kwargs
+        for item in tg_adapter_module.InlineKeyboardButton.call_args_list[-2:]
+    )
+    assert url_button == {"text": "Docs", "url": "https://example.com"}
+    assert callback_button["text"] == "Yes"
+    assert callback_button["callback_data"].startswith("ab1_")
+
+
+@pytest.mark.asyncio
+async def test_telegram_interactive_button_requires_exactly_one_target():
+    adapter = _interaction_adapter()
+    invalid_rows = (
+        [[{"text": "No target"}]],
+        [[{"text": "Both", "value": "v", "url": "https://example.com"}]],
+        [[{"text": "Bad scheme", "url": "ftp://example.com"}]],
+        [[{"text": "Script", "url": "javascript:alert(1)"}]],
+        [[{"text": "Whitespace", "url": "https://example.com/a b"}]],
+    )
+    for buttons in invalid_rows:
+        with pytest.raises(OneBotActionValidationError):
+            await adapter.invoke_capability(
+                TELEGRAM_CAPABILITY_NAME,
+                "send_interactive",
+                target="99",
+                text="Docs",
+                buttons=buttons,
+            )
+
+
+@pytest.mark.asyncio
+async def test_telegram_answer_callback_passes_show_alert():
+    adapter = _interaction_adapter()
+
+    result = await adapter.invoke_capability(
+        TELEGRAM_CAPABILITY_NAME,
+        "answer_callback",
+        callback_id="query-1",
+        text="Heads up",
+        show_alert=True,
+    )
+
+    assert result is True
+    adapter.client.answer_callback_query.assert_awaited_once_with(
+        callback_query_id="query-1",
+        text="Heads up",
+        show_alert=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_telegram_answer_callback_rejects_non_boolean_show_alert():
+    adapter = _interaction_adapter()
+
+    with pytest.raises(OneBotActionValidationError):
+        await adapter.invoke_capability(
+            TELEGRAM_CAPABILITY_NAME,
+            "answer_callback",
+            callback_id="query-1",
+            show_alert="yes",
+        )

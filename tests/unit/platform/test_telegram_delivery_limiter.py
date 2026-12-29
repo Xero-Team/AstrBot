@@ -239,6 +239,50 @@ async def _noop() -> None:
 
 
 @pytest.mark.asyncio
+async def test_limited_client_routes_location_venue_and_dice_through_limiter():
+    clock = FakeClock()
+    limiter = TelegramDeliveryLimiter(
+        global_interval=0.0,
+        chat_interval=0.0,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    client = type("FakeTelegramClient", (), {})()
+    for name in ("send_location", "send_venue", "send_dice"):
+        setattr(client, name, AsyncMock(return_value="sent"))
+    limited_client = LimitedTelegramClient(client, limiter)
+
+    for name in ("send_location", "send_venue", "send_dice"):
+        assert await getattr(limited_client, name)(chat_id="chat") == "sent"
+        getattr(client, name).assert_awaited_once_with(chat_id="chat")
+        assert name in LimitedTelegramClient._METHODS
+        assert name not in LimitedTelegramClient._RETRYABLE
+    assert limiter.diagnostics["sent"] == 3
+
+
+@pytest.mark.asyncio
+async def test_limiter_does_not_retry_dice_delivery():
+    clock = FakeClock()
+    limiter = TelegramDeliveryLimiter(
+        global_interval=0.0,
+        chat_interval=0.0,
+        max_retries=2,
+        retry_budget=5.0,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    client = type("FakeTelegramClient", (), {})()
+    client.send_dice = AsyncMock(side_effect=RetryAfter(1))
+    limited_client = LimitedTelegramClient(client, limiter)
+
+    with pytest.raises(RetryAfter):
+        await limited_client.send_dice(chat_id="chat")
+
+    assert client.send_dice.await_count == 1
+    assert clock.now == 0
+
+
+@pytest.mark.asyncio
 async def test_limiter_releases_coalesce_state_after_call():
     limiter = TelegramDeliveryLimiter(global_interval=0.0, chat_interval=0.0)
     limiter.supersede("draft:chat:1")

@@ -2,15 +2,19 @@ import asyncio
 import os
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 from urllib.parse import quote, unquote, urlsplit
 
 import telegramify_markdown
 from telegram import (
     InputFile,
+    InputMediaDocument,
     InputMediaPhoto,
+    InputMediaVideo,
     ReactionTypeCustomEmoji,
     ReactionTypeEmoji,
+    ReplyParameters,
 )
 from telegram.constants import ChatAction
 from telegram.error import BadRequest
@@ -18,8 +22,10 @@ from telegram.ext import ExtBot
 
 from astrbot import logger
 from astrbot.core.message.components import (
+    Dice,
     File,
     Image,
+    Location,
     Mention,
     MentionAll,
     Plain,
@@ -37,9 +43,17 @@ from astrbot.core.utils.session_lock import SessionLockManager
 from .rate_limit import COALESCED, LimitedTelegramClient, TelegramDeliveryLimiter
 
 DraftSendOutcome = Literal["sent", "bad_request", "failed", "skipped"]
+MediaKind = Literal["photo", "video", "document", "animation"]
 TelegramClient = ExtBot | LimitedTelegramClient
 _group_stream_locks = SessionLockManager()
 _HTML_TAG_PATTERN = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*\b[^>]*>")
+
+
+@dataclass(frozen=True, slots=True)
+class _TelegramMediaItem:
+    kind: MediaKind
+    path: str
+    filename: str | None = None
 
 
 def _is_draft_content_bad_request(error: BadRequest) -> bool:
@@ -267,12 +281,8 @@ class TelegramPlatformEvent(AstrMessageEvent):
     # Telegram 的最大消息长度限制
     MAX_MESSAGE_LENGTH = 4096
 
-    SPLIT_PATTERNS = {
-        "paragraph": re.compile(r"\n\n"),
-        "line": re.compile(r"\n"),
-        "sentence": re.compile(r"[.!?。！？]"),
-        "word": re.compile(r"\s"),
-    }
+    # Telegram 的媒体说明上限
+    MAX_CAPTION_LENGTH = 1024
 
     # sendMessageDraft 的 draft_id 类级递增计数器
     _TELEGRAM_DRAFT_ID_MAX = 2_147_483_647
@@ -318,6 +328,22 @@ class TelegramPlatformEvent(AstrMessageEvent):
             text[offset : offset + cls.MAX_MESSAGE_LENGTH]
             for offset in range(0, len(text), cls.MAX_MESSAGE_LENGTH)
         ]
+
+    @classmethod
+    def _split_caption(cls, caption: str | None) -> tuple[str | None, str | None]:
+        """Fit a media caption within Telegram's limit and return the overflow."""
+        if not caption or len(caption) <= cls.MAX_CAPTION_LENGTH:
+            return caption, None
+        return caption[: cls.MAX_CAPTION_LENGTH], caption[cls.MAX_CAPTION_LENGTH :]
+
+    @staticmethod
+    def _reply_parameters(message_id: object) -> ReplyParameters | None:
+        """Build a tolerant reply reference, ignoring non-numeric message IDs."""
+        try:
+            parsed = int(str(message_id))
+        except TypeError, ValueError:
+            return None
+        return ReplyParameters(message_id=parsed, allow_sending_without_reply=True)
 
     @classmethod
     async def _send_text_chunks(
@@ -417,6 +443,30 @@ class TelegramPlatformEvent(AstrMessageEvent):
         return result
 
     @classmethod
+    async def _send_location(
+        cls,
+        client: TelegramClient,
+        component: Location,
+        payload: dict[str, Any],
+    ) -> Any:
+        """Send a venue when title and address exist, otherwise a plain location."""
+        title = (component.title or "").strip()
+        address = (component.content or "").strip()
+        if title and address:
+            return await client.send_venue(
+                latitude=component.lat,
+                longitude=component.lon,
+                title=title,
+                address=address,
+                **cast(Any, payload),
+            )
+        return await client.send_location(
+            latitude=component.lat,
+            longitude=component.lon,
+            **cast(Any, payload),
+        )
+
+    @classmethod
     async def _send_voice_with_fallback(
         cls,
         client: TelegramClient,
@@ -435,6 +485,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
         When *use_media_action* is ``True`` the helper wraps the send calls
         with ``_send_media_with_action`` (used by the streaming path).
         """
+        caption, overflow = cls._split_caption(caption)
         try:
             if use_media_action:
                 media_payload = dict(payload)
@@ -463,7 +514,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 media_payload = dict(payload)
                 if message_thread_id and "message_thread_id" not in media_payload:
                     media_payload["message_thread_id"] = message_thread_id
-                return await cls._send_media_with_action(
+                result = await cls._send_media_with_action(
                     client,
                     ChatAction.UPLOAD_DOCUMENT,
                     client.send_document,
@@ -473,11 +524,16 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     **cast(Any, media_payload),
                 )
             else:
-                return await client.send_document(
+                result = await client.send_document(
                     document=path,
                     caption=caption,
                     **cast(Any, payload),
                 )
+            if overflow is not None:
+                await cls._send_text_chunks(
+                    client, overflow, payload, use_markdown=False
+                )
+            return result
 
     async def _ensure_typing(
         self,
@@ -558,7 +614,9 @@ class TelegramPlatformEvent(AstrMessageEvent):
             component = message.chain[index]
             payload: dict[str, Any] = {"chat_id": user_name}
             if has_reply:
-                payload["reply_to_message_id"] = str(reply_message_id)
+                reply_parameters = cls._reply_parameters(reply_message_id)
+                if reply_parameters is not None:
+                    payload["reply_parameters"] = reply_parameters
             if message_thread_id:
                 payload["message_thread_id"] = message_thread_id
             if business_connection_id:
@@ -581,19 +639,22 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     [chunk for chunk in cls._split_message(text) if chunk.strip()]
                 )
                 mention_prefix_text = ""
-            elif isinstance(component, Image):
-                run: list[Image] = []
+            elif isinstance(component, Image | Video | File):
+                run: list[Image | Video | File] = []
                 while index < len(message.chain) and isinstance(
-                    message.chain[index], Image
+                    message.chain[index], Image | Video | File
                 ):
-                    run.append(cast(Image, message.chain[index]))
+                    run.append(cast(Image | Video | File, message.chain[index]))
                     index += 1
+                items = [await cls._resolve_media_item(item) for item in run]
                 caption = None
                 if len(run) >= 2 and index < len(message.chain):
                     following = message.chain[index]
                     if isinstance(following, Plain) and following.text:
                         caption = following.text
                         index += 1
+                elif len(run) == 1 and isinstance(run[0], Video):
+                    caption = getattr(run[0], "text", None) or None
                 if mention_prefix_text:
                     if caption:
                         caption = f"{mention_prefix_text} {caption}"
@@ -607,19 +668,10 @@ class TelegramPlatformEvent(AstrMessageEvent):
                         message_ids.extend(ids)
                         message_count += len(ids) or 1
                     mention_prefix_text = ""
-                ids = await cls._send_image_run(client, run, payload, caption=caption)
+                ids = await cls._send_media_run(client, items, payload, caption=caption)
                 message_ids.extend(ids)
-                message_count += len(ids) or len(run)
+                message_count += len(ids) or len(items)
                 continue
-            elif isinstance(component, File):
-                path = await component.get_file()
-                name = component.name or os.path.basename(path)
-                result = await client.send_document(
-                    document=path, filename=name, **cast(Any, payload)
-                )
-                message_count += 1
-                if (message_id := getattr(result, "message_id", None)) is not None:
-                    message_ids.append(str(message_id))
             elif isinstance(component, Record):
                 path = await component.convert_to_file_path()
                 result = await cls._send_voice_with_fallback(
@@ -632,13 +684,13 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 message_count += 1
                 if (message_id := getattr(result, "message_id", None)) is not None:
                     message_ids.append(str(message_id))
-            elif isinstance(component, Video):
-                path = await component.convert_to_file_path()
-                result = await client.send_video(
-                    video=path,
-                    caption=getattr(component, "text", None) or None,
-                    **cast(Any, payload),
-                )
+            elif isinstance(component, Location):
+                result = await cls._send_location(client, component, payload)
+                message_count += 1
+                if (message_id := getattr(result, "message_id", None)) is not None:
+                    message_ids.append(str(message_id))
+            elif isinstance(component, Dice):
+                result = await client.send_dice(**cast(Any, payload))
                 message_count += 1
                 if (message_id := getattr(result, "message_id", None)) is not None:
                     message_ids.append(str(message_id))
@@ -652,82 +704,137 @@ class TelegramPlatformEvent(AstrMessageEvent):
             message_ids=tuple(message_ids),
         )
 
+    @staticmethod
+    async def _resolve_media_item(
+        component: Image | Video | File,
+    ) -> _TelegramMediaItem:
+        """Resolve one media component into the payload shared by every send path."""
+        if isinstance(component, Image):
+            path = await component.convert_to_file_path()
+            kind: MediaKind = (
+                "animation"
+                if component.sub_type == "animation" or _is_gif(path)
+                else "photo"
+            )
+            return _TelegramMediaItem(kind=kind, path=path)
+        if isinstance(component, Video):
+            return _TelegramMediaItem(
+                kind="video",
+                path=await component.convert_to_file_path(),
+            )
+        path = await component.get_file()
+        return _TelegramMediaItem(
+            kind="document",
+            path=path,
+            filename=component.name or os.path.basename(path),
+        )
+
+    @staticmethod
+    def _build_album_media(
+        items: list[_TelegramMediaItem],
+        caption: str | None,
+    ) -> list[Any]:
+        media: list[Any] = []
+        for offset, item in enumerate(items):
+            # InputMedia* treats local path strings as ``file://`` URIs, which
+            # the hosted Bot API rejects. Attach each file as multipart data.
+            with open(item.path, "rb") as file_handle:
+                media_file = InputFile(
+                    file_handle,
+                    filename=item.filename or os.path.basename(item.path),
+                    attach=True,
+                )
+            item_caption = caption if offset == 0 else None
+            if item.kind == "photo":
+                media.append(InputMediaPhoto(media=media_file, caption=item_caption))
+            elif item.kind == "video":
+                media.append(InputMediaVideo(media=media_file, caption=item_caption))
+            else:
+                media.append(InputMediaDocument(media=media_file, caption=item_caption))
+        return media
+
+    @staticmethod
+    async def _send_media_item(
+        client: TelegramClient,
+        item: _TelegramMediaItem,
+        payload: dict[str, Any],
+        *,
+        caption: str | None = None,
+    ) -> Any:
+        send_payload = dict(payload)
+        if caption is not None:
+            send_payload["caption"] = caption
+        if item.kind == "animation":
+            return await client.send_animation(
+                animation=item.path, **cast(Any, send_payload)
+            )
+        if item.kind == "video":
+            return await client.send_video(video=item.path, **cast(Any, send_payload))
+        if item.kind == "document":
+            return await client.send_document(
+                document=item.path,
+                filename=item.filename,
+                **cast(Any, send_payload),
+            )
+        return await client.send_photo(photo=item.path, **cast(Any, send_payload))
+
     @classmethod
-    async def _send_image_run(
+    async def _send_media_run(
         cls,
         client: TelegramClient,
-        images: list[Image],
+        items: list[_TelegramMediaItem],
         payload: dict[str, Any],
         *,
         caption: str | None = None,
     ) -> list[str]:
-        """Send compatible image runs as bounded albums with ordered fallback."""
-        resolved = [(image, await image.convert_to_file_path()) for image in images]
+        """Send compatible media runs as bounded albums with ordered fallback."""
+        caption, overflow = cls._split_caption(caption)
         message_ids: list[str] = []
-        compatible = len(resolved) >= 2 and all(
-            image.sub_type != "animation" and not _is_gif(path)
-            for image, path in resolved
-        )
+        compatible = len(items) >= 2 and all(item.kind != "animation" for item in items)
+        sent = 0
         if compatible:
-            sent = 0
-            for start in range(0, len(resolved), 10):
-                chunk = resolved[start : start + 10]
+            for start in range(0, len(items), 10):
+                chunk = items[start : start + 10]
                 if len(chunk) < 2:
                     break
-                media = []
-                for offset, (_image, path) in enumerate(chunk):
-                    # InputMediaPhoto treats local path strings as ``file://``
-                    # URIs, which the hosted Bot API rejects. Attach each
-                    # file as multipart data instead.
-                    with open(path, "rb") as file_handle:
-                        media_file = InputFile(
-                            file_handle,
-                            filename=os.path.basename(path),
-                            attach=True,
-                        )
-                    media.append(
-                        InputMediaPhoto(
-                            media=media_file,
-                            caption=caption if start == 0 and offset == 0 else None,
-                        )
-                    )
                 try:
                     result = await client.send_media_group(
-                        media=media,
+                        media=cls._build_album_media(
+                            chunk,
+                            caption if start == 0 else None,
+                        ),
                         **cast(Any, payload),
                     )
-                    sent += len(chunk)
-                    if isinstance(result, list):
-                        message_ids.extend(
-                            str(item.message_id)
-                            for item in result
-                            if getattr(item, "message_id", None) is not None
-                        )
-                    continue
                 except Exception as exc:
                     logger.warning(
-                        "Telegram media group failed; falling back to ordered photos: %s",
+                        "Telegram media group failed; falling back to ordered uploads: %s",
                         safe_error("", exc),
                     )
                     break
-            else:
-                return message_ids
-            resolved = resolved[sent:]
-            if sent:
-                caption = None
-        for item_index, (image, path) in enumerate(resolved):
-            item_caption = caption if item_index == 0 else None
-            send_payload = dict(payload)
-            if item_caption is not None:
-                send_payload["caption"] = item_caption
-            if image.sub_type == "animation" or _is_gif(path):
-                result = await client.send_animation(
-                    animation=path, **cast(Any, send_payload)
-                )
-            else:
-                result = await client.send_photo(photo=path, **cast(Any, send_payload))
+                sent += len(chunk)
+                if isinstance(result, list):
+                    message_ids.extend(
+                        str(item.message_id)
+                        for item in result
+                        if getattr(item, "message_id", None) is not None
+                    )
+        if sent:
+            caption = None
+        for offset, item in enumerate(items[sent:]):
+            result = await cls._send_media_item(
+                client,
+                item,
+                payload,
+                caption=caption if offset == 0 else None,
+            )
             if (message_id := getattr(result, "message_id", None)) is not None:
                 message_ids.append(str(message_id))
+        if overflow is not None:
+            message_ids.extend(
+                await cls._send_text_chunks(
+                    client, overflow, payload, use_markdown=False
+                )
+            )
         return message_ids
 
     async def send(self, message: MessageChain):
@@ -1011,6 +1118,10 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     video=path,
                     **cast(Any, payload),
                 )
+            elif isinstance(i, Location):
+                await self._send_location(self._client, i, payload)
+            elif isinstance(i, Dice):
+                await self._client.send_dice(**cast(Any, payload))
             else:
                 logger.warning(f"不支持的消息类型: {type(i)}")
 
@@ -1191,7 +1302,9 @@ class TelegramPlatformEvent(AstrMessageEvent):
 
             for component in chain.chain:
                 if isinstance(component, Reply):
-                    payload["reply_to_message_id"] = str(component.id)
+                    reply_parameters = self._reply_parameters(component.id)
+                    if reply_parameters is not None:
+                        payload["reply_parameters"] = reply_parameters
 
             await self._process_chain_items(
                 chain, payload, user_name, message_thread_id, session.append_text

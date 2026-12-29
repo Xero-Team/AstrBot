@@ -236,6 +236,9 @@ class LimitedTelegramClient:
         "send_document",
         "send_voice",
         "send_video",
+        "send_location",
+        "send_venue",
+        "send_dice",
         "set_message_reaction",
     }
     _RETRYABLE = {

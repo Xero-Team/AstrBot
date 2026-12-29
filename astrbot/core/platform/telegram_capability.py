@@ -54,7 +54,12 @@ class TelegramCallbacks:
     def __init__(self, client: TelegramClient) -> None:
         self._client = client
 
-    async def answer(self, text: str | None = None) -> bool:
+    async def answer(
+        self,
+        text: str | None = None,
+        *,
+        show_alert: bool = False,
+    ) -> bool:
         """Update the callback acknowledgement without touching Telegram internals."""
         callback = _callback_payload(self._client.event)
         if callback is None:
@@ -63,6 +68,7 @@ class TelegramCallbacks:
             "answer_callback",
             callback_id=callback.callback_id,
             text=text,
+            show_alert=show_alert,
         )
 
 

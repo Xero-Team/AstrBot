@@ -49,6 +49,13 @@ def create_mock_telegram_modules():
     mock_telegram.error.NetworkError = MockTelegramNetworkError
     mock_telegram.ReactionTypeCustomEmoji = MagicMock
     mock_telegram.ReactionTypeEmoji = MagicMock
+    mock_telegram.InputFile = MagicMock()
+    mock_telegram.InputMediaPhoto = MagicMock()
+    mock_telegram.InputMediaVideo = MagicMock()
+    mock_telegram.InputMediaDocument = MagicMock()
+    mock_telegram.ReplyParameters = MagicMock(
+        side_effect=lambda **kwargs: SimpleNamespace(**kwargs)
+    )
 
     mock_telegram_ext = MagicMock()
     mock_telegram_ext.ApplicationBuilder = MagicMock
@@ -128,6 +135,11 @@ class MockTelegramBuilder:
         bot.send_media_group = AsyncMock()
         bot.send_document = AsyncMock()
         bot.send_voice = AsyncMock()
+        bot.send_video = AsyncMock()
+        bot.send_animation = AsyncMock()
+        bot.send_location = AsyncMock()
+        bot.send_venue = AsyncMock()
+        bot.send_dice = AsyncMock()
         bot.send_chat_action = AsyncMock()
         bot.delete_my_commands = AsyncMock()
         bot.set_my_commands = AsyncMock()

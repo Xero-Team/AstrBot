@@ -8,6 +8,7 @@ from astrbot.core.message.components import Image, Mention, MentionAll, Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.platform.streaming import collect_stream
 
 from .wecomai_api import WecomAIBotAPIClient
 from .wecomai_queue_mgr import WecomAIQueueMgr
@@ -295,11 +296,9 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
             and req_id
         ):
             if self.only_use_webhook_url_to_send and self.webhook_client:
-                merged_chain = MessageChain([])
-                async for chain in generator:
-                    merged_chain.chain.extend(chain.chain)
-                merged_chain.squash_plain()
-                await self.webhook_client.send_message_chain(merged_chain)
+                merged_chain = await collect_stream(generator)
+                if merged_chain is not None:
+                    await self.webhook_client.send_message_chain(merged_chain)
                 await self.long_connection_sender(
                     req_id,
                     {
@@ -311,7 +310,7 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                         },
                     },
                 )
-                return await super().send_streaming(generator, use_fallback)
+                return await self._record_streaming_send()
 
             increment_plain = ""
             last_stream_update_time = 0.0
@@ -355,16 +354,14 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                     },
                 },
             )
-            return await super().send_streaming(generator, use_fallback)
+            return await self._record_streaming_send()
 
         if self.only_use_webhook_url_to_send and self.webhook_client:
-            merged_chain = MessageChain([])
-            async for chain in generator:
-                merged_chain.chain.extend(chain.chain)
-            merged_chain.squash_plain()
-            await self.webhook_client.send_message_chain(merged_chain)
+            merged_chain = await collect_stream(generator)
+            if merged_chain is not None:
+                await self.webhook_client.send_message_chain(merged_chain)
             await self._mark_stream_complete(stream_id)
-            return await super().send_streaming(generator, use_fallback)
+            return await self._record_streaming_send()
 
         # 企业微信智能机器人不支持增量发送，因此我们需要在这里将增量内容累积起来，按间隔推送
         increment_plain = ""
@@ -435,4 +432,4 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                 "session_id": stream_id,
             },
         )
-        return await super().send_streaming(generator, use_fallback)
+        return await self._record_streaming_send()

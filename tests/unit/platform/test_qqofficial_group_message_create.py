@@ -1517,7 +1517,14 @@ async def test_send_streaming_group_use_fallback_sends_sentence_segments(monkeyp
     with patch.object(
         AstrMessageEvent,
         "send_streaming",
-        AsyncMock(return_value=None),
+        AsyncMock(
+            return_value=PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="group-1",
+                status="accepted",
+            )
+        ),
     ):
         result = await event.send_streaming(generator(), use_fallback=True)
 
@@ -1586,7 +1593,14 @@ async def test_send_streaming_group_use_fallback_flushes_text_before_media(monke
     with patch.object(
         AstrMessageEvent,
         "send_streaming",
-        AsyncMock(return_value=None),
+        AsyncMock(
+            return_value=PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="group-1",
+                status="accepted",
+            )
+        ),
     ):
         result = await event.send_streaming(generator(), use_fallback=True)
 

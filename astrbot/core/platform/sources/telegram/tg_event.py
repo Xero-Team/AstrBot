@@ -938,7 +938,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     user_name, message_thread_id, payload, generator
                 )
 
-        return await super().send_streaming(generator, use_fallback)
+        return await self._record_streaming_send()
 
     async def _send_streaming_draft(
         self,

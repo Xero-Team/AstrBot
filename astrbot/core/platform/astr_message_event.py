@@ -1,5 +1,6 @@
 import abc
 import asyncio
+import copy
 import os
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
@@ -58,6 +59,7 @@ from .message_session import MessageSession
 from .platform_metadata import PlatformMetadata
 from .route_identity import PlatformRouteIdentity
 from .send_result import DeliveryAttempt, PlatformSendResult
+from .streaming import iter_stream_messages
 
 
 class _LazyExtraValue:
@@ -598,7 +600,7 @@ class AstrMessageEvent(abc.ABC):
         """将消息缓冲区中的文本按指定正则表达式分割后发送至消息平台，作为不支持流式输出平台的Fallback。"""
         while True:
             match = re.search(pattern, buffer)
-            if not match:
+            if not match or match.start() == match.end():
                 break
             matched_text = match.group().strip()
             if matched_text:
@@ -686,25 +688,13 @@ class AstrMessageEvent(abc.ABC):
         later text when ``use_fallback`` is enabled.
         """
         attempts: list[DeliveryAttempt] = []
-        message_buffer: MessageChain | None = None
-
-        async def flush_buffer() -> None:
-            nonlocal message_buffer
-            if message_buffer is None:
-                return
-            message_buffer.squash_plain()
-            attempts.append(await self._send_streaming_fragment(message_buffer))
-            message_buffer = None
-
-        async for chain in generator:
-            if chain.type == "break":
-                await flush_buffer()
-                continue
-            if message_buffer is None:
-                message_buffer = chain
-            else:
-                message_buffer.chain.extend(chain.chain)
-        await flush_buffer()
+        stream = iter_stream_messages(generator, split_sentences=False)
+        try:
+            async for message in stream:
+                message.squash_plain()
+                attempts.append(await self._send_streaming_fragment(message))
+        finally:
+            await stream.aclose()
 
         if not attempts:
             if record_empty:
@@ -794,7 +784,7 @@ class AstrMessageEvent(abc.ABC):
                     await flush_text()
                     attempts.append(
                         await self._send_streaming_fragment(
-                            MessageChain(chain=[component]),
+                            MessageChain(chain=[copy.deepcopy(component)]),
                         ),
                     )
                     await sleep(component_delay)

@@ -12,6 +12,7 @@ import type {
   SessionListParams,
   SessionRuleListData,
   SessionRuleListParams,
+  SessionRuleRequestPayload,
 } from './types';
 
 interface SenderSuggestion {
@@ -52,8 +53,12 @@ export const sessionApi = {
       openApiV1.listSessionRules({ query: generatedQuery(params) }),
     );
   },
-  upsertRule(payload: SessionRuleRequest) {
-    return typed<OpenConfig>(openApiV1.upsertSessionRule({ body: payload }));
+  upsertRule(payload: SessionRuleRequestPayload) {
+    return typed<OpenConfig>(
+      openApiV1.upsertSessionRule({
+        body: payload as SessionRuleRequest,
+      }),
+    );
   },
   deleteRules(payload: UmoListRequest) {
     return typed<OpenConfig>(openApiV1.deleteSessionRules({ body: payload }));

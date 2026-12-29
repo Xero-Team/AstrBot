@@ -17,6 +17,7 @@ import { safeHttpUrl, safeHttpsUrl } from '@/utils/safeUrl';
 import type { PluginMarketCategory } from '@/types/extensions';
 import { usePluginI18n } from '@/utils/pluginI18n';
 import PluginPlatformChip from '@/components/shared/PluginPlatformChip.vue';
+import { logger } from '@/utils/logger';
 
 interface PluginRecord {
   name?: string;
@@ -849,7 +850,7 @@ const fetchPluginDetail = async () => {
       await scrollToHashTarget();
     }
   } catch (err) {
-    console.debug('Failed to fetch plugin detail:', err);
+    logger.debug('Failed to fetch plugin detail:', err);
   }
 };
 

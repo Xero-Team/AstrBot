@@ -2,6 +2,7 @@ import { computed, ref, type Ref } from 'vue';
 import { pluginApi } from '@/api/v1';
 import type { PluginMarketItem, PluginSourceItem } from '@/types/extensions';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { logger } from '@/utils/logger';
 import { getMarketPluginId } from '@/utils/marketPluginKey';
 import { isGithubRepoUrl, normalizeInstallUrl } from './extensionPageHelpers';
 import type {
@@ -163,7 +164,7 @@ export function useExtensionInstallFlow(
     try {
       await getExtensions();
     } catch (error) {
-      console.debug(
+      logger.debug(
         'Failed to refresh extensions after install failure:',
         error,
       );

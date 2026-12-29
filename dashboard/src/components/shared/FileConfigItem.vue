@@ -129,6 +129,7 @@ import type { PropType } from 'vue';
 import { pluginApi } from '@/api/v1';
 import { useToast } from '@/utils/toast';
 import { useModuleI18n } from '@/i18n/composables';
+import { logger } from '@/utils/logger';
 
 interface FileConfigItemMeta {
   file_types?: string[];
@@ -382,7 +383,7 @@ const deleteFile = (filePath: string) => {
     pluginApi
       .deleteConfigFile(props.pluginName, { path: filePath })
       .catch((error) => {
-        console.warn('Staged file delete failed:', error);
+        logger.warn('Staged file delete failed:', error);
         toast.warning(tm('fileUpload.deleteFailed'));
       });
   }
@@ -399,7 +400,7 @@ const deletePhysicalFile = (filePath: string) => {
     pluginApi
       .deleteConfigFile(props.pluginName, { path: filePath })
       .catch((error) => {
-        console.warn('File delete failed:', error);
+        logger.warn('File delete failed:', error);
         toast.warning(tm('fileUpload.deleteFailed'));
       });
   }

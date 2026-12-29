@@ -396,6 +396,7 @@ import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { mergeDynamicTranslations, useModuleI18n } from '@/i18n/composables';
 import { copyToClipboard } from '@/utils/clipboard';
 import { getPlatformIcon, setPlatformLogoTokens } from '@/utils/platformUtils';
+import { logger } from '@/utils/logger';
 
 const { tm } = useModuleI18n('features/platform');
 const {
@@ -584,7 +585,7 @@ async function getPlatformStats() {
       ]),
     );
   } catch (error) {
-    console.warn('Failed to load bot runtime status:', error);
+    logger.warn('Failed to load bot runtime status:', error);
   }
 }
 

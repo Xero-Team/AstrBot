@@ -4,6 +4,7 @@ import type { ToastColor } from '@/stores/toast';
 import { useCommonStore } from '@/stores/common';
 import { usePluginSources } from './usePluginSources';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { logger } from '@/utils/logger';
 import { getValidHashTab, replaceTabRoute } from '@/utils/hashRouteTabs';
 import { usePluginI18n } from '@/utils/pluginI18n';
 import {
@@ -108,7 +109,7 @@ export const useExtensionPage = () => {
         }
       }
     } catch (err) {
-      console.debug('Failed to check command conflicts:', err);
+      logger.debug('Failed to check command conflicts:', err);
     }
   };
   const handleConflictConfirm = () => {
@@ -299,7 +300,7 @@ export const useExtensionPage = () => {
         ? route.query.open_config[0]
         : route.query.open_config;
       if (plugin_name) {
-        console.log(`Opening config for plugin: ${plugin_name}`);
+        logger.log(`Opening config for plugin: ${plugin_name}`);
         void pluginConfig.openExtensionConfig(plugin_name);
       }
 

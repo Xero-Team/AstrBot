@@ -11,6 +11,34 @@ export interface ProviderMetadataSource {
   max_context_tokens?: number;
 }
 
+export interface ProviderConfigRecord extends ProviderMetadataSource {
+  id: string;
+  enable?: boolean;
+  type?: string;
+  provider_type?: string;
+  provider_source_id?: string;
+  api_base?: string;
+  embedding_api_base?: string;
+  rerank_api_base?: string;
+  gemini_tts_api_base?: string;
+  [key: string]: unknown;
+}
+
+export function isProviderConfigRecord(
+  value: unknown,
+): value is ProviderConfigRecord {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'id' in value &&
+    typeof value.id === 'string'
+  );
+}
+
+export function providerConfigRecords(value: unknown): ProviderConfigRecord[] {
+  return Array.isArray(value) ? value.filter(isProviderConfigRecord) : [];
+}
+
 export interface ProviderCapabilityBadge {
   key: string;
   icon: string;

@@ -60,6 +60,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { statsApi } from '@/api/v1';
+import type { StorageCleanupResult, StorageStatus } from '@/api/v1/types';
 import { useModuleI18n } from '@/i18n/composables';
 import { useToastStore, type ToastColor } from '@/stores/toast';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
@@ -69,20 +70,6 @@ import type { CleanupTarget } from '@/utils/storageCleanup';
 const { tm } = useModuleI18n('features/settings');
 const toastStore = useToastStore();
 const confirmDialog = useConfirmDialog();
-
-interface StorageEntry {
-  size_bytes: number;
-  file_count: number;
-  path: string;
-  exists: boolean;
-}
-
-interface StorageStatus {
-  logs: StorageEntry;
-  cache: StorageEntry;
-  traces: StorageEntry;
-  total_bytes: number;
-}
 
 const cleaningTarget = ref('');
 const storageStatus = ref<StorageStatus>({
@@ -165,8 +152,7 @@ const loadStorageStatus = async () => {
       );
       return;
     }
-    storageStatus.value =
-      (res.data.data as unknown as StorageStatus) || storageStatus.value;
+    storageStatus.value = res.data.data || storageStatus.value;
   } catch (error) {
     const err = error as { response?: { data?: { message?: string } } };
     showToast(
@@ -197,9 +183,8 @@ const cleanupStorage = async (target: CleanupTarget) => {
       return;
     }
 
-    const cleanupData: Record<string, unknown> = res.data.data || {};
-    storageStatus.value =
-      (cleanupData.status as StorageStatus) || storageStatus.value;
+    const cleanupData: Partial<StorageCleanupResult> = res.data.data || {};
+    storageStatus.value = cleanupData.status || storageStatus.value;
     const removedTraces = Number(cleanupData.removed_traces) || 0;
     const removedBytes = formatBytes(Number(cleanupData.removed_bytes) || 0);
     if (target === 'traces') {

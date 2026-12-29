@@ -1,6 +1,7 @@
 import { ref, computed } from 'vue';
 import { localeLoaders } from './localeLoader';
 import type { Locale } from './types';
+import { logger } from '@/utils/logger';
 
 type TranslationTree = Record<string, unknown>;
 
@@ -37,7 +38,7 @@ async function loadTranslations(
     if (locale === 'zh-CN') {
       throw error;
     }
-    console.log('Falling back to zh-CN');
+    logger.log('Falling back to zh-CN');
     loadedTranslations = await localeLoaders['zh-CN']();
     loadedLocale = 'zh-CN';
   }
@@ -63,14 +64,14 @@ export function useI18n() {
       if (value && typeof value === 'object' && k in value) {
         value = (value as TranslationTree)[k];
       } else {
-        console.warn(`Translation key not found: ${key}`);
+        logger.warn(`Translation key not found: ${key}`);
         // 返回带括号的键名，便于在开发时识别缺失的翻译
         return `[MISSING: ${key}]`;
       }
     }
 
     if (typeof value !== 'string') {
-      console.warn(`Translation value is not string: ${key}`, value);
+      logger.warn(`Translation value is not string: ${key}`, value);
       // 返回带括号的键名，便于在开发时识别类型错误的翻译
       return `[INVALID: ${key}]`;
     }

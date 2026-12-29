@@ -1,8 +1,14 @@
 from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+def _plain_dict(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, dict):
+        return cast(dict[str, Any], value)
+    return None
 
 
 def _serialize_request(
@@ -18,7 +24,7 @@ def _serialize_request(
             exclude_unset=exclude_unset,
             exclude_none=exclude_none,
         )
-    return payload if isinstance(payload, dict) else {}
+    return _plain_dict(payload) or {}
 
 
 def model_dict(payload: Any) -> dict[str, Any]:
@@ -164,10 +170,11 @@ def _reject_legacy_mcp_request_fields(
     *,
     forbidden: tuple[str, ...],
 ) -> Any:
-    if not isinstance(value, dict):
+    mapping = _plain_dict(value)
+    if mapping is None:
         return value
     reject_forbidden_keys(
-        value,
+        mapping,
         forbidden,
         label="Legacy MCP request fields are not supported",
     )
@@ -193,13 +200,14 @@ def _collect_removed_config_fields(value: Any) -> list[str]:
     found: set[str] = set()
 
     def walk(node: Any) -> None:
-        if isinstance(node, dict):
-            found.update(_REMOVED_CONFIG_FIELDS.intersection(node))
-            for child in node.values():
+        mapping = _plain_dict(node)
+        if mapping is not None:
+            found.update(_REMOVED_CONFIG_FIELDS.intersection(mapping))
+            for child in mapping.values():
                 walk(child)
             return
         if isinstance(node, list):
-            for item in node:
+            for item in cast(list[Any], node):
                 walk(item)
 
     walk(value)
@@ -222,8 +230,9 @@ class ConfigProfileCreateRequest(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def reject_removed_config_fields(cls, value: Any) -> Any:
-        if isinstance(value, dict):
-            _reject_removed_config_fields(value.get("config"))
+        mapping = _plain_dict(value)
+        if mapping is not None:
+            _reject_removed_config_fields(mapping.get("config"))
         return value
 
 

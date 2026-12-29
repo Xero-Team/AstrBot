@@ -12,6 +12,7 @@ import StyledMenu from '@/components/shared/StyledMenu.vue';
 import { useLanguageSwitcher } from '@/i18n/composables';
 import type { Locale } from '@/i18n/types';
 import { authApi, statsApi } from '@/api/v1';
+import { logger } from '@/utils/logger';
 
 const AboutPage = defineAsyncComponent(() => import('@/views/AboutPage.vue'));
 
@@ -119,7 +120,7 @@ function accountEdit() {
       }, 2000);
     })
     .catch((err) => {
-      console.log(err);
+      logger.log(err);
       accountEditStatus.value.error = true;
       accountEditStatus.value.message =
         typeof err === 'string'
@@ -175,7 +176,7 @@ function getVersion() {
       }
     })
     .catch((err) => {
-      console.log(err);
+      logger.log(err);
     });
 }
 
@@ -237,12 +238,12 @@ onMounted(() => {
       const sessionId = parts[2];
       if (sessionId) {
         sessionStorage.setItem(LAST_CHAT_ROUTE_KEY, sessionId);
-        console.log('Initial save chat ID:', sessionId);
+        logger.log('Initial save chat ID:', sessionId);
       }
     } else {
       // 保存 bot 路由（非 chat 頁面）
       sessionStorage.setItem(LAST_BOT_ROUTE_KEY, route.fullPath);
-      console.log('Initial save bot route:', route.fullPath);
+      logger.log('Initial save bot route:', route.fullPath);
     }
   }
 });
@@ -251,7 +252,7 @@ watch(
   () => route.fullPath,
   (newPath) => {
     if (typeof window === 'undefined') return;
-    console.log('Route changed:', {
+    logger.log('Route changed:', {
       newPath,
       isChat: isChatPath.value,
       currentChatId: route.params.id,
@@ -290,7 +291,7 @@ const currentMode = computed({
         typeof sessionStorage === 'undefined'
       ) {
         // 如果在非瀏覽器環境中，不做任何 sessionStorage 操作
-        console.warn('sessionStorage is not available in this environment');
+        logger.warn('sessionStorage is not available in this environment');
         return;
       }
 
@@ -306,7 +307,7 @@ const currentMode = computed({
       }
     } catch (e) {
       // 在受限隱私模式等環境中，sessionStorage 操作可能會拋出 SecurityError
-      console.warn('Failed to access sessionStorage in currentMode setter:', e);
+      logger.warn('Failed to access sessionStorage in currentMode setter:', e);
     }
   },
 });

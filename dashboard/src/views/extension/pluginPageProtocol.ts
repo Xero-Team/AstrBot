@@ -183,7 +183,13 @@ export function parsePluginPageReadyMessage(
   ) {
     return null;
   }
-  return value as unknown as PluginPageReadyMessage;
+  return {
+    protocol: PLUGIN_PAGE_PROTOCOL,
+    version: PLUGIN_PAGE_PROTOCOL_VERSION,
+    kind: 'ready',
+    instance_id: expectedInstanceId,
+    nonce: expectedNonce,
+  };
 }
 
 export function createPluginPageConnectMessage(
@@ -246,6 +252,8 @@ export function validatePluginPageContext(
 function parsePluginPageRequest(
   value: Record<string, unknown>,
   common: string[],
+  expectedInstanceId: string,
+  expectedGeneration: string,
 ): PluginPageRequest {
   if (
     !requireString(value.request_id) ||
@@ -255,6 +263,12 @@ function parsePluginPageRequest(
   ) {
     throw new PluginPageProtocolError();
   }
+  const base = {
+    protocol_version: PLUGIN_PAGE_PROTOCOL_VERSION,
+    instance_id: expectedInstanceId,
+    plugin_generation: expectedGeneration,
+    kind: 'request' as const,
+  };
   if (
     value.action_kind === 'json' &&
     hasExactKeys(value, [
@@ -265,7 +279,13 @@ function parsePluginPageRequest(
       'payload',
     ])
   ) {
-    return value as unknown as PluginPageRequest;
+    return {
+      ...base,
+      request_id: value.request_id,
+      action_id: value.action_id,
+      action_kind: 'json',
+      payload: value.payload,
+    };
   }
   if (
     value.action_kind === 'upload' &&
@@ -280,7 +300,14 @@ function parsePluginPageRequest(
     typeof File !== 'undefined' &&
     value.file instanceof File
   ) {
-    return value as unknown as PluginPageRequest;
+    return {
+      ...base,
+      request_id: value.request_id,
+      action_id: value.action_id,
+      action_kind: 'upload',
+      file: value.file,
+      fields: value.fields,
+    };
   }
   if (
     value.action_kind === 'file' &&
@@ -292,9 +319,16 @@ function parsePluginPageRequest(
       'file_operation',
       'payload',
     ]) &&
-    ['read', 'download'].includes(String(value.file_operation))
+    (value.file_operation === 'read' || value.file_operation === 'download')
   ) {
-    return value as unknown as PluginPageRequest;
+    return {
+      ...base,
+      request_id: value.request_id,
+      action_id: value.action_id,
+      action_kind: 'file',
+      file_operation: value.file_operation,
+      payload: value.payload,
+    };
   }
   throw new PluginPageProtocolError();
 }
@@ -302,24 +336,42 @@ function parsePluginPageRequest(
 function parsePluginPageControlMessage(
   value: Record<string, unknown>,
   common: string[],
+  expectedInstanceId: string,
+  expectedGeneration: string,
 ): PluginPageToHostMessage {
+  const base = {
+    protocol_version: PLUGIN_PAGE_PROTOCOL_VERSION,
+    instance_id: expectedInstanceId,
+    plugin_generation: expectedGeneration,
+  };
   if (
     value.kind === 'cancel' &&
     hasExactKeys(value, [...common, 'request_id']) &&
     requireString(value.request_id) &&
     uuidPattern.test(value.request_id)
   ) {
-    return value as unknown as PluginPageToHostMessage;
+    return {
+      ...base,
+      kind: 'cancel',
+      request_id: value.request_id,
+    };
   }
   if (
     value.kind === 'dispose' &&
     value.reason === 'page_requested' &&
     hasExactKeys(value, [...common, 'reason'])
   ) {
-    return value as unknown as PluginPageToHostMessage;
+    return {
+      ...base,
+      kind: 'dispose',
+      reason: 'page_requested',
+    };
   }
   if (value.kind === 'disposed' && hasExactKeys(value, common)) {
-    return value as unknown as PluginPageToHostMessage;
+    return {
+      ...base,
+      kind: 'disposed',
+    };
   }
   throw new PluginPageProtocolError();
 }
@@ -346,9 +398,19 @@ export function parsePluginPageToHostMessage(
     'kind',
   ];
   if (value.kind === 'request') {
-    return parsePluginPageRequest(value, common);
+    return parsePluginPageRequest(
+      value,
+      common,
+      expectedInstanceId,
+      expectedGeneration,
+    );
   }
-  return parsePluginPageControlMessage(value, common);
+  return parsePluginPageControlMessage(
+    value,
+    common,
+    expectedInstanceId,
+    expectedGeneration,
+  );
 }
 
 function normalizePublicError(

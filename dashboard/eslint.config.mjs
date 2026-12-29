@@ -207,6 +207,20 @@ export default tseslint.config(
     },
   },
   {
+    // `src/utils/logger.ts` is the single allow-listed console wrapper; all
+    // other dashboard source must log through it so production stays quiet.
+    files: ['src/**/*.{js,mjs,cjs,ts,mts,cts,vue}'],
+    rules: {
+      'no-console': ['error', { allow: ['error'] }],
+    },
+  },
+  {
+    files: ['src/utils/logger.ts'],
+    rules: {
+      'no-console': 'off',
+    },
+  },
+  {
     // SonarJS/import-x smell rules. Entries turned off here do not fit the
     // codebase's established conventions; each has a documented reason and
     // should be revisited if the underlying pattern changes. The rules that

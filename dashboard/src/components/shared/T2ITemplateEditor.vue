@@ -312,6 +312,7 @@ import { LazyMonacoEditor as VueMonacoEditor } from './LazyMonacoEditor';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { useToast } from '@/utils/toast';
 import { statsApi, t2iApi } from '@/api/v1';
+import { logger } from '@/utils/logger';
 
 const { t } = useI18n();
 const { tm } = useModuleI18n('core.shared');
@@ -370,7 +371,7 @@ const syncPreviewVersion = async () => {
         : `v${rawVersion}`;
     }
   } catch (error) {
-    console.warn('Failed to fetch version:', error);
+    logger.warn('Failed to fetch version:', error);
   }
 };
 

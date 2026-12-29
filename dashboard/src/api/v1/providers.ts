@@ -54,22 +54,20 @@ export const providerApi = {
     providerType: string,
   ): Promise<AxiosResponse<ProviderByTypeEnvelope>> {
     const providerTypes = normalizeProviderTypes(providerType);
-    if (providerTypes.length === 0) {
-      const response = await providerApi.list();
+    const responses = providerTypes.length
+      ? await Promise.all(
+          providerTypes.map((type) =>
+            providerApi.list({ provider_type: type }),
+          ),
+        )
+      : [await providerApi.list()];
+    const first = responses[0];
+    if (!first) {
       return {
-        ...response,
-        data: {
-          ...response.data,
-          data: response.data.data.providers || [],
-          model_metadata: response.data.data.model_metadata || {},
-        },
+        ...(await providerApi.list()),
+        data: { status: 'ok', data: [], model_metadata: {} },
       };
     }
-
-    const responses = await Promise.all(
-      providerTypes.map((type) => providerApi.list({ provider_type: type })),
-    );
-    const first = responses[0];
     const modelMetadata = responses.reduce<Record<string, unknown>>(
       (
         acc: Record<string, unknown>,

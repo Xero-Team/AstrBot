@@ -6,6 +6,7 @@ import type {
   PluginSourceItem,
 } from '@/types/extensions';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { logger } from '@/utils/logger';
 import { getMarketPluginId } from '@/utils/marketPluginKey';
 import { normalizeInstallUrl } from './extensionPageHelpers';
 import type {
@@ -115,7 +116,7 @@ export function useExtensionSourceBinding(
           source.url || null,
         );
       } catch (error) {
-        console.warn('Failed to load plugin source for binding:', error);
+        logger.warn('Failed to load plugin source for binding:', error);
         continue;
       }
 

@@ -165,7 +165,7 @@ export const pluginApi = {
     return typed<PluginConfigUploadData>(
       openApiV1.uploadPluginConfigFiles({
         path: { plugin_id: pluginId, config_key: configKey },
-        body: generatedFormData(formData) as Record<string, unknown>,
+        body: generatedFormData(formData),
       }),
     );
   },

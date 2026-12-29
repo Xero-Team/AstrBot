@@ -2,6 +2,7 @@ import {
   createHighlighter,
   normalizeLimitedShikiLanguage,
 } from './shikiLimitedBundle';
+import { logger } from '@/utils/logger';
 
 export const SHIKI_THEMES = {
   light: 'github-light',
@@ -68,7 +69,7 @@ export function renderShikiCode(
   try {
     return highlighter.codeToHtml(code, options);
   } catch (error: unknown) {
-    console.warn(
+    logger.warn(
       `Failed to render code with Shiki language "${normalizedLanguage}". Falling back to plain text.`,
       error,
     );

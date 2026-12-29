@@ -9,14 +9,10 @@ import type { ChatRecord } from '@/domain/chat';
 import {
   contextLimit,
   formatTokenCount,
+  providerConfigRecords,
+  type ProviderConfigRecord,
   type ProviderModelMetadata,
-  type ProviderMetadataSource,
 } from '@/utils/providerMetadata';
-
-interface TokenProviderConfig extends ProviderMetadataSource {
-  id: string;
-  enable?: boolean;
-}
 
 interface UseTokenUsageOptions {
   tm: (key: string, params?: Record<string, string | number>) => string;
@@ -25,7 +21,7 @@ interface UseTokenUsageOptions {
 }
 
 export function useTokenUsage(options: UseTokenUsageOptions) {
-  const tokenProviderConfigs = ref<TokenProviderConfig[]>([]);
+  const tokenProviderConfigs = ref<ProviderConfigRecord[]>([]);
   const tokenModelMetadata = ref<Record<string, ProviderModelMetadata>>({});
   const selectedTokenProviderId = ref('');
 
@@ -101,8 +97,8 @@ export function useTokenUsage(options: UseTokenUsageOptions) {
       if (response.data.status === 'ok') {
         tokenModelMetadata.value = (response.data.model_metadata ||
           {}) as Record<string, ProviderModelMetadata>;
-        tokenProviderConfigs.value = (
-          (response.data.data || []) as unknown as TokenProviderConfig[]
+        tokenProviderConfigs.value = providerConfigRecords(
+          response.data.data,
         ).filter((provider) => provider.enable !== false);
       }
     } catch (error) {

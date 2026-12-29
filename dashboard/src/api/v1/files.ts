@@ -1,16 +1,12 @@
-import { generatedFormData, openApiV1, typed } from './shared';
-import type {
-  AxiosResponse,
-  ChatChunkUploadRequest,
-  FileUploadRequest,
-} from './shared';
+import { formDataUploadFile, openApiV1, typed } from './shared';
+import type { AxiosResponse, ChatChunkUploadRequest } from './shared';
 import type { OpenConfig, UploadedFileData } from './types';
 
 export const fileApi = {
   upload(formData: FormData, signal?: AbortSignal) {
     return typed<UploadedFileData>(
       openApiV1.uploadFile({
-        body: generatedFormData(formData) as unknown as FileUploadRequest,
+        body: { file: formDataUploadFile(formData) },
         signal,
       }),
     );
@@ -27,15 +23,12 @@ export const fileApi = {
     chunk_index: number;
     chunk: Blob;
   }) {
-    const formData = new FormData();
-    formData.append('upload_id', payload.upload_id);
-    formData.append('chunk_index', String(payload.chunk_index));
-    formData.append('chunk', payload.chunk);
-    return typed<OpenConfig>(
-      openApiV1.uploadFileChunk({
-        body: generatedFormData(formData) as unknown as ChatChunkUploadRequest,
-      }),
-    );
+    const body: ChatChunkUploadRequest = {
+      upload_id: payload.upload_id,
+      chunk_index: payload.chunk_index,
+      chunk: payload.chunk,
+    };
+    return typed<OpenConfig>(openApiV1.uploadFileChunk({ body }));
   },
   completeUpload(payload: { upload_id: string }) {
     return typed<OpenConfig>(openApiV1.completeFileUpload({ body: payload }));

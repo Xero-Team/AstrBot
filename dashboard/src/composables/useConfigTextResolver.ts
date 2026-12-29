@@ -1,5 +1,6 @@
 import { useModuleI18n } from '@/i18n/composables';
 import { usePluginI18n } from '@/utils/pluginI18n';
+import { logger } from '@/utils/logger';
 
 const CONFIG_METADATA_I18N_PREFIXES = [
   'ai_group.',
@@ -35,7 +36,7 @@ export function useConfigTextResolver(props: ConfigTextResolverProps = {}) {
       return raw;
     }
     if (isConfigMetadataI18nKey(value)) {
-      console.warn(
+      logger.warn(
         `Translation key not found: features.config-metadata.${value}`,
       );
     }

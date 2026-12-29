@@ -149,15 +149,12 @@ import { useModuleI18n } from '@/i18n/composables';
 import {
   formatContextLimit,
   providerCapabilityBadges,
+  providerConfigRecords,
+  type ProviderConfigRecord,
   type ProviderModelMetadata,
-  type ProviderMetadataSource,
 } from '@/utils/providerMetadata';
 
-interface ProviderConfig extends ProviderMetadataSource {
-  id: string;
-  model: string;
-  enable?: boolean;
-}
+type ProviderConfig = ProviderConfigRecord & { model: string };
 
 export interface RegenerateModelSelection {
   providerId: string;
@@ -186,9 +183,12 @@ async function loadProviderConfigs(force = false) {
         string,
         ProviderModelMetadata
       >;
-      providerConfigs.value = (
-        (response.data.data || []) as unknown as ProviderConfig[]
-      ).filter((provider: ProviderConfig) => provider.enable !== false);
+      providerConfigs.value = providerConfigRecords(response.data.data)
+        .filter(
+          (provider): provider is ProviderConfig =>
+            typeof provider.model === 'string',
+        )
+        .filter((provider) => provider.enable !== false);
       providersLoaded.value = true;
     }
   } catch (error) {

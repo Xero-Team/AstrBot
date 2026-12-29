@@ -8,7 +8,6 @@ import asyncio
 import contextvars
 import copy
 import hashlib
-import importlib.metadata as importlib_metadata
 import json
 import logging
 import os
@@ -22,7 +21,6 @@ from typing import TYPE_CHECKING, Any, Literal, TextIO, cast
 from urllib.parse import parse_qs, urlparse
 
 import httpx2
-from packaging.version import Version
 from pydantic import AnyUrl
 
 from astrbot import logger
@@ -30,44 +28,11 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.log_pipe import LogPipe
 
+from .mcp_wire_types import MCP_DEPENDENCY_ERROR, mcp_dependency_error
 from .tool import FunctionTool
 
-_MCP_INSTALL_HINT = 'pip install "mcp>=2.2.0,<3"'
-
-
-def _mcp_dependency_error(version: str | None) -> str | None:
-    """Return the unsupported-dependency diagnostic for an installed mcp version.
-
-    Args:
-        version: Installed ``mcp`` distribution version, or None when missing.
-
-    Returns:
-        An actionable message when the distribution cannot drive this client, or
-        None when the installed distribution is a supported 2.x release.
-    """
-    if version is None:
-        return (
-            "MCP Python SDK is not installed; this client requires the mcp 2.x "
-            f"line ({_MCP_INSTALL_HINT})."
-        )
-    if Version(version).major != 2:
-        return (
-            f"Unsupported MCP SDK version: mcp {version} is installed; this client "
-            "drives the mcp 2.x API and cannot use another major line. MCP servers "
-            "stay unavailable until a supported release is installed "
-            f"({_MCP_INSTALL_HINT})."
-        )
-    return None
-
-
-try:
-    _INSTALLED_MCP_VERSION: str | None = importlib_metadata.version("mcp")
-except importlib_metadata.PackageNotFoundError:
-    _INSTALLED_MCP_VERSION = None
-# Plugin dependencies share this environment and can replace the core pin, so
-# check the distribution before importing its 2.x-only symbols. A wrong major
-# keeps AstrBot importable and surfaces this message when a server connects.
-_MCP_DEPENDENCY_ERROR = _mcp_dependency_error(_INSTALLED_MCP_VERSION)
+_MCP_DEPENDENCY_ERROR = MCP_DEPENDENCY_ERROR
+_mcp_dependency_error = mcp_dependency_error
 
 if TYPE_CHECKING:
     from mcp import Client

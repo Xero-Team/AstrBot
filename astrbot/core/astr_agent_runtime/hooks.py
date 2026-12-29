@@ -1,8 +1,7 @@
 from typing import Any
 
-from mcp.types import CallToolResult
-
 from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.mcp_wire_types import CallToolResult
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext

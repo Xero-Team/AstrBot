@@ -5,19 +5,19 @@ from functools import lru_cache
 from typing import Any, Literal, TypeVar
 
 import jsonschema
-import mcp
 from jsonschema.exceptions import best_match
 from pydantic import Field, model_validator
 from pydantic.dataclasses import dataclass
 
 from astrbot.core.message.message_event_result import MessageEventResult
 
+from .mcp_wire_types import CallToolResult
 from .message import Message
 
 TContext = TypeVar("TContext", default=Any)
 
 ParametersType = dict[str, Any]
-ToolExecResult = str | mcp.types.CallToolResult
+ToolExecResult = str | CallToolResult
 ToolParallelPolicy = Literal["unknown", "safe", "serial", "blocked"]
 
 # Tool sets and permission wrappers revalidate the same schemas on every turn.

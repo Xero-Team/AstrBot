@@ -253,9 +253,7 @@ class _StreamingEditSession:
             return True
         if not await self.update_message(self.delta, final=True):
             return False
-        rendered = _render_streaming_markdown(
-            self.delta, self.event.MAX_MESSAGE_LENGTH
-        )
+        rendered = _render_streaming_markdown(self.delta, self.event.MAX_MESSAGE_LENGTH)
         if rendered is not None:
             try:
                 await self.event._client.edit_message_text(

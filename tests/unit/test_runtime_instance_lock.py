@@ -119,6 +119,10 @@ def test_lock_path_is_under_the_data_directory(tmp_path: Path) -> None:
     assert runtime_instance_lock_path(data_dir) == data_dir / LOCK_FILENAME
 
 
+@pytest.mark.skipif(
+    not directory_lock_supported(),
+    reason="data-directory flock is POSIX-only",
+)
 def test_unlock_failure_is_observable_at_debug(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

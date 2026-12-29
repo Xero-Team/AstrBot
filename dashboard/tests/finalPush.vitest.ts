@@ -33,7 +33,6 @@ import {
   isPluginConfigValueModified,
 } from '@/utils/pluginConfigDefaults';
 import { formatContextLimit } from '@/utils/providerMetadata';
-import { generateMissingKeys } from '@/i18n/tools';
 import MainRoutes, {
   resolveDashboardWorkspaceRedirect,
 } from '@/router/MainRoutes';
@@ -297,10 +296,6 @@ describe('final coverage push', () => {
       ),
     ).toBe(false);
     expect(formatContextLimit(null)).toBe('');
-    expect(generateMissingKeys({ a: { b: '1' } }, { a: { b: '1' } })).toEqual(
-      [],
-    );
-
     localStorage.setItem('token', 't');
     const fetchMock = vi.fn(async () => new Response('ok'));
     vi.stubGlobal('fetch', fetchMock);

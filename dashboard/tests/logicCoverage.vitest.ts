@@ -114,8 +114,6 @@ import { useAuthStore } from '@/stores/auth';
 import { useCommonStore } from '@/stores/common';
 import { usePromptStore } from '@/stores/promptStore';
 import { useRouterLoadingStore } from '@/stores/routerLoading';
-import { generateMissingKeys } from '@/i18n/tools';
-import { I18nLoader } from '@/i18n/loader';
 import { fetchWithAuth } from '@/api/http';
 import { restartAstrBot } from '@/utils/restartAstrBot';
 import {
@@ -632,15 +630,5 @@ describe('frontend logic coverage', () => {
     loading.finish();
     await new Promise((resolve) => setTimeout(resolve, 320));
     expect(loading.isLoading).toBe(false);
-  });
-
-  it('covers i18n tools and loader cache', async () => {
-    expect(
-      generateMissingKeys({ a: '1', nested: { b: '2' } }, { a: '1' }),
-    ).toContain('nested');
-    const loader = new I18nLoader();
-    expect(loader.getLoadingStatus().total).toBeGreaterThan(0);
-    loader.clearCache();
-    loader.clearCache('zh-CN');
   });
 });

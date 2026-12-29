@@ -1263,7 +1263,8 @@ class LarkMessageEvent(AstrMessageEvent):
                             fallback = not card_id or not await self._send_card_message(
                                 card_id, reply_message_id=self.message_obj.message_id
                             )
-                        if fallback:
+                        if card_id is None or fallback:
+                            fallback = True
                             logger.warning("[Lark] 无法创建流式卡片，回退到非流式发送")
                             continue
                         sender_task = asyncio.create_task(_stream_text_card(card_id))

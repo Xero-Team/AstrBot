@@ -108,10 +108,7 @@ vi.mock('@/api/v1', () => {
 });
 
 import { useExtensionPage } from '@/views/extension/useExtensionPage';
-import {
-  collectFolderAndChildrenIds,
-  useFolderManager,
-} from '@/components/folder/useFolderManager';
+import { collectFolderAndChildrenIds } from '@/components/folder/useFolderManager';
 import BaseFolderItemSelector from '@/components/folder/BaseFolderItemSelector.vue';
 import BaseMoveToFolderDialog from '@/components/folder/BaseMoveToFolderDialog.vue';
 import BaseMoveTargetNode from '@/components/folder/BaseMoveTargetNode.vue';
@@ -240,7 +237,7 @@ describe('remaining coverage', () => {
     wrapper.unmount();
   });
 
-  it('covers folder manager helpers', async () => {
+  it('covers folder helper collection', async () => {
     const tree = [
       {
         folder_id: 'a',
@@ -251,39 +248,7 @@ describe('remaining coverage', () => {
         ],
       },
     ];
-    const manager = useFolderManager({
-      autoLoad: true,
-      operations: {
-        loadFolderTree: vi.fn().mockResolvedValue(tree),
-        loadSubFolders: vi.fn().mockResolvedValue([]),
-        createFolder: vi.fn().mockResolvedValue({
-          folder_id: 'c',
-          name: 'C',
-          parent_id: null,
-        }),
-        updateFolder: vi.fn().mockResolvedValue(undefined),
-        deleteFolder: vi.fn().mockResolvedValue(undefined),
-        moveFolder: vi.fn().mockResolvedValue(undefined),
-      },
-    });
-    await manager.loadFolderTree();
-    manager.folderTree.value = tree as never;
-    await manager.navigateToFolder('a');
-    await manager.refreshCurrentFolder();
-    await manager.createFolder({ name: 'C' });
-    await manager.updateFolder({ folder_id: 'a', name: 'A2' });
-    await manager.deleteFolder('b');
-    await manager.moveFolder('b', 'a');
-    manager.toggleFolderExpansion('a');
-    manager.setFolderExpansion('a', true);
-    expect(manager.findFolderInTree('b')?.name).toBe('Beta');
-    expect(
-      manager.findPathToFolder('b').map((node) => node.folder_id),
-    ).toContain('b');
-    expect(manager.filterTreeBySearch('bet').length).toBeGreaterThan(0);
     expect(collectFolderAndChildrenIds(tree, 'a')).toEqual(['a', 'b']);
-    expect(manager.currentFolderName.value).toBeDefined();
-    expect(manager.breadcrumbItems.value.length).toBeGreaterThan(0);
   });
 
   it('mounts remaining zero-coverage widgets', async () => {

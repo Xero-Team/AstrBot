@@ -35,32 +35,6 @@ export interface DropEventData {
 }
 
 /**
- * 文件夹操作接口 - 由使用方提供具体实现
- */
-export interface FolderOperations {
-  // 加载文件夹树
-  loadFolderTree: () => Promise<FolderTreeNode[]>;
-
-  // 加载指定文件夹的子文件夹
-  loadSubFolders: (parentId: string | null) => Promise<Folder[]>;
-
-  // 创建文件夹
-  createFolder: (data: CreateFolderData) => Promise<Folder>;
-
-  // 更新文件夹
-  updateFolder: (data: UpdateFolderData) => Promise<void>;
-
-  // 删除文件夹
-  deleteFolder: (folderId: string) => Promise<void>;
-
-  // 移动文件夹
-  moveFolder?: (
-    folderId: string,
-    targetParentId: string | null,
-  ) => Promise<void>;
-}
-
-/**
  * 创建文件夹数据
  */
 export interface CreateFolderData {

@@ -20,10 +20,7 @@ import { pluginApi } from '@/api/v1/plugins';
 import { generatedFormData } from '@/api/v1/shared';
 import { useCommandFilters } from '@/components/extension/componentPanel/composables/useCommandFilters';
 import { useCommandActions } from '@/components/extension/componentPanel/composables/useCommandActions';
-import {
-  collectFolderAndChildrenIds,
-  useFolderManager,
-} from '@/components/folder/useFolderManager';
+import { collectFolderAndChildrenIds } from '@/components/folder/useFolderManager';
 import { useDragUpload } from '@/composables/useDragUpload';
 import { useMediaHandling } from '@/composables/useMediaHandling';
 import { useRecording } from '@/composables/useRecording';
@@ -193,7 +190,7 @@ describe('final coverage push', () => {
     await actions.confirmRename('ok', 'err');
   });
 
-  it('covers folder manager fallback move and empty search', async () => {
+  it('covers folder helper lookup for a missing folder', async () => {
     const tree = [
       {
         folder_id: 'root',
@@ -209,24 +206,6 @@ describe('final coverage push', () => {
         ],
       },
     ];
-    const manager = useFolderManager({
-      operations: {
-        loadFolderTree: vi.fn().mockResolvedValue(tree),
-        loadSubFolders: vi.fn().mockResolvedValue([]),
-        createFolder: vi.fn(),
-        updateFolder: vi.fn().mockResolvedValue(undefined),
-        deleteFolder: vi.fn(),
-      },
-    });
-    manager.folderTree.value = tree as never;
-    await manager.moveFolder('child', null);
-    expect(manager.filterTreeBySearch('')).toEqual(tree);
-    expect(manager.findFolderInTree('missing')).toBeNull();
-    expect(manager.findPathToFolder('missing')).toEqual([]);
-    manager.setFolderExpansion('child', true);
-    manager.setFolderExpansion('child', true);
-    manager.setFolderExpansion('child', false);
-    manager.setFolderExpansion('child', false);
     expect(collectFolderAndChildrenIds(tree as never, 'missing')).toEqual([
       'missing',
     ]);

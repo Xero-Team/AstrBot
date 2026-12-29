@@ -27,7 +27,7 @@ from tenacity import (
 )
 
 from astrbot import logger
-from astrbot.core.agent.message import ImageURLPart, TextPart, ThinkPart
+from astrbot.core.agent.message import ImageURLPart, TextPart
 from astrbot.core.agent.tool import (
     FunctionTool,
     ToolSet,
@@ -292,13 +292,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.stats.end_time = time.time()
 
         parts = []
-        if llm_resp.reasoning_content or llm_resp.reasoning_signature:
-            parts.append(
-                ThinkPart(
-                    think=llm_resp.reasoning_content or "",
-                    encrypted=llm_resp.reasoning_signature,
-                )
-            )
+        if think_part := llm_resp.to_think_part():
+            parts.append(think_part)
         history_text = (
             llm_resp.result_chain.get_plain_text(with_other_comps_mark=True)
             if llm_resp.result_chain
@@ -1417,13 +1412,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
     ) -> None:
         """Record tool calls and their results for the next provider round."""
         parts = []
-        if response.reasoning_content or response.reasoning_signature:
-            parts.append(
-                ThinkPart(
-                    think=response.reasoning_content or "",
-                    encrypted=response.reasoning_signature,
-                )
-            )
+        if think_part := response.to_think_part():
+            parts.append(think_part)
         if response.completion_text:
             parts.append(TextPart(text=response.completion_text))
         tool_calls_result = ToolCallsResult(
@@ -1626,6 +1616,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         response.tools_call_extra_content = requery_response.tools_call_extra_content
         response.reasoning_content = requery_response.reasoning_content
         response.reasoning_signature = requery_response.reasoning_signature
+        response.replay_origin = requery_response.replay_origin
         # The merged assistant turn keeps the selection response's narration but
         # replays the re-query's calls, so neither response's provider state matches
         # it. Drop the selection state instead of continuing from discarded calls.
@@ -2672,12 +2663,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 self._tool_schema_param_set, tool_names
             )
             if param_subset.tools and tool_names:
+                is_primary = self.provider is self._primary_provider
+                requery_model = self.req.model if is_primary else None
                 contexts = self._build_tool_requery_context(tool_names)
                 requery_resp = await self._await_stop_interruptibly(
                     self.provider.text_chat(
                         contexts=self._sanitize_contexts_for_provider(contexts),
                         func_tool=param_subset,
-                        model=self.req.model,
+                        model=requery_model,
                         session_id=self.req.session_id,
                         extra_user_content_parts=self.req.extra_user_content_parts,
                         # tool_choice="required",
@@ -2710,7 +2703,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                 repair_contexts
                             ),
                             func_tool=param_subset,
-                            model=self.req.model,
+                            model=requery_model,
                             session_id=self.req.session_id,
                             extra_user_content_parts=self.req.extra_user_content_parts,
                             # tool_choice="required",

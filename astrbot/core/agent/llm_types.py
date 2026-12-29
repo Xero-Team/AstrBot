@@ -13,6 +13,7 @@ from astrbot.core.agent.message import (
     AssistantMessageSegment,
     ContentPart,
     ProviderMessageState,
+    ThinkPart,
     ToolCall,
     ToolCallMessageSegment,
     is_checkpoint_message,
@@ -293,6 +294,8 @@ class LLMResponse:
     """Reasoning content extracted from the LLM, if present."""
     reasoning_signature: str | None = None
     """The reasoning signature, if present."""
+    replay_origin: str | None = None
+    """Opaque origin fingerprint scoping provider replay state."""
     raw_completion: object | None = None
     """The provider-specific raw completion response."""
     _completion_text: str | None = ""
@@ -324,6 +327,7 @@ class LLMResponse:
         tools_call_extra_content: dict[str, dict[str, Any]] | None = None,
         reasoning_content: str | None = None,
         reasoning_signature: str | None = None,
+        replay_origin: str | None = None,
         raw_completion: object | None = None,
         is_chunk: bool = False,
         id: str | None = None,
@@ -362,6 +366,7 @@ class LLMResponse:
         self.tools_call_extra_content = tools_call_extra_content
         self.reasoning_content = reasoning_content
         self.reasoning_signature = reasoning_signature
+        self.replay_origin = replay_origin
         self.raw_completion = raw_completion
         self.is_chunk = is_chunk
 
@@ -396,6 +401,21 @@ class LLMResponse:
                 self.result_chain.chain.insert(0, Comp.Plain(value))
         else:
             self._completion_text = value
+
+    def to_think_part(self) -> ThinkPart | None:
+        """Convert reasoning text and signature into a history ``ThinkPart``.
+
+        Returns:
+            A ``ThinkPart`` carrying ``replay_origin`` only when an encrypted
+            signature is present, or ``None`` when neither text nor signature exists.
+        """
+        if not self.reasoning_content and not self.reasoning_signature:
+            return None
+        return ThinkPart(
+            think=self.reasoning_content or "",
+            encrypted=self.reasoning_signature,
+            replay_origin=self.replay_origin if self.reasoning_signature else None,
+        )
 
     def to_function_tool_calls_model(self) -> list[ToolCall]:
         """Return the internal function-call message models."""

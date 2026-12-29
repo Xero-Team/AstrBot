@@ -311,6 +311,7 @@ async def test_gemini_get_models_retries_transient_request_error(monkeypatch):
 @pytest.mark.asyncio
 async def test_gemini_prepare_conversation_handles_tool_calls_and_multimodal_content():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    origin = provider.get_replay_origin()
     thought_signature = base64.b64encode(b"sig-bytes").decode("utf-8")
 
     conversation = await provider._prepare_conversation(
@@ -331,7 +332,13 @@ async def test_gemini_prepare_conversation_handles_tool_calls_and_multimodal_con
                 },
                 {
                     "role": "assistant",
-                    "content": [{"type": "think", "encrypted": thought_signature}],
+                    "content": [
+                        {
+                            "type": "think",
+                            "encrypted": thought_signature,
+                            "replay_origin": origin,
+                        }
+                    ],
                     "tool_calls": [
                         {
                             "function": {
@@ -339,7 +346,10 @@ async def test_gemini_prepare_conversation_handles_tool_calls_and_multimodal_con
                                 "arguments": '{"x": 1}',
                             },
                             "extra_content": {
-                                "google": {"thought_signature": thought_signature}
+                                "google": {
+                                    "thought_signature": thought_signature,
+                                    "replay_origin": origin,
+                                }
                             },
                         }
                     ],
@@ -396,6 +406,7 @@ async def test_gemini_prepare_conversation_resolves_tool_name_from_call_id():
 @pytest.mark.asyncio
 async def test_gemini_prepare_conversation_replays_server_side_parts():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    origin = provider.get_replay_origin()
     code_part = google_types.Part(
         executable_code=google_types.ExecutableCode(
             code="print(1)",
@@ -416,7 +427,10 @@ async def test_gemini_prepare_conversation_replays_server_side_parts():
                             "id": "call-1",
                             "function": {"name": "lookup", "arguments": "{}"},
                             "extra_content": {
-                                "google": {"server_parts": [code_payload]}
+                                "google": {
+                                    "replay_origin": origin,
+                                    "server_parts": [code_payload],
+                                }
                             },
                         }
                     ],
@@ -435,6 +449,7 @@ async def test_gemini_prepare_conversation_replays_server_side_parts():
 @pytest.mark.asyncio
 async def test_prepare_conversation_pairs_reused_ids_and_replays_tool_parts():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    origin = provider.get_replay_origin()
     messages = [{"role": "user", "content": "start"}]
     for name in ("first", "second"):
         messages.extend(
@@ -448,6 +463,7 @@ async def test_prepare_conversation_pairs_reused_ids_and_replays_tool_parts():
                             "function": {"name": name, "arguments": "{}"},
                             "extra_content": {
                                 "google": {
+                                    "replay_origin": origin,
                                     "server_parts": [{"text": "server output"}],
                                     "thought_signature": "c2ln",
                                 }
@@ -529,14 +545,10 @@ async def test_gemini_prepare_conversation_drops_leading_assistant_and_uses_plac
     assert isinstance(conversation[0], google_types.UserContent)
     assert conversation[0].parts is not None
     assert [part.text for part in conversation[0].parts] == [" "]
-    assert logger_warning.call_count == 2
-    assert (
-        "Failed to decode google gemini thinking signature"
-        in logger_warning.call_args_list[0].args[0]
-    )
+    assert logger_warning.call_count == 1
     assert (
         "Text content is empty, added a space as placeholder."
-        in logger_warning.call_args_list[1].args[0]
+        in logger_warning.call_args_list[0].args[0]
     )
 
 
@@ -657,9 +669,15 @@ def test_gemini_process_content_parts_collects_reasoning_tool_calls_and_images()
     assert llm_response.tools_call_args == [{"value": 1}]
     assert llm_response.tools_call_ids == ["lookup"]
     assert llm_response.tools_call_extra_content == {
-        "lookup": {"google": {"thought_signature": thought_signature}}
+        "lookup": {
+            "google": {
+                "thought_signature": thought_signature,
+                "replay_origin": provider.get_replay_origin(),
+            }
+        }
     }
     assert llm_response.reasoning_signature == thought_signature
+    assert llm_response.replay_origin == provider.get_replay_origin()
     assert any(
         getattr(component.type, "value", None) == "Image" for component in chain.chain
     )

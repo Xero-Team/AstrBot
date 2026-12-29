@@ -2875,33 +2875,46 @@ async def test_skills_like_requery_signature_round_trips_to_gemini(tmp_path: Pat
     """Replay the re-query's signature on its Gemini function call."""
     from astrbot.core.provider.sources.gemini_source import ProviderGoogleGenAI
 
+    gemini = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    replay_origin = gemini.get_replay_origin()
     provider = RequeryMetadataProvider(
         LLMResponse(
             role="assistant",
             completion_text="选择工具",
             reasoning_signature=_SELECT_SIGNATURE,
+            replay_origin=replay_origin,
             tools_call_name=["test_tool"],
             tools_call_args=[{"query": "select"}],
             tools_call_ids=["call_selection"],
             tools_call_extra_content={
-                "call_selection": {"google": {"thought_signature": _SELECT_SIGNATURE}},
+                "call_selection": {
+                    "google": {
+                        "thought_signature": _SELECT_SIGNATURE,
+                        "replay_origin": replay_origin,
+                    }
+                },
             },
         ),
         LLMResponse(
             role="assistant",
             completion_text="调用工具",
             reasoning_signature=_ACTUAL_SIGNATURE,
+            replay_origin=replay_origin,
             tools_call_name=["test_tool"],
             tools_call_args=[{"query": "actual"}],
             tools_call_ids=["call_actual"],
             tools_call_extra_content={
-                "call_actual": {"google": {"thought_signature": _ACTUAL_SIGNATURE}},
+                "call_actual": {
+                    "google": {
+                        "thought_signature": _ACTUAL_SIGNATURE,
+                        "replay_origin": replay_origin,
+                    }
+                },
             },
         ),
     )
     runner = await _run_skills_like_requery_step(provider, ["test_tool"], tmp_path)
 
-    gemini = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     contents = await gemini._prepare_conversation(
         {"messages": [msg.model_dump() for msg in runner.run_context.messages]}
     )
@@ -2928,17 +2941,24 @@ async def test_skills_like_requery_drops_selection_provider_state(tmp_path: Path
         ProviderOpenAIResponses,
     )
 
+    responses_provider = ProviderOpenAIResponses.__new__(ProviderOpenAIResponses)
+    responses_provider.provider_config = {
+        "id": "responses",
+        "responses_state_mode": "previous_response_id",
+        "store": True,
+    }
+    replay_origin = responses_provider.get_replay_origin(model="gpt-test")
     selection_state = ProviderMessageState(
         provider_type="openai_responses",
         provider_id="responses",
         model="gpt-test",
-        data={"response_id": "resp_selection"},
+        data={"response_id": "resp_selection", "replay_origin": replay_origin},
     )
     requery_state = ProviderMessageState(
         provider_type="openai_responses",
         provider_id="responses",
         model="gpt-test",
-        data={"response_id": "resp_requery"},
+        data={"response_id": "resp_requery", "replay_origin": replay_origin},
     )
     provider = RequeryMetadataProvider(
         LLMResponse(
@@ -2968,12 +2988,6 @@ async def test_skills_like_requery_drops_selection_provider_state(tmp_path: Path
         if msg.role == "assistant"
     )
 
-    responses_provider = ProviderOpenAIResponses.__new__(ProviderOpenAIResponses)
-    responses_provider.provider_config = {
-        "id": "responses",
-        "responses_state_mode": "previous_response_id",
-        "store": True,
-    }
     options: dict[str, Any] = {}
     await responses_provider._prepare_state_continuation(
         SimpleNamespace(),
@@ -3032,6 +3046,9 @@ async def test_skills_like_no_requery_keeps_selection_provider_state(tmp_path: P
     )
     turn.provider_state.data["context_fingerprint"] = responses_provider._fingerprint(
         history[:matching_index]
+    )
+    turn.provider_state.data["replay_origin"] = responses_provider.get_replay_origin(
+        model="gpt-test"
     )
     history = [msg.model_dump() for msg in runner.run_context.messages]
     options: dict[str, Any] = {}

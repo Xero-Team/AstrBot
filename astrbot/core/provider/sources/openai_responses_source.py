@@ -277,16 +277,35 @@ class ProviderOpenAIResponses(Provider):
     async def terminate(self) -> None:
         await self.client.close()
 
-    def _matching_state(self, message: dict, model: str) -> ProviderMessageState | None:
+    def _get_replay_endpoint(self) -> str:
+        """Return the effective Responses endpoint URL for replay origin scoping."""
+        client = getattr(self, "client", None)
+        base_url = getattr(client, "base_url", None) if client is not None else None
+        if base_url:
+            return str(base_url)
+        return str(
+            (getattr(self, "provider_config", None) or {}).get("api_base")
+            or "https://api.openai.com/v1"
+        )
+
+    def _matching_state(
+        self,
+        message: dict,
+        model: str,
+        *,
+        replay_origin: str | None = None,
+    ) -> ProviderMessageState | None:
         state = message.get("provider_state")
         if isinstance(state, dict):
             state = ProviderMessageState.model_validate(state)
         if not isinstance(state, ProviderMessageState):
             return None
+        expected_origin = replay_origin or self.get_replay_origin(model=model)
         if (
             state.provider_type != "openai_responses"
             or state.provider_id != str(self.provider_config.get("id", ""))
             or state.model != model
+            or state.data.get("replay_origin") != expected_origin
         ):
             return None
         return state
@@ -422,6 +441,8 @@ class ProviderOpenAIResponses(Provider):
         tool_calls_result: ToolCallsResult | list[ToolCallsResult] | None,
         model: str,
         extra_user_content_parts: list[ContentPart] | None = None,
+        *,
+        replay_origin: str | None = None,
     ) -> tuple[list[dict], str]:
         return await self._input_items_from_history(
             self._build_history(
@@ -432,6 +453,7 @@ class ProviderOpenAIResponses(Provider):
                 extra_user_content_parts,
             ),
             model,
+            replay_origin=replay_origin,
         )
 
     @staticmethod
@@ -553,6 +575,7 @@ class ProviderOpenAIResponses(Provider):
         model: str,
         *,
         sanitize: bool = True,
+        replay_origin: str | None = None,
     ) -> tuple[list[dict], str]:
         if sanitize:
             messages, _ = self._sanitize_history(messages)
@@ -567,7 +590,11 @@ class ProviderOpenAIResponses(Provider):
                 if isinstance(content, str):
                     instructions.append(content)
                 continue
-            state = self._matching_state(message, model)
+            state = self._matching_state(
+                message,
+                model,
+                replay_origin=replay_origin,
+            )
             if (
                 state
                 and self.provider_config.get("responses_state_mode", "stateless")
@@ -773,6 +800,7 @@ class ProviderOpenAIResponses(Provider):
         response: Response,
         *,
         requested_model: str | None = None,
+        replay_origin: str | None = None,
     ) -> LLMResponse:
         text: list[str] = []
         reasoning: list[str] = []
@@ -855,9 +883,12 @@ class ProviderOpenAIResponses(Provider):
                 f"OpenAI Responses ended with status={status}: {error or 'unknown error'}"
             )
         usage = self._extract_response_usage(response)
+        state_model = requested_model or _value(response, "model")
+        origin = replay_origin or self.get_replay_origin(model=state_model)
         state_data: dict[str, Any] = {
             "response_id": _value(response, "id"),
             "context_fingerprint": "",
+            "replay_origin": origin,
         }
         if self.provider_config.get("responses_state_mode", "stateless") == "stateless":
             state_data["output_items"] = [
@@ -879,10 +910,11 @@ class ProviderOpenAIResponses(Provider):
             refusal="".join(refusal) or None,
             citations=self._dedupe(citations, lambda item: item.url),
             sources=self._dedupe(sources, lambda item: item.url),
+            replay_origin=origin,
             provider_state=ProviderMessageState(
                 provider_type="openai_responses",
                 provider_id=str(self.provider_config.get("id", "")),
-                model=requested_model or _value(response, "model"),
+                model=state_model,
                 data=state_data,
             ),
         )
@@ -995,6 +1027,7 @@ class ProviderOpenAIResponses(Provider):
         *,
         sanitized_history: list[dict] | None = None,
         sanitized_index_map: dict[int, int] | None = None,
+        replay_origin: str | None = None,
     ) -> None:
         """Attach valid stored Responses state and limit input to new history."""
         mode = self.provider_config.get("responses_state_mode", "stateless")
@@ -1003,7 +1036,11 @@ class ProviderOpenAIResponses(Provider):
         matching_sanitized_index: int | None = None
         matching_state: ProviderMessageState | None = None
         for index in range(len(history) - 1, -1, -1):
-            state = self._matching_state(history[index], model)
+            state = self._matching_state(
+                history[index],
+                model,
+                replay_origin=replay_origin,
+            )
             if state is not None:
                 matching_index = index
                 matching_state = state
@@ -1044,6 +1081,7 @@ class ProviderOpenAIResponses(Provider):
                 sanitized_history[matching_sanitized_index + 1 :],
                 model,
                 sanitize=False,
+                replay_origin=replay_origin,
             )
 
     @staticmethod
@@ -1139,11 +1177,13 @@ class ProviderOpenAIResponses(Provider):
             tool_calls_result,
             extra_user_content_parts,
         )
+        replay_origin = self.get_replay_origin(model=model)
         sanitized_history, sanitized_index_map = self._sanitize_history(history)
         items, instructions = await self._input_items_from_history(
             sanitized_history,
             model,
             sanitize=False,
+            replay_origin=replay_origin,
         )
         if system_prompt:
             instructions = "\n\n".join(filter(None, [system_prompt, instructions]))
@@ -1165,6 +1205,7 @@ class ProviderOpenAIResponses(Provider):
             options,
             sanitized_history=sanitized_history,
             sanitized_index_map=sanitized_index_map,
+            replay_origin=replay_origin,
         )
         async with self._create(
             client,
@@ -1185,7 +1226,11 @@ class ProviderOpenAIResponses(Provider):
             request.usage = self._extract_response_usage(response)
             if _value(response, "status") == "failed":
                 request.status = "error"
-        result = self._parse(response, requested_model=model)
+        result = self._parse(
+            response,
+            requested_model=model,
+            replay_origin=replay_origin,
+        )
         if result.provider_state:
             result.provider_state.data["context_fingerprint"] = self._fingerprint(
                 history
@@ -1307,11 +1352,13 @@ class ProviderOpenAIResponses(Provider):
             kwargs.get("tool_calls_result"),
             kwargs.get("extra_user_content_parts"),
         )
+        replay_origin = self.get_replay_origin(model=model)
         sanitized_history, sanitized_index_map = self._sanitize_history(history)
         items, instructions = await self._input_items_from_history(
             sanitized_history,
             model,
             sanitize=False,
+            replay_origin=replay_origin,
         )
         if kwargs.get("system_prompt"):
             instructions = "\n\n".join(
@@ -1335,6 +1382,7 @@ class ProviderOpenAIResponses(Provider):
             options,
             sanitized_history=sanitized_history,
             sanitized_index_map=sanitized_index_map,
+            replay_origin=replay_origin,
         )
         async with self._create(
             client,
@@ -1418,7 +1466,11 @@ class ProviderOpenAIResponses(Provider):
             raise ProviderResponseError(
                 "OpenAI Responses stream ended without response.completed"
             )
-        result = self._parse(state.final, requested_model=model)
+        result = self._parse(
+            state.final,
+            requested_model=model,
+            replay_origin=replay_origin,
+        )
         if result.provider_state:
             result.provider_state.data["sequence_number"] = state.last_sequence_number
             result.provider_state.data["context_fingerprint"] = self._fingerprint(

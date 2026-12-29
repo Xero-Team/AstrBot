@@ -182,11 +182,28 @@ class ProviderAnthropic(Provider):
                 "type": "enabled",
             }
 
-    def _prepare_payload(self, messages: list[dict]):
+    def _get_replay_endpoint(self) -> str:
+        """Return the effective Anthropic endpoint URL for replay origin scoping."""
+        base_url = getattr(self, "base_url", None)
+        if isinstance(base_url, str) and base_url.strip():
+            return base_url.strip().rstrip("/")
+        raw_api_base = str(
+            (getattr(self, "provider_config", None) or {}).get("api_base")
+            or "https://api.anthropic.com"
+        ).strip()
+        return raw_api_base.rstrip("/").removesuffix("/v1")
+
+    def _prepare_payload(
+        self,
+        messages: list[dict],
+        *,
+        replay_origin: str | None = None,
+    ):
         """准备 Anthropic API 的请求 payload
 
         Args:
             messages: OpenAI 格式的消息列表，包含用户输入和系统提示等信息
+            replay_origin: Expected replay origin fingerprint for this request.
         Returns:
             system_prompt: 系统提示内容
             new_messages: 处理后的消息列表，去除系统提示
@@ -195,6 +212,7 @@ class ProviderAnthropic(Provider):
         # Anthropic takes a single system field, so every system message
         # (persona, file extract results, plugin additions) must be merged
         # instead of letting the last one replace the others.
+        expected_origin = replay_origin or self.get_replay_origin()
         system_parts: list[str | list] = []
         new_messages = []
         for message in messages:
@@ -209,13 +227,17 @@ class ProviderAnthropic(Provider):
                 elif isinstance(message["content"], list):
                     for part in message["content"]:
                         if part.get("type") == "think":
-                            # only pick the last think part for now
-                            reasoning_content = part.get("think")
-                            thinking_signature = part.get("encrypted")
+                            if part.get("replay_origin") != expected_origin:
+                                continue
+                            raw_sig = part.get("encrypted")
+                            if isinstance(raw_sig, str) and raw_sig:
+                                # only pick the last matching signed think part for now
+                                reasoning_content = str(part.get("think") or "")
+                                thinking_signature = raw_sig
                         else:
                             blocks.append(part)
 
-                if reasoning_content and thinking_signature:
+                if thinking_signature:
                     blocks.insert(
                         0,
                         {
@@ -660,6 +682,10 @@ class ProviderAnthropic(Provider):
                 f"Anthropic completion is empty. completion_id={completion.id}"
             )
 
+        replay_origin = self.get_replay_origin(
+            model=payloads.get("model"),
+            extra_body=extra_body,
+        )
         llm_response = LLMResponse(role="assistant")
 
         completion_text = ""
@@ -668,9 +694,12 @@ class ProviderAnthropic(Provider):
                 completion_text += str(content_block.text)
 
             if content_block.type == "thinking":
-                reasoning_content = str(content_block.thinking).strip()
-                llm_response.reasoning_content = reasoning_content
+                # Preserve exact signed text without stripping whitespace.
+                llm_response.reasoning_content = str(content_block.thinking)
                 llm_response.reasoning_signature = content_block.signature
+                llm_response.replay_origin = (
+                    replay_origin if content_block.signature else None
+                )
 
             if content_block.type == "tool_use":
                 llm_response.tools_call_args.append(content_block.input)
@@ -750,6 +779,10 @@ class ProviderAnthropic(Provider):
         self._apply_explicit_prompt_cache_breakpoints(payloads)
         self._apply_thinking_config(payloads)
         self._sanitize_assistant_messages(payloads)
+        replay_origin = self.get_replay_origin(
+            model=payloads.get("model"),
+            extra_body=extra_body,
+        )
 
         async with chat_request(
             self,
@@ -816,6 +849,9 @@ class ProviderAnthropic(Provider):
                                 usage=usage,
                                 id=response_id,
                                 reasoning_signature=reasoning_signature or None,
+                                replay_origin=replay_origin
+                                if reasoning_signature
+                                else None,
                             )
                             reasoning_content += reasoning
                     elif event.delta.type == "signature_delta":
@@ -879,6 +915,7 @@ class ProviderAnthropic(Provider):
             id=response_id,
             reasoning_content=reasoning_content,
             reasoning_signature=reasoning_signature or None,
+            replay_origin=replay_origin if reasoning_signature else None,
         )
 
         if final_tool_calls:
@@ -943,9 +980,12 @@ class ProviderAnthropic(Provider):
                 for tool_call_result in tool_calls_result:
                     context_query.extend(tool_call_result.to_messages())
 
-        system_prompt, new_messages = self._prepare_payload(context_query)
-
         model = model or self.get_model()
+        replay_origin = self.get_replay_origin(model=model)
+        system_prompt, new_messages = self._prepare_payload(
+            context_query,
+            replay_origin=replay_origin,
+        )
 
         payloads = {"messages": new_messages, "model": model}
         if func_tool and not func_tool.empty():
@@ -1022,9 +1062,12 @@ class ProviderAnthropic(Provider):
                 for tool_call_result in tool_calls_result:
                     context_query.extend(tool_call_result.to_messages())
 
-        system_prompt, new_messages = self._prepare_payload(context_query)
-
         model = model or self.get_model()
+        replay_origin = self.get_replay_origin(model=model)
+        system_prompt, new_messages = self._prepare_payload(
+            context_query,
+            replay_origin=replay_origin,
+        )
 
         payloads = {"messages": new_messages, "model": model}
         if func_tool and not func_tool.empty():

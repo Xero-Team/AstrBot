@@ -6,13 +6,13 @@ from pathlib import Path
 from astrbot import logger
 from astrbot.core.skills._skill_inventory import (
     _SKILL_NAME_RE,
-    _is_ignored_zip_entry,
     _normalize_skill_markdown_path,
     _normalize_skill_name,
     _resolve_skill_dir,
     _validate_skill_dir_name,
 )
 from astrbot.core.utils.archive import (
+    is_macos_metadata,
     is_safe_path_component,
     normalize_zip_entry,
     path_lock,
@@ -82,7 +82,7 @@ class SkillManagerArchiveMixin:
                 norm
                 for member in zf.infolist()
                 if (norm := normalize_zip_entry(member))
-                and not _is_ignored_zip_entry(norm)
+                and not is_macos_metadata(norm)
                 and not (member.is_dir() or member.filename.endswith(("/", "\\")))
             ]
 
@@ -104,7 +104,7 @@ class SkillManagerArchiveMixin:
                 safe_extract_zip(
                     zf,
                     payload_dir,
-                    entry_filter=lambda name: not _is_ignored_zip_entry(name),
+                    entry_filter=lambda name: not is_macos_metadata(name),
                 )
 
                 plan: list[tuple[Path, str, Path]] = []
@@ -147,12 +147,8 @@ class SkillManagerArchiveMixin:
                         "No valid SKILL.md found in any folder of the zip archive."
                     )
 
-                seen_targets: set[str] = set()
-                for _, skill_name, _ in plan:
-                    key = skill_name.casefold()
-                    if key in seen_targets:
-                        raise FileExistsError(f"Skill {skill_name} already exists.")
-                    seen_targets.add(key)
+                if len({name.casefold() for _, name, _ in plan}) != len(plan):
+                    raise ValueError("Duplicate skill name in archive.")
 
                 if not overwrite:
                     conflicts = [
@@ -170,8 +166,10 @@ class SkillManagerArchiveMixin:
                         )
 
                 for _, _, dest in plan:
-                    if (dest.exists() or dest.is_symlink()) and (
-                        dest.is_symlink() or not dest.is_dir()
+                    if (
+                        dest.is_symlink()
+                        or dest.is_junction()
+                        or (dest.exists() and not dest.is_dir())
                     ):
                         raise NotADirectoryError(
                             f"Target path is not a directory: {dest}"

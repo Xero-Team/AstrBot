@@ -1,7 +1,7 @@
 import os
 import re
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 WORKSPACE_SKILLS_ROOT = "skills"
 WORKSPACE_SKILL_FRONTMATTER_MAX_CHARS = 64 * 1024
@@ -39,13 +39,6 @@ def _resolve_skill_dir(root: str | Path, name: str | None) -> Path:
 def _normalize_skill_name(name: str | None) -> str:
     raw = str(name or "")
     return re.sub(r"\s+", "_", raw.strip())
-
-
-def _is_ignored_zip_entry(name: str) -> bool:
-    parts = PurePosixPath(name).parts
-    if not parts:
-        return True
-    return parts[0] == "__MACOSX" or parts[-1] == ".DS_Store"
 
 
 def _normalize_skill_markdown_path(skill_dir: Path) -> Path | None:

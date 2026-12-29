@@ -10,6 +10,7 @@ from pathlib import Path
 from astrbot import logger
 from astrbot.core.utils.archive import (
     DEFAULT_MAX_ENTRIES,
+    is_macos_metadata,
     normalize_zip_entry,
     path_lock,
     replace_dir_with_rollback,
@@ -341,26 +342,26 @@ class RepoZipUpdator:
         ensure_dir(target_dir)
         target_root = Path(target_dir).resolve()
         with path_lock(target_root), zipfile.ZipFile(zip_path, "r") as z:
-            entries = z.namelist()
-            update_dir = self._resolve_archive_root_dir(entries)
-            with staging_dir(
-                target_root, ".astrbot-extract-", backup_name="backups"
-            ) as (staging_root, backups_dir):
-                payload_dir = staging_root / "payload"
-                safe_extract_zip(z, payload_dir)
+            update_dir = self._resolve_archive_root_dir(z.namelist())
+            with staging_dir(target_root, ".ab-", backup_name="b") as (
+                staging_root,
+                backups_dir,
+            ):
+                payload_dir = staging_root / "p"
+                safe_extract_zip(
+                    z, payload_dir, entry_filter=lambda n: not is_macos_metadata(n)
+                )
                 logger.debug(f"Finished extracting archive: {zip_path}")
                 source_root = payload_dir / update_dir if update_dir else payload_dir
-                items = sorted(source_root.iterdir(), key=lambda p: p.name)
+                items = sorted(source_root.iterdir()) if source_root.is_dir() else []
+                if not items:
+                    raise ValueError("Update archive contains no files.")
                 for item in items:
-                    target_item = target_root / item.name
-                    if target_item.is_symlink() or target_item.is_junction():
-                        raise ValueError(
-                            f"Refusing to overwrite symlink/junction: {target_item}"
-                        )
-                    if target_item.exists() and target_item.is_dir() != item.is_dir():
-                        raise ValueError(
-                            f"Archive entry type conflicts with existing path: {item.name}"
-                        )
+                    dst = target_root / item.name
+                    if dst.is_symlink() or dst.is_junction() or dst.is_mount():
+                        raise ValueError(f"Refusing to overwrite special path: {dst}")
+                    if dst.exists() and dst.is_dir() != item.is_dir():
+                        raise ValueError(f"Archive entry type conflict: {item.name}")
                 with ExitStack() as stack:
                     for item in items:
                         stack.enter_context(
@@ -384,7 +385,9 @@ class RepoZipUpdator:
         if len(entries) > DEFAULT_MAX_ENTRIES:
             raise ValueError(f"Archive contains too many entries ({len(entries)}).")
         portable = [
-            (raw, norm) for raw in entries if (norm := normalize_zip_entry(raw))
+            (raw, norm)
+            for raw in entries
+            if (norm := normalize_zip_entry(raw)) and not is_macos_metadata(norm)
         ]
         parent_dirs: set[str] = set()
         for _, norm in portable:

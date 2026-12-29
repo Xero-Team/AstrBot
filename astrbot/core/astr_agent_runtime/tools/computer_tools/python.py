@@ -2,8 +2,7 @@ import platform
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-import mcp
-
+from astrbot.core.agent.mcp_wire_types import CallToolResult, ImageContent, TextContent
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.computer.process_sandbox import SandboxSpec
@@ -46,32 +45,28 @@ param_schema = {
 }
 
 
-async def handle_result(
-    result: dict, event: AstrMessageEvent
-) -> mcp.types.CallToolResult:
+async def handle_result(result: dict, event: AstrMessageEvent) -> CallToolResult:
     data = result.get("data", {})
     output = data.get("output", {})
     error = data.get("error", "")
     images: list[dict] = output.get("images", [])
     text: str = output.get("text", "")
 
-    resp = mcp.types.CallToolResult(content=[])
+    resp = CallToolResult(content=[])
 
     if error:
-        resp.content.append(mcp.types.TextContent(type="text", text=f"error: {error}"))
+        resp.content.append(TextContent(type="text", text=f"error: {error}"))
 
     if images:
         for img in images:
             resp.content.append(
-                mcp.types.ImageContent(
-                    type="image", data=img["image/png"], mime_type="image/png"
-                )
+                ImageContent(type="image", data=img["image/png"], mime_type="image/png")
             )
 
             if event.get_platform_name() == "webchat":
                 await event.send(message=MessageChain().base64_image(img["image/png"]))
     if text:
-        resp.content.append(mcp.types.TextContent(type="text", text=text))
+        resp.content.append(TextContent(type="text", text=text))
 
     violations = data.get("violations") or []
     if violations:
@@ -81,11 +76,11 @@ async def handle_result(
             for violation in violations
         )
         resp.content.append(
-            mcp.types.TextContent(type="text", text=f"sandbox denials: {details}")
+            TextContent(type="text", text=f"sandbox denials: {details}")
         )
 
     if not resp.content:
-        resp.content.append(mcp.types.TextContent(type="text", text="No output."))
+        resp.content.append(TextContent(type="text", text="No output."))
 
     return resp
 
@@ -165,7 +160,7 @@ class LocalPythonTool(FunctionTool):
             if notice and result.get("data", {}).get("error"):
                 response.content.insert(
                     0,
-                    mcp.types.TextContent(type="text", text=notice),
+                    TextContent(type="text", text=notice),
                 )
             return response
         except Exception as e:

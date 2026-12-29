@@ -3,14 +3,13 @@ import copy
 from typing import Any
 from weakref import WeakValueDictionary
 
-from mcp.types import PromptReference, ResourceTemplateReference
-
 from astrbot import logger
 from astrbot.core.agent.mcp_client import (
     MCPClient,
     MCPTool,
     validate_mcp_server_config,
 )
+from astrbot.core.agent.mcp_wire_types import MCP_DEPENDENCY_ERROR
 from astrbot.core.agent.tool import get_parallel_blocked_reason, get_tool_id
 from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.star.plugin_catalog import PluginCatalog
@@ -297,6 +296,12 @@ class ToolsService:
         argument: dict[str, str],
         context_arguments: dict[str, str] | None,
     ) -> dict[str, Any]:
+        try:
+            from mcp.types import PromptReference, ResourceTemplateReference
+        except ImportError as exc:
+            raise ToolsServiceError(
+                MCP_DEPENDENCY_ERROR or "MCP SDK 2.x is unavailable."
+            ) from exc
         try:
             reference_type = reference.get("type")
             if reference_type == "ref/resource":

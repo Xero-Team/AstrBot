@@ -11,14 +11,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast, override
 
-from mcp.types import (
-    BlobResourceContents,
-    CallToolResult,
-    EmbeddedResource,
-    ImageContent,
-    TextContent,
-    TextResourceContents,
-)
 from tenacity import (
     AsyncRetrying,
     retry_if_exception,
@@ -27,6 +19,14 @@ from tenacity import (
 )
 
 from astrbot import logger
+from astrbot.core.agent.mcp_wire_types import (
+    BlobResourceContents,
+    CallToolResult,
+    EmbeddedResource,
+    ImageContent,
+    TextContent,
+    TextResourceContents,
+)
 from astrbot.core.agent.message import ImageURLPart, TextPart
 from astrbot.core.agent.tool import (
     FunctionTool,

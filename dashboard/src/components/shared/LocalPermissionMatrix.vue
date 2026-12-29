@@ -191,6 +191,15 @@
       {{ tm('memberWarning') }}
     </v-alert>
     <v-alert
+      type="info"
+      variant="tonal"
+      density="compact"
+      class="isolation-alert"
+    >
+      <div>{{ tm('mcpPluginScopeNotice') }}</div>
+      <div class="mt-2 text-body-2">{{ tm('mcpPluginScopeNoticeAction') }}</div>
+    </v-alert>
+    <v-alert
       v-if="hasNativePolicy"
       type="warning"
       variant="tonal"

@@ -897,7 +897,9 @@ class LarkPlatformAdapter(Platform):
         abm.message_id = message.message_id
         abm.raw_message = message
         sender_open_id = event.event.sender.sender_id.open_id
-        sender_name = await self._resolve_sender_name(event, sender_open_id)
+        sender_name = await self._resolve_sender_name(
+            event.event.sender, sender_open_id
+        )
 
         abm.sender = MessageMember(user_id=sender_open_id, nickname=sender_name)
         if abm.type == MessageType.GROUP_MESSAGE:
@@ -909,14 +911,12 @@ class LarkPlatformAdapter(Platform):
 
         await self.handle_msg(abm, quoted_post_id=quoted_post_id)
 
-    async def _resolve_sender_name(
-        self, event: lark.im.v1.P2ImMessageReceiveV1, sender_open_id: str
-    ) -> str:
+    async def _resolve_sender_name(self, sender: object, sender_open_id: str) -> str:
         """Resolve a sender display name with a bounded cache and fallback."""
         sender_name = sender_open_id[:8]
         if not hasattr(self, "_user_name_cache"):
             self._user_name_cache = {}
-        if getattr(event.event.sender, "sender_type", "user") != "user":
+        if getattr(sender, "sender_type", "user") != "user":
             return sender_name
 
         cached_name = getattr(self, "_user_name_cache", {}).get(sender_open_id)

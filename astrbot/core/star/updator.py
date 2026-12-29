@@ -216,6 +216,7 @@ class PluginUpdator(RepoZipUpdator):
             try:
                 os.remove(archive_path)
             except OSError:
+                # Best-effort cleanup of the downloaded plugin archive.
                 pass
 
     @classmethod

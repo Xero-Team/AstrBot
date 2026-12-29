@@ -52,6 +52,7 @@ def open_nofollow_under(root: Path, parts: tuple[str, ...]) -> int:
         try:
             return _open_nofollow_dirfd(root, parts)
         except NotImplementedError:
+            # Platform lacks dirfd-relative open; use portable checks below.
             pass
     return _open_nofollow_portable(root, parts)
 

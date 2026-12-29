@@ -65,6 +65,7 @@ class OllamaEmbeddingProvider(EmbeddingProvider):
                 if dimensions > 0:
                     payload["dimensions"] = dimensions
             except ValueError, TypeError:
+                # Ignore malformed dimensions and omit the payload field.
                 pass
         return payload
 

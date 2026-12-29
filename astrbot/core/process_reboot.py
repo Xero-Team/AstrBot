@@ -33,7 +33,8 @@ class ProcessRebooter:
                     logger.info(f"子进程 {child.pid} 没有被正常终止, 正在强行杀死。")
                     child.kill()
         except psutil.NoSuchProcess:
-            pass
+            # The process tree vanished while we were terminating it.
+            logger.debug("Terminating children skipped: parent process is gone")
 
     @staticmethod
     def _is_option_arg(arg: str) -> bool:

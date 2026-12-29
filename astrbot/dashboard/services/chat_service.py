@@ -173,6 +173,7 @@ def extract_web_search_refs(
                             "snippet": item.get("snippet"),
                         }
             except json.JSONDecodeError, KeyError:
+                # Malformed tool results are not search references.
                 pass
 
     if not web_search_results:

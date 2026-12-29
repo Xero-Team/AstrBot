@@ -5,6 +5,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import astrbot.core.message.components as Comp
+from astrbot import logger
 from astrbot.core.platform import AstrBotMessage, MessageMember, MessageType
 from astrbot.core.utils.media_utils import MediaResolver
 
@@ -569,7 +570,9 @@ async def resolve_component_url_or_path(
                     url_candidate = value
             except Exception:
                 # A component that cannot resolve is not a media source.
-                pass
+                logger.debug(
+                    "Misskey component get_file() fallback failed", exc_info=True
+                )
 
         # 3. 回退到同步属性
         if not url_candidate and not local_path:
@@ -587,7 +590,7 @@ async def resolve_component_url_or_path(
 
     except Exception:
         # A malformed chain is skipped rather than raised.
-        pass
+        logger.debug("Skipping malformed Misskey component chain", exc_info=True)
 
     return url_candidate, local_path
 

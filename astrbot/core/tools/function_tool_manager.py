@@ -692,14 +692,22 @@ class FunctionToolManager:
                 try:
                     await mcp_client.cleanup()
                 except Exception:
-                    pass
+                    # Cleanup failure must not replace the cancellation.
+                    logger.debug(
+                        "MCP client cleanup failed while handling cancellation",
+                        exc_info=True,
+                    )
                 raise
             except Exception as e:
                 connect_error = e
                 try:
                     await mcp_client.cleanup()
                 except Exception:
-                    pass
+                    # Cleanup failure must not hide the recorded connect error.
+                    logger.debug(
+                        "MCP client cleanup failed after connect error",
+                        exc_info=True,
+                    )
                 return
             finally:
                 # This signal is set for success and every failure path.
@@ -1066,6 +1074,7 @@ class FunctionToolManager:
                 try:
                     os.unlink(temp_path)
                 except OSError:
+                    # Best-effort cleanup of the failed temp config file.
                     pass
 
     async def sync_modelscope_mcp_servers(self, access_token: str) -> None:

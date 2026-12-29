@@ -610,6 +610,7 @@ class DataFileService:
             finally:
                 os.close(directory_fd)
         except OSError:
+            # Directory fsync is unsupported on some platforms/filesystems.
             pass
 
     def _atomic_write(self, path: Path, data: bytes) -> None:
@@ -631,6 +632,7 @@ class DataFileService:
                 try:
                     temp_path.unlink()
                 except FileNotFoundError:
+                    # The temp file is already gone.
                     pass
 
     def write_text(
@@ -1103,6 +1105,7 @@ class DataFileService:
                 try:
                     temp_path.unlink()
                 except FileNotFoundError:
+                    # The temp file is already gone.
                     pass
         return self._entry(
             path,

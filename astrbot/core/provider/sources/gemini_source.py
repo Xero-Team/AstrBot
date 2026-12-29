@@ -1675,9 +1675,9 @@ class ProviderGoogleGenAI(Provider):
         if self.client is not None:
             try:
                 await self.client.aclose()
-            except Exception:
+            except Exception as e:
                 # Closing an already-released client is not an error.
-                pass
+                logger.debug(f"[Gemini] Ignored error while closing client: {e}")
             self.client = None
 
         # Close all tracked httpx clients (stale + current).

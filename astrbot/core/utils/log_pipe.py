@@ -2,6 +2,7 @@ import locale
 import os
 import re
 import threading
+from contextlib import suppress
 from logging import Logger
 
 
@@ -78,12 +79,11 @@ class LogPipe(threading.Thread):
                         self.callback(line.strip())
                     self.logger.log(self.level, f"[{self.identifier}] {line.strip()}")
                 except Exception:
-                    try:
+                    # A broken log sink must not end the drain thread.
+                    with suppress(Exception):
                         self.logger.exception(
                             f"[{self.identifier}] failed to forward a subprocess log line"
                         )
-                    except Exception:
-                        pass  # A broken log sink must not end the drain thread.
 
         self.reader.close()
 

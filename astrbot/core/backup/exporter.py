@@ -12,7 +12,7 @@ import shutil
 import tempfile
 import threading
 import zipfile
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from datetime import UTC, datetime
 from inspect import isawaitable
 from pathlib import Path
@@ -471,11 +471,11 @@ class AstrBotExporter:
         try:
             await asyncio.shield(copy_fut)
         except BaseException as copy_exc:
+            # Keep the detached copy owned until it finishes so the snapshot is
+            # not removed early.
             while not copy_fut.done():
-                try:
+                with suppress(BaseException):
                     await asyncio.shield(copy_fut)
-                except BaseException:
-                    pass
             if isinstance(copy_exc, Exception):
                 logger.warning(
                     "导出知识库向量索引失败: %s",
@@ -519,11 +519,11 @@ class AstrBotExporter:
         Returns:
             None.
         """
+        # Keep the worker owned until it finishes; its failure is carried by
+        # the caller's original exception and re-raised there.
         while not worker_fut.done():
-            try:
+            with suppress(BaseException):
                 await asyncio.shield(worker_fut)
-            except BaseException:
-                pass
 
     @staticmethod
     def _cleanup_snapshot_dir(
@@ -571,6 +571,7 @@ class AstrBotExporter:
                         progress_queue.put_nowait, (stage, current, total, message)
                     )
                 except RuntimeError:
+                    # Progress reporting after event-loop shutdown is dropped.
                     pass
 
         def write_member(

@@ -29,6 +29,7 @@ def _resolve_core_dist_name(core_dist_name: str | None) -> str | None:
         importlib_metadata.distribution("AstrBot")
         return "AstrBot"
     except importlib_metadata.PackageNotFoundError:
+        # Not installed as a distribution; fall back to the import package name.
         pass
 
     if not __package__:

@@ -84,7 +84,10 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
                         d["data"]["file"] = path_obj.as_uri()
                 except Exception:
                     # 如果不是合法路径（例如已经是特定的特殊字符串），则跳过转换
-                    pass
+                    logger.debug(
+                        "Skipped file URI conversion for aiocqhttp File segment",
+                        exc_info=True,
+                    )
             return d
         if isinstance(segment, Video):
             d = await segment.to_dict()

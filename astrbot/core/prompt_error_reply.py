@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from typing import Any
 
+from astrbot import logger
 from astrbot.core.llm_error_messages import LLM_ERROR_MESSAGE_EXTRA_KEY
 
 PROMPT_CUSTOM_ERROR_MESSAGE_EXTRA_KEY = "prompt_custom_error_message"
@@ -62,7 +63,9 @@ def set_prompt_custom_error_message_on_event(event: Any, message: object) -> str
             event.set_extra(PROMPT_CUSTOM_ERROR_MESSAGE_EXTRA_KEY, normalized)
     except Exception:
         # Best-effort only: a broken event must not break the error reply.
-        pass
+        logger.debug(
+            "Failed to store prompt custom error message on event", exc_info=True
+        )
     return normalized
 
 

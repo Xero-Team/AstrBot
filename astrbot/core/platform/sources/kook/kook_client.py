@@ -3,6 +3,7 @@ import random
 import time
 import traceback
 import zlib
+from contextlib import suppress
 from typing import Any
 
 import aiohttp
@@ -263,11 +264,9 @@ class KookClient:
     async def connect(self, resume=False):
         """连接WebSocket"""
         if self.ws:
-            try:
-                await self.ws.close()
-            except Exception:
+            with suppress(Exception):
                 # Closing an already-closed connection is not an error.
-                pass
+                await self.ws.close()
             self.ws = None
         self._stop_event.clear()
         try:
@@ -296,11 +295,9 @@ class KookClient:
         except Exception as e:
             logger.error(f"[KOOK] WebSocket 连接失败: {e}")
             if self.ws:
-                try:
-                    await self.ws.close()
-                except Exception:
+                with suppress(Exception):
                     # Best-effort close after a failed connection attempt.
-                    pass
+                    await self.ws.close()
                 self.ws = None
             return False
 

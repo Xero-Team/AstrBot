@@ -119,6 +119,42 @@ def test_lock_path_is_under_the_data_directory(tmp_path: Path) -> None:
     assert runtime_instance_lock_path(data_dir) == data_dir / LOCK_FILENAME
 
 
+@pytest.mark.skipif(
+    not directory_lock_supported(),
+    reason="data-directory flock is POSIX-only",
+)
+def test_unlock_failure_is_observable_at_debug(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+
+    class _FakeFcntl:
+        LOCK_EX = 2
+        LOCK_NB = 4
+        LOCK_UN = 8
+
+        def __init__(self) -> None:
+            self.calls: list[int] = []
+
+        def flock(self, _fd: int, operation: int) -> None:
+            self.calls.append(operation)
+            if operation == self.LOCK_UN:
+                raise OSError("unlock failed")
+
+    fake = _FakeFcntl()
+    monkeypatch.setattr("astrbot.runtime_instance_lock.fcntl", fake)
+
+    with caplog.at_level(logging.DEBUG, logger="astrbot"):
+        with runtime_instance_lock(data_dir, timeout=0.05):
+            pass
+
+    assert fake.calls == [fake.LOCK_EX | fake.LOCK_NB, fake.LOCK_UN]
+    assert "Failed to unlock the runtime data directory" in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_run_application_exits_before_services_when_lock_held(
     monkeypatch: pytest.MonkeyPatch,

@@ -611,6 +611,16 @@ generated Python diff with its runtime/test changes.
 - **Inline first:** extract a helper when identical logic repeats at least three
   times or a continuous function would otherwise grow past roughly 50 lines.
   Do not fragment linear code into tiny wrappers.
+- **Exception hygiene:** broad `except Exception` handlers are limited to
+  boundaries that must not propagate a failure: message entry, plugin
+  execution, Dashboard/HTTP routes, adapter polling, and best-effort cleanup.
+  Each such handler either logs at `debug` with `exc_info=True` (or `warning`
+  when the failure should surface), narrows the caught type to the expected
+  failure class, or carries a justification comment at the site;
+  `contextlib.suppress(...)` with a comment counts. Non-boundary code lets
+  failures propagate, and `asyncio.CancelledError` is never absorbed except
+  when awaiting a just-cancelled child during shutdown or consuming a detached
+  future. Ruff S110 stays enabled; S112 stays explicitly ignored.
 - **Cross-platform:** consider Windows, macOS, Linux, Arm64, and x86 where the
   touched behavior applies, while retaining the Python 3.15+ baseline.
 - **Paths:** use `pathlib.Path`. Runtime path helpers in

@@ -151,7 +151,7 @@ class BoundedConsoleSink:
                 self._stream.write(message)
                 self._stream.flush()
                 reported_dropped = dropped
-            except Exception:
+            except Exception:  # noqa: S110
                 # Reporting via the logger would recurse into this sink.
                 pass
             finally:
@@ -182,6 +182,7 @@ class BoundedConsoleSink:
                         self._queue.task_done()
                         self.dropped += 1
                     except queue.Empty:
+                        # The consumer raced ahead; there is nothing to drop.
                         pass
                     self._queue.put_nowait(None)
         self._thread.join(timeout=max(0.0, deadline - time.monotonic()))

@@ -412,7 +412,7 @@ class MisskeyPlatformAdapter(Platform):
             message.__setattr__("poll", poll)
         except Exception:
             # Poll metadata is best-effort for non-dict payloads.
-            pass
+            logger.debug("Failed to attach Misskey poll metadata", exc_info=True)
 
         poll_text = format_poll(poll)
         if poll_text:

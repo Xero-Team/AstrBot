@@ -858,7 +858,7 @@ class QQOfficialPlatformAdapter(Platform):
                         return f"[表情:{emoji_text}]"
                 except Exception:
                     # Unparseable ext data falls back to the raw text below.
-                    pass
+                    logger.debug("Failed to parse QQ face ext payload", exc_info=True)
             # Fallback if parsing fails
             return "[表情]"
 

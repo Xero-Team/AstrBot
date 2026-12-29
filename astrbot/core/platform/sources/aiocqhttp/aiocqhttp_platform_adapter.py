@@ -56,7 +56,9 @@ def _payload_field(payload: Any, name: str) -> Any:
             raise
         except Exception:
             # A payload without this attribute falls back to getattr.
-            pass
+            logger.debug(
+                "Payload getter failed; falling back to getattr", exc_info=True
+            )
     return getattr(payload, name, None)
 
 

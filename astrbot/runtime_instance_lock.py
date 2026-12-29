@@ -11,6 +11,8 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from astrbot import logger
+
 try:
     import fcntl
 except ImportError:
@@ -109,7 +111,8 @@ def _release_data_dir_lock(dir_fd: int) -> None:
         try:
             flock(dir_fd, lock_un)
         except OSError:
-            pass
+            # Closing the descriptor below still releases the lock.
+            logger.debug("Failed to unlock the runtime data directory", exc_info=True)
     os.close(dir_fd)
 
 

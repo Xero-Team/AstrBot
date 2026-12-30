@@ -956,8 +956,17 @@ async def test_background_wakeup_honors_explicit_runtime_and_safety_mode(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_error", "expected_notice"),
+    [
+        (False, "The tool returned no content."),
+        (True, "error: The tool failed without returning any content."),
+    ],
+)
 async def test_background_wakeup_reports_empty_tool_result(
     monkeypatch: pytest.MonkeyPatch,
+    is_error: bool,
+    expected_notice: str,
 ):
     captured: dict = {}
 
@@ -1015,9 +1024,10 @@ async def test_background_wakeup_reports_empty_tool_result(
         tool_args={},
         note="task finished",
         summary_name="BackgroundTask",
+        is_error=is_error,
     )
 
-    assert "The tool returned no content." in captured["req"].system_prompt
+    assert expected_notice in captured["req"].system_prompt
 
 
 @pytest.mark.asyncio
@@ -1505,3 +1515,44 @@ async def test_execute_background_accumulates_all_tool_result_fragments(
 
     assert "first" in captured["result_text"]
     assert "second" in captured["result_text"]
+
+
+@pytest.mark.asyncio
+async def test_execute_background_forwards_empty_error_result(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured: dict = {}
+
+    async def _fake_execute_local(
+        cls, tool, run_context, tool_call_timeout=3600, **tool_args
+    ):
+        yield mcp.types.CallToolResult(content=[], is_error=True)
+
+    async def _fake_wake(cls, run_context, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_execute_local",
+        classmethod(_fake_execute_local),
+    )
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_wake_main_agent_for_background_result",
+        classmethod(_fake_wake),
+    )
+
+    tool = FunctionTool(
+        name="background-tool",
+        description="run in the background",
+        parameters={"type": "object", "properties": {}},
+        is_background_task=True,
+    )
+    await FunctionToolExecutor._execute_background(
+        tool=tool,
+        run_context=_build_run_context(),
+        task_id="task-id",
+    )
+
+    assert captured["result_text"] == ""
+    assert captured["is_error"] is True

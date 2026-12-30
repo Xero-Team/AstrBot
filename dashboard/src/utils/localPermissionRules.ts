@@ -5,7 +5,6 @@ export const MAX_RULE_CHARACTERS = 512;
 export const MAX_VALIDATION_ERRORS = 32;
 
 export type LocalNetworkMode = 'off' | 'allowlist' | 'unrestricted';
-export type LocalShellMode = 'blocklist' | 'allowlist' | 'none';
 export type LocalSocketMode = 'deny' | 'allow_all';
 export type LocalFilesystemScope = 'none' | 'workspace' | 'host';
 export type LocalAccess = 'read' | 'write' | 'edit';
@@ -34,9 +33,6 @@ export interface PermissionPolicy {
   network: LocalNetworkPolicy;
   filesystem: LocalFilesystemPolicy;
   unix_sockets: LocalUnixSocketPolicy;
-  shell_command_mode?: string;
-  shell_command_blocklist?: unknown;
-  shell_command_allowlist?: unknown;
 }
 
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -373,18 +369,7 @@ export function normalizePolicy(
   if (scope === 'none') {
     allowExecution = false;
   }
-  const shellFields: Partial<PermissionPolicy> = {};
-  if (value && 'shell_command_mode' in value) {
-    shellFields.shell_command_mode = value.shell_command_mode;
-  }
-  if (value && 'shell_command_blocklist' in value) {
-    shellFields.shell_command_blocklist = value.shell_command_blocklist;
-  }
-  if (value && 'shell_command_allowlist' in value) {
-    shellFields.shell_command_allowlist = value.shell_command_allowlist;
-  }
   return {
-    ...shellFields,
     allow_execution: allowExecution,
     filesystem_scope: scope,
     network: {

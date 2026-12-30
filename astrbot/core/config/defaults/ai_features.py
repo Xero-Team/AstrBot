@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-from astrbot.core.astr_agent_runtime.computer.local_policy import (
-    DEFAULT_SHELL_BLOCKLIST,
-)
-
 from .local_permissions import LOCAL_ROLE_METADATA
 
 AI_FEATURE_METADATA = {
@@ -29,7 +25,6 @@ AI_FEATURE_METADATA = {
                 "description": "本地权限策略",
                 "type": "object",
                 "_special": "local_permission_matrix",
-                "default_shell_blocklist": list(DEFAULT_SHELL_BLOCKLIST),
                 "full_width": True,
                 "items": {
                     "member": LOCAL_ROLE_METADATA,

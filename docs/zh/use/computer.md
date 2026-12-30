@@ -61,7 +61,7 @@ data/workspaces/{normalized_umo}/notes/todo.txt
 
 `local` 模式不会挂载远程上传/下载或浏览器自动化工具。
 
-每个角色都可以在本地权限表中配置 Shell 命令限制。**黑名单**（默认）会拦截包含所列任意内容的命令，匹配不区分大小写且忽略重复空白；留空时不拦截。**白名单**仅允许完整匹配的命令行，区分大小写；留空时禁止所有 Shell 命令。**不限制**不启用过滤。修改过滤规则后只影响之后新启动的命令，不会使已有会话失效。已保存的无效过滤配置会失败关闭。在操作系统沙箱内运行的命令会跳过内置默认黑名单；自定义黑名单条目和白名单仍然生效。该过滤不是完整安全沙箱，不能把它当作安全边界。
+本地 Shell 内置了基础危险命令拦截，例如 `rm -rf`、`sudo`、`shutdown`、`reboot`、`kill -9` 等。但这不是完整安全沙箱，不能把它当作安全边界。
 
 ### 权限模型
 
@@ -101,9 +101,6 @@ Windows 隔离仅支持工作区文件访问。选择**整个环境**时，执�
 {
   "allow_execution": true,
   "filesystem_scope": "workspace",
-  "shell_command_mode": "blocklist",
-  "shell_command_blocklist": ["rm -rf", "sudo", "shutdown"],
-  "shell_command_allowlist": [],
   "network": {
     "mode": "allowlist",
     "allowed_domains": ["example.com", "*.example.org:8443"],
@@ -122,7 +119,7 @@ Windows 隔离仅支持工作区文件访问。选择**整个环境**时，执�
 }
 ```
 
-`filesystem_scope=none` 会强制关闭执行和网络。关闭执行会强制关闭网络。网络模式为 `off` 时会强制套接字为 `deny` 且不允许路径。`shell_command_mode` 可选 `blocklist`、`allowlist` 或 `none`；切换模式时会保留两份列表，方便切回时恢复另一模式的条目。旧的扁平 `allow_network` 键只做一次迁移，运行时不再读取。旧值 `allow_network=true` 会迁移为 `unrestricted` 并开启两个地址标志，以保留原有可达性；`false` 或缺失值迁移为 `off`。
+`filesystem_scope=none` 会强制关闭执行和网络。关闭执行会强制关闭网络。网络模式为 `off` 时会强制套接字为 `deny` 且不允许路径。旧的扁平 `allow_network` 键只做一次迁移，运行时不再读取。旧值 `allow_network=true` 会迁移为 `unrestricted` 并开启两个地址标志，以保留原有可达性；`false` 或缺失值迁移为 `off`。
 
 ### 网络策略
 

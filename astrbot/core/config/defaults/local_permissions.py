@@ -26,12 +26,6 @@ LOCAL_ROLE_METADATA = {
             "type": "string",
             "options": ["none", "workspace", "host"],
         },
-        "shell_command_mode": {
-            "type": "string",
-            "options": ["blocklist", "allowlist", "none"],
-        },
-        "shell_command_blocklist": {"type": "list"},
-        "shell_command_allowlist": {"type": "list"},
         "network": {
             "type": "object",
             "items": {

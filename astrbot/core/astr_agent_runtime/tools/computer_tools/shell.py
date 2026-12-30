@@ -107,9 +107,7 @@ class ExecuteShellTool(FunctionTool):
             cwd = str(current_workspace_root)
 
             shell_component = sb.shell
-            if local_policy is None or not isinstance(
-                shell_component, LocalShellComponent
-            ):
+            if not isinstance(shell_component, LocalShellComponent):
                 return "Error executing command: local shell component is unavailable."
             creator_id = str(context.context.event.get_sender_id())
             creator_is_admin = (
@@ -145,8 +143,6 @@ class ExecuteShellTool(FunctionTool):
                 sender_id=creator_id,
                 creator_is_admin=creator_is_admin,
                 spec=spec,
-                command_mode=local_policy.shell_command_mode,
-                commands=local_policy.shell_commands,
                 permission_check=lambda: (
                     is_local_runtime(context)
                     and get_local_permission_policy(context) == local_policy

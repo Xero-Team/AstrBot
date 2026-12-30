@@ -12,7 +12,7 @@ import os
 import re
 import sys
 import unicodedata
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 
@@ -22,39 +22,9 @@ MAX_UNIX_PATHS = 64
 MAX_RULE_CHARACTERS = 512
 MAX_VALIDATION_ERRORS = 32
 
-# Preserve the original spacing for built-in patterns while showing editable
-# labels.
-_LOCAL_SHELL_PATTERNS = (
-    " rm -rf ",
-    " rm -fr ",
-    " rm -r ",
-    " mkfs",
-    " dd if=",
-    " shutdown",
-    " reboot",
-    " poweroff",
-    " halt",
-    " sudo ",
-    ":(){:|:&};:",
-    " kill -9 ",
-    " killall ",
-)
-DEFAULT_SHELL_BLOCKLIST: dict[str, str] = {
-    item.strip(): item for item in _LOCAL_SHELL_PATTERNS
-}
-# Built-in entries keep the fork's previous regex coverage for command variants
-# such as recursive rm flags and rm.exe while custom entries stay literal.
-_RECURSIVE_RM_REGEX = re.compile(r"(^|[;&|() ])rm(?:\.exe)?\s+-[a-z-]*r[a-z-]*(?:\s|$)")
-DEFAULT_SHELL_BLOCKLIST_REGEX: dict[str, re.Pattern[str]] = {
-    "rm -rf": _RECURSIVE_RM_REGEX,
-    "rm -fr": _RECURSIVE_RM_REGEX,
-    "rm -r": _RECURSIVE_RM_REGEX,
-}
-
 _NETWORK_MODES = frozenset({"off", "allowlist", "unrestricted"})
 _FILESYSTEM_SCOPES = frozenset({"none", "workspace", "host"})
 _UNIX_SOCKET_MODES = frozenset({"deny", "allow_all"})
-_SHELL_COMMAND_MODES = frozenset({"blocklist", "allowlist", "none"})
 _PATH_MAGIC = frozenset({"*", "?", "["})
 _DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 _HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
@@ -133,12 +103,6 @@ class LocalSandboxPolicy:
     network: LocalNetworkPolicy = LocalNetworkPolicy()
     filesystem: LocalFilesystemPolicy = LocalFilesystemPolicy()
     unix_sockets: LocalUnixSocketPolicy = LocalUnixSocketPolicy()
-    # List edits apply to new commands without invalidating existing sessions.
-    shell_command_mode: str = field(default="blocklist", compare=False)
-    shell_command_blocklist: tuple[str, ...] = field(
-        default=tuple(DEFAULT_SHELL_BLOCKLIST), compare=False
-    )
-    shell_command_allowlist: tuple[str, ...] = field(default=(), compare=False)
 
     @property
     def requires_sandbox(self) -> bool:
@@ -173,9 +137,6 @@ class LocalSandboxPolicy:
         return {
             "allow_execution": self.allow_execution,
             "filesystem_scope": self.filesystem_scope,
-            "shell_command_mode": self.shell_command_mode,
-            "shell_command_blocklist": list(self.shell_command_blocklist),
-            "shell_command_allowlist": list(self.shell_command_allowlist),
             "network": {
                 "mode": self.network.mode,
                 "allowed_domains": list(self.network.allowed_domains),
@@ -534,9 +495,6 @@ def sandbox_policy_from_config(
     allowed_keys = {
         "allow_execution",
         "filesystem_scope",
-        "shell_command_mode",
-        "shell_command_blocklist",
-        "shell_command_allowlist",
         "network",
         "filesystem",
         "unix_sockets",
@@ -556,26 +514,6 @@ def sandbox_policy_from_config(
     ):
         error("filesystem_scope must be one of none, workspace, or host.")
         filesystem_scope = defaults.filesystem_scope
-
-    shell_command_mode = value.get("shell_command_mode", defaults.shell_command_mode)
-    if (
-        not isinstance(shell_command_mode, str)
-        or shell_command_mode not in _SHELL_COMMAND_MODES
-    ):
-        error("shell_command_mode must be one of blocklist, allowlist, or none.")
-        shell_command_mode = defaults.shell_command_mode
-    shell_command_blocklist = _parse_shell_commands(
-        value.get("shell_command_blocklist", list(defaults.shell_command_blocklist)),
-        "shell_command_blocklist",
-        defaults.shell_command_blocklist,
-        error,
-    )
-    shell_command_allowlist = _parse_shell_commands(
-        value.get("shell_command_allowlist", list(defaults.shell_command_allowlist)),
-        "shell_command_allowlist",
-        defaults.shell_command_allowlist,
-        error,
-    )
 
     network = _parse_network(value.get("network"), defaults.network, error)
     filesystem = _parse_filesystem(value.get("filesystem"), defaults.filesystem, error)
@@ -609,25 +547,8 @@ def sandbox_policy_from_config(
         network=network,
         filesystem=filesystem,
         unix_sockets=unix_sockets,
-        shell_command_mode=shell_command_mode,
-        shell_command_blocklist=shell_command_blocklist,
-        shell_command_allowlist=shell_command_allowlist,
     )
     return policy, errors
-
-
-def _parse_shell_commands(
-    value: object,
-    key: str,
-    defaults: tuple[str, ...],
-    error: Any,
-) -> tuple[str, ...]:
-    if not isinstance(value, list) or not all(
-        isinstance(item, str) and item.strip() for item in value
-    ):
-        error(f"{key} must be a list of non-empty strings.")
-        return defaults
-    return tuple(item.strip() for item in value)
 
 
 def _parse_network(

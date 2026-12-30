@@ -103,9 +103,6 @@ class TestSecurityRestrictions:
             "rm -rf /",
             "rm -rf /tmp",
             "rm -fr /home",
-            "rm --recursive /",
-            "rm --force -r /",
-            "rm.exe -rf /",
             "mkfs.ext4 /dev/sda",
             "dd if=/dev/zero of=/dev/sda",
             "shutdown now",
@@ -132,32 +129,6 @@ class TestSecurityRestrictions:
         for cmd in blocked_commands:
             assert _is_safe_command(cmd) is False, f"Command '{cmd}' should be blocked"
 
-    def test_is_safe_command_respects_configured_filters(self):
-        """Test blocklist, allowlist, and unrestricted Shell filter modes."""
-        assert _is_safe_command("echo example", commands=("EXAMPLE",)) is False
-        assert _is_safe_command("echo example", commands=()) is True
-        assert (
-            _is_safe_command(
-                "echo example", mode="allowlist", commands=("echo example",)
-            )
-            is True
-        )
-        assert (
-            _is_safe_command(
-                "echo example extra", mode="allowlist", commands=("echo example",)
-            )
-            is False
-        )
-        assert (
-            _is_safe_command(
-                "echo EXAMPLE", mode="allowlist", commands=("echo example",)
-            )
-            is False
-        )
-        assert _is_safe_command("echo example", mode="allowlist", commands=()) is False
-        assert _is_safe_command("rm -rf /", mode="none") is True
-        assert _is_safe_command("echo example", mode="invalid") is False
-
 
 class TestLocalShellComponent:
     """Tests for LocalShellComponent."""
@@ -177,20 +148,6 @@ class TestLocalShellComponent:
         with pytest.raises(PermissionError) as exc_info:
             await shell.exec("rm -rf /")
         assert "Blocked unsafe shell command" in str(exc_info.value)
-
-    @pytest.mark.asyncio
-    async def test_exec_respects_explicit_command_lists(self):
-        shell = LocalShellComponent()
-        with pytest.raises(PermissionError):
-            await shell.exec("echo example", commands=("EXAMPLE",))
-        result = await shell.exec("echo example", commands=())
-        assert result["stdout"].strip() == "example"
-        with pytest.raises(PermissionError):
-            await shell.exec("echo example", command_mode="allowlist", commands=())
-        allowed = await shell.exec(
-            "echo example", command_mode="allowlist", commands=("echo example",)
-        )
-        assert allowed["stdout"].strip() == "example"
 
     @pytest.mark.asyncio
     async def test_exec_with_timeout(self):

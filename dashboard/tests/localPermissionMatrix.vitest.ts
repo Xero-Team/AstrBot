@@ -167,46 +167,4 @@ describe('LocalPermissionMatrix', () => {
     await flushPromises();
     expect(wrapper.text()).not.toContain('Windows cannot disable networking');
   });
-
-  it('warns that an invalid Shell filter blocks execution', async () => {
-    const wrapper = mountWithVuetify(LocalPermissionMatrix, {
-      props: {
-        modelValue: {
-          member: restrictedMember,
-          admin: {
-            ...restrictedMember,
-            shell_command_mode: 'blocklist',
-            shell_command_blocklist: ['echo', ' '],
-          },
-        },
-      },
-    });
-    await flushPromises();
-    expect(wrapper.text()).toContain(
-      'Code execution is blocked until this filter is repaired.',
-    );
-    expect(wrapper.text()).not.toContain('The default blocklist is in use.');
-  });
-
-  it('warns and disables the filter editor for an invalid Shell mode', async () => {
-    const wrapper = mountWithVuetify(LocalPermissionMatrix, {
-      props: {
-        modelValue: {
-          member: restrictedMember,
-          admin: {
-            ...restrictedMember,
-            shell_command_mode: 'invalid',
-          },
-        },
-      },
-    });
-    await flushPromises();
-    expect(wrapper.text()).toContain(
-      'Code execution is blocked until this filter is repaired.',
-    );
-    const editButtons = wrapper
-      .findAll('button')
-      .filter((button) => button.text() === 'Edit');
-    expect(editButtons).toHaveLength(1);
-  });
 });

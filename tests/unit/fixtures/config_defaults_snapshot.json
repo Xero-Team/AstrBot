@@ -89,23 +89,6 @@
         "member": {
           "allow_execution": false,
           "filesystem_scope": "workspace",
-          "shell_command_mode": "blocklist",
-          "shell_command_blocklist": [
-            "rm -rf",
-            "rm -fr",
-            "rm -r",
-            "mkfs",
-            "dd if=",
-            "shutdown",
-            "reboot",
-            "poweroff",
-            "halt",
-            "sudo",
-            ":(){:|:&};:",
-            "kill -9",
-            "killall"
-          ],
-          "shell_command_allowlist": [],
           "network": {
             "mode": "off",
             "allowed_domains": [],
@@ -125,23 +108,6 @@
         "admin": {
           "allow_execution": true,
           "filesystem_scope": "host",
-          "shell_command_mode": "blocklist",
-          "shell_command_blocklist": [
-            "rm -rf",
-            "rm -fr",
-            "rm -r",
-            "mkfs",
-            "dd if=",
-            "shutdown",
-            "reboot",
-            "poweroff",
-            "halt",
-            "sudo",
-            ":(){:|:&};:",
-            "kill -9",
-            "killall"
-          ],
-          "shell_command_allowlist": [],
           "network": {
             "mode": "unrestricted",
             "allowed_domains": [],
@@ -400,23 +366,6 @@
     "member": {
       "allow_execution": false,
       "filesystem_scope": "workspace",
-      "shell_command_mode": "blocklist",
-      "shell_command_blocklist": [
-        "rm -rf",
-        "rm -fr",
-        "rm -r",
-        "mkfs",
-        "dd if=",
-        "shutdown",
-        "reboot",
-        "poweroff",
-        "halt",
-        "sudo",
-        ":(){:|:&};:",
-        "kill -9",
-        "killall"
-      ],
-      "shell_command_allowlist": [],
       "network": {
         "mode": "off",
         "allowed_domains": [],
@@ -436,23 +385,6 @@
     "admin": {
       "allow_execution": true,
       "filesystem_scope": "host",
-      "shell_command_mode": "blocklist",
-      "shell_command_blocklist": [
-        "rm -rf",
-        "rm -fr",
-        "rm -r",
-        "mkfs",
-        "dd if=",
-        "shutdown",
-        "reboot",
-        "poweroff",
-        "halt",
-        "sudo",
-        ":(){:|:&};:",
-        "kill -9",
-        "killall"
-      ],
-      "shell_command_allowlist": [],
       "network": {
         "mode": "unrestricted",
         "allowed_domains": [],
@@ -4653,21 +4585,6 @@
               "description": "本地权限策略",
               "type": "object",
               "_special": "local_permission_matrix",
-              "default_shell_blocklist": [
-                "rm -rf",
-                "rm -fr",
-                "rm -r",
-                "mkfs",
-                "dd if=",
-                "shutdown",
-                "reboot",
-                "poweroff",
-                "halt",
-                "sudo",
-                ":(){:|:&};:",
-                "kill -9",
-                "killall"
-              ],
               "full_width": true,
               "items": {
                 "member": {
@@ -4679,16 +4596,6 @@
                     "filesystem_scope": {
                       "type": "string",
                       "options": ["none", "workspace", "host"]
-                    },
-                    "shell_command_mode": {
-                      "type": "string",
-                      "options": ["blocklist", "allowlist", "none"]
-                    },
-                    "shell_command_blocklist": {
-                      "type": "list"
-                    },
-                    "shell_command_allowlist": {
-                      "type": "list"
                     },
                     "network": {
                       "type": "object",
@@ -4745,16 +4652,6 @@
                     "filesystem_scope": {
                       "type": "string",
                       "options": ["none", "workspace", "host"]
-                    },
-                    "shell_command_mode": {
-                      "type": "string",
-                      "options": ["blocklist", "allowlist", "none"]
-                    },
-                    "shell_command_blocklist": {
-                      "type": "list"
-                    },
-                    "shell_command_allowlist": {
-                      "type": "list"
                     },
                     "network": {
                       "type": "object",

@@ -778,18 +778,10 @@ _LOCAL_SOCKET_MODE_LOG_VALUES = {
     "deny": "deny",
     "allow_all": "allow_all",
 }
-_LOCAL_SHELL_MODE_LOG_VALUES = {
-    "blocklist": "blocklist",
-    "allowlist": "allowlist",
-    "none": "none",
-}
 _COMPUTER_RUNTIME_LOG_VALUES = {
     "none": "none",
     "local": "local",
 }
-# Shell command lists are logged only as counts, so length equality alone
-# cannot detect same-length replacements.
-_SHELL_LIST_LOG_KEYS = ("shell_command_blocklist", "shell_command_allowlist")
 
 
 def _safe_log_choice(value: object, allowed: dict[str, str]) -> str:
@@ -826,16 +818,6 @@ def _local_policy_log_signature(role_policy: object) -> dict[str, object]:
         "allow_execution": _safe_log_bool(role_policy.get("allow_execution")),
         "filesystem_scope": _safe_log_choice(
             role_policy.get("filesystem_scope"), _LOCAL_SCOPE_LOG_VALUES
-        ),
-        "shell_command_mode": _safe_log_choice(
-            role_policy.get("shell_command_mode", "blocklist"),
-            _LOCAL_SHELL_MODE_LOG_VALUES,
-        ),
-        "shell_command_blocklist": _safe_log_count(
-            role_policy.get("shell_command_blocklist")
-        ),
-        "shell_command_allowlist": _safe_log_count(
-            role_policy.get("shell_command_allowlist")
         ),
         "network_mode": _safe_log_choice(
             network.get("mode"), _LOCAL_NETWORK_MODE_LOG_VALUES
@@ -883,18 +865,11 @@ def _log_computer_config_changes(
     old_permissions = old_permissions if isinstance(old_permissions, dict) else {}
     new_permissions = new_permissions if isinstance(new_permissions, dict) else {}
     for role in ("member", "admin"):
-        old_policy = old_permissions.get(role)
-        new_policy = new_permissions.get(role)
-        old_signature = _local_policy_log_signature(old_policy)
-        new_signature = _local_policy_log_signature(new_policy)
-        old_policy = old_policy if isinstance(old_policy, dict) else {}
-        new_policy = new_policy if isinstance(new_policy, dict) else {}
+        old_signature = _local_policy_log_signature(old_permissions.get(role))
+        new_signature = _local_policy_log_signature(new_permissions.get(role))
         for key, new_value in new_signature.items():
             old_value = old_signature.get(key)
-            if old_value != new_value or (
-                key in _SHELL_LIST_LOG_KEYS
-                and old_policy.get(key) != new_policy.get(key)
-            ):
+            if old_value != new_value:
                 log_info(
                     "[Computer] Config changed: local_permissions.%s.%s %s -> %s",
                     role,

@@ -178,6 +178,28 @@ select = [
   "S412", # httpoxy import
   "S413", # pycrypto import
   "S415", # pyghmi import
+  # Low-backlog rules promoted individually from the advisory SIM/TRY/B/PERF
+  # report. Do not select the whole families: TRY003 and B008 have large
+  # intentional backlogs.
+  "B006",
+  "B007",
+  "B023",
+  "B024",
+  "B905",
+  "PERF102",
+  "PERF403",
+  "SIM101",
+  "SIM103",
+  "SIM108",
+  "SIM112",
+  "SIM115",
+  "SIM118",
+  "SIM201",
+  "SIM210",
+  "SIM401",
+  "SIM910",
+  "TRY201",
+  "TRY203",
 ]
 ignore = [
   "F403",
@@ -193,6 +215,10 @@ ignore = [
   # reviewed one by one instead of being rewritten wholesale.
   "S101",
   "S112",
+  # SIM112's capitalization check rejects canonical lowercase libcurl proxy
+  # variable names (`all_proxy`) and case-insensitive Windows names
+  # (`SystemRoot`).
+  "SIM112",
 ]
 
 [tool.ruff.lint.per-file-ignores]

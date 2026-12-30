@@ -405,7 +405,7 @@ class RepoZipUpdator:
                 return ""
 
         common: list[str] = []
-        for level in zip(*candidates):
+        for level in zip(*candidates, strict=False):
             if len(set(level)) != 1:
                 break
             common.append(level[0])

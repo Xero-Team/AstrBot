@@ -26,8 +26,14 @@ jobs:
           python-version: '3.15.3'
       - name: Install uv
         run: pip install uv
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '26.15.1'
+          package-manager-cache: false
       - name: Install dependencies
         run: bash scripts/uv_sync_ci.sh --group dev --locked
+      - name: Install root toolchain
+        run: npm ci
       - name: ruff format + check
         run: make check-py
 

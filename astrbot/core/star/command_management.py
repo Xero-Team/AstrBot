@@ -222,7 +222,7 @@ async def rename_command(
         module_path=descriptor.module_path,
         original_command=descriptor.original_command or descriptor.handler_name,
         resolved_command=new_fragment,
-        enabled=True if descriptor.enabled else False,
+        enabled=bool(descriptor.enabled),
         conflict_key=descriptor.original_command,
         resolution_strategy="manual_rename",
         note=None,

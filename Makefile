@@ -2,10 +2,10 @@
 	build build-all build-backend build-dashboard build-docs sync-webui-dist dev run run-backend run-dashboard \
 	stop stop-backend stop-dashboard stop-perf clean status perf docs napcat-schema-ob11-event napcat-schema-ob11-event-normalized napcat-models-ob11-event napcat-models-ob11-event-src napcat-codegen napcat-test napcat-check quality quality-report \
 	quality-all quality-sync quality-pyright quality-bandit quality-audit quality-web-audit quality-complexity quality-semgrep quality-vulture quality-radon-cc quality-radon-mi \
-	quality-report-all quality-report-pyright quality-report-bandit quality-report-audit quality-report-radon-cc quality-report-radon-mi quality-report-ruff \
+	quality-report-all quality-report-pyright quality-report-bandit quality-report-audit quality-report-radon-cc quality-report-radon-mi quality-report-ruff quality-report-dup \
 	check check-all check-all-platforms format format-all test test-all test-blocking \
-	check-py check-py-all check-py-format check-py-lint \
-	check-web check-web-all check-web-build check-web-eslint check-web-smoke check-web-prettier check-web-i18n \
+	check-py check-py-all check-py-format check-py-lint check-py-dup \
+	check-web check-web-all check-web-build check-web-eslint check-web-knip check-web-dup check-web-dup-report check-web-smoke check-web-prettier check-web-i18n \
 	check-data check-md check-md-all check-md-prettier check-md-markdownlint check-toml check-toml-all check-toml-format check-toml-lint check-yaml check-yaml-all check-yaml-prettier check-yaml-lint \
 	check-shell check-shell-all check-shell-shfmt check-shell-shellcheck check-ps check-docker check-workflow check-archify check-dashboard-ui \
 	format-py format-web format-data format-md format-toml format-yaml format-shell format-ps format-eol
@@ -32,10 +32,10 @@ PRETTIER := $(ROOT_NODE_BIN)/prettier
 TAPLO := $(ROOT_NODE_BIN)/taplo
 PYTHON ?= uv run python
 QUALITY_TYPE_TARGETS := astrbot
-QUALITY_SECURITY_TARGETS := astrbot
+QUALITY_SECURITY_TARGETS := astrbot scripts
 QUALITY_TARGETS := quality-pyright quality-bandit quality-audit quality-web-audit quality-complexity quality-semgrep quality-vulture
-QUALITY_REPORT_TARGETS := quality-report-pyright quality-report-bandit quality-report-audit quality-report-radon-cc quality-report-radon-mi quality-report-ruff
-CHECK_PY_TARGETS := check-py-format check-py-lint
+QUALITY_REPORT_TARGETS := quality-report-pyright quality-report-bandit quality-report-audit quality-report-radon-cc quality-report-radon-mi quality-report-ruff quality-report-dup
+CHECK_PY_TARGETS := check-py-format check-py-lint check-py-dup
 CHECK_WEB_TARGETS := check-web-build check-web-eslint check-web-knip check-web-dup check-web-smoke check-web-prettier check-web-i18n
 CHECK_MD_TARGETS := check-md-prettier check-md-markdownlint
 CHECK_TOML_TARGETS := check-toml-format check-toml-lint
@@ -274,7 +274,7 @@ quality-report-pyright: quality-sync
 	uv run pyright
 
 quality-report-bandit: quality-sync
-	PYTHONIOENCODING=utf-8 uv run bandit -l -ii -r astrbot -c pyproject.toml
+	PYTHONIOENCODING=utf-8 uv run bandit -l -ii -r $(QUALITY_SECURITY_TARGETS) -c pyproject.toml
 
 quality-report-audit: quality-sync
 	uv run pip-audit --skip-editable $(PIP_AUDIT_IGNORE)
@@ -289,6 +289,13 @@ quality-report-radon-mi: quality-sync
 # --statistics to list locations instead of per-rule counts.
 quality-report-ruff: quality-sync
 	uv run ruff check --exit-zero --statistics --select SIM,TRY,B,PERF astrbot
+
+# Advisory Python duplication and AST-similarity report. The blocking
+# check-py-dup target only enforces the exact-clone budget from .jscpd.json.
+quality-report-dup:
+	@echo "==> [py] jscpd similarity report (advisory)"
+	$(ROOT_NODE_BIN)/jscpd astrbot \
+		--similarity=0.9 --min-nodes 20 --threshold 100
 
 # Swallow extra args (branch/base) so make doesn't treat them as targets
 %:
@@ -346,6 +353,10 @@ check-py-lint:
 	@echo "==> [py] ruff check"
 	uv run ruff check .
 
+check-py-dup:
+	@echo "==> [py] jscpd"
+	$(ROOT_NODE_BIN)/jscpd astrbot
+
 format-py:
 	@echo "==> [py] ruff format + ruff check --fix"
 	uv run ruff format .
@@ -372,6 +383,10 @@ check-web-knip:
 check-web-dup:
 	@echo "==> [web] jscpd"
 	cd $(DASHBOARD_DIR) && $(PNPM) exec jscpd src
+
+check-web-dup-report:
+	@echo "==> [web] jscpd similarity report (advisory)"
+	cd $(DASHBOARD_DIR) && $(PNPM) run dup:report
 
 # Advisory only: reports the smell rules with a large existing backlog
 # (cognitive complexity, dependency cycles, ...) without failing the gate.

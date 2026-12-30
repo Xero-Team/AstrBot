@@ -97,10 +97,7 @@ def canonical_url(url: str) -> str:
     port = parts.port
     drop_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
     host = f"[{hostname}]" if ":" in hostname else hostname
-    if port is None or drop_port:
-        netloc = host
-    else:
-        netloc = f"{host}:{port}"
+    netloc = host if port is None or drop_port else f"{host}:{port}"
     path = parts.path if parts.path else "/"
     query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
     canonical = urlunsplit((scheme, netloc, path, query, ""))

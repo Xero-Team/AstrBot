@@ -324,7 +324,7 @@ class PromptManager:
 
         # 构建树形结构
         root_folders = []
-        for folder_id, folder_data in folder_map.items():
+        for folder_data in folder_map.values():
             parent_id = folder_data["parent_id"]
             if parent_id is None:
                 root_folders.append(folder_data)

@@ -405,9 +405,7 @@ class AppearanceService:
             return False
         if width <= 0 or height <= 0 or size_bytes < 0:
             return False
-        if not self._thumbnail_path(wallpaper_id).is_file():
-            return False
-        return True
+        return self._thumbnail_path(wallpaper_id).is_file()
 
     def _migrate_asset(
         self,

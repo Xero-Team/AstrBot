@@ -69,7 +69,10 @@ class UmopConfigRouter:
         if p1_ls is None or p2_ls is None:
             return False  # 非法格式
 
-        return all(p == "" or fnmatch.fnmatchcase(t, p) for p, t in zip(p1_ls, p2_ls))
+        return all(
+            p == "" or fnmatch.fnmatchcase(t, p)
+            for p, t in zip(p1_ls, p2_ls, strict=True)
+        )
 
     @staticmethod
     def _segment_priority(segment: str) -> tuple[int, int]:

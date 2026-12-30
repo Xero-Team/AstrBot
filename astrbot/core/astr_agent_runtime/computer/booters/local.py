@@ -517,7 +517,10 @@ class LocalShellComponent(ShellComponent):
                         spec,
                         self.proxy_provider,
                     )
-                output_file = tempfile.TemporaryFile(mode="w+b", dir=output_dir)
+                # The managed session owns this handle until it is disposed.
+                output_file = tempfile.TemporaryFile(  # noqa: SIM115
+                    mode="w+b", dir=output_dir
+                )
                 if spec is not None:
                     process = await create_process_sandbox().spawn_shell(
                         command,
@@ -588,27 +591,24 @@ class LocalShellComponent(ShellComponent):
                 if process.stdout is None:
                     return
                 output_size = 0
-                try:
-                    while chunk := await process.stdout.read(8192):
-                        remaining = self.max_output_bytes - output_size
-                        if remaining <= 0:
-                            session.output_limited = True
-                            await self._terminate_process(session)
-                            return
-                        if len(chunk) > remaining:
-                            chunk = chunk[:remaining]
-                            session.output_limited = True
-                        with output_lock:
-                            output_file.seek(0, os.SEEK_END)
-                            output_file.write(chunk)
-                            output_file.flush()
-                        output_size += len(chunk)
-                        output_event.set()
-                        if session.output_limited:
-                            await self._terminate_process(session)
-                            return
-                except asyncio.CancelledError:
-                    raise
+                while chunk := await process.stdout.read(8192):
+                    remaining = self.max_output_bytes - output_size
+                    if remaining <= 0:
+                        session.output_limited = True
+                        await self._terminate_process(session)
+                        return
+                    if len(chunk) > remaining:
+                        chunk = chunk[:remaining]
+                        session.output_limited = True
+                    with output_lock:
+                        output_file.seek(0, os.SEEK_END)
+                        output_file.write(chunk)
+                        output_file.flush()
+                    output_size += len(chunk)
+                    output_event.set()
+                    if session.output_limited:
+                        await self._terminate_process(session)
+                        return
 
             reader_task = asyncio.create_task(
                 capture_output(), name=f"shell-reader-{session_id}"
@@ -892,25 +892,20 @@ class LocalShellComponent(ShellComponent):
         session: _LocalShellSession,
         timeout: int,  # noqa: ASYNC109
     ) -> None:
-        try:
-            while not session.wait_task.done() or self._active_descendants(session):
-                remaining = timeout - (time.monotonic() - session.last_activity)
-                if remaining <= 0:
-                    session.timed_out = True
-                    await self._terminate_process(session)
-                    return
-                if not session.wait_task.done():
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.shield(session.wait_task), remaining
-                        )
-                    except TimeoutError:
-                        continue
-                else:
-                    # The Shell exited but a descendant still owns the tree.
-                    await asyncio.sleep(min(0.05, remaining))
-        except asyncio.CancelledError:
-            raise
+        while not session.wait_task.done() or self._active_descendants(session):
+            remaining = timeout - (time.monotonic() - session.last_activity)
+            if remaining <= 0:
+                session.timed_out = True
+                await self._terminate_process(session)
+                return
+            if not session.wait_task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(session.wait_task), remaining)
+                except TimeoutError:
+                    continue
+            else:
+                # The Shell exited but a descendant still owns the tree.
+                await asyncio.sleep(min(0.05, remaining))
 
     async def _owned_sessions(
         self, owner_id: str, runtime_id: str, sender_id: str
@@ -1415,16 +1410,17 @@ class LocalFileSystemComponent(FileSystemComponent):
     ) -> dict[str, Any]:
         def _run() -> dict[str, Any]:
             abs_path = os.path.abspath(path)
-            if file_descriptor is None:
-                file_obj = open(abs_path, encoding=encoding)
-            else:
-                file_obj = os.fdopen(
+            with (
+                open(abs_path, encoding=encoding)
+                if file_descriptor is None
+                else os.fdopen(
                     os.dup(file_descriptor),
                     mode="r+",
                     encoding=encoding,
                 )
-                file_obj.seek(0)
-            with file_obj as f:
+            ) as f:
+                if file_descriptor is not None:
+                    f.seek(0)
                 content = f.read()
                 occurrences = content.count(old_string)
                 if occurrences == 0:
@@ -1470,19 +1466,21 @@ class LocalFileSystemComponent(FileSystemComponent):
             abs_path = os.path.abspath(path)
             if file_descriptor is None:
                 os.makedirs(os.path.dirname(abs_path), exist_ok=True)
-                file_obj = open(abs_path, mode, encoding=encoding)
-            else:
-                file_obj = os.fdopen(
+            with (
+                open(abs_path, mode, encoding=encoding)
+                if file_descriptor is None
+                else os.fdopen(
                     os.dup(file_descriptor),
                     mode=mode,
                     encoding=encoding,
                 )
-                if mode == "w":
-                    file_obj.seek(0)
-                    file_obj.truncate()
-                elif mode == "a":
-                    file_obj.seek(0, os.SEEK_END)
-            with file_obj as f:
+            ) as f:
+                if file_descriptor is not None:
+                    if mode == "w":
+                        f.seek(0)
+                        f.truncate()
+                    elif mode == "a":
+                        f.seek(0, os.SEEK_END)
                 f.write(content)
             return {"success": True, "path": abs_path}
 

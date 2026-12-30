@@ -1179,7 +1179,7 @@ def cross_validate(meta: Any, units: Any, records: Any) -> list[str]:
         if isinstance(record, dict) and isinstance(record.get("fingerprint"), str)
     }
     unit_fingerprints: set[str] = set()
-    for index, unit in enumerate(units):
+    for unit in units:
         if not isinstance(unit, dict):
             continue
         fingerprints = unit.get("result_fingerprints")

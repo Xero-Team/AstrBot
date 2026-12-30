@@ -385,7 +385,7 @@ class ProviderCommands:
             check_results = [None for _ in providers]
 
         display_data = []
-        for provider, reachable in zip(providers, check_results):
+        for provider, reachable in zip(providers, check_results, strict=True):
             meta = provider.meta()
             id_ = meta.id
             error_code = None
@@ -409,10 +409,7 @@ class ProviderCommands:
             else:
                 reachable_flag = reachable if isinstance(reachable, bool) else None
 
-            if provider_type == "llm":
-                info = f"{id_} ({meta.model})"
-            else:
-                info = f"{id_}"
+            info = f"{id_} ({meta.model})" if provider_type == "llm" else f"{id_}"
 
             display_data.append(
                 {

@@ -139,10 +139,7 @@ def write_outputs(outputs: dict[str, Any]) -> None:
     path = os.environ.get("GITHUB_OUTPUT")
     lines = []
     for key, value in outputs.items():
-        if isinstance(value, bool):
-            text = "true" if value else "false"
-        else:
-            text = str(value)
+        text = ("true" if value else "false") if isinstance(value, bool) else str(value)
         lines.append(f"{key}={text}")
     for line in lines:
         print(line)

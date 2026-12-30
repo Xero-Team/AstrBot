@@ -104,7 +104,7 @@ def build_replay_origin(
     return f"v1:{digest}"
 
 
-class AbstractProvider(abc.ABC):
+class AbstractProvider(abc.ABC):  # noqa: B024 - subclasses declare abstract methods
     """Provider Abstract Class"""
 
     def __init__(self, provider_config: dict) -> None:

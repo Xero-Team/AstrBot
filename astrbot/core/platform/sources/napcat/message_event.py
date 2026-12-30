@@ -50,9 +50,7 @@ class NapCatMessageEvent(AstrMessageEvent):
             return False
         if self.get_extra("onebot_notice_type") != notice_type:
             return False
-        if sub_type is not None and self.get_extra("onebot_sub_type") != sub_type:
-            return False
-        return True
+        return sub_type is None or self.get_extra("onebot_sub_type") == sub_type
 
     def get_recall_info(self) -> dict[str, object] | None:
         notice_type = self.get_extra("onebot_notice_type")

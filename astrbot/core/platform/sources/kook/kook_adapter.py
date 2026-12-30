@@ -370,10 +370,7 @@ class KookPlatformAdapter(Platform):
                         ).strip()
                     break
         if not components:
-            if message_str:
-                components = [Plain(text=message_str)]
-            else:
-                components = []
+            components = [Plain(text=message_str)] if message_str else []
 
         return components, message_str
 

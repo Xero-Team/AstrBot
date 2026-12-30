@@ -259,9 +259,21 @@ codes.
 runs the full checkout configuration. `C90` is selected in the project Ruff
 configuration with `max-complexity = 30`, so `check-py-lint` and
 `quality-complexity` enforce the same threshold. `quality-radon-cc`,
-`quality-radon-mi`, and `quality-report-ruff` are advisory reports: radon has no
-failing threshold here, and the Ruff `SIM`/`TRY`/`B`/`PERF` backlogs are counted
-instead of gated.
+`quality-radon-mi`, `quality-report-ruff`, and `quality-report-dup` are advisory
+reports: radon has no failing threshold here, and the remaining Ruff
+`SIM`/`TRY`/`B`/`PERF` backlogs are counted instead of gated. Selected
+low-backlog rules from those families are promoted individually in
+`pyproject.toml`; do not select entire families because `TRY003` and `B008`
+retain large intentional backlogs. `quality-bandit` scans `astrbot` and `scripts`
+at medium severity and above, while `quality-report-bandit` includes low-severity
+findings as advisory data.
+
+`check-py-dup` runs root `jscpd` (installed by `make bootstrap` from root
+`package.json`) against `.jscpd.json` to enforce the Python exact-clone budget
+and reject empty scans. Dashboard `check-web-dup` uses `dashboard/.jscpd.json`
+with the same budget and `failOnEmpty` contract. Advisory similarity reports are
+`make quality-report-dup` for Python and `make check-web-dup-report` for the
+Dashboard.
 
 `quality-semgrep` runs the repository rule pack that also belongs to the
 `semgrep-project-review` skill, `quality-vulture` runs the dead-code scan, and

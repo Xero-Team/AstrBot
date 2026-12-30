@@ -48,7 +48,7 @@ async def initialize_astrbot(
         "temp": astrbot_root / "data" / "temp",
     }
 
-    for name, path in paths.items():
+    for path in paths.values():
         existed = path.exists()
         path.mkdir(parents=True, exist_ok=True)
         click.echo(f"{'Directory exists' if existed else 'Created'}: {path}")

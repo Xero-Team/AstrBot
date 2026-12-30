@@ -688,7 +688,7 @@ class SatoriPlatformAdapter(Platform):
                 elements.append(Plain(text=content))
         except Exception as e:
             logger.error(f"解析 Satori 元素时发生未知错误: {e}")
-            raise e
+            raise
 
         # 如果没有解析到任何元素，将整个内容当作纯文本
         if not elements and content.strip():

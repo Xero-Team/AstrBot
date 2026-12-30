@@ -41,7 +41,8 @@ def _upload(
         image = Image.new("RGB", size, color)
         payload = BytesIO()
         image.save(payload, format)
-    source = SpooledTemporaryFile()
+    # The returned UploadFile owns the spooled file.
+    source = SpooledTemporaryFile()  # noqa: SIM115
     source.write(payload.getvalue())
     source.seek(0)
     return UploadFile(
@@ -141,14 +142,14 @@ async def test_delete_clears_existing_selection(tmp_path):
 
 @pytest.mark.asyncio
 async def test_rejects_non_images(tmp_path):
-    source = SpooledTemporaryFile()
-    source.write(b"not an image")
-    source.seek(0)
-    upload = UploadFile(file=source, filename="not-an-image.txt")
-    service = AppearanceService(tmp_path)
+    with SpooledTemporaryFile() as source:
+        source.write(b"not an image")
+        source.seek(0)
+        upload = UploadFile(file=source, filename="not-an-image.txt")
+        service = AppearanceService(tmp_path)
 
-    with pytest.raises(AppearanceServiceError, match="Unsupported wallpaper image"):
-        await service.save_wallpaper(upload, "landscape")
+        with pytest.raises(AppearanceServiceError, match="Unsupported wallpaper image"):
+            await service.save_wallpaper(upload, "landscape")
 
 
 @pytest.mark.asyncio

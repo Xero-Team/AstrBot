@@ -362,7 +362,7 @@ class WeixinOfficialAccountServer:
         )
         if done:
             try:
-                cached = state.get("cached_xml", None)
+                cached = state.get("cached_xml")
                 # Send one cached reply per callback and keep the finished
                 # state so a WeChat retry with the same MsgId is a no-op.
                 if cached and len(cached) > 0:

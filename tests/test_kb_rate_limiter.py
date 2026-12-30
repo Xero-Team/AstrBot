@@ -27,7 +27,7 @@ async def test_concurrent_waiters_keep_the_configured_interval(event_loop_stall)
     await asyncio.gather(*tasks)
 
     times.sort()
-    gaps = [b - a for a, b in zip(times, times[1:])]
+    gaps = [b - a for a, b in zip(times, times[1:], strict=False)]
     assert len(gaps) == 5
     # Every pair of consecutive calls must be at least the interval apart
     # (small tolerance for timer granularity).

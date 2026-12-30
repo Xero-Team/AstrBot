@@ -232,10 +232,7 @@ class LarkWebhookServer:
         # 验证 token
         if self.verification_token:
             header = event_data.get("header", {})
-            if header:
-                token = header.get("token", "")
-            else:
-                token = event_data.get("token", "")
+            token = header.get("token", "") if header else event_data.get("token", "")
             if not hmac.compare_digest(
                 str(token).encode("utf-8"),
                 str(self.verification_token).encode("utf-8"),

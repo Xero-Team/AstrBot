@@ -261,7 +261,7 @@ async def test_webchat_step_up_http_chat_pipeline_context_matches_authorization(
 
     authorization = core_lifecycle_td.runtime.services.authorization
     subject = event.get_extra("auth_subject")
-    for action, token in tokens.items():
+    for action in tokens:
         decision = await authorization.authorize(
             subject,
             action,

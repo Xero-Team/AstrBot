@@ -213,14 +213,11 @@ class RespondStage(Stage):
         if self.only_llm_result and not result.is_model_result():
             return False
 
-        if event.get_platform_name() in [
+        return event.get_platform_name() not in {
             "qq_official_webhook",
             "weixin_official_account",
             "dingtalk",
-        ]:
-            return False
-
-        return True
+        }
 
     def _extract_comp(
         self,

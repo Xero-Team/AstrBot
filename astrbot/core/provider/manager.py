@@ -726,7 +726,7 @@ class ProviderManager:
     async def update_provider(self, origin_provider_id: str, new_config: dict) -> None:
         """Update provider config and reload the instance. Config will be saved after update."""
         async with self.resource_lock:
-            npid = new_config.get("id", None)
+            npid = new_config.get("id")
             if not npid:
                 raise ValueError("New provider config must have an 'id' field")
             config = self.acm.default_conf
@@ -755,7 +755,7 @@ class ProviderManager:
     async def create_provider(self, new_config: dict) -> None:
         """Add new provider config and load the instance. Config will be saved after addition."""
         async with self.resource_lock:
-            npid = new_config.get("id", None)
+            npid = new_config.get("id")
             if not npid:
                 raise ValueError("New provider config must have an 'id' field")
             config = self.acm.default_conf

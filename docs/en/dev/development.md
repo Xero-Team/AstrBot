@@ -121,13 +121,17 @@ cd dashboard
 pnpm run lint:check   # ESLint (typescript-eslint, vue, sonarjs) - blocking
 pnpm run knip         # dead code, unused exports, zombie dependencies
 pnpm run dup          # jscpd copy-paste detection (threshold in .jscpd.json)
+pnpm run dup:report   # advisory: stricter similarity and renamed clones
 pnpm run lint:report  # advisory: cognitive complexity, dependency cycles
 ```
 
 `make check-web` runs `check-web-eslint`, `check-web-knip`, and `check-web-dup`
-alongside the build, smoke, prettier, and i18n checks. Rules that still carry a
-large existing backlog (cognitive complexity, `import-x/no-cycle`, and other
-SonarJS advisories) live in `eslint.report.config.mjs` and do not fail the gate.
+alongside the build, smoke, prettier, and i18n checks. `dashboard/.jscpd.json`
+sets the blocking clone budget with `failOnEmpty`; `make check-web-dup-report`
+(or `pnpm run dup:report`) runs the stricter advisory report. Rules that still
+carry a large existing backlog (cognitive complexity, `import-x/no-cycle`, and
+other SonarJS advisories) live in `eslint.report.config.mjs` and do not fail the
+gate.
 
 ## Formatting, Checks, and Quality Gates
 
@@ -146,6 +150,8 @@ make pr-test-full
 `make quality` runs Dashboard `pnpm audit --audit-level=low` with `--ignore-registry-errors`. A registry timeout or non-200 response does not fail that target; a successful advisory response still fails on low-or-higher vulnerabilities.
 
 `make check` also runs `check-workflow`, which lints `.github/workflows/` with `actionlint` and `zizmor`; `.github/zizmor.yml` lists the only allowed ignores with their justification. `make quality` includes `quality-semgrep`, which scans `astrbot` and `scripts` with the repository Semgrep rule pack, and `quality-vulture`, which reports dead code. These CLIs run through `uvx` at pinned versions, so no separate install is required; the first run downloads them when the uvx cache is empty.
+
+`make check` runs `check-py-dup`, which uses root `jscpd` (installed by `make bootstrap` from root `package.json`) and `.jscpd.json` to enforce the Python exact-clone budget and reject empty scans; Dashboard `check-web-dup` uses `dashboard/.jscpd.json` with the same budget and `failOnEmpty` contract. Advisory similarity reports are `make quality-report-dup` for Python and `make check-web-dup-report` for the Dashboard. `quality-bandit` scans `astrbot` and `scripts` at medium severity and above, while `quality-report-bandit` includes low severity as advisory. Selected low-backlog Ruff `SIM`/`TRY`/`B`/`PERF` rules are enabled individually in `check-py-lint`; the remaining backlogs stay advisory in `quality-report-ruff`.
 
 `make check` does not run writing formatters, but it is not filesystem read-only: the Dashboard build writes `dashboard/dist/` and may regenerate the tracked MDI subset assets.
 

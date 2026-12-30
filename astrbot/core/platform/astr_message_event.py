@@ -1,4 +1,3 @@
-import abc
 import asyncio
 import copy
 import os
@@ -123,7 +122,7 @@ def event_context(
             current_message_event.reset(event_token)
 
 
-class AstrMessageEvent(abc.ABC):
+class AstrMessageEvent:
     requires_empty_completion = False
     requires_stream_break_on_tool_start = False
 

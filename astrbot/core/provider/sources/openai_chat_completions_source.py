@@ -317,11 +317,9 @@ class ProviderOpenAIChatCompletions(Provider):
         text_sources.extend(map(str, self._extract_error_text_candidates(error)))
 
         error_text = " ".join(text.lower() for text in text_sources if text)
-        if "invalid_attachment" in error_text:
-            return True
-        if "download attachment" in error_text and "404" in error_text:
-            return True
-        return False
+        return "invalid_attachment" in error_text or (
+            "download attachment" in error_text and "404" in error_text
+        )
 
     async def _image_ref_to_data_url(
         self,

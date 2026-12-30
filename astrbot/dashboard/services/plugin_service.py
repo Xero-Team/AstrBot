@@ -1731,7 +1731,7 @@ class PluginService:
         if not repo_url:
             raise PluginServiceError("缺少插件仓库地址")
 
-        proxy: str | None = payload.get("proxy", None)
+        proxy: str | None = payload.get("proxy")
         if proxy:
             proxy = proxy.removesuffix("/")
         try:
@@ -1933,7 +1933,7 @@ class PluginService:
             *(_update_one(name) for name in plugin_names),
             return_exceptions=True,
         )
-        for name, result in zip(plugin_names, raw_results):
+        for name, result in zip(plugin_names, raw_results, strict=True):
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException):

@@ -447,7 +447,6 @@ class AiocqhttpAdapter(Platform):
                 file_name: str = file_name,
                 is_group_message: bool = (abm.type == MessageType.GROUP_MESSAGE),
                 group_id: int | str | None = event.get("group_id"),
-                routing_params: dict[str, object] = dict(routing_params),
             ) -> tuple[str | None, str | None]:
                 ret = None
                 if is_group_message and group_id is not None:

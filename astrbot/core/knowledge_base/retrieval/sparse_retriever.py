@@ -226,7 +226,7 @@ class SparseRetriever:
                     content=chunks[index]["text"],
                     score=float(score),
                 )
-                for index, score in zip(matching_indices, scores)
+                for index, score in zip(matching_indices, scores, strict=True)
             ]
             kb_results.sort(key=lambda item: item.score, reverse=True)
             kb_results = kb_results[:top_k_sparse]

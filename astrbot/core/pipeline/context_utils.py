@@ -64,9 +64,9 @@ async def call_handler(
             if not _has_yielded:
                 # 如果这个异步生成器没有执行到 yield 分支
                 yield
-        except Exception as e:
+        except Exception:
             logger.error(f"Previous Error: {trace_}")
-            raise e
+            raise
     elif inspect.iscoroutine(ready_to_call):
         # 如果只是一个协程, 直接执行
         ret = await ready_to_call

@@ -41,8 +41,7 @@ class ProviderOpenCodeGoChat(OpenCodeGoSessionMixin, ProviderOpenAIChatCompletio
         headers = {
             str(key): str(value) for key, value in (self.custom_headers or {}).items()
         }
-        for key, value in (self._request_extra_headers() or {}).items():
-            headers[key] = value
+        headers.update(self._request_extra_headers() or {})
         api_key = next(
             (
                 key.strip()

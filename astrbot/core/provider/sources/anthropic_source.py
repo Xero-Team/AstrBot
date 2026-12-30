@@ -1083,19 +1083,15 @@ class ProviderAnthropic(Provider):
                 else system_prompt
             )
 
-        llm_response = None
-        try:
-            query_kwargs = {}
-            if conversation_id:
-                query_kwargs["conversation_id"] = conversation_id
-            llm_response = await self._query(
-                payloads,
-                func_tool,
-                request_max_retries=request_max_retries,
-                **query_kwargs,
-            )
-        except Exception as e:
-            raise e
+        query_kwargs = {}
+        if conversation_id:
+            query_kwargs["conversation_id"] = conversation_id
+        llm_response = await self._query(
+            payloads,
+            func_tool,
+            request_max_retries=request_max_retries,
+            **query_kwargs,
+        )
 
         return llm_response
 

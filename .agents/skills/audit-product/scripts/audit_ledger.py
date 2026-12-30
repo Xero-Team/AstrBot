@@ -583,22 +583,26 @@ def cmd_add_finding(args: argparse.Namespace) -> int:
         "status": args.status,
         "sensitive": bool(args.sensitive),
     }
-    for key, value in (
-        ("cwe", args.cwe),
-        ("asvs", args.asvs),
-        ("iso25010", args.iso25010),
-        ("standard", args.standard),
-        ("standard_clause", args.standard_clause),
-        ("impact", args.impact),
-        ("recommendation", args.recommendation),
-        ("supersedes", args.supersedes),
-        ("contract_verdict", args.contract_verdict),
-        ("boundary", args.boundary),
-        ("ux_smell", args.ux_smell),
-        ("ai_ux", args.ai_ux),
-    ):
-        if value:
-            event[key] = value
+    event.update(
+        {
+            key: value
+            for key, value in (
+                ("cwe", args.cwe),
+                ("asvs", args.asvs),
+                ("iso25010", args.iso25010),
+                ("standard", args.standard),
+                ("standard_clause", args.standard_clause),
+                ("impact", args.impact),
+                ("recommendation", args.recommendation),
+                ("supersedes", args.supersedes),
+                ("contract_verdict", args.contract_verdict),
+                ("boundary", args.boundary),
+                ("ux_smell", args.ux_smell),
+                ("ai_ux", args.ai_ux),
+            )
+            if value
+        }
+    )
     if args.stride:
         event["stride"] = args.stride
     if related:

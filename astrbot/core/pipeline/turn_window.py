@@ -209,10 +209,7 @@ class TurnWindowManager:
                 self._arm_flush(window)
 
     async def _resume_typing_after_guard(self, typing_key: str) -> None:
-        try:
-            await asyncio.sleep(self.max_typing_wait)
-        except asyncio.CancelledError:
-            raise
+        await asyncio.sleep(self.max_typing_wait)
         self.resume_typing(typing_key)
 
     def discard_all(self, reason: str) -> None:
@@ -248,10 +245,7 @@ class TurnWindowManager:
         )
 
     async def _flush_after(self, key: str, delay: float) -> None:
-        try:
-            await asyncio.sleep(delay)
-        except asyncio.CancelledError:
-            raise
+        await asyncio.sleep(delay)
         window = self._windows.pop(key, None)
         if window is None or not window.fragments:
             return

@@ -247,14 +247,14 @@ def rewrite_markdown_files(
     for md_file in md_files:
         text = md_file.read_text(encoding="utf-8")
 
-        def md_repl(match: re.Match[str]) -> str:
+        def md_repl(match: re.Match[str], md_file: Path = md_file) -> str:
             raw = match.group(1)
             url = to_url(md_file, raw, is_markdown=True)
             if not url:
                 return match.group(0)
             return match.group(0).replace(raw, url, 1)
 
-        def html_repl(match: re.Match[str]) -> str:
+        def html_repl(match: re.Match[str], md_file: Path = md_file) -> str:
             quote_ch = match.group(1)
             raw = match.group(2)
             url = to_url(md_file, raw, is_markdown=False)

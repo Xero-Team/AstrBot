@@ -87,7 +87,7 @@ class ExecuteShellTool(FunctionTool):
         command: str = kwargs["command"]
         background: bool = kwargs.get("background", False)
         timeout_seconds: int | None = kwargs.get("timeout")
-        env: dict[str, Any] | None = kwargs.get("env", None)
+        env: dict[str, Any] | None = kwargs.get("env")
         yield_time_ms: int = kwargs.get("yield_time_ms", 10_000)
         local_policy, permission_error = await check_local_execution_permission(
             context,
@@ -220,9 +220,9 @@ class ShellSessionTool(FunctionTool):
         **kwargs: Any,
     ) -> ToolExecResult:
         action: str = kwargs["action"]
-        session_id: str | None = kwargs.get("session_id", None)
+        session_id: str | None = kwargs.get("session_id")
         chars: str = kwargs.get("chars", "")
-        cursor: int | None = kwargs.get("cursor", None)
+        cursor: int | None = kwargs.get("cursor")
         yield_time_ms: int = kwargs.get("yield_time_ms", 5_000)
         max_output_chars: int = kwargs.get("max_output_chars", 10_000)
         local_policy, permission_error = await check_local_execution_permission(

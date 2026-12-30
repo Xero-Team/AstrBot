@@ -323,7 +323,9 @@ class DocumentStorage:
 
         async with self.get_session() as session, session.begin():
             documents = []
-            for doc_id, doc_text, metadata in zip(doc_ids, texts, metadatas):
+            for doc_id, doc_text, metadata in zip(
+                doc_ids, texts, metadatas, strict=True
+            ):
                 document = Document(
                     doc_id=doc_id,
                     text=doc_text,
@@ -644,7 +646,7 @@ class DocumentStorage:
                 "rowid": int(doc.id),
                 "search_text": to_fts5_search_text(content, self.stopwords),
             }
-            for doc, content in zip(documents, contents)
+            for doc, content in zip(documents, contents, strict=True)
             if doc.id is not None
         ]
         if not fts_params:

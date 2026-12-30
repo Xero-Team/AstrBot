@@ -62,10 +62,7 @@ class NvidiaEmbeddingProvider(EmbeddingProvider):
         return self.client
 
     def _build_payload(self, text: str | list[str]) -> dict:
-        if isinstance(text, str):
-            input_text = [text]
-        else:
-            input_text = text
+        input_text = [text] if isinstance(text, str) else text
 
         return {
             "input": input_text,

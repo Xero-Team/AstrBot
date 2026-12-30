@@ -27,7 +27,8 @@
     "lint:check": "eslint . --concurrency=auto --max-warnings=0",
     "lint:report": "eslint . --concurrency=auto --config eslint.report.config.mjs",
     "knip": "knip",
-    "dup": "jscpd src"
+    "dup": "jscpd src",
+    "dup:report": "jscpd src --similarity=0.9 --min-nodes 20 --ignore-identifiers=consistent --threshold 100"
   },
   "dependencies": {
     "@guolao/vue-monaco-editor": "1.6.0",

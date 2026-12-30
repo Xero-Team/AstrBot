@@ -63,7 +63,7 @@ def _map_row(
 ) -> dict | None:
     renames = LEGACY_COLUMN_RENAMES.get(table, {})
     mapped: dict = {}
-    for key in row.keys():
+    for key in row:
         new_key = renames.get(key, key)
         if new_key in columns:
             mapped[new_key] = row[key]

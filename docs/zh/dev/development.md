@@ -119,11 +119,14 @@ cd dashboard
 pnpm run lint:check   # ESLint（typescript-eslint、vue、sonarjs）—— 阻塞门禁
 pnpm run knip         # 死代码、未使用导出、僵尸依赖
 pnpm run dup          # jscpd 复制粘贴检测（阈值见 .jscpd.json）
+pnpm run dup:report   # 提示性检查：更严格的相似度与重命名克隆
 pnpm run lint:report  # 提示性检查：认知复杂度、循环依赖
 ```
 
 `make check-web` 除 build、smoke、prettier、i18n 外，还会运行
-`check-web-eslint`、`check-web-knip` 与 `check-web-dup`。历史存量较多的规则
+`check-web-eslint`、`check-web-knip` 与 `check-web-dup`。`dashboard/.jscpd.json`
+用 `failOnEmpty` 约束阻塞门禁的克隆预算；`make check-web-dup-report`
+（或 `pnpm run dup:report`）运行更严格的提示性报告。历史存量较多的规则
 （认知复杂度、`import-x/no-cycle` 以及其他 SonarJS 提示项）位于
 `eslint.report.config.mjs`，不会阻断门禁。
 
@@ -144,6 +147,8 @@ make pr-test-full
 `make quality` 会以 `--ignore-registry-errors` 运行 Dashboard 的 `pnpm audit --audit-level=low`。注册表超时或非 200 响应不会让该目标失败；注册表成功返回公告时，低危及以上漏洞仍会失败。
 
 `make check` 还会运行 `check-workflow`，用 `actionlint` 与 `zizmor` 检查 `.github/workflows/`；`.github/zizmor.yml` 只列出有明确理由的忽略项。`make quality` 包含 `quality-semgrep`（用仓库规则包扫描 `astrbot` 与 `scripts`）与 `quality-vulture`（死代码扫描）。这些 CLI 都通过 `uvx` 以固定版本运行，无需单独安装；uvx 缓存为空时首次运行会下载。
+
+`make check` 会运行 `check-py-dup`：它使用根目录 `jscpd`（由 `make bootstrap` 按根目录 `package.json` 安装）和 `.jscpd.json` 执行 Python 精确克隆预算检查，并拒绝空扫描；Dashboard 的 `check-web-dup` 使用 `dashboard/.jscpd.json` 执行同样的预算与 `failOnEmpty` 约束。提示性相似度报告可通过 `make quality-report-dup`（Python）和 `make check-web-dup-report`（Dashboard）运行。`quality-bandit` 按中危及以上级别扫描 `astrbot` 与 `scripts`，`quality-report-bandit` 额外包含低危项作为提示报告。少量低存量的 Ruff `SIM`/`TRY`/`B`/`PERF` 规则已逐条纳入 `check-py-lint` 门禁；其余存量仍在 `quality-report-ruff` 中作为提示报告。
 
 `make check` 不运行写入式 formatter，但也不保证文件系统只读：Dashboard build 会写入 `dashboard/dist/`，并可能重新生成受跟踪的 MDI 子集资源。
 

@@ -358,9 +358,7 @@ def matches_filter(record: dict[str, Any], args: argparse.Namespace) -> bool:
         return False
     if args.disposition and record.get("disposition") != args.disposition:
         return False
-    if args.status and record.get("status") != args.status:
-        return False
-    return True
+    return not args.status or record.get("status") == args.status
 
 
 def print_human(

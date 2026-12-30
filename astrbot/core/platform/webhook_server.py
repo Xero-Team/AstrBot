@@ -82,10 +82,7 @@ class FastAPIWebhookServer:
         has_params = bool(inspect.signature(view_func).parameters)
 
         async def endpoint(request: Request) -> Any:
-            if has_params:
-                result = view_func(WebhookRequest(request))
-            else:
-                result = view_func()
+            result = view_func(WebhookRequest(request)) if has_params else view_func()
             if inspect.isawaitable(result):
                 result = await result
             return webhook_response_from_result(result)

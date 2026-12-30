@@ -183,9 +183,11 @@ class ToolsService:
                     "name": name,
                     "active": server_config.get("active", True),
                 }
-                for key, value in server_config.items():
-                    if key not in {"active", "headers", "env"}:
-                        server_info[key] = value
+                server_info.update(
+                    (key, value)
+                    for key, value in server_config.items()
+                    if key not in {"active", "headers", "env"}
+                )
                 # Headers and stdio env are write-only. A Dashboard list
                 # response must never disclose an Authorization value or
                 # another deployment secret.
@@ -874,9 +876,9 @@ class ToolsService:
                     server_config[secret_key] = copy.deepcopy(old_config[secret_key])
 
         if only_update_active and isinstance(old_config, dict):
-            for key, value in old_config.items():
-                if key != "active":
-                    server_config[key] = value
+            server_config.update(
+                (key, value) for key, value in old_config.items() if key != "active"
+            )
 
         return only_update_active, server_config
 

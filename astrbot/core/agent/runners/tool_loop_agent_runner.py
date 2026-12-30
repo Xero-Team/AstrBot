@@ -148,6 +148,7 @@ class _LLMFallbackState:
     skipped_for_context: list[tuple[str, int, int]] = field(default_factory=list)
     context_tokens: int | None = None
     succeeded: bool = False
+    stream_emitted: bool = False
 
 
 ToolExecutorResultT = T.TypeVar("ToolExecutorResultT")
@@ -965,7 +966,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         candidate_id,
                     )
                 self.provider = candidate
-                stream_emitted = False
+                state.stream_emitted = False
                 has_visible_stream_output = False
                 try:
                     retrying = AsyncRetrying(
@@ -973,7 +974,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                         retry=retry_if_exception(
                             lambda exc: (
                                 isinstance(exc, EmptyModelOutputError)
-                                and not stream_emitted
+                                and not state.stream_emitted
                             )
                         ),
                         stop=stop_after_attempt(self.EMPTY_OUTPUT_RETRY_ATTEMPTS),
@@ -1005,7 +1006,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                                 )
                                             ):
                                                 has_visible_stream_output = True
-                                                stream_emitted = True
+                                                state.stream_emitted = True
                                             yield resp
                                             continue
 
@@ -1070,7 +1071,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     break
                 except Exception as exc:  # noqa: BLE001
                     self._record_primary_failure(state, candidate_label, exc)
-                    if stream_emitted or has_visible_stream_output:
+                    if state.stream_emitted or has_visible_stream_output:
                         logger.warning(
                             "Chat Model %s stream failed after visible output: %s",
                             candidate_label,
@@ -2578,6 +2579,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             llm_response.tools_call_name,
             llm_response.tools_call_args,
             llm_response.tools_call_ids,
+            strict=True,
         ):
             if self._is_stop_requested():
                 raise AgentStopRequested(

@@ -362,7 +362,11 @@ async def test_poll_weixin_oc_login_once_recovers_from_transport_failures(monkey
         client = AsyncMock()
         client.get_qrcode_status.side_effect = error
         client.close = AsyncMock()
-        monkeypatch.setattr(login_registration, "_client", lambda **kwargs: client)
+        monkeypatch.setattr(
+            login_registration,
+            "_client",
+            lambda _bound_client=client, **kwargs: _bound_client,
+        )
 
         result = await poll_weixin_oc_login_once(
             platform_config={},

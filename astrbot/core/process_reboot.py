@@ -122,4 +122,4 @@ class ProcessRebooter:
             self._exec_reboot(executable, reboot_argv)
         except Exception as e:
             logger.error(f"重启失败（{executable}, {e}），请尝试手动重启。")
-            raise e
+            raise

@@ -146,12 +146,10 @@ class DashscopeAgentRunner(BaseAgentRunner[TContext]):
             bool: 是否有 RAG 选项
 
         """
-        if self.rag_options and (
+        return bool(self.rag_options) and (
             len(self.rag_options.get("pipeline_ids", [])) > 0
             or len(self.rag_options.get("file_ids", [])) > 0
-        ):
-            return True
-        return False
+        )
 
     @override
     async def step(self):

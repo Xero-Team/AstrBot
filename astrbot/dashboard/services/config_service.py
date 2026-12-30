@@ -391,15 +391,16 @@ def sensitive_config_changed(
                 for key, value in posted.items()
             ):
                 return True
-            if missing_is_change and any(
-                _is_sensitive_config_key(str(key))
-                and value not in (None, "", [], {})
-                and (*path, str(key)) not in ignored
-                for key, value in current_map.items()
-                if key not in posted
-            ):
-                return True
-            return False
+            return bool(
+                missing_is_change
+                and any(
+                    _is_sensitive_config_key(str(key))
+                    and value not in (None, "", [], {})
+                    and (*path, str(key)) not in ignored
+                    for key, value in current_map.items()
+                    if key not in posted
+                )
+            )
         if isinstance(posted, list):
             current_list = current if isinstance(current, list) else []
             twins = _stored_twins(posted, current_list)

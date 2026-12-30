@@ -1143,7 +1143,7 @@ async def test_hooks_called_with_max_step(
     max_steps = 2
 
     # 执行步骤
-    async for response in runner.step_until_done(max_steps):
+    async for _ in runner.step_until_done(max_steps):
         pass
 
     # 验证钩子函数被调用
@@ -3559,7 +3559,7 @@ async def test_follow_up_after_stop_not_added_to_context(
     assert runner._pending_follow_ups[0].text == "valid before stop"
 
     # Let the step settle pending input after stop.
-    async for response in runner.step():
+    async for _ in runner.step():
         # The runner should execute tools and then stop
         pass
 

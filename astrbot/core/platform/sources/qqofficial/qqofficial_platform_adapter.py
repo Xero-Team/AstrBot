@@ -185,7 +185,7 @@ def _ensure_group_message_create_parser() -> None:
         def parse_message(self, payload: dict[str, Any]) -> None:
             qq_message = message_cls(
                 self.api,
-                payload.get("id", None),
+                payload.get("id"),
                 payload.get("d", {}),
             )
             if event_name == "group_message_create":
@@ -1018,10 +1018,7 @@ class QQOfficialPlatformAdapter(Platform):
                 )
             )
 
-        if isinstance(message, botpy.message.GroupMessage) or isinstance(
-            message,
-            botpy.message.C2CMessage,
-        ):
+        if isinstance(message, (botpy.message.GroupMessage, botpy.message.C2CMessage)):
             if isinstance(message, botpy.message.GroupMessage):
                 abm.sender = MessageMember(
                     message.author.member_openid,
@@ -1098,10 +1095,7 @@ class QQOfficialPlatformAdapter(Platform):
             )
             abm.message = msg
 
-        elif isinstance(message, botpy.message.Message) or isinstance(
-            message,
-            botpy.message.DirectMessage,
-        ):
+        elif isinstance(message, (botpy.message.Message, botpy.message.DirectMessage)):
             if isinstance(message, botpy.message.Message):
                 mentions = message.mentions or []
                 abm.self_id = str(mentions[0].id) if mentions else "unknown_selfid"

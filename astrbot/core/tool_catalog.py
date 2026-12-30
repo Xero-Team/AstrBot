@@ -586,9 +586,7 @@ def tool_is_surface_stripped(
     elevated = elevated_instance_tool_actions & WEBCHAT_INSTANCE_TOOL_ACTIONS
     if surface in {"im", "webchat_authenticated"}:
         return not blocked <= elevated
-    if surface in SOCIAL_SURFACES:
-        return True
-    return False
+    return surface in SOCIAL_SURFACES
 
 
 def _apply_surface_strip(names: set[str], *, inputs: ToolCatalogInputs) -> set[str]:

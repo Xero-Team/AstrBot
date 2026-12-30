@@ -769,7 +769,8 @@ async def test_exec_managed_skips_blocklist_inside_sandbox(tmp_path, monkeypatch
 @pytest.mark.asyncio
 async def test_poll_session_keeps_a_truncated_tail_until_the_reader_finishes():
     shell = LocalShellComponent()
-    output = tempfile.TemporaryFile(mode="w+b")
+    # The shell session owns the output handle for the test duration.
+    output = tempfile.TemporaryFile(mode="w+b")  # noqa: SIM115
     output.write("中".encode()[:2])
     output.flush()
     output_lock = threading.Lock()

@@ -139,12 +139,16 @@ async def test_nested_command_details_preserve_handler_identity(monkeypatch):
 
     assert len(components) == 1
     assert components[0]["name"] == "admin"
-    for command, child in zip(("first", "second"), components[0]["subcommands"]):
+    for command, child in zip(
+        ("first", "second"), components[0]["subcommands"], strict=True
+    ):
         assert child["handler_full_name"] == f"test_plugin.handle_{command}"
         assert child["handler_name"] == f"handle_{command}"
         assert child["description"] == f"Description for {command}"
 
     group_component = service._build_command_group_component(group)
-    for command, child in zip(("first", "second"), group_component["subcommands"]):
+    for command, child in zip(
+        ("first", "second"), group_component["subcommands"], strict=True
+    ):
         assert child["handler_full_name"] == f"test_plugin.handle_{command}"
         assert child["description"] == f"Description for {command}"

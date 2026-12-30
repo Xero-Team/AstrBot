@@ -219,9 +219,7 @@ def is_totp_enabled(config) -> bool:
     if not isinstance(secret, str) or not secret.strip():
         return False
     recovery_code_hash = totp_config.get("recovery_code_hash", "")
-    if not isinstance(recovery_code_hash, str) or not recovery_code_hash.strip():
-        return False
-    return True
+    return isinstance(recovery_code_hash, str) and bool(recovery_code_hash.strip())
 
 
 def _get_verified_totp_timecode(secret: str, code: str) -> int | None:

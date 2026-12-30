@@ -731,26 +731,26 @@ async def test_mattermost_parse_post_attachments_maps_media_types(tmp_path):
             ["img", "audio", "video", "doc"]
         )
 
-    assert len(components) == 4
-    assert isinstance(components[0], Comp.Image)
-    assert isinstance(components[1], Comp.Record)
-    assert components[1].file == ""
-    assert components[1].url == ""
-    assert isinstance(components[2], Comp.Video)
-    assert isinstance(components[3], Comp.File)
-    assert temp_paths == []
-    client.download_file.assert_not_awaited()
+        assert len(components) == 4
+        assert isinstance(components[0], Comp.Image)
+        assert isinstance(components[1], Comp.Record)
+        assert components[1].file == ""
+        assert components[1].url == ""
+        assert isinstance(components[2], Comp.Video)
+        assert isinstance(components[3], Comp.File)
+        assert temp_paths == []
+        client.download_file.assert_not_awaited()
 
-    image_path = await components[0].convert_to_file_path()
-    record_path = await components[1]._resolve_file_source()
-    video_path = await components[2]._resolve_file_source()
-    file_path = await components[3].get_file()
+        image_path = await components[0].convert_to_file_path()
+        record_path = await components[1]._resolve_file_source()
+        video_path = await components[2]._resolve_file_source()
+        file_path = await components[3].get_file()
 
     assert len(temp_paths) == 4
     assert client.download_file.await_count == 4
     resolved_paths = [image_path, record_path, video_path, file_path]
     expected_names = ["image.png", "voice.ogg", "clip.mp4", "report.pdf"]
-    for temp_path, expected_name in zip(resolved_paths, expected_names):
+    for temp_path, expected_name in zip(resolved_paths, expected_names, strict=True):
         path = Path(temp_path)
         assert path.exists()
         assert path.name.endswith(Path(expected_name).suffix)

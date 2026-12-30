@@ -522,11 +522,7 @@ def _collect_candidate_modules(
     by_name: dict[str, list[importlib_metadata.Distribution]] = {}
     try:
         for distribution in importlib_metadata.distributions(path=[site_packages_path]):
-            distribution_name = (
-                distribution.metadata["Name"]
-                if "Name" in distribution.metadata
-                else None
-            )
+            distribution_name = distribution.metadata.get("Name")
             if not distribution_name:
                 continue
             canonical_name = _canonicalize_distribution_name(distribution_name)

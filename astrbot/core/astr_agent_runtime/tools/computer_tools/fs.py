@@ -305,8 +305,8 @@ class FileReadTool(FunctionTool):
         **kwargs: Any,
     ) -> ToolExecResult:
         path: str = kwargs["path"]
-        offset: int | None = kwargs.get("offset", None)
-        limit: int | None = kwargs.get("limit", None)
+        offset: int | None = kwargs.get("offset")
+        limit: int | None = kwargs.get("limit")
         if permission_error := await check_local_file_permission(context):
             return permission_error
         local_env = is_local_runtime(context)
@@ -753,8 +753,8 @@ class GrepTool(FunctionTool):
         **kwargs: Any,
     ) -> ToolExecResult:
         pattern: str = kwargs["pattern"]
-        path: str | None = kwargs.get("path", None)
-        glob: str | None = kwargs.get("glob", None)
+        path: str | None = kwargs.get("path")
+        glob: str | None = kwargs.get("glob")
         result_limit: int = kwargs.get("result_limit", 100)
         normalized_pattern = pattern.strip()
         if not normalized_pattern:

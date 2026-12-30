@@ -2024,10 +2024,7 @@ class NapCatPlatformAdapter(Platform):
         payload: Mapping[str, object],
     ) -> list[BaseMessageComponent]:
         raw = payload.get("data")
-        if isinstance(raw, Mapping):
-            messages = raw.get("messages")
-        else:
-            messages = raw
+        messages = raw.get("messages") if isinstance(raw, Mapping) else raw
         if not isinstance(messages, list):
             return []
         nodes = await self._convert_forward_content(messages, depth=1)

@@ -148,6 +148,43 @@ class TestLogComputerConfigChanges:
         assert "new-secret" not in logged
 
     @patch("astrbot.dashboard.services.config_service.logger")
+    def test_logs_same_length_shell_filter_replacement_without_contents(
+        self, mock_logger
+    ) -> None:
+        old = {
+            "provider_settings": {
+                "computer_use_local_permissions": {
+                    "member": {
+                        "shell_command_mode": "blocklist",
+                        "shell_command_blocklist": ["rm -rf /"],
+                        "shell_command_allowlist": ["safe-old"],
+                    }
+                }
+            }
+        }
+        new = {
+            "provider_settings": {
+                "computer_use_local_permissions": {
+                    "member": {
+                        "shell_command_mode": "blocklist",
+                        "shell_command_blocklist": ["curl evil.example"],
+                        "shell_command_allowlist": ["safe-new"],
+                    }
+                }
+            }
+        }
+
+        _log_computer_config_changes(old, new)
+
+        logged = str(mock_logger.info.call_args_list)
+        assert "shell_command_blocklist" in logged
+        assert "shell_command_allowlist" in logged
+        assert "rm -rf" not in logged
+        assert "curl evil.example" not in logged
+        assert "safe-old" not in logged
+        assert "safe-new" not in logged
+
+    @patch("astrbot.dashboard.services.config_service.logger")
     def test_logging_sanitizes_untrusted_policy_values(self, mock_logger) -> None:
         old = {"provider_settings": {}}
         new = {

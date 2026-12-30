@@ -787,6 +787,9 @@ _COMPUTER_RUNTIME_LOG_VALUES = {
     "none": "none",
     "local": "local",
 }
+# Shell command lists are logged only as counts, so length equality alone
+# cannot detect same-length replacements.
+_SHELL_LIST_LOG_KEYS = ("shell_command_blocklist", "shell_command_allowlist")
 
 
 def _safe_log_choice(value: object, allowed: dict[str, str]) -> str:
@@ -880,11 +883,18 @@ def _log_computer_config_changes(
     old_permissions = old_permissions if isinstance(old_permissions, dict) else {}
     new_permissions = new_permissions if isinstance(new_permissions, dict) else {}
     for role in ("member", "admin"):
-        old_signature = _local_policy_log_signature(old_permissions.get(role))
-        new_signature = _local_policy_log_signature(new_permissions.get(role))
+        old_policy = old_permissions.get(role)
+        new_policy = new_permissions.get(role)
+        old_signature = _local_policy_log_signature(old_policy)
+        new_signature = _local_policy_log_signature(new_policy)
+        old_policy = old_policy if isinstance(old_policy, dict) else {}
+        new_policy = new_policy if isinstance(new_policy, dict) else {}
         for key, new_value in new_signature.items():
             old_value = old_signature.get(key)
-            if old_value != new_value:
+            if old_value != new_value or (
+                key in _SHELL_LIST_LOG_KEYS
+                and old_policy.get(key) != new_policy.get(key)
+            ):
                 log_info(
                     "[Computer] Config changed: local_permissions.%s.%s %s -> %s",
                     role,

@@ -114,3 +114,49 @@ async def test_revision_four_adds_umo_senders_to_an_existing_store(tmp_path):
         assert "qq:GroupMessage:1" in known
     finally:
         await db.close()
+
+
+async def test_revision_seven_adds_task_files_to_an_existing_store(tmp_path):
+    path = tmp_path / "revision-6.db"
+    engine = create_sqlite_async_engine(str(path))
+    try:
+        await run_migrations(engine, "main", MIGRATIONS[:6])
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql(
+                "ALTER TABLE knowledge_base_tasks DROP COLUMN files"
+            )
+            await conn.exec_driver_sql(
+                "INSERT INTO knowledge_base_tasks (task_id, operation_kind, "
+                "kb_id, status, progress, created_at, updated_at) VALUES "
+                "('legacy', 'upload', 'kb-1', 'completed', '{}', "
+                "'2026-10-01 00:00:00', '2026-10-01 00:00:00')"
+            )
+        assert await run_migrations(engine, "main", MIGRATIONS) == len(MIGRATIONS) - 6
+        async with engine.connect() as conn:
+            columns = await conn.run_sync(
+                lambda sync_conn: {
+                    column["name"]
+                    for column in sa_inspect(sync_conn).get_columns(
+                        "knowledge_base_tasks"
+                    )
+                }
+            )
+        assert "files" in columns
+    finally:
+        await dispose_async_engine(engine, None)
+
+    db = SQLiteDatabase(str(path))
+    try:
+        await db.initialize()
+        legacy = await db.get_knowledge_base_task("legacy")
+        assert legacy is not None and legacy.files is None
+        await db.create_knowledge_base_task(
+            task_id="task-files",
+            operation_kind="upload",
+            kb_id="kb-1",
+            files=["a.md", "b.pdf"],
+        )
+        stored = await db.get_knowledge_base_task("task-files")
+        assert stored is not None and stored.files == ["a.md", "b.pdf"]
+    finally:
+        await db.close()

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from astrbot import logger
 from astrbot.core.agent.llm_types import ProviderRequest
 from astrbot.core.agent.message import TextPart
+from astrbot.core.cron.events import CronMessageEvent
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
 from . import config
@@ -30,6 +31,8 @@ async def _apply_kb(
     config: config.MainAgentBuildConfig,
 ) -> None:
     if not config.kb_agentic_mode:
+        if isinstance(event, CronMessageEvent) and event.source == "cron":
+            return
         if req.prompt is None or not req.prompt.strip():
             return
         try:

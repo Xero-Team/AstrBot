@@ -1385,6 +1385,42 @@ class TestApplyKb:
 
         assert req.system_prompt == "System"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("source", "expect_retrieval"),
+        [("cron", False), ("background_task", True)],
+    )
+    async def test_apply_kb_only_skips_automatic_retrieval_for_cron(
+        self, mock_context, source, expect_retrieval
+    ):
+        """Scheduled-task prompts stay out of automatic retrieval, other wakes do not."""
+        from astrbot.core.cron.events import CronMessageEvent
+        from astrbot.core.platform.message_session import MessageSession
+
+        event = CronMessageEvent(
+            context=MagicMock(),
+            session=MessageSession.from_str("test:FriendMessage:session-1"),
+            message="Summarize the recent conversation",
+            source=source,
+        )
+        req = ProviderRequest(prompt="Summarize the recent conversation")
+        config = ma_config.MainAgentBuildConfig(
+            tool_call_timeout=60, kb_agentic_mode=False
+        )
+
+        with patch(
+            "astrbot.core.astr_agent_runtime.main_agent.knowledge_base.retrieve_knowledge_base",
+            AsyncMock(return_value="KB result"),
+        ) as retrieve:
+            await ma_knowledge_base._apply_kb(event, req, mock_context, config)
+
+        if expect_retrieval:
+            retrieve.assert_awaited_once()
+            assert len(req.extra_user_content_parts) == 1
+        else:
+            retrieve.assert_not_awaited()
+            assert not req.extra_user_content_parts
+
 
 @pytest.mark.asyncio
 async def test_memory_context_is_extra_user_part(

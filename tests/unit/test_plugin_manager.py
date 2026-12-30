@@ -1424,6 +1424,46 @@ async def test_install_plugin_from_file_conflict_keeps_failed_plugins_clean(
 
 
 @pytest.mark.asyncio
+async def test_install_plugin_from_file_rejects_package_without_main_module(
+    plugin_manager_pm: PluginManager,
+    tmp_path: Path,
+):
+    _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+    plugin_name = "missing_main"
+    source_dir = tmp_path / "missing_main_source"
+    source_dir.mkdir()
+    metadata_path = source_dir / "metadata.yaml"
+    metadata_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": plugin_name,
+                "author": "AstrBot Team",
+                "desc": "Missing main module",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    zip_path = tmp_path / "missing_main.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.write(metadata_path, metadata_path.name)
+
+    try:
+        with pytest.raises(
+            Exception,
+            match=f"No entry module found for plugin {plugin_name}",
+        ):
+            await plugin_manager_pm.lifecycle.install_plugin_from_file(str(zip_path))
+        assert (
+            plugin_manager_pm.catalog.runtime_catalogs.plugins.get_by_name(plugin_name)
+            is None
+        )
+        assert plugin_name in plugin_manager_pm.loader._failed_plugins
+    finally:
+        _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
 async def test_install_plugin_from_file_updates_existing_plugin(
     plugin_manager_pm: PluginManager,
     local_updator: Path,
@@ -1565,6 +1605,49 @@ async def test_rescan_expires_only_stale_plugin_discovery_failures(discovery_plu
     assert await pm.lifecycle.load() == (True, None)
     assert pm.loader._failed_plugins == {"unrelated": {"error": "Import failed"}}
     assert "PermissionError" not in pm.loader.failure_info
+
+
+@pytest.mark.asyncio
+async def test_discovery_failure_marker_survives_rollback_snapshot(discovery_plugins):
+    pm, store, errors = discovery_plugins
+    missing = store / "missing_main"
+    missing.mkdir()
+    (missing / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "missing_main",
+                "author": "Test",
+                "desc": "Missing main module",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    errors[missing / "main.py"] = PermissionError
+    assert not (await pm.lifecycle.load())[0]
+    assert isinstance(
+        pm.loader._failed_plugins["missing_main"],
+        loader_module._PluginDiscoveryFailure,
+    )
+
+    errors.clear()
+    snapshot = pm.loader.failed_plugin("missing_main")
+    assert isinstance(snapshot, loader_module._PluginDiscoveryFailure)
+    all_snapshots = pm.loader.failed_plugins()
+    assert isinstance(
+        all_snapshots["missing_main"],
+        loader_module._PluginDiscoveryFailure,
+    )
+    pm.loader.restore_failed_plugin_record("missing_main", snapshot)
+    assert isinstance(
+        pm.loader._failed_plugins["missing_main"],
+        loader_module._PluginDiscoveryFailure,
+    )
+
+    success, error = await pm.lifecycle.reload_failed_plugin("missing_main")
+    assert not success
+    assert error == "No entry module found for plugin missing_main."
+    assert "missing_main" not in pm.loader._failed_plugins
 
 
 @pytest.mark.asyncio

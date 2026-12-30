@@ -125,14 +125,24 @@ class PluginRuntimeLoader:
         """Return the immutable bundled-plugin root used for discovery."""
         return self._reserved_plugin_path
 
+    @staticmethod
+    def _copy_failed_record(info: dict[str, Any]) -> dict[str, Any]:
+        """Copy a failure record while retaining its internal marker type."""
+        if isinstance(info, _PluginDiscoveryFailure):
+            return _PluginDiscoveryFailure(info)
+        return dict(info)
+
     def failed_plugins(self) -> dict[str, dict[str, Any]]:
         """Return an isolated snapshot of failed plugin diagnostics."""
-        return {name: dict(info) for name, info in self._failed_plugins.items()}
+        return {
+            name: self._copy_failed_record(info)
+            for name, info in self._failed_plugins.items()
+        }
 
     def failed_plugin(self, dir_name: str) -> dict[str, Any] | None:
         """Return a snapshot for one failed plugin directory."""
         info = self._failed_plugins.get(dir_name)
-        return dict(info) if info is not None else None
+        return self._copy_failed_record(info) if info is not None else None
 
     @staticmethod
     def get_modules(path: str) -> list[PluginModuleEntry]:
@@ -1059,6 +1069,23 @@ class PluginRuntimeLoader:
             if target_reserved in scan_errors:
                 return False, scan_errors[target_reserved]
 
+        if not full_load and not plugin_modules and not discovery_errors:
+            removed_failure = False
+            if specified_dir_name is not None:
+                record = self._failed_plugins.get(specified_dir_name)
+                if isinstance(record, _PluginDiscoveryFailure):
+                    record_reserved = bool(record.get("reserved", False))
+                    if record_reserved not in scan_errors and (
+                        specified_reserved is None
+                        or specified_reserved == record_reserved
+                    ):
+                        del self._failed_plugins[specified_dir_name]
+                        removed_failure = True
+            if removed_failure:
+                self._rebuild_failed_plugin_info()
+            target = specified_dir_name or specified_module_path
+            return False, f"No entry module found for plugin {target}."
+
         has_load_error = bool(discovery_errors)
         for name, reserved, message, error in discovery_errors:
             logger.error(message)
@@ -1385,5 +1412,5 @@ class PluginRuntimeLoader:
         if record is None:
             self._failed_plugins.pop(dir_name, None)
         else:
-            self._failed_plugins[dir_name] = dict(record)
+            self._failed_plugins[dir_name] = self._copy_failed_record(record)
         self._rebuild_failed_plugin_info()

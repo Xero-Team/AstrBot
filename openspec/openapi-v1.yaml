@@ -3854,10 +3854,10 @@ paths:
       operationId: listKnowledgeTasks
       x-astrbot-scope: kb
       parameters:
-        - $ref: "#/components/parameters/KbId"
+        - $ref: '#/components/parameters/KbId'
       responses:
-        "200":
-          $ref: "#/components/responses/Ok"
+        '200':
+          $ref: '#/components/responses/Ok'
 
   /api/v1/knowledge-bases/tasks/{task_id}:
     get:

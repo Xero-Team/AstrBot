@@ -232,7 +232,9 @@
               })
             "
             :dialog-hint="tm(`shellHints.${list.mode}`)"
-            @update:model-value="updateShellInactiveList(role, list.key, $event)"
+            @update:model-value="
+              updateShellInactiveList(role, list.key, $event)
+            "
           />
         </div>
       </v-alert>

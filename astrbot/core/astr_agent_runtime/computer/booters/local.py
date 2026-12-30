@@ -28,6 +28,7 @@ from astrbot.core.astr_agent_runtime.computer.file_read_utils import (
 from astrbot.core.astr_agent_runtime.computer.local_file_security import read_fd_at
 from astrbot.core.astr_agent_runtime.computer.local_policy import (
     DEFAULT_SHELL_BLOCKLIST,
+    DEFAULT_SHELL_BLOCKLIST_REGEX,
 )
 from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
     SandboxProcess,
@@ -78,6 +79,11 @@ def _is_safe_command(
     cmd = f" {normalized_command} "
     for item in commands:
         pattern = item.lower()
+        default_regex = DEFAULT_SHELL_BLOCKLIST_REGEX.get(pattern)
+        if default_regex is not None:
+            if default_regex.search(normalized_command):
+                return False
+            continue
         if DEFAULT_SHELL_BLOCKLIST.get(pattern, pattern) in cmd:
             return False
     return True
@@ -487,7 +493,12 @@ class LocalShellComponent(ShellComponent):
     ) -> dict[str, Any]:  # noqa: ASYNC109
         """Start a runtime-owned interactive shell session."""
         sandboxed = spec is not None
-        if not sandboxed and not _is_safe_command(command, command_mode, commands):
+        default_blocklist = (
+            command_mode == "blocklist" and tuple(commands) == _DEFAULT_COMMANDS
+        )
+        if not (sandboxed and default_blocklist) and not _is_safe_command(
+            command, command_mode, commands
+        ):
             raise PermissionError("Blocked unsafe shell command.")
         if not 0 <= yield_time_ms <= 300_000:
             raise ValueError("yield_time_ms must be between 0 and 300000")

@@ -42,6 +42,14 @@ _LOCAL_SHELL_PATTERNS = (
 DEFAULT_SHELL_BLOCKLIST: dict[str, str] = {
     item.strip(): item for item in _LOCAL_SHELL_PATTERNS
 }
+# Built-in entries keep the fork's previous regex coverage for command variants
+# such as recursive rm flags and rm.exe while custom entries stay literal.
+_RECURSIVE_RM_REGEX = re.compile(r"(^|[;&|() ])rm(?:\.exe)?\s+-[a-z-]*r[a-z-]*(?:\s|$)")
+DEFAULT_SHELL_BLOCKLIST_REGEX: dict[str, re.Pattern[str]] = {
+    "rm -rf": _RECURSIVE_RM_REGEX,
+    "rm -fr": _RECURSIVE_RM_REGEX,
+    "rm -r": _RECURSIVE_RM_REGEX,
+}
 
 _NETWORK_MODES = frozenset({"off", "allowlist", "unrestricted"})
 _FILESYSTEM_SCOPES = frozenset({"none", "workspace", "host"})

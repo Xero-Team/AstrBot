@@ -741,6 +741,15 @@ async def test_exec_managed_skips_blocklist_inside_sandbox(tmp_path, monkeypatch
 
     monkeypatch.setattr(local_booter, "create_process_sandbox", lambda: FakeSandbox())
     shell = LocalShellComponent()
+    spec = local_booter.SandboxSpec(
+        workspace=tmp_path,
+        policy=LocalSandboxPolicy(
+            allow_execution=True,
+            filesystem_scope="workspace",
+            network=LocalNetworkPolicy(mode="off"),
+            unix_sockets=LocalUnixSocketPolicy(mode="deny"),
+        ),
+    )
     with pytest.raises(PermissionError, match="Blocked unsafe shell command"):
         await shell.exec_managed(
             "rm -rf workspace-file",
@@ -754,15 +763,37 @@ async def test_exec_managed_skips_blocklist_inside_sandbox(tmp_path, monkeypatch
             owner_id="owner",
             cwd=str(tmp_path),
             allowed_root=str(tmp_path),
-            spec=local_booter.SandboxSpec(
-                workspace=tmp_path,
-                policy=LocalSandboxPolicy(
-                    allow_execution=True,
-                    filesystem_scope="workspace",
-                    network=LocalNetworkPolicy(mode="off"),
-                    unix_sockets=LocalUnixSocketPolicy(mode="deny"),
-                ),
-            ),
+            spec=spec,
+        )
+    with pytest.raises(PermissionError, match="Blocked unsafe shell command"):
+        await shell.exec_managed(
+            "echo not-allowed",
+            owner_id="owner",
+            cwd=str(tmp_path),
+            allowed_root=str(tmp_path),
+            spec=spec,
+            command_mode="allowlist",
+            commands=("pwd",),
+        )
+    with pytest.raises(PermissionError, match="Blocked unsafe shell command"):
+        await shell.exec_managed(
+            "echo custom-blocked",
+            owner_id="owner",
+            cwd=str(tmp_path),
+            allowed_root=str(tmp_path),
+            spec=spec,
+            command_mode="blocklist",
+            commands=("echo custom-blocked",),
+        )
+    with pytest.raises(RuntimeError, match="sandbox-reached:echo not-allowed"):
+        await shell.exec_managed(
+            "echo not-allowed",
+            owner_id="owner",
+            cwd=str(tmp_path),
+            allowed_root=str(tmp_path),
+            spec=spec,
+            command_mode="allowlist",
+            commands=("echo not-allowed",),
         )
 
 

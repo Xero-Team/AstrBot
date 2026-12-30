@@ -104,8 +104,17 @@
             <div class="shell-controls">
               <v-select
                 class="shell-select"
-                :model-value="shellFilters[role].mode"
+                :model-value="
+                  shellFilters[role].invalidMode
+                    ? null
+                    : shellFilters[role].mode
+                "
                 :items="shellModes"
+                :placeholder="
+                  shellFilters[role].invalidMode
+                    ? tm('shellModeInvalid')
+                    : undefined
+                "
                 :aria-label="`${tm(`roles.${role}`)} · ${tm('shellCommands')}`"
                 variant="outlined"
                 density="compact"
@@ -113,7 +122,10 @@
                 @update:model-value="updateShellMode(role, $event)"
               />
               <ListConfigItem
-                v-if="shellFilters[role].mode !== 'none'"
+                v-if="
+                  !shellFilters[role].invalidMode &&
+                  shellFilters[role].mode !== 'none'
+                "
                 :key="shellFilters[role].mode"
                 button-only
                 :disabled="!shellFilters[role].entries"
@@ -529,6 +541,7 @@ interface ShellFilterState {
   mode: ShellFilterMode;
   key: ShellListKey;
   invalid: boolean;
+  invalidMode: boolean;
   repairs: Partial<Record<ShellListKey, string[]>>;
   invalidInactiveLists: {
     key: ShellListKey;
@@ -599,6 +612,7 @@ const shellFilters = computed<Record<PermissionRole, ShellFilterState>>(() => {
       allowlist: [],
     };
     const validMode = (shellModeValues as string[]).includes(selected);
+    const invalidMode = !validMode;
     const repairs: Partial<Record<ShellListKey, string[]>> = {};
     const invalidInactiveLists: ShellFilterState['invalidInactiveLists'] = [];
     for (const name of ['blocklist', 'allowlist'] as const) {
@@ -612,7 +626,7 @@ const shellFilters = computed<Record<PermissionRole, ShellFilterState>>(() => {
           )
         : [];
       if (Array.isArray(list) && entries.length === list.length) continue;
-      if (name === selected || (!validMode && name === 'blocklist')) {
+      if (name === selected || (invalidMode && name === 'blocklist')) {
         repairs[key] = listDefaults[name];
       } else {
         invalidInactiveLists.push({
@@ -623,17 +637,23 @@ const shellFilters = computed<Record<PermissionRole, ShellFilterState>>(() => {
       }
     }
     const selectedKey = `shell_command_${selected}` as ShellListKey;
-    const invalid = !validMode || selectedKey in repairs;
-    const mode: ShellFilterMode = invalid
+    const invalid = invalidMode || selectedKey in repairs;
+    const mode: ShellFilterMode = invalidMode
       ? 'blocklist'
       : (selected as ShellFilterMode);
     const key = `shell_command_${mode}` as ShellListKey;
     const activeList = current[key];
+    const savedEntries = Array.isArray(activeList)
+      ? activeList.filter(
+          (item): item is string =>
+            typeof item === 'string' && item.trim().length > 0,
+        )
+      : [];
     let entries: string[];
-    if (invalid) {
-      entries = listDefaults.blocklist;
+    if (invalidMode) {
+      entries = [];
     } else if (Array.isArray(activeList)) {
-      entries = activeList as string[];
+      entries = savedEntries;
     } else if (mode === 'none') {
       entries = [];
     } else {
@@ -643,6 +663,7 @@ const shellFilters = computed<Record<PermissionRole, ShellFilterState>>(() => {
       mode,
       key,
       invalid,
+      invalidMode,
       repairs,
       invalidInactiveLists,
       entries,

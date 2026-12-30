@@ -61,7 +61,7 @@ The local Shell tool also runs with this workspace as its current working direct
 
 `local` mode does not mount remote upload/download or browser automation tools.
 
-Each role has a Shell command filter in the local permission table. **Blocklist** (the default) blocks commands containing any listed pattern as a case-insensitive substring, ignoring repeated whitespace; an empty list blocks nothing. **Allowlist** allows only exact, case-sensitive command lines; an empty list blocks all Shell commands. **Unrestricted** disables filtering. Filter edits apply to commands started after saving without invalidating existing sessions. Invalid saved filter values fail closed. This filter is not a complete security sandbox and should not be treated as one.
+Each role has a Shell command filter in the local permission table. **Blocklist** (the default) blocks commands containing any listed pattern as a case-insensitive substring, ignoring repeated whitespace; an empty list blocks nothing. **Allowlist** allows only exact, case-sensitive command lines; an empty list blocks all Shell commands. **Unrestricted** disables filtering. Filter edits apply to commands started after saving without invalidating existing sessions. Invalid saved filter values fail closed. Commands run inside the OS sandbox skip the built-in default blocklist; custom blocklist entries and allowlists still apply there. This filter is not a complete security sandbox and should not be treated as one.
 
 ### Permission Model
 

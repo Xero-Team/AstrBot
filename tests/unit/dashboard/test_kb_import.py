@@ -371,18 +371,48 @@ async def test_get_upload_progress_reports_processing_completed_and_failed_state
     assert await service.get_upload_progress("task-processing") == {
         "task_id": "task-processing",
         "status": "processing",
+        "kb_id": "kb-1",
         "progress": {"status": "processing", "current": 3, "total": 10},
     }
     assert await service.get_upload_progress("task-completed") == {
         "task_id": "task-completed",
         "status": "completed",
+        "kb_id": "kb-1",
         "result": {"ok": True},
     }
     assert await service.get_upload_progress("task-failed") == {
         "task_id": "task-failed",
         "status": "failed",
+        "kb_id": "kb-1",
         "error": "boom",
     }
+
+
+@pytest.mark.asyncio
+async def test_list_knowledge_base_tasks_route(
+    asgi_client: httpx.AsyncClient,
+    knowledge_base_route_service: KnowledgeBaseService,
+):
+    await knowledge_base_route_service.init_task(
+        "route-task-1",
+        operation_kind="upload",
+        kb_id="route-kb",
+        files=["spec.pdf"],
+    )
+
+    response = await asgi_client.get("/api/v1/knowledge-bases/route-kb/tasks")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["data"]["items"] == [
+        {
+            "task_id": "route-task-1",
+            "status": "pending",
+            "kb_id": "route-kb",
+            "files": ["spec.pdf"],
+        }
+    ]
 
 
 @pytest.mark.asyncio

@@ -558,6 +558,10 @@ class LocalShellComponent(ShellComponent):
                         )
                     else:
                         process_kwargs["start_new_session"] = True
+                        # Shell semantics are the sandbox tool contract here:
+                        # `command` is either sandboxed by `spec` or allowlisted
+                        # by `_is_safe_command` at the top of this method.
+                        # nosemgrep: astrbot-subprocess-shell-true
                         process = await asyncio.create_subprocess_shell(
                             command, **process_kwargs
                         )
@@ -1108,7 +1112,7 @@ class LocalPythonComponent(PythonComponent):
     async def exec(
         self,
         code: str,
-        kernel_id: str | None = None,
+        kernel_id: str | None = None,  # noqa: V107  # PythonComponent protocol
         timeout_seconds: int = 30,
         silent: bool = False,
         cwd: str | None = None,

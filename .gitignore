@@ -90,8 +90,5 @@ venv/
 # Generic logs
 *.log
 
-# pyscn
-.pyscn/
-
 # playwright
 .playwright-mcp/

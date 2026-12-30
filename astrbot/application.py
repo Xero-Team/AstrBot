@@ -14,6 +14,11 @@ from astrbot.core.config.default import VERSION
 from astrbot.core.initial_loader import InitialLoader
 from astrbot.core.log import LogBroker, LogManager
 from astrbot.core.runtime_services import create_runtime_services
+from astrbot.core.utils.archive import (
+    path_lock,
+    replace_dir_with_rollback,
+    staging_dir,
+)
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_config_path,
     get_astrbot_data_path,
@@ -30,7 +35,6 @@ from astrbot.core.utils.io import (
     get_repo_dashboard_dist_path,
     is_dashboard_dist_compatible,
     is_dashboard_version_compatible,
-    remove_dir,
     should_use_bundled_dashboard_dist,
 )
 from astrbot.core.utils.runtime_env import is_packaged_desktop_runtime
@@ -141,8 +145,23 @@ async def resolve_dashboard_assets(webui_dir: str | None = None) -> str | None:
                 VERSION,
             )
             try:
-                remove_dir(str(data_dist_path))
-                shutil.copytree(bundled_dist, data_dist_path)
+                with (
+                    path_lock(data_dist_path.parent),
+                    staging_dir(
+                        data_dist_path.parent,
+                        ".dashboard-stage-",
+                        backup_name="previous-dist",
+                    ) as (staging_root, backup_dist),
+                ):
+                    staged_dist = staging_root / "dist"
+                    shutil.copytree(bundled_dist, staged_dist)
+                    with replace_dir_with_rollback(
+                        staged_dist,
+                        data_dist_path,
+                        backup_dir=backup_dist,
+                        label="Dashboard dist",
+                    ):
+                        pass
                 return str(data_dist_path)
             except Exception as exc:
                 logger.warning(

@@ -12,7 +12,7 @@ import click
 import httpx
 import yaml
 
-from astrbot.core.utils.io import extract_zip_safely
+from astrbot.core.utils.archive import safe_extract_zip
 from astrbot.core.utils.outbound_http import (
     DEFAULT_PLUGIN_MARKET_URLS,
     PLUGIN_REGISTRY,
@@ -184,7 +184,7 @@ def get_git_repo(url: str, target_path: Path, proxy: str | None = None) -> None:
         )
         with ZipFile(zip_content) as z:
             try:
-                extract_zip_safely(z, temp_dir, archive_label="plugin archive")
+                safe_extract_zip(z, temp_dir)
             except ValueError as exc:
                 raise click.ClickException(str(exc)) from exc
             namelist = z.namelist()

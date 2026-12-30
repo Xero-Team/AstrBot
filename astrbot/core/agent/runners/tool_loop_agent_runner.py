@@ -854,30 +854,63 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if include_model:
             # For primary provider we keep explicit model selection if provided.
             payload["model"] = self.req.model
-        if self.streaming:
-            stream = self.provider.text_chat_stream(**payload)
-            try:
-                while True:
-                    if self._is_stop_requested():
-                        raise AgentStopRequested(
-                            "Agent stop requested before reading model stream."
-                        )
-                    if self._steering_signal.is_set():
-                        raise _ModelInterruptedBySteering
-                    try:
-                        response = await self._await_stop_interruptibly(
-                            anext(stream),
-                            close_after_stop=lambda: self._close_async_generator(
-                                stream
-                            ),
-                            interrupt_for_steering=True,
-                        )
-                    except StopAsyncIteration:
-                        return
-                    yield response
-            finally:
-                await self._close_async_generator(stream)
+        # Request the provider in streaming mode even when the caller asked for
+        # a single non-streaming response. Long-thinking models can stay silent
+        # for well over a minute before the first byte; a non-streaming request
+        # sends nothing until the whole reply is ready, so gateways and proxies
+        # (e.g. Cloudflare's 60s first-response limit) cut it off. Streaming
+        # upstream keeps bytes flowing while the output layer stays the same:
+        # chunks are only yielded when the caller wants incremental output,
+        # otherwise the stream is drained and only the final response is yielded.
+        # Providers that do not implement text_chat_stream keep using the
+        # non-streaming API.
+        supports_streaming_fn = getattr(
+            self.provider, "supports_streaming_request", None
+        )
+        if callable(supports_streaming_fn):
+            supports_streaming = supports_streaming_fn() is True
         else:
+            supports_streaming = callable(
+                getattr(self.provider, "text_chat_stream", None)
+            )
+        if supports_streaming:
+            received_any = False
+            try:
+                raw_stream = self.provider.text_chat_stream(**payload)
+            except NotImplementedError:
+                supports_streaming = False
+            else:
+                stream = raw_stream
+                try:
+                    while True:
+                        if self._is_stop_requested():
+                            raise AgentStopRequested(
+                                "Agent stop requested before reading model stream."
+                            )
+                        if self._steering_signal.is_set():
+                            raise _ModelInterruptedBySteering
+                        try:
+                            response = await self._await_stop_interruptibly(
+                                anext(stream),
+                                close_after_stop=lambda: self._close_async_generator(
+                                    stream
+                                ),
+                                interrupt_for_steering=True,
+                            )
+                        except StopAsyncIteration:
+                            break
+                        except NotImplementedError:
+                            if received_any:
+                                raise
+                            # Provider delegates text_chat_stream to the base stub.
+                            supports_streaming = False
+                            break
+                        received_any = True
+                        if self.streaming or not response.is_chunk:
+                            yield response
+                finally:
+                    await self._close_async_generator(stream)
+        if not supports_streaming:
             yield await self._await_stop_interruptibly(
                 self.provider.text_chat(**payload),
                 interrupt_for_steering=True,

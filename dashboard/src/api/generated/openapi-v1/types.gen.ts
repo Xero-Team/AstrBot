@@ -6043,6 +6043,25 @@ export type RetrieveKnowledgeBaseResponses = {
 export type RetrieveKnowledgeBaseResponse =
   RetrieveKnowledgeBaseResponses[keyof RetrieveKnowledgeBaseResponses];
 
+export type ListKnowledgeTasksData = {
+  body?: never;
+  path: {
+    kb_id: string;
+  };
+  query?: never;
+  url: '/api/v1/knowledge-bases/{kb_id}/tasks';
+};
+
+export type ListKnowledgeTasksResponses = {
+  /**
+   * Standard AstrBot success response
+   */
+  200: SuccessEnvelope;
+};
+
+export type ListKnowledgeTasksResponse =
+  ListKnowledgeTasksResponses[keyof ListKnowledgeTasksResponses];
+
 export type GetKnowledgeTaskData = {
   body?: never;
   path: {

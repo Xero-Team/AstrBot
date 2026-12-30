@@ -47,7 +47,7 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 | `inbound_coalesce`                                | 可选的连续私聊 LLM 消息有界合并，默认关闭。                                                                                                                        |
 | 其他顶层键                                        | 管理员、T2I、代理、日志、时区、插件、知识库、Trace 和指标等。                                                                                                      |
 
-`provider_sources`、`provider` 和 `platform` 中的对象结构由各类型注册的当前模板决定。不要从旧文档复制对象；在 WebUI 创建后再检查保存结果。模型通过 `provider_source_id` 引用来源，重命名或删除来源时应让 WebUI 同步引用。
+`provider_sources`、`provider` 和 `platform` 中的对象结构由各类型注册的当前模板决定。不要从旧文档复制对象；在 WebUI 创建后再检查保存结果。模型通过 `provider_source_id` 引用来源，重命名或删除来源时应让 WebUI 同步引用。聊天类连接源支持高级选项 `streaming_request`（布尔值，默认 `true`），用于控制 AstrBot 向上游模型发起请求时是否使用流式接口，与回复给平台的 `provider_settings.streaming_response` 相互独立；对于不支持流式或 SSE 工具调用异常的中转，可将该项设为 `false` 回退到非流式请求。启用了 `gm_resp_image_modal` 的 Gemini 连接源会自动使用非流式上游请求。
 
 未知键（包括旧的 `config_version`）会在加载时删除。没有 `schema_revision` 的配置在首次加载时执行 `astrbot/core/config/migrations/` 中的步骤：旧的扁平键（`log_level`、`t2i_word_threshold`、`kb_names` 等）搬进 `log` / `trace` / `t2i` / `knowledge_base` 分组并保留用户值，随后文档记录 `schema_revision`。未知键仍会被丢弃。步骤读不了的破坏性变更仍需删除 `data/cmd_config.json`（以及 `data/config/abconf_*.json`）后重新配置。见[持久化升级与迁移](./persistence-upgrades)。
 
@@ -179,7 +179,7 @@ API Key 属于敏感配置。不要把真实 `cmd_config.json`、截图、日志
 
 ### 流式输出
 
-- `streaming_response`：启用 Provider 流式响应。
+- `streaming_response`：启用流式回复输出，默认 `false`。该选项仅控制 AstrBot 向平台交付回复的方式，与上游请求的 `provider_sources.streaming_request` 相互独立。
 - `unsupported_streaming_strategy`：平台不支持原生流式回复时，使用 `realtime_segmenting` 实时分段，或 `turn_off` 关闭该次流式回复。
 - 会话级 `/flow enable|disable|unset|status` 可覆盖全局值。有效优先级为 `event.extra["enable_streaming"]` > 会话覆盖 > `provider_settings.streaming_response`。请求开始时固定有效值，运行中的 Agent 不会因中途执行 `/flow` 改变模式。
 

@@ -174,7 +174,7 @@
 
         <!-- 文档管理 -->
         <v-window-item value="documents">
-          <DocumentsTab :kb-id="kbId" :kb="kb" @refresh="loadKB" />
+          <DocumentsTab :kb-id="kbId" :kb="kb" @refresh="loadKB('stats')" />
         </v-window-item>
 
         <!-- 知识库检索 -->
@@ -184,7 +184,7 @@
 
         <!-- 设置 -->
         <v-window-item value="settings">
-          <SettingsTab :kb="kb" @updated="loadKB" />
+          <SettingsTab :kb="kb" @updated="onSettingsUpdated" />
         </v-window-item>
       </v-window>
     </div>
@@ -192,9 +192,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from 'vue';
+import { ref, onMounted, onUnmounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { knowledgeApi } from '@/api/v1';
+import { knowledgeApi, type OpenConfig } from '@/api/v1';
 import { useModuleI18n } from '@/i18n/composables';
 import { useToast } from '@/utils/toast';
 import type { ToastColor } from '@/stores/toast';
@@ -235,26 +235,52 @@ const showSnackbar = (text: string, color: ToastColor = 'success') => {
   toast(text, color);
 };
 
+let kbRequestId = 0;
+
 // 加载知识库详情
-const loadKB = async () => {
-  loading.value = true;
-  loadError.value = false;
+const loadKB = async (mode: 'initial' | 'stats' = 'initial') => {
+  const background = mode !== 'initial';
+  if (background && loading.value) return;
+  const requestId = ++kbRequestId;
+  if (!background) {
+    loading.value = true;
+    loadError.value = false;
+  }
   try {
     const response = await knowledgeApi.get(kbId.value);
+    if (requestId !== kbRequestId) return;
     if (response.data.status === 'ok') {
-      kb.value = response.data.data;
-      emit('title-change', kb.value.kb_name || '');
+      const data = response.data.data;
+      if (mode === 'stats' && kb.value && typeof kb.value === 'object') {
+        // 就地更新计数，避免 SettingsTab 重置未保存的编辑内容
+        kb.value.doc_count = data.doc_count;
+        kb.value.chunk_count = data.chunk_count;
+        kb.value.updated_at = data.updated_at;
+      } else {
+        kb.value = data;
+        loadError.value = false;
+        emit('title-change', kb.value.kb_name || '');
+      }
     } else {
-      loadError.value = true;
+      if (!background) loadError.value = true;
       showSnackbar(response.data.message || t('states.loadError'), 'error');
     }
   } catch (error) {
+    if (requestId !== kbRequestId) return;
     console.error('Failed to load knowledge base:', error);
-    loadError.value = true;
+    if (!background) loadError.value = true;
     showSnackbar(t('states.loadError'), 'error');
   } finally {
-    loading.value = false;
+    if (!background && requestId === kbRequestId) {
+      loading.value = false;
+    }
   }
+};
+
+const onSettingsUpdated = (saved: OpenConfig) => {
+  // 并发上传可能覆盖刷新结果，这里先应用已保存的设置
+  kb.value = saved;
+  void loadKB('stats');
 };
 
 // 格式化日期
@@ -272,6 +298,10 @@ const formatDate = (dateStr?: string) => {
 
 onMounted(() => {
   void loadKB();
+});
+
+onUnmounted(() => {
+  kbRequestId += 1;
 });
 
 watch(

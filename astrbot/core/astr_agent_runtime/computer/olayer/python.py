@@ -11,7 +11,7 @@ class PythonComponent(Protocol):
     async def exec(
         self,
         code: str,
-        kernel_id: str | None = None,
+        kernel_id: str | None = None,  # noqa: V107  # PythonComponent protocol
         timeout_seconds: int = 30,
         silent: bool = False,
         cwd: str | None = None,

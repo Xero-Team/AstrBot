@@ -339,7 +339,7 @@ Use existing profile routing to select different languages for different session
 
 In the admin panel, you can view installed plugins and install new plugins through the `Extensions` section in the left sidebar. Marketplace source, `astrbot_version`, and Dashboard extensions are in [Plugins](./plugin).
 
-Click the **AstrBot Plugin Market** tab to browse plugins from the default marketplace source. That source first requests the upstream `cloud.astrbot.app` market JSON, then falls back to `AstrBotDevs/AstrBot_Plugins_Collection` and its CDN; Xero-Team does not operate or review it. This fork requires Python 3.15+ and does not keep legacy plugin APIs, so entries in that list may fail to install or load.
+Click the **AstrBot Plugin Market** tab to browse plugins from the default marketplace source. That source requests the upstream `cloud.astrbot.app` market JSON only; Xero-Team does not operate or review it. This fork requires Python 3.15+ and does not keep legacy plugin APIs, so entries in that list may fail to install or load.
 
 ![image](https://files.astrbot.app/docs/source/images/webui/image-1.png)
 

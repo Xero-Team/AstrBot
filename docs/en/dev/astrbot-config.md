@@ -47,7 +47,7 @@ At startup, AstrBot recursively inserts missing current defaults, fixes key orde
 | `inbound_coalesce`                                | Optional bounded merging of consecutive private-message LLM fragments; disabled by default.                                                                                                                                                                     |
 | Other top-level keys                              | Administrators, T2I, proxy, logging, timezone, plugins, knowledge base, Trace, and metrics.                                                                                                                                                                     |
 
-Object layouts inside `provider_sources`, `provider`, and `platform` come from the currently registered type templates. Do not copy old objects from documentation. Create them in the WebUI and inspect the saved result if necessary. A model references its source through `provider_source_id`; use the WebUI when renaming or deleting a source so references are updated together.
+Object layouts inside `provider_sources`, `provider`, and `platform` come from the currently registered type templates. Do not copy old objects from documentation. Create them in the WebUI and inspect the saved result if necessary. A model references its source through `provider_source_id`; use the WebUI when renaming or deleting a source so references are updated together. Chat provider sources support the advanced `streaming_request` boolean option (default `true`), which controls whether AstrBot calls the upstream provider through its streaming API independently of `provider_settings.streaming_response`. Set it to `false` for relays that reject streaming or return broken SSE tool calls. Gemini provider sources with `gm_resp_image_modal` enabled use non-streaming upstream requests.
 
 Unknown keys, including any legacy `config_version`, are removed at load time. On first load a config without `schema_revision` runs the `astrbot/core/config/migrations/` steps: flat legacy keys (`log_level`, `t2i_word_threshold`, `kb_names`, and so on) move into their `log` / `trace` / `t2i` / `knowledge_base` groups, keeping the user's values, and the document records `schema_revision`. Unknown keys are still dropped. A breaking change that the steps cannot read still means deleting `data/cmd_config.json` (and any `data/config/abconf_*.json`) and reconfiguring. See [Persistence Upgrade and Migration](./persistence-upgrades).
 
@@ -178,7 +178,7 @@ The default Prompt ID is configured on `agent_runner`. See [Prompts](../use/prom
 
 ### Streaming
 
-- `streaming_response` enables Provider streaming.
+- `streaming_response` enables streaming reply delivery. Defaults to `false`. This only controls how AstrBot delivers replies to the platform, independently of upstream `provider_sources.streaming_request`.
 - `unsupported_streaming_strategy` uses `realtime_segmenting` on platforms without native streaming or `turn_off` to disable streaming for that response.
 - Session `/flow enable|disable|unset|status` can override the global value. Priority is `event.extra["enable_streaming"]` > session override > `provider_settings.streaming_response`. The effective value is pinned when a request starts.
 

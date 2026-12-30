@@ -8,11 +8,14 @@ class InMemoryKnowledgeBaseTaskStore:
     def __init__(self) -> None:
         self.tasks: dict[str, SimpleNamespace] = {}
 
-    async def create_knowledge_base_task(self, *, task_id, operation_kind, kb_id):
+    async def create_knowledge_base_task(
+        self, *, task_id, operation_kind, kb_id, files=None
+    ):
         task = SimpleNamespace(
             task_id=task_id,
             operation_kind=operation_kind,
             kb_id=kb_id,
+            files=list(files) if files is not None else None,
             status="pending",
             progress={},
             result=None,
@@ -24,6 +27,13 @@ class InMemoryKnowledgeBaseTaskStore:
 
     async def get_knowledge_base_task(self, task_id):
         return self.tasks.get(task_id)
+
+    async def list_active_knowledge_base_tasks(self, *, kb_id):
+        return [
+            task
+            for task in self.tasks.values()
+            if task.kb_id == kb_id and task.status in {"pending", "processing"}
+        ]
 
     async def update_knowledge_base_task(
         self, *, task_id, status, progress=None, result=None, error=None

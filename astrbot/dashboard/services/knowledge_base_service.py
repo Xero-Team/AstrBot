@@ -350,12 +350,14 @@ class KnowledgeBaseService:
         *,
         operation_kind: str,
         kb_id: str,
+        files: Sequence[str] | None = None,
     ) -> None:
         await self._ensure_task_lifecycle()
         await self.task_store.create_knowledge_base_task(
             task_id=task_id,
             operation_kind=operation_kind,
             kb_id=kb_id,
+            files=list(files) if files is not None else None,
         )
 
     async def set_task_result(
@@ -471,17 +473,20 @@ class KnowledgeBaseService:
         max_retries: int,
     ) -> None:
         try:
+            initial_progress: dict[str, Any] = {
+                "status": "processing",
+                "file_index": 0,
+                "file_total": len(files_to_upload),
+                "stage": "waiting",
+                "current": 0,
+                "total": 100,
+            }
+            if files_to_upload:
+                initial_progress["file_name"] = files_to_upload[0]["file_name"]
             await self.task_store.update_knowledge_base_task(
                 task_id=task_id,
                 status="processing",
-                progress={
-                    "status": "processing",
-                    "file_index": 0,
-                    "file_total": len(files_to_upload),
-                    "stage": "waiting",
-                    "current": 0,
-                    "total": 100,
-                },
+                progress=initial_progress,
             )
 
             uploaded_docs = []
@@ -576,17 +581,22 @@ class KnowledgeBaseService:
         max_retries: int,
     ) -> None:
         try:
+            initial_progress: dict[str, Any] = {
+                "status": "processing",
+                "file_index": 0,
+                "file_total": len(documents),
+                "stage": "waiting",
+                "current": 0,
+                "total": 100,
+            }
+            if documents and isinstance(documents[0], dict):
+                initial_progress["file_name"] = documents[0].get(
+                    "file_name", "imported_doc_0"
+                )
             await self.task_store.update_knowledge_base_task(
                 task_id=task_id,
                 status="processing",
-                progress={
-                    "status": "processing",
-                    "file_index": 0,
-                    "file_total": len(documents),
-                    "stage": "waiting",
-                    "current": 0,
-                    "total": 100,
-                },
+                progress=initial_progress,
             )
 
             uploaded_docs = []
@@ -971,7 +981,12 @@ class KnowledgeBaseService:
             kb_helper = await self.get_kb_manager().get_kb(kb_id)
             if not kb_helper:
                 raise KnowledgeBaseServiceError("知识库不存在")
-            await self.init_task(task_id, operation_kind="upload", kb_id=kb_id)
+            await self.init_task(
+                task_id,
+                operation_kind="upload",
+                kb_id=kb_id,
+                files=[file_info["file_name"] for file_info in files_to_upload],
+            )
             self._schedule_background_job(
                 lease=lease,
                 coroutine=self.background_upload_task(
@@ -1078,7 +1093,15 @@ class KnowledgeBaseService:
         task_id = str(uuid.uuid4())
         lease_handed_off = False
         try:
-            await self.init_task(task_id, operation_kind="import", kb_id=kb_id)
+            await self.init_task(
+                task_id,
+                operation_kind="import",
+                kb_id=kb_id,
+                files=[
+                    doc.get("file_name", f"imported_doc_{idx}")
+                    for idx, doc in enumerate(documents)
+                ],
+            )
             self._schedule_background_job(
                 lease=lease,
                 coroutine=self.background_import_task(
@@ -1101,19 +1124,17 @@ class KnowledgeBaseService:
             "message": "import task created, processing in background",
         }
 
-    async def get_upload_progress(self, task_id: str | None) -> dict[str, Any]:
-        if not task_id:
-            raise KnowledgeBaseServiceError("缺少参数 task_id")
-        await self._ensure_task_lifecycle()
-        task_info = await self.task_store.get_knowledge_base_task(task_id)
-        if task_info is None:
-            raise KnowledgeBaseServiceError("找不到该任务")
-
+    @staticmethod
+    def _serialize_task(task_info: Any) -> dict[str, Any]:
         status = task_info.status
         response_data: dict[str, Any] = {
-            "task_id": task_id,
+            "task_id": task_info.task_id,
             "status": status,
         }
+        if task_info.kb_id:
+            response_data["kb_id"] = task_info.kb_id
+        if task_info.files:
+            response_data["files"] = list(task_info.files)
         if status == "processing":
             response_data["progress"] = task_info.progress
         if status == "completed":
@@ -1121,6 +1142,34 @@ class KnowledgeBaseService:
         if status in {"failed", "interrupted"}:
             response_data["error"] = task_info.error
         return response_data
+
+    async def get_upload_progress(self, task_id: str | None) -> dict[str, Any]:
+        if not task_id:
+            raise KnowledgeBaseServiceError("缺少参数 task_id")
+        await self._ensure_task_lifecycle()
+        task_info = await self.task_store.get_knowledge_base_task(task_id)
+        if task_info is None:
+            raise KnowledgeBaseServiceError("找不到该任务")
+        return self._serialize_task(task_info)
+
+    async def list_upload_tasks(self, kb_id: str | None) -> dict[str, Any]:
+        """List active upload tasks for one knowledge base.
+
+        Args:
+            kb_id: Knowledge base ID to filter active tasks by.
+
+        Returns:
+            Dictionary with an ``items`` list of active task payloads carrying
+            their ordered file lists and latest progress snapshots.
+
+        Raises:
+            KnowledgeBaseServiceError: If ``kb_id`` is missing or empty.
+        """
+        if not kb_id:
+            raise KnowledgeBaseServiceError("缺少参数 kb_id")
+        await self._ensure_task_lifecycle()
+        tasks = await self.task_store.list_active_knowledge_base_tasks(kb_id=kb_id)
+        return {"items": [self._serialize_task(task) for task in tasks]}
 
     async def get_document(
         self,
@@ -1295,7 +1344,12 @@ class KnowledgeBaseService:
         task_id = str(uuid.uuid4())
         lease_handed_off = False
         try:
-            await self.init_task(task_id, operation_kind="url_import", kb_id=kb_id)
+            await self.init_task(
+                task_id,
+                operation_kind="url_import",
+                kb_id=kb_id,
+                files=[url],
+            )
             self._schedule_background_job(
                 lease=lease,
                 coroutine=self.background_upload_from_url_task(

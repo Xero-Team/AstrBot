@@ -122,12 +122,13 @@ jobs:
       - name: Collect pull request context
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           ASTRBOT_REVIEW_MODEL: ${{ vars.ASTRBOT_REVIEW_MODEL || secrets.ASTRBOT_REVIEW_MODEL }}
         run: |
           mkdir -p "$RUNNER_TEMP/ai-review" "$RUNNER_TEMP/ai-review-artifact"
           python scripts/github/collect_pr_context.py \
             --repo "$GITHUB_REPOSITORY" \
-            --pr "${{ needs.prepare.outputs.pr_number }}" \
+            --pr "$PR_NUMBER" \
             --output "$RUNNER_TEMP/ai-review/context.md" \
             --metadata-output "$RUNNER_TEMP/ai-review-artifact/metadata.json"
 
@@ -145,6 +146,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           HOME: ${{ runner.temp }}/opencode-home
           OPENCODE_CONFIG: ${{ runner.temp }}/opencode/config.json
           OPENCODE_DISABLE_AUTOUPDATE: '1'
@@ -161,7 +163,7 @@ jobs:
             --format json \
             --archived \
             --file "$RUNNER_TEMP/ai-review/context.md" \
-            --title "AstrBot AI review PR #${{ needs.prepare.outputs.pr_number }}" \
+            --title "AstrBot AI review PR #$PR_NUMBER" \
             "Review the attached pull request context and return only the sentinel JSON object." \
             > "$RUNNER_TEMP/ai-review/stream.jsonl" \
             2> "$RUNNER_TEMP/ai-review/stderr.txt"

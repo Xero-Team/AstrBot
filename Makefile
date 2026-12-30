@@ -1,13 +1,13 @@
 .PHONY: worktree worktree-add worktree-rm bootstrap doctor pr-test-full pr-test-full-fast \
 	build build-all build-backend build-dashboard build-docs sync-webui-dist dev run run-backend run-dashboard \
 	stop stop-backend stop-dashboard stop-perf clean status perf docs napcat-schema-ob11-event napcat-schema-ob11-event-normalized napcat-models-ob11-event napcat-models-ob11-event-src napcat-codegen napcat-test napcat-check quality quality-report \
-	quality-all quality-sync quality-pyright quality-bandit quality-audit quality-web-audit quality-complexity quality-radon-cc quality-radon-mi \
-	quality-report-all quality-report-pyright quality-report-bandit quality-report-audit quality-report-radon-cc quality-report-radon-mi \
+	quality-all quality-sync quality-pyright quality-bandit quality-audit quality-web-audit quality-complexity quality-semgrep quality-vulture quality-radon-cc quality-radon-mi \
+	quality-report-all quality-report-pyright quality-report-bandit quality-report-audit quality-report-radon-cc quality-report-radon-mi quality-report-ruff \
 	check check-all check-all-platforms format format-all test test-all test-blocking \
 	check-py check-py-all check-py-format check-py-lint \
 	check-web check-web-all check-web-build check-web-eslint check-web-smoke check-web-prettier check-web-i18n \
 	check-data check-md check-md-all check-md-prettier check-md-markdownlint check-toml check-toml-all check-toml-format check-toml-lint check-yaml check-yaml-all check-yaml-prettier check-yaml-lint \
-	check-shell check-shell-all check-shell-shfmt check-shell-shellcheck check-ps check-docker check-archify check-dashboard-ui \
+	check-shell check-shell-all check-shell-shfmt check-shell-shellcheck check-ps check-docker check-workflow check-archify check-dashboard-ui \
 	format-py format-web format-data format-md format-toml format-yaml format-shell format-ps format-eol
 
 WORKTREE_DIR ?= ../astrbot_worktree
@@ -33,8 +33,8 @@ TAPLO := $(ROOT_NODE_BIN)/taplo
 PYTHON ?= uv run python
 QUALITY_TYPE_TARGETS := astrbot
 QUALITY_SECURITY_TARGETS := astrbot
-QUALITY_TARGETS := quality-pyright quality-bandit quality-audit quality-web-audit quality-complexity quality-radon-cc quality-radon-mi
-QUALITY_REPORT_TARGETS := quality-report-pyright quality-report-bandit quality-report-audit quality-report-radon-cc quality-report-radon-mi
+QUALITY_TARGETS := quality-pyright quality-bandit quality-audit quality-web-audit quality-complexity quality-semgrep quality-vulture
+QUALITY_REPORT_TARGETS := quality-report-pyright quality-report-bandit quality-report-audit quality-report-radon-cc quality-report-radon-mi quality-report-ruff
 CHECK_PY_TARGETS := check-py-format check-py-lint
 CHECK_WEB_TARGETS := check-web-build check-web-eslint check-web-knip check-web-dup check-web-smoke check-web-prettier check-web-i18n
 CHECK_MD_TARGETS := check-md-prettier check-md-markdownlint
@@ -47,13 +47,13 @@ HAS_JOBS_FLAG := $(findstring -j,$(MAKEFLAGS))
 PARALLEL_SUBMAKE_FLAGS := $(if $(strip $(HAS_JOBSERVER) $(HAS_JOBS_FLAG)),,-j$(PARALLEL_JOBS)) --output-sync=target --no-print-directory
 
 ifeq ($(OS),Windows_NT)
-CHECK_TARGETS := check-py check-web check-data check-md check-toml check-yaml check-ps
+CHECK_TARGETS := check-py check-web check-data check-md check-toml check-yaml check-ps check-workflow
 FORMAT_TARGETS := format-py format-web format-data format-md format-toml format-yaml format-ps
 DEV_RUNNER := $(PS) scripts/make_dev.ps1
 PR_TEST_FULL := $(PS) scripts/pr_test_env.ps1
 PR_TEST_FULL_FAST := $(PS) scripts/pr_test_env.ps1 -SkipSync -NoDashboard
 else
-CHECK_TARGETS := check-py check-web check-data check-md check-toml check-yaml check-shell check-docker
+CHECK_TARGETS := check-py check-web check-data check-md check-toml check-yaml check-shell check-docker check-workflow
 FORMAT_TARGETS := format-py format-web format-data format-md format-toml format-yaml format-shell
 DEV_RUNNER := bash scripts/make_dev.sh
 PR_TEST_FULL := bash scripts/pr_test_env.sh
@@ -243,6 +243,21 @@ quality-complexity: quality-sync
 	# C901 is selected project-wide; read the single threshold from pyproject.toml.
 	uv run ruff check --select C901 astrbot
 
+# The repository rule pack lives with the semgrep-project-review skill, so the
+# audit workflow and this gate cannot drift apart. The CLI runs through uvx at
+# the pinned version instead of joining pyproject.toml; metrics stay off.
+quality-semgrep:
+	@echo "==> [py] semgrep repository rule pack"
+	uvx --from semgrep==1.157.0 semgrep \
+		--config .agents/skills/semgrep-project-review/rules/astrbot.yml \
+		--metrics=off --disable-version-check --error --quiet astrbot scripts
+
+# Dead-code scan through uvx at a pinned version. Interface parameters that
+# must keep their name carry an inline `# noqa: V107` at the declaration.
+quality-vulture:
+	@echo "==> [py] vulture dead code"
+	uvx vulture==2.16 astrbot --min-confidence 80
+
 quality-radon-cc: quality-sync
 	uv run radon cc $(QUALITY_TYPE_TARGETS) -s -n C
 
@@ -252,14 +267,14 @@ quality-radon-mi: quality-sync
 quality-report:
 	@$(MAKE) $(PARALLEL_SUBMAKE_FLAGS) quality-report-all
 
-quality-report-all: $(QUALITY_REPORT_TARGETS)
+quality-report-all: $(QUALITY_REPORT_TARGETS) quality-web-audit
 	@echo "==> full quality report generated"
 
 quality-report-pyright: quality-sync
 	uv run pyright
 
 quality-report-bandit: quality-sync
-	PYTHONIOENCODING=utf-8 uv run bandit -ll -ii -r astrbot -c pyproject.toml
+	PYTHONIOENCODING=utf-8 uv run bandit -l -ii -r astrbot -c pyproject.toml
 
 quality-report-audit: quality-sync
 	uv run pip-audit --skip-editable $(PIP_AUDIT_IGNORE)
@@ -269,6 +284,11 @@ quality-report-radon-cc: quality-sync
 
 quality-report-radon-mi: quality-sync
 	uv run radon mi astrbot -s
+
+# Advisory: SIM/TRY/B/PERF backlogs are reported, never gated. Drop
+# --statistics to list locations instead of per-rule counts.
+quality-report-ruff: quality-sync
+	uv run ruff check --exit-zero --statistics --select SIM,TRY,B,PERF astrbot
 
 # Swallow extra args (branch/base) so make doesn't treat them as targets
 %:
@@ -420,7 +440,7 @@ check-toml-all: $(CHECK_TOML_TARGETS)
 
 check-toml-format:
 	@echo "==> [toml] taplo fmt --check"
-	@for f in $$(git ls-files '*.toml' ':(exclude).pyscn.toml'); do \
+	@for f in $$(git ls-files '*.toml'); do \
 		[ -f "$$f" ] || continue; \
 		$(TAPLO) fmt --check --stdin-filepath "$$f" - < "$$f" || exit 1; \
 	done
@@ -434,7 +454,7 @@ check-toml-lint:
 
 format-toml:
 	@echo "==> [toml] taplo fmt"
-	@for f in $$(git ls-files '*.toml' ':(exclude).pyscn.toml'); do \
+	@for f in $$(git ls-files '*.toml'); do \
 		[ -f "$$f" ] || continue; \
 		tmp=$$(mktemp); \
 		$(TAPLO) fmt --stdin-filepath "$$f" - < "$$f" > "$$tmp" && mv "$$tmp" "$$f"; \
@@ -495,3 +515,8 @@ check-docker:
 	@command -v hadolint >/dev/null 2>&1 || { echo "hadolint is required; run 'make doctor' for setup guidance." >&2; exit 2; }
 	@echo "==> [docker] hadolint"
 	@hadolint --config .hadolint.yaml Dockerfile
+
+check-workflow:
+	@echo "==> [workflow] actionlint + zizmor"
+	@uvx --from actionlint-py==1.7.12.25 actionlint
+	@uvx zizmor==1.34.0 .github/workflows

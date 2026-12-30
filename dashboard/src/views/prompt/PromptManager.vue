@@ -34,7 +34,7 @@
               variant="outlined"
               prepend-icon="mdi-upload"
               rounded="md"
-              @click="triggerImport"
+              @click="openImportDialog"
             >
               {{ tm('buttons.import') }}
             </v-btn>
@@ -164,6 +164,67 @@
       :prompt="viewingPrompt"
       @edit="openEditFromViewDialog"
     />
+
+    <!-- 导入提示词格式说明对话框 -->
+    <v-dialog v-model="showImportDialog" max-width="640px" class="app-dialog">
+      <v-card class="app-dialog">
+        <v-card-title class="text-title-small">
+          {{ tm('importDialog.title') }}
+        </v-card-title>
+        <v-card-text>
+          <p class="text-body-2 mb-3">
+            {{ tm('importDialog.description') }}
+          </p>
+
+          <v-table density="compact" class="prompt-import-fields mb-2">
+            <thead>
+              <tr>
+                <th>{{ tm('importDialog.fieldColumn') }}</th>
+                <th>{{ tm('importDialog.requiredColumn') }}</th>
+                <th>{{ tm('importDialog.notesColumn') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>system_prompt</code></td>
+                <td>{{ tm('importDialog.required') }}</td>
+                <td>{{ tm('importDialog.systemPromptNote') }}</td>
+              </tr>
+              <tr>
+                <td><code>prompt_id</code></td>
+                <td>{{ tm('importDialog.optional') }}</td>
+                <td>{{ tm('importDialog.promptIdNote') }}</td>
+              </tr>
+              <tr>
+                <td><code>begin_dialogs</code></td>
+                <td>{{ tm('importDialog.optional') }}</td>
+                <td>{{ tm('importDialog.beginDialogsNote') }}</td>
+              </tr>
+            </tbody>
+          </v-table>
+
+          <p class="text-body-2 mb-2">{{ tm('importDialog.exampleTitle') }}</p>
+          <pre class="prompt-import-example">{{ importExampleJson }}</pre>
+
+          <v-alert
+            class="mt-4"
+            type="warning"
+            variant="tonal"
+            density="compact"
+            :text="tm('importDialog.toolsSkillsWarning')"
+          />
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="showImportDialog = false">
+            {{ tm('buttons.cancel') }}
+          </v-btn>
+          <v-btn color="primary" variant="flat" @click="confirmImport">
+            {{ tm('importDialog.chooseFile') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
 
     <!-- 创建文件夹对话框 -->
     <CreateFolderDialog
@@ -311,6 +372,7 @@ const { folderTree, currentFolderId, currentFolders, currentPrompts, loading } =
 const showPromptDialog = ref(false);
 const importFileInput = ref<HTMLInputElement | null>(null);
 const showViewDialog = ref(false);
+const showImportDialog = ref(false);
 const editingPrompt = ref<StorePrompt | null>(null);
 const viewingPrompt = ref<StorePrompt | null>(null);
 
@@ -358,6 +420,16 @@ const currentFolderName = computed(() => {
 
   return findName(folderTree.value, currentFolderId.value);
 });
+
+const importExampleJson = JSON.stringify(
+  {
+    prompt_id: 'my_prompt',
+    system_prompt: 'You are a helpful assistant.',
+    begin_dialogs: ['Hello', 'Hi! How can I help you?'],
+  },
+  null,
+  2,
+);
 
 watch(
   loading,
@@ -410,6 +482,15 @@ function handlePromptExport(exportMessage: string, isError: boolean) {
   showSuccess(exportMessage);
 }
 
+function openImportDialog() {
+  showImportDialog.value = true;
+}
+
+function confirmImport() {
+  showImportDialog.value = false;
+  triggerImport();
+}
+
 function triggerImport() {
   if (importFileInput.value) {
     importFileInput.value.value = '';
@@ -434,7 +515,11 @@ async function handleImportFile(event: Event) {
 
   try {
     const data: unknown = JSON.parse(await file.text());
-    if (!data || typeof data !== 'object' || !('system_prompt' in data)) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      showError(tm('messages.importFormatError'));
+      return;
+    }
+    if (!('system_prompt' in data)) {
       showError(tm('messages.importMissingPrompt'));
       return;
     }
@@ -775,6 +860,18 @@ function showError(errorMessage: string) {
   flex-wrap: wrap;
   gap: 8px;
   justify-content: center;
+}
+
+.prompt-import-example {
+  font-family: monospace;
+  font-size: 0.875rem;
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.prompt-import-fields {
+  font-size: 0.875rem;
 }
 
 @media (max-width: 960px) {

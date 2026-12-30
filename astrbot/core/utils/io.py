@@ -1,7 +1,6 @@
 import base64
 import inspect
 import logging
-import ntpath
 import os
 import re
 import shutil
@@ -10,10 +9,8 @@ import ssl
 import stat
 import time
 import uuid
-import zipfile
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol, cast
+from typing import cast
 from urllib.parse import unquote, urlparse
 
 import aiohttp
@@ -26,15 +23,6 @@ from astrbot.utils.version_comparator import VersionComparator
 from .astrbot_path import get_astrbot_data_path, get_astrbot_path, get_astrbot_temp_path
 
 logger = logging.getLogger("astrbot")
-_ZIP_FILE_TYPE = zipfile.ZipFile
-
-
-class _ZipArchiveWithNames(Protocol):
-    """Minimal archive surface used by the testable extraction helper."""
-
-    def namelist(self) -> list[str]: ...
-
-    def extractall(self, target_dir: str) -> None: ...
 
 
 def _safe_url_for_log(url: str) -> str:
@@ -63,7 +51,6 @@ def _safe_url_for_log(url: str) -> str:
 
 def on_error(func, path, exc_info) -> None:
     """A callback of the rmtree function."""
-    import stat
 
     if not os.access(path, os.W_OK):
         os.chmod(path, stat.S_IWUSR)
@@ -101,69 +88,6 @@ def ensure_dir(dir_path: str | Path) -> None:
     except Exception as e:
         logger.error(f"创建目录 {p} 失败: {e!s}")
         raise RuntimeError(f"无法创建目录 {p}：{e!s}") from e
-
-
-def extract_zip_safely(
-    zip_file: zipfile.ZipFile | _ZipArchiveWithNames,
-    extract_path: str | Path,
-    *,
-    archive_label: str = "archive",
-) -> None:
-    """Extract a zip archive while rejecting path traversal and symlinks."""
-
-    extract_path_str = str(extract_path)
-    extract_root = Path(extract_path).resolve()
-    windows_style_root = (
-        extract_path_str.startswith("\\\\?\\")
-        or re.match(r"^[A-Za-z]:[\\/]", extract_path_str) is not None
-    )
-    windows_extract_root = ntpath.normpath(extract_path_str)
-    if isinstance(zip_file, _ZIP_FILE_TYPE):
-        members: Sequence[zipfile.ZipInfo | str] = zip_file.infolist()
-    else:
-        members = zip_file.namelist()
-    for member in members:
-        if isinstance(member, zipfile.ZipInfo):
-            filename = member.filename
-            mode = member.external_attr >> 16
-        else:
-            filename = member
-            mode = 0
-        member_path = Path(filename)
-        if member_path.is_absolute():
-            raise ValueError(f"Unsafe {archive_label} path: {filename}")
-
-        if stat.S_ISLNK(mode):
-            raise ValueError(f"Unsafe {archive_label} symlink: {filename}")
-
-        if windows_style_root:
-            normalized_member = ntpath.normpath(filename)
-            if normalized_member in ("", "."):
-                continue
-            if ntpath.isabs(normalized_member):
-                raise ValueError(f"Unsafe {archive_label} path: {filename}")
-
-            target_path = ntpath.normpath(
-                ntpath.join(windows_extract_root, normalized_member)
-            )
-            try:
-                if ntpath.commonpath([windows_extract_root, target_path]) != (
-                    windows_extract_root
-                ):
-                    raise ValueError(f"Unsafe {archive_label} path: {filename}")
-            except ValueError as exc:
-                raise ValueError(f"Unsafe {archive_label} path: {filename}") from exc
-            continue
-
-        target_path = (extract_root / filename).resolve()
-        if not target_path.is_relative_to(extract_root):
-            raise ValueError(f"Unsafe {archive_label} path: {filename}")
-
-    if isinstance(zip_file, _ZIP_FILE_TYPE):
-        for member in zip_file.infolist():
-            zip_file.extract(member, extract_root)
-        return
-    zip_file.extractall(str(extract_root))
 
 
 def port_checker(port: int, host: str = "localhost") -> bool:

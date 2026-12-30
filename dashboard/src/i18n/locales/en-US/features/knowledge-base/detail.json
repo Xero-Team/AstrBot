@@ -62,7 +62,23 @@
     "taskInterrupted": "Upload was interrupted by a restart and was not resumed",
     "deleteSuccess": "Document deleted successfully",
     "deleteFailed": "Failed to delete document",
-    "loadFailed": "Failed to load document list"
+    "loadFailed": "Failed to load document list",
+    "searchPlaceholder": "Search documents...",
+    "uploadStarted": "Uploading {count} file(s) in the background...",
+    "urlUploadStarted": "Extracting content from URL in the background...",
+    "uploadBatchSuccess": "Uploaded {count} document(s)",
+    "uploadBatchPartial": "Upload complete: {success} succeeded, {failed} failed",
+    "uploadFailedWithReason": "Upload failed: {error}",
+    "unknownError": "Unknown error",
+    "stages": {
+      "waiting": "Waiting...",
+      "extracting": "Extracting content...",
+      "cleaning": "Cleaning content...",
+      "parsing": "Parsing document...",
+      "importing": "Importing document...",
+      "chunking": "Chunking text...",
+      "embedding": "Generating embeddings..."
+    }
   },
   "upload": {
     "title": "Upload Document",

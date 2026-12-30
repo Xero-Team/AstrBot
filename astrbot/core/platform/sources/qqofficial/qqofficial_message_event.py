@@ -1011,7 +1011,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         msg_type: int = 0,
         content: str | None = None,
         embed: message.Embed | None = None,
-        ark: message.Ark | None = None,
+        ark: message.Ark | None = None,  # noqa: V107  # included in locals() payload
         message_reference: message.Reference | None = None,
         media: message.Media | None = None,
         msg_id: str | None = None,

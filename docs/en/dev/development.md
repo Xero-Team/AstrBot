@@ -135,7 +135,7 @@ Common commands:
 
 ```bash
 make check       # strict checks for the current host platform
-make quality     # typing, security, audit, and complexity gates
+make quality     # typing, security, audit, complexity, semgrep, and dead-code gates
 make test        # full pytest suite
 make test-blocking  # pytest --test-profile blocking
 make pr-test-full
@@ -144,6 +144,8 @@ make pr-test-full
 `make check` selects checks by host platform. On POSIX, `make check-all-platforms` adds PowerShell validation. On Windows, `make check` already includes PowerShell, so that target repeats it and still does not emulate shell/Docker checks. Full CI is composed of several workflows and is not equivalent to a single Make target.
 
 `make quality` runs Dashboard `pnpm audit --audit-level=low` with `--ignore-registry-errors`. A registry timeout or non-200 response does not fail that target; a successful advisory response still fails on low-or-higher vulnerabilities.
+
+`make check` also runs `check-workflow`, which lints `.github/workflows/` with `actionlint` and `zizmor`; `.github/zizmor.yml` lists the only allowed ignores with their justification. `make quality` includes `quality-semgrep`, which scans `astrbot` and `scripts` with the repository Semgrep rule pack, and `quality-vulture`, which reports dead code. These CLIs run through `uvx` at pinned versions, so no separate install is required; the first run downloads them when the uvx cache is empty.
 
 `make check` does not run writing formatters, but it is not filesystem read-only: the Dashboard build writes `dashboard/dist/` and may regenerate the tracked MDI subset assets.
 

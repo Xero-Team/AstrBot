@@ -26,7 +26,7 @@ from .plugin_catalog import PluginCatalog, PluginPackageSnapshot
 from .plugin_context import PluginContext
 from .plugin_extension_coordinator import PluginExtensionCoordinator
 from .plugin_package_installer import PluginPackageInstaller
-from .plugin_runtime_loader import PluginRuntimeLoader
+from .plugin_runtime_loader import PluginRuntimeLoader, _PluginDiscoveryFailure
 from .star import StarMetadata
 from .star_handler import EventType
 
@@ -225,6 +225,7 @@ class PluginLifecycle:
         specified_module_path: str | None = None,
         specified_dir_name: str | None = None,
         ignore_version_check: bool = False,
+        specified_reserved: bool | None = None,
     ) -> tuple[bool, str | None]:
         """Load selected plugins and refresh the command-facing runtime."""
         async with self._lock:
@@ -232,6 +233,7 @@ class PluginLifecycle:
                 specified_module_path=specified_module_path,
                 specified_dir_name=specified_dir_name,
                 ignore_version_check=ignore_version_check,
+                specified_reserved=specified_reserved,
             )
 
     async def _load_unlocked(
@@ -240,26 +242,37 @@ class PluginLifecycle:
         specified_module_path: str | None = None,
         specified_dir_name: str | None = None,
         ignore_version_check: bool = False,
+        specified_reserved: bool | None = None,
     ) -> tuple[bool, str | None]:
         result = await self._loader.load(
             specified_module_path=specified_module_path,
             specified_dir_name=specified_dir_name,
             ignore_version_check=ignore_version_check,
+            specified_reserved=specified_reserved,
         )
         await self._refresh_command_surfaces()
         return result
 
     async def reload_failed_plugin(self, dir_name: str) -> tuple[bool, str | None]:
-        """Retry a failed user plugin from its recorded directory."""
+        """Retry a failed plugin from its recorded plugin root."""
         async with self._lock:
-            if self._loader.failed_plugin(dir_name) is None:
+            record = self._loader.failed_plugin(dir_name)
+            if record is None:
                 return False, "插件不存在于失败列表中"
-            self._loader.cleanup_failed_package(dir_name)
-            plugin_path = os.path.join(self._plugin_store_path, dir_name)
+            reserved = isinstance(record, dict) and bool(record.get("reserved", False))
+            self._loader.cleanup_failed_package(dir_name, reserved=reserved)
+            root = self._reserved_plugin_path if reserved else self._plugin_store_path
+            plugin_path = str(Path(root) / dir_name)
             await self._packages.ensure_requirements(plugin_path, dir_name)
-            success, error = await self._load_unlocked(specified_dir_name=dir_name)
+            success, error = await self._load_unlocked(
+                specified_dir_name=dir_name,
+                specified_reserved=reserved,
+            )
             if success:
-                self._loader.remove_failed_plugin(dir_name)
+                remaining = self._loader.pop_failed_plugin(dir_name)
+                # A registered plugin already cleared its own failure in load().
+                if isinstance(remaining, _PluginDiscoveryFailure):
+                    return False, f"No entry module found for plugin {dir_name}."
                 return True, None
             return False, error
 
@@ -974,20 +987,32 @@ class PluginLifecycle:
                 raise Exception(format_plugin_error("not_found_in_failed_list"))
             if failed_info.get("reserved"):
                 raise Exception(format_plugin_error("reserved_plugin_cannot_uninstall"))
+            # Only remove a direct child. Do not resolve a final symlink to its target.
+            plugin_root = Path(self._plugin_store_path).absolute()
+            plugin_path = os.path.abspath(plugin_root / dir_name)
+            if (
+                not plugin_path.startswith(f"{plugin_root}{os.sep}")
+                or Path(plugin_path).name != dir_name
+            ):
+                raise ValueError("Invalid plugin directory name")
             self._loader.cleanup_failed_package(dir_name)
-            plugin_path = os.path.join(self._plugin_store_path, dir_name)
-            if os.path.exists(plugin_path):
-                try:
-                    remove_dir(plugin_path)
-                except Exception as exc:
-                    raise Exception(
-                        format_plugin_error(
-                            "failed_plugin_dir_remove_error",
-                            error=f"{exc!s}",
-                        ),
-                    ) from exc
-            else:
-                logger.debug("插件目录不存在，继续清理失败记录: %s", plugin_path)
+            try:
+                Path(plugin_path).lstat()
+                remove_dir(plugin_path)
+            except FileNotFoundError:
+                logger.debug(
+                    "The plugin directory does not exist, indicating a partial "
+                    "uninstall. Continuing to clean the failed-plugin record and "
+                    "optional artifacts: %s",
+                    plugin_path.replace("\r", "").replace("\n", ""),
+                )
+            except Exception as exc:
+                raise Exception(
+                    format_plugin_error(
+                        "failed_plugin_dir_remove_error",
+                        error=f"{exc!s}",
+                    ),
+                ) from exc
             plugin_label = (
                 failed_info.get("display_name") or failed_info.get("name") or dir_name
             )

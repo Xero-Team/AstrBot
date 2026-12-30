@@ -4,6 +4,7 @@ import re
 import time
 import traceback
 from collections.abc import AsyncGenerator
+from itertools import groupby
 
 from astrbot import logger
 from astrbot.core.config.default import DEFAULT_CONFIG
@@ -27,6 +28,8 @@ from astrbot.core.utils.plugin_scope import plugin_scope
 
 from ..context import PipelineContext
 from ..stage import Stage
+
+_T2I_SLOW_RENDER_SECONDS = 3.0
 
 
 class ResultDecorateStage(Stage):
@@ -162,10 +165,16 @@ class ResultDecorateStage(Stage):
             return
         self._apply_prefix(result)
         self._segment_result(event, result)
-        used_tts = await self._apply_tts(event, result)
+        used_tts, dual_audio_indices, tts_failed = await self._apply_tts(event, result)
         if not used_tts:
             self._add_reasoning(event, result)
-            await self._apply_t2i(event, result)
+        await self._apply_t2i(
+            event,
+            result,
+            used_tts=used_tts,
+            dual_audio_indices=dual_audio_indices,
+            tts_failed=tts_failed,
+        )
         self._apply_forward_node(event, result)
         self._apply_mention_and_quote(event, result)
 
@@ -332,7 +341,7 @@ class ResultDecorateStage(Stage):
             return await cast(Awaitable[str], register_owned(file_path, event))
         return await self.ctx.file_token_service.register_file(file_path)
 
-    async def _apply_tts(self, event, result) -> bool:
+    async def _apply_tts(self, event, result) -> tuple[bool, set[int], bool]:
         should_tts = (
             bool(self.ctx.astrbot_config["provider_tts_settings"]["enable"])
             and result.is_llm_result()
@@ -340,14 +349,16 @@ class ResultDecorateStage(Stage):
             and random.random() <= self.tts_trigger_probability  # noqa: S311  # non-cryptographic jitter/identifier selection
         )
         if not should_tts:
-            return False
+            return False, set(), False
         provider = self.ctx.execution_context.get_using_tts_provider(
             event.unified_msg_origin
         )
         if not provider:
             logger.warning("会话 %s 未配置文本转语音模型。", event.unified_msg_origin)
-            return False
+            return False, set(), False
         chain = []
+        dual_audio_indices: set[int] = set()
+        tts_failed = False
         settings = self.ctx.astrbot_config["provider_tts_settings"]
         callback_base = str(
             self.ctx.astrbot_config.get("callback_api_base", "") or ""
@@ -367,12 +378,14 @@ class ResultDecorateStage(Stage):
                     url = f"{callback_base}/api/v1/files/tokens/{token}"
                 chain.append(Record(file=url, url=url, text=component.text))
                 if settings["dual_output"]:
+                    dual_audio_indices.add(len(chain) - 1)
                     chain.append(component)
             except Exception:
+                tts_failed = True
                 logger.error("TTS 失败，使用文本发送。\n%s", traceback.format_exc())
                 chain.append(component)
         result.chain = chain
-        return True
+        return True, dual_audio_indices, tts_failed
 
     def _add_reasoning(self, event, result) -> None:
         reasoning = event.get_extra("_llm_reasoning_content")
@@ -409,33 +422,19 @@ class ResultDecorateStage(Stage):
                 ),
             )
 
-    async def _apply_t2i(self, event, result) -> None:
-        if not (
-            (result.use_t2i_ is None and self.ctx.astrbot_config["t2i"]["enable"])
-            or result.use_t2i_
-        ):
-            return
-        text = "".join("\n\n" + c.text for c in result.chain if isinstance(c, Plain))
-        if not text or len(text) <= self.t2i_word_threshold:
-            return
+    async def _render_text_image(self, event, text: str) -> Image | None:
+        if len(text) <= self.t2i_word_threshold:
+            return None
         started = time.time()
-        try:
-            image_path = await self.ctx.html_renderer.render_t2i(
-                text, template_name=self.t2i_active_template
-            )
-        except asyncio.CancelledError:
-            raise
-        except KeyboardInterrupt, SystemExit:
-            raise
-        except Exception as exc:
-            logger.error("文本转图片失败，使用文本发送：%s", exc)
-            return
-        if time.time() - started > 3:
+        image_path = await self.ctx.html_renderer.render_t2i(
+            text, template_name=self.t2i_active_template
+        )
+        if time.time() - started > _T2I_SLOW_RENDER_SECONDS:
             logger.warning(
                 "文本转图片耗时超过了 3 秒，如果觉得很慢可以在 WebUI 中关闭文本转图片模式。"
             )
         if not image_path:
-            return
+            return None
         event.track_temporary_local_file(image_path)
         callback_base = str(
             self.ctx.astrbot_config.get("callback_api_base", "") or ""
@@ -446,13 +445,75 @@ class ResultDecorateStage(Stage):
         ):
             try:
                 token = await self._register_generated_file(event, image_path)
-                result.chain = [
-                    Image.fromURL(f"{callback_base}/api/v1/files/tokens/{token}")
-                ]
-                return
             except Exception:
                 logger.warning("文转图文件服务注册失败，回退为本地图片发送。")
-        result.chain = [Image.fromFileSystem(image_path)]
+            else:
+                return Image.fromURL(f"{callback_base}/api/v1/files/tokens/{token}")
+        return Image.fromFileSystem(image_path)
+
+    async def _apply_t2i(
+        self,
+        event,
+        result,
+        *,
+        used_tts: bool,
+        dual_audio_indices: set[int],
+        tts_failed: bool,
+    ) -> None:
+        use_t2i = (
+            self.ctx.astrbot_config["t2i"]["enable"]
+            if result.use_t2i_ is None
+            else result.use_t2i_
+        )
+        has_dual_output = bool(dual_audio_indices)
+        # Leave the fallback text intact if any segment failed to synthesize.
+        if not (use_t2i and not tts_failed and (not used_tts or has_dual_output)):
+            return
+
+        # Only generated audio belongs to a text run. Attachments separate runs.
+        blocks = groupby(
+            enumerate(result.chain),
+            key=lambda item: (
+                item[0] in dual_audio_indices or isinstance(item[1], Plain)
+            ),
+        )
+        new_chain = []
+        rendered_records: list[Record] = []
+        try:
+            for is_text, group in blocks:
+                if not is_text:
+                    if not has_dual_output:
+                        break
+                    new_chain.extend(comp for _, comp in group)
+                    continue
+                block = [comp for _, comp in group]
+                text = "".join("\n\n" + c.text for c in block if isinstance(c, Plain))
+                image = await self._render_text_image(event, text)
+                if image is None:
+                    new_chain.extend(block)
+                    continue
+                if not has_dual_output:
+                    result.chain = [image]
+                    break
+                records = [c for c in block if isinstance(c, Record)]
+                rendered_records.extend(records)
+                new_chain.extend(records)
+                new_chain.append(image)
+        except asyncio.CancelledError:
+            raise
+        except KeyboardInterrupt, SystemExit:
+            raise
+        except Exception as exc:
+            logger.error("文本转图片失败，使用文本发送：%s", exc)
+            if not has_dual_output:
+                return
+        else:
+            if has_dual_output:
+                # An empty KOOK title exposes the generated filename.
+                if event.get_platform_name() == "kook":
+                    for record in rendered_records:
+                        record.text = "Voice"
+                result.chain = new_chain
 
     def _apply_forward_node(self, event, result) -> None:
         if event.get_platform_name() != "aiocqhttp":

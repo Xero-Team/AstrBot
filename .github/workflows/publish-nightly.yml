@@ -27,6 +27,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
+          persist-credentials: false
           fetch-depth: 0
           path: workflow
 
@@ -55,29 +56,35 @@ jobs:
               echo "No master commits in yesterday UTC ($since .. $until); skipping."
               exit 0
             fi
-            git log --reverse --pretty=format:'%s (%h)' \
-              --since="$since" --until="$until" origin/master \
-              > .tmp/nightly-commits.txt
-            printf '\n' >> .tmp/nightly-commits.txt
-            echo 'skip=false' >> "$GITHUB_OUTPUT"
-            echo "sha=$sha" >> "$GITHUB_OUTPUT"
-            echo "date=$date_tag" >> "$GITHUB_OUTPUT"
-            echo 'mode=schedule' >> "$GITHUB_OUTPUT"
-            echo "release_tag=nightly-${date_tag}" >> "$GITHUB_OUTPUT"
+            {
+              git log --reverse --pretty=format:'%s (%h)' \
+                --since="$since" --until="$until" origin/master
+              printf '\n'
+            } > .tmp/nightly-commits.txt
+            {
+              echo 'skip=false'
+              echo "sha=$sha"
+              echo "date=$date_tag"
+              echo 'mode=schedule'
+              echo "release_tag=nightly-${date_tag}"
+            } >> "$GITHUB_OUTPUT"
           else
             date_tag="$(date -u +%Y%m%d)"
             short="$(printf '%.7s' "$HEAD_SHA")"
-            echo 'skip=false' >> "$GITHUB_OUTPUT"
-            echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
-            echo "date=$date_tag" >> "$GITHUB_OUTPUT"
-            echo 'mode=dispatch' >> "$GITHUB_OUTPUT"
-            echo "release_tag=nightly-manual-${short}" >> "$GITHUB_OUTPUT"
+            {
+              echo 'skip=false'
+              echo "sha=$HEAD_SHA"
+              echo "date=$date_tag"
+              echo 'mode=dispatch'
+              echo "release_tag=nightly-manual-${short}"
+            } >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check out image sources
         if: steps.resolve.outputs.skip != 'true'
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
+          persist-credentials: false
           ref: ${{ steps.resolve.outputs.sha }}
           path: image
 
@@ -90,9 +97,11 @@ jobs:
         run: |
           set -euo pipefail
           short="$(printf '%.7s' "$BUILD_SHA")"
-          echo "short=$short" >> "$GITHUB_OUTPUT"
-          echo "sha_tag=sha-${short}" >> "$GITHUB_OUTPUT"
-          echo "date_tag=nightly-${DATE_TAG}" >> "$GITHUB_OUTPUT"
+          {
+            echo "short=$short"
+            echo "sha_tag=sha-${short}"
+            echo "date_tag=nightly-${DATE_TAG}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         if: steps.resolve.outputs.skip != 'true'

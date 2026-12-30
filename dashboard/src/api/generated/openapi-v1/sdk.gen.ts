@@ -395,6 +395,8 @@ import type {
   ListKnowledgeChunksResponses,
   ListKnowledgeDocumentsData,
   ListKnowledgeDocumentsResponses,
+  ListKnowledgeTasksData,
+  ListKnowledgeTasksResponses,
   ListMcpPromptsData,
   ListMcpPromptsResponses,
   ListMcpResourcesData,
@@ -5163,6 +5165,23 @@ export const retrieveKnowledgeBase = <ThrowOnError extends boolean = false>(
       'Content-Type': 'application/json',
       ...options.headers,
     },
+  });
+
+/**
+ * List active knowledge base upload tasks
+ */
+export const listKnowledgeTasks = <ThrowOnError extends boolean = false>(
+  options: Options<ListKnowledgeTasksData, ThrowOnError>,
+): RequestResult<ListKnowledgeTasksResponses, unknown, ThrowOnError> =>
+  (options.client ?? client).get<
+    ListKnowledgeTasksResponses,
+    unknown,
+    ThrowOnError
+  >({
+    responseType: 'json',
+    security: [{ name: 'X-API-Key', type: 'apiKey' }],
+    url: '/api/v1/knowledge-bases/{kb_id}/tasks',
+    ...options,
   });
 
 /**

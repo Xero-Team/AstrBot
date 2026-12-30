@@ -3,7 +3,7 @@
   "venvPath": ".",
   "venv": ".venv",
   "typeCheckingMode": "basic",
-  "reportMissingImports": false,
+  "reportMissingImports": "error",
   "reportMissingTypeStubs": false,
   "include": ["astrbot"],
   "exclude": ["dashboard", "node_modules", "dist", "data", "tests"],

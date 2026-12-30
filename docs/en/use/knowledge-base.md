@@ -18,6 +18,8 @@ After you choose an embedding model, do not change that provider's **model name*
 
 Upload after create. Select files, or drop a whole folder (for example a Markdown tree). Nested directories are collected recursively. A request accepts at most 100 files, each file may be up to 128 MiB, and the complete multipart request may be up to 512 MiB. These are resource boundaries, replacing the former 10-file batch rule.
 
+Once the server accepts an upload, its progress appears above the saved documents. Reopening **Documents** after a refresh or in another tab automatically resumes progress for any upload task still running on the server.
+
 ![Upload files](https://files.astrbot.app/docs/en/use/image-4.png)
 
 Uploads can override chunk settings. Knowledge-base settings also store defaults:

@@ -1,6 +1,7 @@
 import abc
 import asyncio
 import hashlib
+import inspect
 import json
 import os
 from collections.abc import AsyncGenerator, Mapping
@@ -314,6 +315,27 @@ class Provider(AbstractProvider):
         """
         ...
 
+    def supports_streaming_request(self) -> bool:
+        """Return whether this provider should be invoked via ``text_chat_stream``.
+
+        Returns:
+            True when ``streaming_request`` is enabled (the default) and the
+            provider overrides ``Provider.text_chat_stream``.
+        """
+        provider_config = getattr(self, "provider_config", None) or {}
+        streaming_requested = provider_config.get("streaming_request")
+        if streaming_requested is None:
+            streaming_requested = True
+        if not streaming_requested:
+            return False
+        stream_method = getattr(self, "text_chat_stream", None)
+        return (
+            stream_method is not None
+            and (inspect.ismethod(stream_method) or inspect.isfunction(stream_method))
+            and getattr(stream_method, "__func__", stream_method)
+            is not Provider.text_chat_stream
+        )
+
     async def text_chat_stream(
         self,
         prompt: str | None = None,
@@ -350,7 +372,7 @@ class Provider(AbstractProvider):
             - 如果传入了 tools，将会使用 tools 进行 Function-calling。如果模型不支持 Function-calling，将会抛出错误。
 
         """
-        if False:  # pragma: no cover - make this an async generator for typing
+        if False:  # noqa: V201  # pragma: no cover - async generator for typing
             yield None  # type: ignore
         raise NotImplementedError()
 

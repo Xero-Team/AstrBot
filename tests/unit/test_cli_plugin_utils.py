@@ -155,45 +155,46 @@ def test_get_git_repo_rejects_zip_path_traversal(monkeypatch, tmp_path):
         lambda url, proxy=None: url,
     )
 
-    with pytest.raises(click.ClickException, match="Unsafe plugin archive path"):
+    with pytest.raises(
+        click.ClickException, match="Archive path escapes root directory"
+    ):
         get_git_repo("https://github.com/example/repo", tmp_path / "repo")
 
     assert not (tmp_path / "escape.txt").exists()
 
 
-def test_build_plug_list_falls_back_after_non_object_source(monkeypatch, tmp_path):
+def test_build_plug_list_rejects_non_object_source_without_snapshot_fallback(
+    monkeypatch, tmp_path
+):
+    write_metadata(tmp_path / "local-plugin", "local-plugin", "1.0.0")
     calls: list[str] = []
 
     def handler(url: str):
         calls.append(url)
-        if "cloud.astrbot.app" in url:
-            return ["not-an-object"]
-        if "raw.githubusercontent.com" in url:
-            return REMOTE_PLUGINS
-        raise AssertionError(url)
+        return ["not-an-object"]
 
     patch_fetch_json(monkeypatch, handler)
     plugins = build_plug_list(tmp_path)
-    assert {plugin["name"] for plugin in plugins} == {"local-plugin", "remote-only"}
-    assert calls[0] == "https://cloud.astrbot.app/api/v1/market/plugins.json"
-    assert calls[1].startswith("https://raw.githubusercontent.com/")
+    assert {plugin["name"] for plugin in plugins} == {"local-plugin"}
+    assert plugins[0]["status"] == PluginStatus.NOT_PUBLISHED
+    assert calls == ["https://cloud.astrbot.app/api/v1/market/plugins.json"]
 
 
-def test_build_plug_list_falls_back_after_fetch_error(monkeypatch, tmp_path):
+def test_build_plug_list_handles_fetch_error_without_snapshot_fallback(
+    monkeypatch, tmp_path
+):
+    write_metadata(tmp_path / "local-plugin", "local-plugin", "1.0.0")
     calls: list[str] = []
 
     def handler(url: str):
         calls.append(url)
-        if "cloud.astrbot.app" in url:
-            raise OutboundRequestError("The remote response is not valid JSON.")
-        if "raw.githubusercontent.com" in url:
-            return REMOTE_PLUGINS
-        raise AssertionError(url)
+        raise OutboundRequestError("The remote response is not valid JSON.")
 
     patch_fetch_json(monkeypatch, handler)
     plugins = build_plug_list(tmp_path)
-    assert "remote-only" in {plugin["name"] for plugin in plugins}
-    assert calls[1].startswith("https://raw.githubusercontent.com/")
+    assert {plugin["name"] for plugin in plugins} == {"local-plugin"}
+    assert plugins[0]["status"] == PluginStatus.NOT_PUBLISHED
+    assert calls == ["https://cloud.astrbot.app/api/v1/market/plugins.json"]
 
 
 def test_manage_plugin_refuses_to_update_a_symlinked_editable_install(tmp_path: Path):

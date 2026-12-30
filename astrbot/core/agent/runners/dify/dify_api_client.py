@@ -61,7 +61,7 @@ class DifyAPIClient:
         inputs: dict,
         query: str,
         user: str,
-        response_mode: str = "streaming",
+        response_mode: str = "streaming",  # noqa: V107  # sent via locals()
         conversation_id: str = "",
         files: list[dict[str, Any]] | None = None,
         timeout_seconds: float = 60,
@@ -96,7 +96,7 @@ class DifyAPIClient:
         self,
         inputs: dict,
         user: str,
-        response_mode: str = "streaming",
+        response_mode: str = "streaming",  # noqa: V107  # sent via locals()
         files: list[dict[str, Any]] | None = None,
         timeout_seconds: float = 60,
     ):

@@ -20,6 +20,7 @@ class KnowledgeBaseTaskStoreMixin(DatabaseStoreMixin):
         task_id: str,
         operation_kind: str,
         kb_id: str,
+        files: list[str] | None = None,
     ) -> KnowledgeBaseTask:
         async with store_session(self) as session:
             session: AsyncSession
@@ -28,6 +29,7 @@ class KnowledgeBaseTaskStoreMixin(DatabaseStoreMixin):
                     task_id=task_id,
                     operation_kind=operation_kind,
                     kb_id=kb_id,
+                    files=list(files) if files is not None else None,
                 )
                 session.add(task)
                 await session.flush()
@@ -43,6 +45,22 @@ class KnowledgeBaseTaskStoreMixin(DatabaseStoreMixin):
                 )
             )
             return result.scalar_one_or_none()
+
+    async def list_active_knowledge_base_tasks(
+        self, *, kb_id: str
+    ) -> list[KnowledgeBaseTask]:
+        """Return active tasks for one knowledge base in creation order."""
+        async with store_session(self) as session:
+            session: AsyncSession
+            result = await session.execute(
+                select(KnowledgeBaseTask)
+                .where(
+                    col(KnowledgeBaseTask.kb_id) == kb_id,
+                    col(KnowledgeBaseTask.status).in_(_ACTIVE_TASK_STATUSES),
+                )
+                .order_by(col(KnowledgeBaseTask.id))
+            )
+            return list(result.scalars().all())
 
     async def update_knowledge_base_task(
         self,

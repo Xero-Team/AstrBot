@@ -92,11 +92,7 @@ UPSTREAM_REGISTRY_HOSTS = frozenset(
     }
 )
 DEFAULT_PLUGIN_REGISTRY_URL = "https://cloud.astrbot.app/api/v1/market/plugins.json"
-DEFAULT_PLUGIN_MARKET_URLS = (
-    DEFAULT_PLUGIN_REGISTRY_URL,
-    "https://raw.githubusercontent.com/AstrBotDevs/AstrBot_Plugins_Collection/main/plugin_cache_original.json",
-    "https://cdn.jsdelivr.net/gh/AstrBotDevs/AstrBot_Plugins_Collection@main/plugin_cache_original.json",
-)
+DEFAULT_PLUGIN_MARKET_URLS = (DEFAULT_PLUGIN_REGISTRY_URL,)
 _ARCHIVE_CONTENT_TYPES = frozenset(
     {
         "application/zip",

@@ -170,7 +170,7 @@ class DeerFlowAPIClient:
         self,
         exc_type: type[BaseException] | None,
         exc: BaseException | None,
-        tb: object | None,
+        _tb: object | None,
     ) -> None:
         await self.close()
 

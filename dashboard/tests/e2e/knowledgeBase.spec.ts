@@ -68,6 +68,9 @@ test.describe('knowledge-base operator workflow', () => {
     await authenticateAndReset(page);
   });
 
+  const documentNames = (page: import('@playwright/test').Page) =>
+    page.locator('.documents-tab__name');
+
   test('completes the knowledge-base lifecycle', async ({ page }) => {
     await createKnowledgeBase(page);
     const taskResponse = () =>
@@ -95,7 +98,7 @@ test.describe('knowledge-base operator workflow', () => {
     const completedResponse = taskResponse();
 
     await expect(
-      page.getByText('operator-guide.md', { exact: true }),
+      documentNames(page).getByText('operator-guide.md', { exact: true }),
     ).toBeVisible();
     const completedPayload = await (await completedResponse).json();
     expect(completedPayload).toMatchObject({
@@ -136,7 +139,7 @@ test.describe('knowledge-base operator workflow', () => {
     await page.getByRole('button', { name: 'Delete' }).first().click();
     await page.getByRole('button', { name: '删除', exact: true }).click();
     await expect(
-      page.getByText('operator-guide.md', { exact: true }),
+      documentNames(page).getByText('operator-guide.md', { exact: true }),
     ).toHaveCount(0);
     // The global snackbar closes on browser back, so let it dismiss first.
     const deleteToast = page.getByText('Document deleted successfully');
@@ -166,10 +169,10 @@ test.describe('knowledge-base operator workflow', () => {
     await page.getByRole('button', { name: 'Upload', exact: true }).click();
 
     await expect(
-      page.getByText('上传失败: Knowledge base task failed'),
+      page.getByText('Upload failed: Knowledge base task failed'),
     ).toBeVisible({ timeout: 15_000 });
     await expect(
-      page.getByText('broken-provider.md', { exact: true }),
+      documentNames(page).getByText('broken-provider.md', { exact: true }),
     ).toHaveCount(0);
     await expect(page.locator('body')).not.toContainText(privateProviderError);
     await expect(page.locator('body')).not.toContainText(privatePath);

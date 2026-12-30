@@ -1,7 +1,11 @@
 import asyncio
+import hashlib
+import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from openai import BadRequestError
 
 import astrbot.core.provider.sources.openai_responses_source as openai_responses_module
 from astrbot.core.agent.history_sanitizer import IMAGE_HISTORY_PLACEHOLDER
@@ -1704,3 +1708,265 @@ async def test_responses_content_filter_and_stream_max_output_tokens():
     assert responses[-1].finish_reason == "length"
     assert responses[-1].tools_call_args == [{}]
     assert "Invalid JSON arguments" in responses[-1].tools_call_errors["call_1"]
+
+
+def _bad_request(
+    status_code: int,
+    body: dict | None = None,
+    message: str = "bad request",
+) -> BadRequestError:
+    request = httpx.Request("POST", "https://api.openai.com/v1/responses")
+    response = httpx.Response(status_code, json=body, request=request)
+    return BadRequestError(message, response=response, body=body)
+
+
+class _ScriptedResponsesClient(_ResponsesClient):
+    def __init__(self, actions):
+        super().__init__(None)
+        self.actions = list(actions)
+        self.sent = []
+        self.on_create = None
+
+    async def create(self, **options):
+        self.create_calls.append(options)
+        merged = dict(options)
+        extra_body = merged.pop("extra_body", None)
+        if isinstance(extra_body, dict):
+            merged.update(extra_body)
+        self.sent.append(merged)
+        if self.on_create is not None:
+            self.on_create()
+        action = self.actions.pop(0)
+        if isinstance(action, BaseException):
+            raise action
+        if callable(action):
+            return action(options)
+        return action
+
+
+class _StreamFactoryClient(_ResponsesClient):
+    def __init__(self, factory):
+        super().__init__(None)
+        self.factory = factory
+
+    async def create(self, **options):
+        self.create_calls.append(options)
+        return self.factory()
+
+
+def _key(seed: str) -> str:
+    return hashlib.sha256(f"astrbot-responses:{seed}".encode()).hexdigest()[:32]
+
+
+@pytest.mark.asyncio
+async def test_stateless_prompt_cache_key_routes_by_conversation_and_prefix():
+    from astrbot.core.platform.current_event import current_message_event
+
+    client = _ResponsesClient(_completed_response())
+    provider = _configured_provider({"responses_state_mode": "stateless"}, client)
+
+    async def key_for(conversation_id, prompt, system_prompt=None):
+        await provider.text_chat(
+            prompt=prompt,
+            conversation_id=conversation_id,
+            system_prompt=system_prompt,
+        )
+        options = client.create_calls[-1]
+        assert "prompt_cache_key" not in options.get("extra_body", {})
+        return options
+
+    first_options = await key_for(" first ", "a", "same prefix")
+    assert first_options["extra_headers"]["x-astrbot-conversation-id"] == "first"
+    first = first_options["prompt_cache_key"]
+    assert first == _key("conv:first")
+    assert "first" not in first
+    assert first == (await key_for("first", "b", "same prefix"))["prompt_cache_key"]
+    assert first != (await key_for("second", "a", "same prefix"))["prompt_cache_key"]
+
+    prefix = (await key_for(None, "a", "same prefix"))["prompt_cache_key"]
+    assert prefix == _key("provider:responses:same prefix")
+    assert prefix == (await key_for(None, "b", "same prefix"))["prompt_cache_key"]
+    assert prefix != (await key_for(None, "a", "other prefix"))["prompt_cache_key"]
+
+    token = current_message_event.set(
+        SimpleNamespace(agent_session=SimpleNamespace(session_id="event-session"))
+    )
+    try:
+        session_options = await key_for("   ", "x", "same prefix")
+        assert "x-astrbot-conversation-id" not in session_options.get(
+            "extra_headers", {}
+        )
+        session = session_options["prompt_cache_key"]
+        assert session == _key("conv:event-session")
+        assert session == (await key_for("event-session", "y"))["prompt_cache_key"]
+    finally:
+        current_message_event.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_prompt_cache_key_call_values_override_configured_key():
+    client = _ResponsesClient(_completed_response())
+    provider = _configured_provider({"responses_state_mode": "stateless"}, client)
+    provider.provider_config["custom_extra_body"] = {"prompt_cache_key": "configured"}
+    provider.provider_config["prompt_cache_key"] = "top-level"
+
+    await provider.text_chat(prompt="hi")
+    configured = client.create_calls[-1]
+    assert "prompt_cache_key" not in configured
+    assert configured["extra_body"]["prompt_cache_key"] == "configured"
+
+    await provider.text_chat(prompt="hi", prompt_cache_key="caller-key")
+    caller = client.create_calls[-1]
+    assert "prompt_cache_key" not in caller
+    assert caller["extra_body"]["prompt_cache_key"] == "caller-key"
+
+    await provider.text_chat(prompt="hi", prompt_cache_key=None)
+    opt_out = client.create_calls[-1]
+    assert "prompt_cache_key" not in opt_out
+    assert "prompt_cache_key" not in opt_out.get("extra_body", {})
+
+    provider.provider_config["custom_extra_body"] = {}
+    await provider.text_chat(prompt="hi")
+    assert client.create_calls[-1]["prompt_cache_key"] == "top-level"
+
+    provider.provider_config["prompt_cache_key"] = None
+    await provider.text_chat(prompt="hi")
+    disabled = client.create_calls[-1]
+    assert "prompt_cache_key" not in disabled
+
+
+@pytest.mark.asyncio
+async def test_generated_cache_key_falls_back_once_and_pins_headers():
+    rejection = _bad_request(
+        422,
+        {"detail": [{"type": "extra_forbidden", "loc": ["body", "prompt_cache_key"]}]},
+    )
+    client = _ScriptedResponsesClient(
+        [rejection, _completed_response(), _completed_response()]
+    )
+    provider = _configured_provider({"responses_state_mode": "stateless"}, client)
+    fake_client = SimpleNamespace(api_key="key", responses=client)
+    provider.api_keys = ["key"]
+    provider._client_for = lambda _key: fake_client
+    client.on_create = lambda: setattr(fake_client, "api_key", "concurrent-other-key")
+
+    result = await provider.text_chat(prompt="hi", conversation_id="conv-1")
+
+    assert result.completion_text == "done"
+    assert len(client.sent) == 2
+    assert client.sent[0]["prompt_cache_key"] == _key("conv:conv-1")
+    assert "prompt_cache_key" not in client.sent[1]
+    assert provider._unsupported_cache_key_models == {"gpt-test"}
+    for sent in client.sent:
+        assert sent["extra_headers"]["Authorization"] == "Bearer key"
+        assert sent["extra_headers"]["x-astrbot-conversation-id"] == "conv-1"
+
+    await provider.text_chat(prompt="again", conversation_id="conv-1")
+    assert len(client.sent) == 3
+    assert "prompt_cache_key" not in client.sent[2]
+
+
+@pytest.mark.asyncio
+async def test_unrelated_400_does_not_retry_echoed_cache_key():
+    client = _ScriptedResponsesClient([])
+
+    def reject(options):
+        message = f"Unknown parameter: foo. Request: {json.dumps(options)}"
+        raise _bad_request(400, message=message)
+
+    client.actions.append(reject)
+    provider = _configured_provider({"responses_state_mode": "stateless"}, client)
+
+    with pytest.raises(BadRequestError, match="Unknown parameter: foo"):
+        await provider.text_chat(prompt="hi")
+
+    assert len(client.sent) == 1
+    assert "prompt_cache_key" in client.sent[0]
+
+
+def test_prompt_cache_key_error_detection_and_headers(monkeypatch):
+    from astrbot.core.provider.sources.openai_responses_source import (
+        ProviderOpenAIResponses,
+    )
+
+    assert ProviderOpenAIResponses._is_unsupported_prompt_cache_key_error(
+        _bad_request(
+            400,
+            {"error": {"message": "Unsupported parameter: prompt_cache_key"}},
+        )
+    )
+    assert not ProviderOpenAIResponses._is_unsupported_prompt_cache_key_error(
+        _bad_request(400, {"error": {"message": "Unknown parameter: foo"}})
+    )
+    assert not ProviderOpenAIResponses._is_unsupported_prompt_cache_key_error(
+        _bad_request(500, {"error": {"message": "Unsupported prompt_cache_key"}})
+    )
+
+    class _FakeAzureOpenAI:
+        def __init__(self, api_key: str):
+            self.api_key = api_key
+
+    monkeypatch.setattr(openai_responses_module, "AsyncAzureOpenAI", _FakeAzureOpenAI)
+    provider = _provider()
+    provider.custom_headers = {}
+    azure = _FakeAzureOpenAI("key-1")
+    assert provider._response_request_headers(azure, "conv") == {
+        "x-astrbot-conversation-id": "conv",
+        "api-key": "key-1",
+        "Authorization": "Bearer key-1",
+    }
+    provider.custom_headers = {"api-key": "configured"}
+    assert provider._response_request_headers(azure, None) == {
+        "api-key": "configured",
+        "Authorization": "Bearer key-1",
+    }
+    provider.custom_headers = {"Authorization": "Bearer custom"}
+    assert provider._response_request_headers(azure, None) == {
+        "api-key": "key-1",
+    }
+    regular = SimpleNamespace(api_key="key-1")
+    provider.custom_headers = {"User-Agent": "astrbot/test"}
+    assert provider._response_request_headers(regular, "conv") == {
+        "x-astrbot-conversation-id": "conv",
+        "Authorization": "Bearer key-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_stateless_stream_uses_stable_prompt_cache_key():
+    client = _StreamFactoryClient(
+        lambda: _EventStream(
+            [SimpleNamespace(type="response.completed", response=_completed_response())]
+        )
+    )
+    provider = _configured_provider({"responses_state_mode": "stateless"}, client)
+
+    async for _ in provider.text_chat_stream(
+        prompt="one", conversation_id="stable-stream-session"
+    ):
+        pass
+    async for _ in provider.text_chat_stream(
+        prompt="two", conversation_id="stable-stream-session"
+    ):
+        pass
+
+    keys = [options["prompt_cache_key"] for options in client.create_calls]
+    assert keys[0] == _key("conv:stable-stream-session")
+    assert keys[0] == keys[1]
+
+
+@pytest.mark.asyncio
+async def test_stored_state_mode_skips_generated_cache_key():
+    client = _ResponsesClient(_completed_response())
+    provider = _configured_provider(
+        {"responses_state_mode": "previous_response_id", "store": True}, client
+    )
+
+    await provider.text_chat(prompt="hi", conversation_id="conv-1")
+    options = client.create_calls[-1]
+    assert "prompt_cache_key" not in options
+    assert "prompt_cache_key" not in options.get("extra_body", {})
+
+    provider.provider_config["prompt_cache_key"] = "configured"
+    await provider.text_chat(prompt="hi", conversation_id="conv-1")
+    assert client.create_calls[-1]["prompt_cache_key"] == "configured"

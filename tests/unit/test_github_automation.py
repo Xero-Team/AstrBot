@@ -140,6 +140,31 @@ def test_workflows_pin_actions_and_new_workflows_are_read_only_by_default():
             assert f"${{{{ secrets.{secret} }}}}" in text, f"{name}: {secret}"
 
 
+def test_workflow_checkouts_disable_persisted_credentials():
+    workflows = REPO_ROOT / ".github/workflows"
+    for path in sorted(workflows.glob("*.yml")):
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job in (data.get("jobs") or {}).values():
+            for step in job.get("steps") or []:
+                uses = step.get("uses") or ""
+                if uses.startswith("actions/checkout@"):
+                    assert (step.get("with") or {}).get(
+                        "persist-credentials"
+                    ) is False, (
+                        f"{path.name}: checkout step keeps credentials in .git/config"
+                    )
+
+
+def test_zizmor_config_only_ignores_documented_workflows():
+    config = yaml.safe_load(
+        (REPO_ROOT / ".github/zizmor.yml").read_text(encoding="utf-8")
+    )
+    rules = config["rules"]
+    assert rules["dangerous-triggers"]["ignore"] == ["ai-review.yml", "triage.yml"]
+    assert rules["adhoc-packages"]["ignore"] == ["ai-review.yml", "upstream-watch.yml"]
+    assert rules["self-repository"]["ignore"] == ["ai-review.yml"]
+
+
 def test_reviewer_config_renders_all_placeholders():
     render = _load("render_opencode_config")
     config = render.render_config(

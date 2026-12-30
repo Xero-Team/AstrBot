@@ -766,8 +766,8 @@ class MisskeyAPI:
         url: str,
         name: str | None = None,
         folder_id: str | None = None,
-        max_wait_time: float = 30.0,
-        check_interval: float = 2.0,
+        max_wait_time: float = 30.0,  # noqa: V107  # retained API parameter
+        check_interval: float = 2.0,  # noqa: V107  # retained API parameter
     ) -> dict[str, Any] | None:
         """简化的文件上传：尝试 URL 上传，失败则下载后本地上传
 

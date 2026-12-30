@@ -24,7 +24,10 @@
       <ConfigDocsLink docs="use/knowledge-base.html" />
     </div>
 
-    <router-view @title-change="detailTitle = $event" />
+    <router-view
+      :key="String(route.params.kbId)"
+      @title-change="detailTitle = $event"
+    />
   </div>
 </template>
 

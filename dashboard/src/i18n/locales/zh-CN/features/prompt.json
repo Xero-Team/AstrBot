@@ -75,6 +75,21 @@
       "title": "编辑提示词"
     }
   },
+  "importDialog": {
+    "title": "导入提示词格式说明",
+    "description": "导入 Prompt JSON 文件（支持 AstrBot 导出的文件或按下列字段手动编写的合法 JSON）：",
+    "fieldColumn": "字段",
+    "requiredColumn": "必填",
+    "notesColumn": "说明",
+    "required": "是",
+    "optional": "否",
+    "systemPromptNote": "系统提示词，缺失时将导入失败。",
+    "promptIdNote": "提示词 ID。缺省为 imported_prompt；若已存在，会自动追加 _imported 后缀，仍冲突时再追加 _imported_2、_imported_3 等。",
+    "beginDialogsNote": "预设对话列表，缺省为空数组。条数必须为偶数，按 user / assistant 交替生效（从 user 开始）。",
+    "exampleTitle": "示例：",
+    "toolsSkillsWarning": "工具（tools）、技能（skills）与自定义报错回复（custom_error_message）不会被导入：导入后该 Prompt 默认使用全部已启用的扩展工具与技能，如需限制或自定义报错回复请在导入后手动配置。",
+    "chooseFile": "选择文件"
+  },
   "empty": {
     "title": "暂无提示词配置",
     "description": "来创建一个吧！",

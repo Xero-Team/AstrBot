@@ -1468,6 +1468,7 @@ async def test_gemini_text_chat_expands_tool_call_result_lists():
 @pytest.mark.asyncio
 async def test_gemini_text_chat_stream_retries_after_api_error():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {}
     provider.api_keys = ["key-a", "key-b"]
     provider.chosen_api_key = provider.api_keys[0]
     provider.client = SimpleNamespace()
@@ -1523,6 +1524,7 @@ async def test_gemini_text_chat_stream_retries_after_api_error():
 @pytest.mark.asyncio
 async def test_gemini_text_chat_stream_retries_with_tool_results_and_strips_no_save_flag():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {}
     provider.api_keys = ["key-a", "key-b"]
     provider.chosen_api_key = provider.api_keys[0]
     provider.client = SimpleNamespace()
@@ -1582,7 +1584,7 @@ async def test_gemini_text_chat_stream_retries_with_tool_results_and_strips_no_s
 
 
 @pytest.mark.asyncio
-async def test_gemini_prepare_query_config_downgrades_stream_image_and_sets_tools():
+async def test_gemini_prepare_query_config_keeps_image_modality_and_sets_tools():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
     provider.provider_config = {
         "gm_native_coderunner": True,
@@ -1600,12 +1602,13 @@ async def test_gemini_prepare_query_config_downgrades_stream_image_and_sets_tool
         tool_choice="required",
         system_instruction="system",
         modalities=["TEXT", "IMAGE"],
+        streaming=False,
     )
 
     assert config.system_instruction == "system"
     assert config.temperature == 1.2
     assert config.max_output_tokens == 128
-    assert config.response_modalities == ["TEXT"]
+    assert config.response_modalities == ["TEXT", "IMAGE"]
     assert config.tools is not None
     assert len(config.tools) == 4
     assert (
@@ -1614,6 +1617,13 @@ async def test_gemini_prepare_query_config_downgrades_stream_image_and_sets_tool
     )
     assert config.thinking_config.thinking_level == google_types.ThinkingLevel.HIGH
     assert config.automatic_function_calling.disable is True
+
+    with pytest.raises(ValueError, match="IMAGE"):
+        await provider._prepare_query_config(
+            {"model": "gemini-3.8-flash"},
+            modalities=["TEXT", "IMAGE"],
+            streaming=True,
+        )
 
 
 @pytest.mark.asyncio
@@ -2709,6 +2719,7 @@ async def test_gemini_query_stream_reraises_unrecognized_api_error(monkeypatch):
 @pytest.mark.asyncio
 async def test_gemini_text_chat_stream_stops_when_error_handler_declines_retry():
     provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {}
     provider.api_keys = ["key-a", "key-b"]
     provider.chosen_api_key = provider.api_keys[0]
     provider.client = SimpleNamespace()
@@ -3119,7 +3130,8 @@ async def test_gemini_thinking_usage_preserves_context_estimate(streaming, tmp_p
     )
     async for _ in runner.step_until_done(3):
         pass
-    last_call = (stream_query if streaming else query).call_args
+    # Requests are always streamed upstream, even for non-streaming output.
+    last_call = stream_query.call_args
     sent_contents = last_call.kwargs["contents"]
     assert any(
         part.text == "Previous question"
@@ -3445,3 +3457,62 @@ async def test_gemini_tool_image_continuation_keeps_bypass_sentinel_on_active_ca
     assert active_parts is not None
     assert active_parts[0].function_call is not None
     assert active_parts[0].thought_signature == b"skip_thought_signature_validator"
+
+
+@pytest.mark.asyncio
+async def test_gemini_image_modal_disables_streaming_request_and_routes_via_runner(
+    tmp_path,
+):
+    provider = _gemini_stream_provider()
+    provider.provider_config = {}
+    assert provider.supports_streaming_request() is True
+    provider.provider_config = {"gm_resp_image_modal": True}
+    assert provider.supports_streaming_request() is False
+
+    with pytest.raises(NotImplementedError):
+        async for _ in provider.text_chat_stream(prompt="draw"):
+            pass
+
+    expected = LLMResponse(role="assistant", completion_text="image answer")
+    provider.text_chat = AsyncMock(return_value=expected)
+    provider.assemble_context = AsyncMock(
+        return_value={"role": "user", "content": "draw"}
+    )
+    provider._ensure_message_to_dicts = lambda contexts: list(contexts)
+    runner = ToolLoopAgentRunner(ToolImageCache(tmp_path / "tool_images"))
+    await runner.reset(
+        provider=provider,
+        request=ProviderRequest(prompt="draw"),
+        run_context=ContextWrapper(context=None),
+        tool_executor=SimpleNamespace(),
+        agent_hooks=BaseAgentRunHooks(),
+        streaming=True,
+    )
+    async for _ in runner.step_until_done(2):
+        pass
+
+    provider.text_chat.assert_awaited_once()
+    assert runner.final_llm_resp is expected
+
+
+@pytest.mark.asyncio
+async def test_gemini_image_modal_ignores_downstream_streaming_response():
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.provider_config = {"gm_resp_image_modal": True}
+    provider.provider_settings = {"streaming_response": True}
+    provider.safety_settings = []
+    provider.get_model = lambda: "gemini-3.8-flash"
+
+    non_stream_config = await provider._prepare_query_config(
+        {"model": "gemini-3.8-flash"},
+        modalities=["TEXT", "IMAGE"],
+        streaming=False,
+    )
+
+    assert non_stream_config.response_modalities == ["TEXT", "IMAGE"]
+    with pytest.raises(ValueError, match="IMAGE"):
+        await provider._prepare_query_config(
+            {"model": "gemini-3.8-flash"},
+            modalities=["TEXT", "IMAGE"],
+            streaming=True,
+        )

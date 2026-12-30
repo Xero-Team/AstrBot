@@ -730,10 +730,12 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         if stop_signal.is_set():
             return
 
+        if not result_text.strip():
+            result_text = "The tool returned no content."
         task_result = {
             "task_id": task_id,
             "tool_name": tool_name,
-            "result": result_text or "",
+            "result": result_text,
             "tool_args": tool_args,
         }
         if extra_result_fields:

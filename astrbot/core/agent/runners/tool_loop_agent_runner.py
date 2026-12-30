@@ -2187,7 +2187,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 "Review the image below. Use send_message_to_user to send it to the user if satisfied, "
                 f"with type='image' and path='{cached_image.file_path}'."
             )
-        return "\n\n".join(result_parts), cached_images
+        # Empty chunks can precede real output; only the caller decides whether
+        # a missing reply should become a notice.
+        return "\n\n".join(part for part in result_parts if part), cached_images
 
     async def _authorize_tool(self, tool: FunctionTool) -> str | None:
         """Run an optional tool-owned authorization check."""
@@ -2309,6 +2311,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             )
 
         final_response: CallToolResult | None = None
+        empty_result_error: bool | None = None
         result_parts: list[str] = []
         cached_images: list[T.Any] = []
         hook_started = False
@@ -2354,31 +2357,20 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             async for resp in self._iter_tool_executor_results(executor):  # type: ignore
                 if isinstance(resp, CallToolResult):
                     final_response = resp
-                    if (
-                        not resp.content
-                        and getattr(resp, "structured_content", None) is None
-                        and getattr(resp, "structuredContent", None) is None
-                    ):
-                        result_parts.append(
-                            "error: The tool reported an execution error."
-                            if bool(
-                                getattr(resp, "is_error", False)
-                                or getattr(resp, "isError", False)
-                            )
-                            else "The tool returned no content."
-                        )
-                        continue
+                    is_error = bool(
+                        getattr(resp, "is_error", False)
+                        or getattr(resp, "isError", False)
+                    )
                     inline_result, images = await self._normalize_call_tool_result(
                         resp,
                         tool_call_id=tool_call_id,
                         tool_name=tool_name,
                     )
                     cached_images.extend(images)
-                    if inline_result:
-                        if bool(
-                            getattr(resp, "is_error", False)
-                            or getattr(resp, "isError", False)
-                        ):
+                    if not inline_result:
+                        empty_result_error = empty_result_error or is_error
+                    else:
+                        if is_error:
                             inline_result = f"error: {inline_result}"
                         result_parts.append(inline_result)
                 elif resp is None:
@@ -2416,7 +2408,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
 
         content = "\n\n".join(part for part in result_parts if part)
         if not content:
-            content = "The tool returned no content."
+            content = (
+                "error: The tool failed without returning any content."
+                if empty_result_error
+                else "The tool returned no content."
+            )
         content = await self._materialize_large_tool_result(
             tool_call_id=tool_call_id,
             content=content,
@@ -2684,27 +2680,16 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     **copy.deepcopy(valid_params),  # 只传递有效的参数
                 )
 
+                empty_result_error: bool | None = None
                 _final_resp: CallToolResult | None = None
                 async for resp in self._iter_tool_executor_results(executor):  # type: ignore
                     if isinstance(resp, CallToolResult):
                         res = resp
                         _final_resp = resp
-                        if (
-                            not res.content
-                            and getattr(res, "structured_content", None) is None
-                            and getattr(res, "structuredContent", None) is None
-                        ):
-                            _append_tool_call_result(
-                                func_tool_id,
-                                "error: The tool reported an execution error."
-                                if bool(
-                                    getattr(res, "is_error", False)
-                                    or getattr(res, "isError", False)
-                                )
-                                else "The tool returned no content.",
-                            )
-                            continue
-
+                        is_error = bool(
+                            getattr(res, "is_error", False)
+                            or getattr(res, "isError", False)
+                        )
                         (
                             inline_result,
                             cached_images,
@@ -2713,6 +2698,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             tool_call_id=func_tool_id,
                             tool_name=func_tool_name,
                         )
+                        if not inline_result:
+                            empty_result_error = empty_result_error or is_error
                         (
                             image_parts,
                             used_bytes,
@@ -2727,10 +2714,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                 image_parts
                             )
                         if inline_result:
-                            if bool(
-                                getattr(res, "is_error", False)
-                                or getattr(res, "isError", False)
-                            ):
+                            if is_error:
                                 inline_result = f"error: {inline_result}"
                             inline_result = await self._materialize_large_tool_result(
                                 tool_call_id=func_tool_id,
@@ -2782,6 +2766,25 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     )
                 except Exception as e:
                     logger.error(f"Error in on_tool_end hook: {e}", exc_info=True)
+
+                # Empty chunks can precede real output. Use the status captured
+                # before the hook and add a notice only if this call has no reply.
+                if (
+                    empty_result_error is not None
+                    and len(tool_call_result_blocks) == tool_result_blocks_start
+                ):
+                    message = (
+                        "error: The tool failed without returning any content."
+                        if empty_result_error
+                        else "The tool returned no content."
+                    )
+                    _append_tool_call_result(
+                        func_tool_id,
+                        message
+                        + self._build_repeated_tool_call_guidance(
+                            func_tool_name, tool_call_streak
+                        ),
+                    )
             except Exception as e:
                 if isinstance(e, AgentStopRequested):
                     raise

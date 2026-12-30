@@ -312,6 +312,59 @@ async def test_parallel_feature_requires_explicit_tool_allowlist(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_parallel_empty_results_report_notice_and_error(tmp_path):
+    from mcp.types import CallToolResult, TextContent
+
+    async def handler(_event, value: str):
+        return CallToolResult(
+            content=[TextContent(type="text", text="")],
+            isError=value == "b",
+        )
+
+    tools = [
+        FunctionTool(
+            name=f"read_{suffix}",
+            description="read",
+            parameters={"type": "object", "properties": {"value": {"type": "string"}}},
+            handler=handler,
+            handler_module_path="tests.parallel_tools",
+            parallel_policy="safe",
+            required_actions=("session.read",),
+        )
+        for suffix in ("a", "b")
+    ]
+    runner = _make_runner(
+        tmp_path,
+        _Preferences(
+            {
+                "enabled": True,
+                "allowed_tool_ids": [get_tool_id(tool) for tool in tools],
+                "max_calls": 8,
+            }
+        ),
+    )
+    request = ProviderRequest(func_tool=ToolSet(tools=tools), contexts=[])
+    response = LLMResponse(
+        role="assistant",
+        tools_call_name=["read_a", "read_b"],
+        tools_call_args=[{"value": "a"}, {"value": "b"}],
+        tools_call_ids=["call-a", "call-b"],
+    )
+
+    results = [item async for item in runner._handle_function_tools(request, response)]
+    blocks = next(
+        item.tool_call_result_blocks
+        for item in results
+        if item.kind == "tool_call_result_blocks"
+    )
+    assert [block.tool_call_id for block in blocks] == ["call-a", "call-b"]
+    assert str(blocks[0].content).startswith("The tool returned no content.")
+    assert str(blocks[1].content).startswith(
+        "error: The tool failed without returning any content."
+    )
+
+
+@pytest.mark.asyncio
 async def test_parallel_stop_cancels_the_batch(tmp_path):
     started = asyncio.Event()
 

@@ -868,6 +868,73 @@ async def test_tool_loop_next_request_includes_tool_result(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "expected_prefix"),
+    [
+        (("empty_text",), "The tool returned no content."),
+        (("empty_error",), "error: The tool failed without returning any content."),
+        (("empty_text", "text"), "工具执行结果"),
+        (("structured",), "Structured result:"),
+    ],
+)
+async def test_tool_loop_keeps_tool_call_paired_when_result_text_is_empty(
+    runner,
+    provider_request,
+    mock_hooks,
+    chunks,
+    expected_prefix,
+):
+    """A tool call must still receive one result message when text is empty."""
+    from mcp.types import CallToolResult, TextContent
+
+    class ResultExecutor:
+        def execute(self, tool, run_context, **tool_args):
+            async def generator():
+                for chunk in chunks:
+                    if chunk == "empty_text":
+                        yield CallToolResult(
+                            content=[TextContent(type="text", text="")]
+                        )
+                    elif chunk == "empty_error":
+                        yield CallToolResult(
+                            content=[TextContent(type="text", text="")],
+                            isError=True,
+                        )
+                    elif chunk == "text":
+                        yield CallToolResult(
+                            content=[TextContent(type="text", text="工具执行结果")]
+                        )
+                    else:
+                        yield CallToolResult(content=[], structuredContent={"total": 3})
+
+            return generator()
+
+    provider = CapturingToolLoopProvider("test_tool")
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=ResultExecutor(),
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    async def snapshot_context_manager(messages, trusted_token_usage=0):
+        return list(messages)
+
+    runner.request_context_manager.process = snapshot_context_manager
+
+    async for _ in runner.step_until_done(3):
+        pass
+
+    assert provider.call_count == 2
+    tool_messages = [msg for msg in provider.received_contexts[1] if msg.role == "tool"]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].tool_call_id == "call_context_refresh"
+    assert str(tool_messages[0].content).startswith(expected_prefix)
+
+
+@pytest.mark.asyncio
 async def test_normal_completion_without_max_step(
     runner, mock_provider, provider_request, mock_tool_executor, mock_hooks
 ):

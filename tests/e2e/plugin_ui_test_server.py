@@ -7,6 +7,7 @@ import base64
 import ipaddress
 import json
 import os
+import re
 import ssl
 import tempfile
 import threading
@@ -545,6 +546,35 @@ class SpikeHandler(BaseHTTPRequestHandler):
                     return
                 self._send_knowledge_task(path.rsplit("/", 1)[-1])
                 return
+            if path == f"/api/v1/knowledge-bases/{KNOWLEDGE_BASE_ID}/tasks":
+                if not self._require_authorized():
+                    return
+                with KNOWLEDGE_BASE_LOCK:
+                    tasks = KNOWLEDGE_BASE_STATE["tasks"]
+                    assert isinstance(tasks, dict)
+                    items = []
+                    for task_id, task in tasks.items():
+                        if not isinstance(task, dict) or int(task["polls"]) >= 2:
+                            continue
+                        files = [str(name) for name in task["files"]]
+                        items.append(
+                            {
+                                "task_id": task_id,
+                                "kb_id": KNOWLEDGE_BASE_ID,
+                                "files": files,
+                                "progress": {
+                                    "file_index": 0,
+                                    "file_name": files[0] if files else "",
+                                    "stage": "embedding",
+                                    "current": 1,
+                                    "total": 2,
+                                },
+                            }
+                        )
+                self._send_json(
+                    {"status": "ok", "message": None, "data": {"items": items}}
+                )
+                return
             if path == f"/api/v1/knowledge-bases/{KNOWLEDGE_BASE_ID}":
                 if not self._require_authorized():
                     return
@@ -977,12 +1007,19 @@ class SpikeHandler(BaseHTTPRequestHandler):
             task_id = (
                 "knowledge-upload-failed" if failed else "knowledge-upload-success"
             )
+            filename_match = re.search(rb'filename="([^"]+)"', body)
+            files = [
+                filename_match.group(1).decode("utf-8", "replace")
+                if filename_match
+                else "uploaded-document"
+            ]
             with KNOWLEDGE_BASE_LOCK:
                 tasks = KNOWLEDGE_BASE_STATE["tasks"]
                 assert isinstance(tasks, dict)
                 tasks[task_id] = {
                     "failed": failed,
                     "polls": 0,
+                    "files": files,
                     "private_diagnostic": (
                         f"{KNOWLEDGE_PRIVATE_PROVIDER_ERROR} {KNOWLEDGE_PRIVATE_PATH}"
                     ),

@@ -232,17 +232,17 @@ make check                 # host-platform format/lint/build gate
 make check-all-platforms   # add PowerShell validation on POSIX
 make test                  # full pytest suite
 make test-blocking         # pytest --test-profile blocking
-make quality               # focused pyright/security/audit/complexity gates
+make quality               # focused pyright/security/audit/complexity/semgrep/vulture gates
 make quality-report        # broader report; not currently a required CI gate
 ```
 
 `make check` is not a complete CI-equivalent umbrella:
 
-- On Windows it checks Python, Dashboard, data, Markdown, TOML, YAML, and
-  PowerShell.
-- On POSIX it checks Python, Dashboard, data, Markdown, TOML, YAML, shell, and
-  the Dockerfile. The Dashboard surface covers eslint, knip, jscpd duplication,
-  Vitest smoke tests, i18n, and a production build.
+- On Windows it checks Python, Dashboard, data, Markdown, TOML, YAML, PowerShell,
+  and GitHub Actions workflows.
+- On POSIX it checks Python, Dashboard, data, Markdown, TOML, YAML, shell, the
+  Dockerfile, and GitHub Actions workflows. The Dashboard surface covers eslint,
+  knip, jscpd duplication, Vitest smoke tests, i18n, and a production build.
 - On POSIX, `make check-all-platforms` adds `check-ps`. On Windows,
   `make check` already includes `check-ps`, so the target repeats that check and
   still does not emulate the POSIX shell/Docker surfaces. CI runs those
@@ -258,8 +258,21 @@ codes.
 `quality-pyright` uses `pyrightconfig.quality.json`; `quality-report-pyright`
 runs the full checkout configuration. `C90` is selected in the project Ruff
 configuration with `max-complexity = 30`, so `check-py-lint` and
-`quality-complexity` enforce the same threshold, while `quality-radon-cc` /
-`quality-radon-mi` emit advisory reports for `astrbot`.
+`quality-complexity` enforce the same threshold. `quality-radon-cc`,
+`quality-radon-mi`, and `quality-report-ruff` are advisory reports: radon has no
+failing threshold here, and the Ruff `SIM`/`TRY`/`B`/`PERF` backlogs are counted
+instead of gated.
+
+`quality-semgrep` runs the repository rule pack that also belongs to the
+`semgrep-project-review` skill, `quality-vulture` runs the dead-code scan, and
+`check-workflow` runs `actionlint` plus `zizmor` over `.github/workflows/`. Those
+CLIs come from `uvx` at pinned versions and are never added to `pyproject.toml`,
+`uv.lock`, or the runtime image. Interface parameters that must keep their name
+for a protocol or external contract carry an inline `# noqa: V107` at the
+declaration.
+`.github/zizmor.yml` holds the only allowed ignores, each with the repository
+policy that justifies it; fix workflow findings instead of extending that list
+without a recorded reason.
 
 The native POSIX linters (`shellcheck`, `shfmt`, and `hadolint`) are required,
 not optional. PowerShell checks require PowerShell 7 and PSScriptAnalyzer.

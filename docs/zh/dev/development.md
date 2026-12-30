@@ -133,7 +133,7 @@ pnpm run lint:report  # 提示性检查：认知复杂度、循环依赖
 
 ```bash
 make check       # 当前宿主平台的严格源码检查
-make quality     # 类型、安全、依赖审计与复杂度门禁
+make quality     # 类型、安全、依赖审计、复杂度、semgrep 与死代码门禁
 make test        # pytest 全量测试
 make test-blocking  # pytest --test-profile blocking
 make pr-test-full
@@ -142,6 +142,8 @@ make pr-test-full
 `make check` 按宿主平台选择检查面。POSIX 上的 `make check-all-platforms` 会额外检查 PowerShell；Windows 的 `make check` 已包含 PowerShell，该 target 只会重复此项，仍不会模拟 shell/Docker 检查。完整 CI 由多个 workflow 共同组成，不能只用单个 Make target 代替。
 
 `make quality` 会以 `--ignore-registry-errors` 运行 Dashboard 的 `pnpm audit --audit-level=low`。注册表超时或非 200 响应不会让该目标失败；注册表成功返回公告时，低危及以上漏洞仍会失败。
+
+`make check` 还会运行 `check-workflow`，用 `actionlint` 与 `zizmor` 检查 `.github/workflows/`；`.github/zizmor.yml` 只列出有明确理由的忽略项。`make quality` 包含 `quality-semgrep`（用仓库规则包扫描 `astrbot` 与 `scripts`）与 `quality-vulture`（死代码扫描）。这些 CLI 都通过 `uvx` 以固定版本运行，无需单独安装；uvx 缓存为空时首次运行会下载。
 
 `make check` 不运行写入式 formatter，但也不保证文件系统只读：Dashboard build 会写入 `dashboard/dist/`，并可能重新生成受跟踪的 MDI 子集资源。
 

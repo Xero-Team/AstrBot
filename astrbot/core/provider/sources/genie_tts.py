@@ -20,7 +20,7 @@ class _GenieModule(Protocol):
         *,
         character_name: str,
         language: str,
-        onnx_model_dir: str,
+        onnx_model_dir: str,  # noqa: V107  # protocol keyword argument
     ) -> None: ...
 
     def set_reference_audio(
@@ -28,7 +28,7 @@ class _GenieModule(Protocol):
         *,
         character_name: str,
         audio_path: str,
-        audio_text: str,
+        audio_text: str,  # noqa: V107  # protocol keyword argument
         language: str,
     ) -> None: ...
 

@@ -372,7 +372,7 @@ class Provider(AbstractProvider):
             - 如果传入了 tools，将会使用 tools 进行 Function-calling。如果模型不支持 Function-calling，将会抛出错误。
 
         """
-        if False:  # pragma: no cover - make this an async generator for typing
+        if False:  # noqa: V201  # pragma: no cover - async generator for typing
             yield None  # type: ignore
         raise NotImplementedError()
 

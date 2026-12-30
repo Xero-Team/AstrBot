@@ -1076,7 +1076,7 @@ class CoreExecutionContext:
         priority: int,
         awaitable: Callable[..., Awaitable[Any]],
         use_regex=False,
-        ignore_prefix=False,
+        ignore_prefix=False,  # noqa: V107  # deprecated API parameter
     ) -> None:
         """[DEPRECATED]注册一个命令。
 

@@ -1,0 +1,28 @@
+# Zizmor configuration for the workflow lint gate (`make check-workflow`).
+#
+# Only documented, deliberate choices are ignored here. Real findings are fixed
+# in the workflows; add an ignore only when the repository policy requires the
+# flagged construct and the reason is recorded beside it.
+
+rules:
+  dangerous-triggers:
+    ignore:
+      # AGENTS.md allows pull_request_target and issue_comment for ai-review and
+      # triage only. Both workflows keep `permissions: {}` at the top level and
+      # grant read access per job; PR head code is never checked out or executed.
+      - ai-review.yml
+      - triage.yml
+
+  adhoc-packages:
+    ignore:
+      # The review automation installs the version-pinned OpenCode CLI (@2.6.7)
+      # because it is not tracked by any lockfile in this checkout.
+      - ai-review.yml
+      - upstream-watch.yml
+
+  self-repository:
+    ignore:
+      # Reusable workflows are called with the repository-relative path so both
+      # workflows read the same way; `$/.github/workflows/pr-policy.yml` works
+      # identically and is pinned by tests/unit/test_github_automation.py.
+      - ai-review.yml

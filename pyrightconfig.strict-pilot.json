@@ -3,7 +3,11 @@
   "typeCheckingMode": "strict",
   "include": [
     "astrbot/core/command",
+    "astrbot/core/utils/astrbot_path.py",
+    "astrbot/core/utils/error_redaction.py",
     "astrbot/core/webchat/message_parts.py",
+    "astrbot/dashboard/docs_href.py",
+    "astrbot/dashboard/responses.py",
     "astrbot/dashboard/schemas.py"
   ],
   "exclude": ["dashboard", "node_modules", "dist", "data", "tests"]

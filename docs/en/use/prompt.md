@@ -41,7 +41,15 @@ Deleting a Prompt removes its definition but does not rewrite every external ref
 
 ## Import and export
 
-The Prompt card menu exports JSON, and the page toolbar imports JSON. The current interchange format contains only:
+The Prompt card menu exports JSON, and the page toolbar imports JSON. Clicking **Import Prompt** first opens a format description dialog; choose **Choose File** to pick the JSON file. The file picker filters for `.json` files, but import does not enforce the extension: the file must contain a valid JSON object with these fields:
+
+| Field           | Required | Notes                                                                                                                                                                          |
+| --------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `system_prompt` | Yes      | System prompt. Import fails if it is missing.                                                                                                                                  |
+| `prompt_id`     | No       | Prompt ID. Defaults to `imported_prompt`. If it already exists, an `_imported` suffix is appended; on further conflicts, `_imported_2`, `_imported_3`, and so on are appended. |
+| `begin_dialogs` | No       | Preset dialog list. Defaults to an empty array `[]`. The count must be even; entries alternate as user / assistant starting from user.                                         |
+
+The current interchange format contains only:
 
 ```json
 {
@@ -58,7 +66,6 @@ During import:
 - `system_prompt` must be a non-empty string;
 - only string entries from `begin_dialogs` are retained;
 - the Prompt is placed in the folder currently open in the UI;
-- ID conflicts receive `_imported`, `_imported_2`, and similar suffixes;
 - tools and Skills are set to “all available.”
 
 > [!WARNING]

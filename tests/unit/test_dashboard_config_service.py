@@ -2079,6 +2079,10 @@ async def test_create_profile_blanks_dashboard_secrets_and_disables_totp():
             "recovery_code_hash": "recovery-hash",
         },
     )
+    profile_config["dashboard"]["oidc"].update(
+        enable=True,
+        client_secret="copied-oidc-secret",
+    )
 
     await service.create_profile("copied", profile_config)
 
@@ -2087,11 +2091,48 @@ async def test_create_profile_blanks_dashboard_secrets_and_disables_totp():
     assert dashboard["jwt_secret"] == ""
     assert dashboard["password"] == ""
     assert dashboard["pbkdf2_password"] == ""
+    assert dashboard["oidc"]["client_secret"] == ""
     assert dashboard["totp"] == {
         "enable": False,
         "secret": "",
         "recovery_code_hash": "",
     }
+
+
+@pytest.mark.asyncio
+async def test_create_profile_blanks_redacted_get_payload_secrets():
+    create_conf = AsyncMock(return_value="new-profile")
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={}, create_conf=create_conf),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+    source = copy.deepcopy(config_service.DEFAULT_CONFIG)
+    source["dashboard"]["oidc"]["client_secret"] = "source-oidc-secret"
+    source["provider_sources"] = [
+        {
+            "id": "source-a",
+            "type": "openai_chat_completions",
+            "provider_type": "chat_completion",
+            "api_key": "source-api-key",
+        }
+    ]
+    redacted = config_service._redact_sensitive_config(source)
+    assert (
+        redacted["dashboard"]["oidc"]["client_secret"]
+        == config_service.REDACTED_SECRET_PLACEHOLDER
+    )
+    assert (
+        redacted["provider_sources"][0]["api_key"]
+        == config_service.REDACTED_SECRET_PLACEHOLDER
+    )
+
+    await service.create_profile("copied", redacted)
+
+    created = create_conf.await_args.kwargs["config"]
+    assert created["dashboard"]["oidc"]["client_secret"] == ""
+    assert created["provider_sources"][0]["api_key"] == ""
 
 
 def test_profile_schema_returns_detached_redacted_default_config():

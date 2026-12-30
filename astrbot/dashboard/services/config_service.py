@@ -887,6 +887,9 @@ def _blank_dashboard_secrets(config: dict, *, include_totp: bool = False) -> Non
     for key in _REDACTED_DASHBOARD_SECRET_KEYS:
         if key in dashboard:
             dashboard[key] = ""
+    oidc = dashboard.get("oidc")
+    if isinstance(oidc, dict) and "client_secret" in oidc:
+        oidc["client_secret"] = ""
     if include_totp and isinstance(dashboard.get("totp"), dict):
         totp = dashboard["totp"]
         for key in _REDACTED_TOTP_SECRET_KEYS:
@@ -1156,6 +1159,7 @@ class ConfigProfileService:
             _blank_dashboard_secrets(profile_config, include_totp=True)
             if isinstance(profile_config["dashboard"].get("totp"), dict):
                 profile_config["dashboard"]["totp"]["enable"] = False
+        profile_config = _blank_placeholders(profile_config, key_name=None)
         if "agent_runner" in profile_config:
             try:
                 profile_config["agent_runner"] = normalize_agent_runner(

@@ -126,6 +126,26 @@ def _write_local_test_plugin(plugin_path: Path, repo_url: str, version: str = "1
         f.write("    def __init__(self, context: PluginContext): ...\n")
 
 
+def _write_healthy_plugin(plugin_path: Path, name: str) -> None:
+    """Create one discoverable plugin entry that a targeted load skips."""
+    plugin_path.mkdir(parents=True, exist_ok=True)
+    (plugin_path / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": name,
+                "author": "AstrBot Team",
+                "desc": "Healthy sibling plugin",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (plugin_path / "main.py").write_text(
+        "from astrbot.api.star import Star\nclass Main(Star): pass\n",
+        encoding="utf-8",
+    )
+
+
 def _write_requirements(plugin_path: Path):
     """Creates a requirements.txt file."""
     with open(plugin_path / "requirements.txt", "w", encoding="utf-8") as f:
@@ -1447,6 +1467,14 @@ async def test_install_plugin_from_file_rejects_package_without_main_module(
     zip_path = tmp_path / "missing_main.zip"
     with zipfile.ZipFile(zip_path, "w") as archive:
         archive.write(metadata_path, metadata_path.name)
+    _write_healthy_plugin(
+        Path(plugin_manager_pm.loader._plugin_store_path) / "healthy_sibling",
+        "healthy_sibling",
+    )
+    _write_healthy_plugin(
+        Path(plugin_manager_pm.loader._reserved_plugin_path) / "healthy_builtin",
+        "healthy_builtin",
+    )
 
     try:
         with pytest.raises(
@@ -1648,6 +1676,55 @@ async def test_discovery_failure_marker_survives_rollback_snapshot(discovery_plu
     assert not success
     assert error == "No entry module found for plugin missing_main."
     assert "missing_main" not in pm.loader._failed_plugins
+
+
+@pytest.mark.asyncio
+async def test_failed_plugin_retry_without_entry_keeps_failure_with_healthy_siblings(
+    discovery_plugins,
+):
+    pm, store, errors = discovery_plugins
+    del errors
+    _write_healthy_plugin(store / "healthy_sibling", "healthy_sibling")
+    _write_healthy_plugin(
+        Path(pm.loader._reserved_plugin_path) / "healthy_builtin",
+        "healthy_builtin",
+    )
+    missing = store / "missing_main"
+    missing.mkdir()
+    (missing / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "missing_main",
+                "author": "Test",
+                "desc": "Missing main module",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    pm.loader.record_failed_install(
+        dir_name="missing_main",
+        plugin_path=str(missing),
+        error=RuntimeError("missing entry"),
+    )
+    assert set(pm.loader._failed_plugins) == {"missing_main"}
+
+    success, error = await pm.lifecycle.reload_failed_plugin("missing_main")
+    assert success is False
+    assert error == "No entry module found for plugin missing_main."
+    assert "missing_main" in pm.loader._failed_plugins
+
+    success, error = await pm.lifecycle.load(specified_dir_name="missing_main")
+    assert success is False
+    assert error == "No entry module found for plugin missing_main."
+
+    success, error = await pm.lifecycle.load(
+        specified_module_path="data.plugins.missing_main.main",
+    )
+    assert success is False
+    assert error == "No entry module found for plugin data.plugins.missing_main.main."
+    assert "missing_main" in pm.loader._failed_plugins
+    assert pm.catalog.runtime_catalogs.plugins.get_by_name("missing_main") is None
 
 
 @pytest.mark.asyncio

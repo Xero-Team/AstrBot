@@ -1069,22 +1069,41 @@ class PluginRuntimeLoader:
             if target_reserved in scan_errors:
                 return False, scan_errors[target_reserved]
 
-        if not full_load and not plugin_modules and not discovery_errors:
-            removed_failure = False
-            if specified_dir_name is not None:
-                record = self._failed_plugins.get(specified_dir_name)
-                if isinstance(record, _PluginDiscoveryFailure):
-                    record_reserved = bool(record.get("reserved", False))
-                    if record_reserved not in scan_errors and (
-                        specified_reserved is None
-                        or specified_reserved == record_reserved
-                    ):
-                        del self._failed_plugins[specified_dir_name]
-                        removed_failure = True
-            if removed_failure:
-                self._rebuild_failed_plugin_info()
-            target = specified_dir_name or specified_module_path
-            return False, f"No entry module found for plugin {target}."
+        if not full_load:
+            target_modules: list[PluginModuleEntry] = []
+            for module in plugin_modules:
+                module_name = str(module.get("pname", ""))
+                if specified_dir_name and module_name != specified_dir_name:
+                    continue
+                if specified_module_path:
+                    namespace = (
+                        "astrbot.builtin_stars"
+                        if bool(module.get("reserved", False))
+                        else "data.plugins"
+                    )
+                    module_path = (
+                        f"{namespace}.{module_name}.{module.get('module', '')}"
+                    )
+                    if module_path != specified_module_path:
+                        continue
+                target_modules.append(module)
+            plugin_modules = target_modules
+            if not plugin_modules and not discovery_errors:
+                removed_failure = False
+                if specified_dir_name is not None:
+                    record = self._failed_plugins.get(specified_dir_name)
+                    if isinstance(record, _PluginDiscoveryFailure):
+                        record_reserved = bool(record.get("reserved", False))
+                        if record_reserved not in scan_errors and (
+                            specified_reserved is None
+                            or specified_reserved == record_reserved
+                        ):
+                            del self._failed_plugins[specified_dir_name]
+                            removed_failure = True
+                if removed_failure:
+                    self._rebuild_failed_plugin_info()
+                target = specified_dir_name or specified_module_path
+                return False, f"No entry module found for plugin {target}."
 
         has_load_error = bool(discovery_errors)
         for name, reserved, message, error in discovery_errors:

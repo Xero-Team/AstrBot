@@ -14,6 +14,7 @@ import pytest
 from astrbot.application import prepare_runtime_environment, resolve_dashboard_assets
 from astrbot.core.utils.io import (
     get_dashboard_version,
+    is_dashboard_version_compatible,
     should_use_bundled_dashboard_dist,
 )
 from astrbot.runtime_instance_lock import (
@@ -393,6 +394,13 @@ async def test_resolve_dashboard_assets_rejects_incomplete_matching_dist(
                 result = await resolve_dashboard_assets()
 
     assert result is None
+
+
+def test_is_dashboard_version_compatible_ignores_build_metadata():
+    sha = "4a7cd5f341dfef38fee4a32174098269f0956f4e"
+
+    assert is_dashboard_version_compatible(f"v4.30.5+{sha}", "4.30.5") is True
+    assert is_dashboard_version_compatible(f"v4.30.4+{sha}", "4.30.5") is False
 
 
 def test_should_use_bundled_dashboard_dist_when_data_dist_is_stale(tmp_path):

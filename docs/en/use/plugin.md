@@ -24,10 +24,7 @@ Enable and disable require `extension.manage`. URL installs require `extension.p
 
 ## Marketplace
 
-The **AstrBot Plugin Market** tab uses an upstream compatibility source, not an official market for this fork:
-
-1. It requests the upstream `cloud.astrbot.app` market JSON first;
-2. On failure it falls back to `AstrBotDevs/AstrBot_Plugins_Collection` and its CDN.
+The **AstrBot Plugin Market** tab uses an upstream compatibility source, not an official market for this fork. It requests only the upstream `cloud.astrbot.app` market JSON and does not fall back to the abandoned GitHub snapshot.
 
 Appearing in that list does not mean the plugin runs on this branch. This fork requires Python 3.15+ and does not support the old plugin API.
 

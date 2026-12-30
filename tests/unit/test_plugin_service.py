@@ -1,5 +1,4 @@
 import ipaddress
-import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -103,19 +102,14 @@ def test_default_registry_prefers_astrbot_cloud(monkeypatch, tmp_path) -> None:
     )
     source = PluginService.build_registry_source(None)
     assert source.urls == list(DEFAULT_PLUGIN_MARKET_URLS)
-    assert source.urls[0] == "https://cloud.astrbot.app/api/v1/market/plugins.json"
-    assert any(
-        url.startswith("https://raw.githubusercontent.com/") for url in source.urls
-    )
-    assert any("jsdelivr.net" in url for url in source.urls)
+    assert source.urls == ["https://cloud.astrbot.app/api/v1/market/plugins.json"]
     assert source.md5_url is None
 
 
 @pytest.mark.asyncio
-async def test_get_online_plugins_falls_back_after_non_json_source(
+async def test_get_online_plugins_does_not_fall_back_to_abandoned_snapshot(
     monkeypatch,
     tmp_path,
-    caplog,
 ) -> None:
     monkeypatch.setattr(
         "astrbot.dashboard.services.plugin_service.get_astrbot_data_path",
@@ -127,11 +121,7 @@ async def test_get_online_plugins_falls_back_after_non_json_source(
     async def fake_fetch_json(url, policy, **kwargs):
         del policy, kwargs
         calls.append(url)
-        if "cloud.astrbot.app" in url:
-            raise OutboundRequestError("The remote response is not valid JSON.")
-        if "raw.githubusercontent.com" in url:
-            return {"demo-plugin": {"desc": "ok", "version": "1.0.0"}}
-        raise AssertionError(url)
+        raise OutboundRequestError("The remote response is not valid JSON.")
 
     async def fake_fetch_remote_md5(_md5_url):
         return None
@@ -142,17 +132,13 @@ async def test_get_online_plugins_falls_back_after_non_json_source(
     )
     monkeypatch.setattr(service, "fetch_remote_md5", fake_fetch_remote_md5)
 
-    with caplog.at_level(logging.WARNING):
-        data, message = await service.get_online_plugins(
+    with pytest.raises(PluginServiceError):
+        await service.get_online_plugins(
             custom_registry=None,
             force_refresh=True,
         )
 
-    assert message is None
-    assert "demo-plugin" in data
-    assert calls[0] == "https://cloud.astrbot.app/api/v1/market/plugins.json"
-    assert calls[1].startswith("https://raw.githubusercontent.com/")
-    assert not any(record.levelno >= logging.ERROR for record in caplog.records)
+    assert calls == ["https://cloud.astrbot.app/api/v1/market/plugins.json"]
 
 
 @pytest.mark.asyncio

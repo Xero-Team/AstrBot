@@ -5,7 +5,7 @@ This fork **does not ship** a default GitHub mirror list, and Dashboard no longe
 Plugin install and plugin update only request:
 
 - Official GitHub-related hosts;
-- The plugin marketplace, which first requests the upstream `cloud.astrbot.app` market JSON and on failure requests the GitHub collection `AstrBotDevs/AstrBot_Plugins_Collection` and the jsDelivr CDN. These are upstream services, not a market operated by this fork. The default market has no MD5 check and is refetched every time it is opened; only a custom market uses the matching `-md5.json`. JSON requests use `http_proxy` from config and do not read process environment proxies.
+- The plugin marketplace, which requests the upstream `cloud.astrbot.app` market JSON. This is an upstream service, not a market operated by this fork. The default market has no MD5 check and is refetched every time it is opened; only a custom market uses the matching `-md5.json`. JSON requests use `http_proxy` from config and do not read process environment proxies.
 - Public HTTPS origins that pass backend validation.
 
 If an API call includes a mirror prefix, it must be:

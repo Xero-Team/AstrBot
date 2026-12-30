@@ -24,10 +24,7 @@ AstrBot 把插件称为 Star。插件可以注册指令、工具、事件监听�
 
 ## 插件市场
 
-**插件市场** 的默认源是上游兼容源，不是本 fork 的官方市场：
-
-1. 先请求上游 `cloud.astrbot.app` 市场 JSON；
-2. 失败后再回退到 `AstrBotDevs/AstrBot_Plugins_Collection` 及其 CDN。
+**插件市场** 的默认源是上游兼容源，不是本 fork 的官方市场。它只请求上游 `cloud.astrbot.app` 市场 JSON，不再回退到已废弃的 GitHub 快照。
 
 能在市场里搜到，不等于能在本分支运行。本 fork 要求 Python 3.15+，并且不兼容旧插件 API。
 

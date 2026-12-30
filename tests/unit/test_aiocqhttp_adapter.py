@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -731,6 +731,57 @@ async def test_aiocqhttp_inline_keyboard_segments_are_ignored_with_debug_log(
     logger.debug.assert_called_once_with(
         "Ignoring unsupported aiocqhttp message segment type: inline_keyboard, count=2"
     )
+
+
+@pytest.mark.asyncio
+async def test_safe_cqhttp_rejects_http_event_callback(monkeypatch):
+    from astrbot.core.platform.sources.aiocqhttp import (
+        aiocqhttp_platform_adapter as adapter_mod,
+    )
+
+    response = await adapter_mod._SafeCQHttp._handle_http_event(SimpleNamespace())
+    assert response.status_code == 405
+    assert response.headers.get("Allow") == ""
+
+
+@pytest.mark.asyncio
+async def test_aiocqhttp_warns_for_empty_token_on_non_loopback_host(monkeypatch):
+    from astrbot.core.platform.sources.aiocqhttp import (
+        aiocqhttp_platform_adapter as adapter_mod,
+    )
+    from tests.fixtures.helpers import NoopAwaitable
+
+    monkeypatch.setattr(adapter_mod, "_SafeCQHttp", _FakeCQHttp)
+    logger = MagicMock()
+    monkeypatch.setattr(adapter_mod, "logger", logger)
+
+    exposed = adapter_mod.AiocqhttpAdapter(
+        {
+            "id": "aiocqhttp-test",
+            "ws_reverse_host": "0.0.0.0",
+            "ws_reverse_port": 6199,
+        },
+        {},
+        asyncio.Queue(),
+    )
+    exposed.bot.run_task = MagicMock(return_value=NoopAwaitable())
+    await exposed.run()
+    logger.warning.assert_called_once()
+    assert "ws_reverse_token is empty" in logger.warning.call_args.args[0]
+
+    logger.reset_mock()
+    loopback = adapter_mod.AiocqhttpAdapter(
+        {
+            "id": "aiocqhttp-loopback",
+            "ws_reverse_host": "127.0.0.1",
+            "ws_reverse_port": 6199,
+        },
+        {},
+        asyncio.Queue(),
+    )
+    loopback.bot.run_task = MagicMock(return_value=NoopAwaitable())
+    await loopback.run()
+    logger.warning.assert_not_called()
 
 
 def test_wsr_reconnect_old_disconnect_does_not_evict_new_api_client(monkeypatch):

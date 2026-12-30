@@ -1956,6 +1956,39 @@ async def test_jwt_profile_update_restores_preserved_dashboard_fields(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_jwt_profile_update_preserves_partial_oidc_client_secret(tmp_path):
+    path = tmp_path / "profile.json"
+    current = AstrBotConfig(str(path))
+    current["dashboard"]["oidc"].update(
+        enable=True,
+        issuer="https://idp.example.com",
+        client_id="client-id",
+        client_secret="stored-oidc-secret",
+    )
+    assert await current.save_config_async()
+    service = config_service.ConfigProfileService(
+        SimpleNamespace(confs={"default": current}, default_conf=current),
+        SimpleNamespace(),
+        SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
+        SimpleNamespace(),
+    )
+
+    draft = service.get_profile("default")
+    draft["config"]["dashboard"]["oidc"].pop("client_secret")
+    draft["config"]["dashboard"]["oidc"]["button_label"] = "SSO Login"
+    await service.update_profile(
+        "default",
+        draft["config"],
+        subject="dashboard-session:test",
+        expected_revision=draft["revision"],
+        allow_dashboard_edit=True,
+    )
+    stored = AstrBotConfig._load_config_dict(str(path))["dashboard"]["oidc"]
+    assert stored["client_secret"] == "stored-oidc-secret"
+    assert stored["button_label"] == "SSO Login"
+
+
+@pytest.mark.asyncio
 async def test_totp_profile_update_keeps_concurrent_preserved_dashboard_rotation(
     tmp_path,
 ):

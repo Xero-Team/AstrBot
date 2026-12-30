@@ -916,6 +916,24 @@ def _dashboard_changed_for_api_key(
     return submitted_dashboard not in (expected_redacted, current_dashboard)
 
 
+def _merge_dashboard_mapping(current: dict, posted: dict) -> dict:
+    """Merge posted dashboard settings over the authoritative mapping.
+
+    Nested mappings merge recursively so a partial save -- for example an
+    ``oidc`` block that omits ``client_secret`` -- keeps stored nested values
+    instead of replacing the whole block. Scalars and lists use the posted
+    value.
+    """
+    merged = copy.deepcopy(current)
+    for key, value in posted.items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, dict):
+            merged[key] = _merge_dashboard_mapping(existing, value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
 def _restore_preserved_dashboard_fields(
     target_config: dict[str, Any],
     current_config: Mapping[str, Any],
@@ -934,9 +952,11 @@ def _restore_preserved_dashboard_fields(
     if not isinstance(current_dashboard, dict):
         return
     target_dashboard = target_config.get("dashboard")
-    merged_dashboard = copy.deepcopy(current_dashboard)
-    if isinstance(target_dashboard, dict):
-        merged_dashboard.update(target_dashboard)
+    merged_dashboard = (
+        _merge_dashboard_mapping(current_dashboard, target_dashboard)
+        if isinstance(target_dashboard, dict)
+        else copy.deepcopy(current_dashboard)
+    )
     for key in _PRESERVED_DASHBOARD_STATE_KEYS:
         if key in current_dashboard:
             merged_dashboard[key] = copy.deepcopy(current_dashboard[key])

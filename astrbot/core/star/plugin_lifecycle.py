@@ -1004,7 +1004,7 @@ class PluginLifecycle:
                     "The plugin directory does not exist, indicating a partial "
                     "uninstall. Continuing to clean the failed-plugin record and "
                     "optional artifacts: %s",
-                    plugin_path,
+                    plugin_path.replace("\r", "").replace("\n", ""),
                 )
             except Exception as exc:
                 raise Exception(

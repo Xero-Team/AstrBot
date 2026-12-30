@@ -351,7 +351,7 @@ class RepoZipUpdator:
                 safe_extract_zip(
                     z, payload_dir, entry_filter=lambda n: not is_macos_metadata(n)
                 )
-                logger.debug(f"Finished extracting archive: {zip_path}")
+                logger.debug(f"Finished extracting archive: {_log_token(zip_path)}")
                 source_root = payload_dir / update_dir if update_dir else payload_dir
                 items = sorted(source_root.iterdir()) if source_root.is_dir() else []
                 if not items:
@@ -377,7 +377,8 @@ class RepoZipUpdator:
             os.remove(zip_path)
         except Exception:
             logger.warning(
-                f"Failed to delete the update file; delete it manually: {zip_path}"
+                "Failed to delete the update file; delete it manually: "
+                f"{_log_token(zip_path)}"
             )
 
     @staticmethod
@@ -432,7 +433,8 @@ class RepoZipUpdator:
                 os.remove(zip_path)
             except Exception:
                 logger.warning(
-                    f"Failed to delete the update file; delete it manually: {zip_path}"
+                    "Failed to delete the update file; delete it manually: "
+                    f"{_log_token(zip_path)}"
                 )
             return
 
@@ -455,13 +457,15 @@ class RepoZipUpdator:
 
         try:
             logger.debug(
-                f"Delete temporary update files: {zip_path} and {update_root_path}"
+                "Delete temporary update files: "
+                f"{_log_token(zip_path)} and {_log_token(update_root_path)}"
             )
             shutil.rmtree(update_root_path, onerror=on_error)
             os.remove(zip_path)
         except Exception:
             logger.warning(
-                f"Failed to delete update files; delete them manually: {zip_path} and {update_root_path}"
+                "Failed to delete update files; delete them manually: "
+                f"{_log_token(zip_path)} and {_log_token(update_root_path)}"
             )
 
     def format_name(self, name: str) -> str:

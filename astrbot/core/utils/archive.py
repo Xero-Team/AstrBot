@@ -269,12 +269,14 @@ def _walk_tree(root: Path, *, unlock: bool = False) -> None:
             try:
                 os.chmod(cur, mode | (stat.S_IRWXU if is_dir else stat.S_IWUSR))
             except OSError:
+                # Best-effort unlock; removal reports the real failure if still blocked.
                 pass
         if is_dir:
             try:
                 with os.scandir(cur) as entries:
                     stack.extend(Path(entry.path) for entry in entries)
             except OSError:
+                # Unreadable directories surface when the removal pass reaches them.
                 pass
 
 

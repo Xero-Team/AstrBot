@@ -994,18 +994,25 @@ class PluginRuntimeLoader:
                 when the plugin is disabled, while a deferred one keeps its
                 metadata-only representation.
             specified_reserved: Restrict a directory retry to its original
-                plugin root.
+                plugin root. When omitted, a targeted load addresses the user
+                store unless a bundled module path selects the bundled root.
         """
         plugin_modules: list[PluginModuleEntry] = []
         scan_errors: dict[bool, str] = {}
         discovery_errors: list[tuple[str, bool, str, Exception]] = []
         full_load = not specified_module_path and not specified_dir_name
+        target_reserved = specified_reserved
+        if not full_load and target_reserved is None:
+            target_reserved = bool(
+                specified_module_path
+                and specified_module_path.startswith("astrbot.builtin_stars.")
+            )
         for module in self.discover_modules():
             reserved = bool(module.get("reserved", False))
             if (
                 specified_dir_name
-                and specified_reserved is not None
-                and reserved != specified_reserved
+                and target_reserved is not None
+                and reserved != target_reserved
             ):
                 continue
             if "scan_error" in module:
@@ -1054,18 +1061,6 @@ class PluginRuntimeLoader:
                     del self._failed_plugins[name]
         elif scan_errors:
             # A failure in the other root must not block a targeted reload.
-            record = (
-                self._failed_plugins.get(specified_dir_name)
-                if specified_dir_name is not None
-                else None
-            )
-            target_reserved = (
-                specified_module_path.startswith("astrbot.builtin_stars.")
-                if specified_module_path
-                else specified_reserved
-                if specified_reserved is not None
-                else isinstance(record, dict) and bool(record.get("reserved", False))
-            )
             if target_reserved in scan_errors:
                 return False, scan_errors[target_reserved]
 
@@ -1095,8 +1090,8 @@ class PluginRuntimeLoader:
                     if isinstance(record, _PluginDiscoveryFailure):
                         record_reserved = bool(record.get("reserved", False))
                         if record_reserved not in scan_errors and (
-                            specified_reserved is None
-                            or specified_reserved == record_reserved
+                            target_reserved is None
+                            or target_reserved == record_reserved
                         ):
                             del self._failed_plugins[specified_dir_name]
                             removed_failure = True

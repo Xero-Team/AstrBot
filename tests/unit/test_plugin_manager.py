@@ -1728,6 +1728,43 @@ async def test_failed_plugin_retry_without_entry_keeps_failure_with_healthy_sibl
 
 
 @pytest.mark.asyncio
+async def test_targeted_user_load_ignores_same_name_healthy_builtin(
+    discovery_plugins,
+):
+    pm, store, _ = discovery_plugins
+    plugin_name = "shared_name"
+    metadata_only = store / plugin_name
+    metadata_only.mkdir()
+    (metadata_only / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": plugin_name,
+                "author": "Test",
+                "desc": "Metadata-only user plugin",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_healthy_plugin(
+        Path(pm.loader._reserved_plugin_path) / plugin_name,
+        plugin_name,
+    )
+
+    success, error = await pm.lifecycle.load(specified_dir_name=plugin_name)
+
+    assert success is False
+    assert error == f"No entry module found for plugin {plugin_name}."
+    assert pm.catalog.runtime_catalogs.plugins.get_by_name(plugin_name) is None
+    assert (
+        pm.catalog.runtime_catalogs.plugins.get_by_module(
+            f"astrbot.builtin_stars.{plugin_name}.main"
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reserved", [False, True])
 async def test_plugin_discovery_failure_is_isolated_and_retryable(
     discovery_plugins, reserved

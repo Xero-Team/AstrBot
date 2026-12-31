@@ -42,6 +42,7 @@ from astrbot.dashboard.services.data_file_service import (
 )
 from astrbot.dashboard.services.skills_service import (
     SKILL_BATCH_MAX_BYTES,
+    SKILL_FILE_MAX_BYTES,
     SKILL_UPLOAD_MAX_BYTES,
 )
 
@@ -54,6 +55,12 @@ _DEFAULT_MAX_CONTENT_LENGTH_MB = 512
 _DATA_TEXT_REQUEST_MAX_BYTES = (
     DATA_TEXT_MAX_BYTES * _JSON_STRING_OVERHEAD + _MULTIPART_OVERHEAD_BYTES
 )
+# Skill file edits are text updates, not archive uploads, so they must not
+# inherit the skill archive upload cap.
+_SKILL_FILE_REQUEST_MAX_BYTES = (
+    SKILL_FILE_MAX_BYTES * _JSON_STRING_OVERHEAD + _MULTIPART_OVERHEAD_BYTES
+)
+_SKILL_FILE_PATH_RE = re.compile(r"^/api/v1/skills/.+/files/")
 _BODY_LIMIT_OVERRIDES: tuple[tuple[str, int], ...] = (
     ("/api/v1/backups/upload/chunk", CHUNK_SIZE * 2),
     ("/api/v1/files/upload/chunk", CHUNK_SIZE * 2),
@@ -62,7 +69,6 @@ _BODY_LIMIT_OVERRIDES: tuple[tuple[str, int], ...] = (
         "/api/v1/knowledge-bases/",
         MAX_UPLOAD_FILE_SIZE_BYTES + _MULTIPART_OVERHEAD_BYTES,
     ),
-    ("/api/v1/skills/", SKILL_UPLOAD_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES),
     ("/api/v1/data-files/content/", _DATA_TEXT_REQUEST_MAX_BYTES),
 )
 _BODY_LIMIT_EXACT_OVERRIDES: dict[str, int] = {
@@ -159,6 +165,8 @@ def _check_body_limit(
         exact_limit = _BODY_LIMIT_EXACT_OVERRIDES.get(path)
         if exact_limit is not None:
             limit = exact_limit
+        elif _SKILL_FILE_PATH_RE.match(path):
+            limit = _SKILL_FILE_REQUEST_MAX_BYTES
         else:
             for prefix, route_limit in _BODY_LIMIT_OVERRIDES:
                 if path.startswith(prefix):

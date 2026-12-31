@@ -17,6 +17,7 @@ from astrbot.dashboard.services.data_file_service import (
 )
 from astrbot.dashboard.services.skills_service import (
     SKILL_BATCH_MAX_BYTES,
+    SKILL_FILE_MAX_BYTES,
     SKILL_UPLOAD_MAX_BYTES,
 )
 
@@ -195,10 +196,6 @@ class TestCheckBodyLimit:
                 "/api/v1/skills/batch",
                 SKILL_BATCH_MAX_BYTES + 1024 * 1024,
             ),
-            (
-                "/api/v1/skills/demo/files/SKILL.md",
-                SKILL_UPLOAD_MAX_BYTES + 1024 * 1024,
-            ),
         ]
         for path, limit in cases:
             assert (
@@ -210,6 +207,43 @@ class TestCheckBodyLimit:
             )
             assert result is not None, path
             assert result[0] == 413, path
+
+    def test_skill_file_edits_use_file_edit_limit(self):
+        default_limit = 512 * 1024 * 1024
+        limit = SKILL_FILE_MAX_BYTES * 6 + 1024 * 1024
+        path = "/api/v1/skills/demo/files/SKILL.md"
+        assert (
+            _check_body_limit(
+                path,
+                limit,
+                "text/plain",
+                method="PUT",
+                default_limit=default_limit,
+            )
+            is None
+        )
+        result = _check_body_limit(
+            path,
+            limit + 1,
+            "text/plain",
+            method="PUT",
+            default_limit=default_limit,
+        )
+        assert result is not None
+        assert result[0] == 413
+
+    def test_skill_object_routes_use_default_limit(self):
+        default_limit = 512 * 1024 * 1024
+        assert (
+            _check_body_limit(
+                "/api/v1/skills/demo",
+                SKILL_UPLOAD_MAX_BYTES + 2 * 1024 * 1024,
+                "application/json",
+                method="PATCH",
+                default_limit=default_limit,
+            )
+            is None
+        )
 
 
 def test_small_text_edit_routes_bound_buffering_before_json_limits():

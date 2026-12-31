@@ -19,7 +19,7 @@ from astrbot.core.utils.error_redaction import safe_error
 from astrbot.dashboard.upload_utils import UploadLimitError, save_upload_to_path
 
 _SKILL_NAME_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
-_SKILL_FILE_MAX_BYTES = 512 * 1024
+SKILL_FILE_MAX_BYTES = 512 * 1024
 SKILL_UPLOAD_MAX_BYTES = 512 * 1024
 SKILL_BATCH_MAX_FILES = 8
 SKILL_BATCH_MAX_BYTES = SKILL_BATCH_MAX_FILES * SKILL_UPLOAD_MAX_BYTES
@@ -232,7 +232,7 @@ class SkillsService:
                 not readonly
                 and (not is_dir)
                 and self.is_editable_skill_file(path)
-                and stat.st_size <= _SKILL_FILE_MAX_BYTES
+                and stat.st_size <= SKILL_FILE_MAX_BYTES
             ),
         }
 
@@ -522,7 +522,7 @@ class SkillsService:
             raise SkillsServiceError("Unsupported file type")
 
         size = target_file.stat().st_size
-        if size > _SKILL_FILE_MAX_BYTES:
+        if size > SKILL_FILE_MAX_BYTES:
             raise SkillsServiceError("File is too large")
 
         try:
@@ -548,7 +548,7 @@ class SkillsService:
             raise SkillsServiceError("Missing file content")
 
         encoded = content.encode("utf-8")
-        if len(encoded) > _SKILL_FILE_MAX_BYTES:
+        if len(encoded) > SKILL_FILE_MAX_BYTES:
             raise SkillsServiceError("File content is too large")
 
         skill_dir = self.resolve_local_skill_dir(skill_name)

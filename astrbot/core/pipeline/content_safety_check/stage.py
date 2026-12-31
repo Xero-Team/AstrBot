@@ -8,6 +8,7 @@ from astrbot.core.utils.quoted_message.chain_parser import ReplyChainParser
 
 from ..context import PipelineContext
 from ..stage import Stage
+from ..turn_router import is_passthrough_notice_event
 from .strategies.strategy import StrategySelector
 
 
@@ -27,6 +28,8 @@ class ContentSafetyCheckStage(Stage):
         check_text: str | None = None,
     ) -> AsyncGenerator[None]:
         """检查内容安全"""
+        if is_passthrough_notice_event(event):
+            return
         if check_text is None:
             texts = [event.get_message_str()]
             reply_parser = ReplyChainParser()

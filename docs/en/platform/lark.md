@@ -43,9 +43,13 @@ as a normal message, and card cleanup retries are bounded.
 Event subscriptions: In addition to `im.message.receive_v1`, the adapter handles
 message recall, reaction created/deleted, message read, chat member user/bot
 added/deleted/withdrawn, chat updated/disbanded, bot p2p chat entered, and
-`card.action.trigger`. These events enter the normal AstrBot pipeline with
-extras such as `lark_event_type` and never trigger an LLM wake by themselves;
-chat and member events also invalidate the cached chat details.
+`card.action.trigger`. These notification events enter the AstrBot pipeline as
+passthrough events with extras such as `lark_event_type`; they never run
+commands or LLM turns and are not persisted to group message history. Chat and
+member events also invalidate the cached chat details. Plugins must opt in with
+`@filter.platform_notice()` or `@filter.platform_notice("im.message.recalled_v1")`;
+ordinary message handlers, including `EventMessageType.ALL`, do not receive
+notification events.
 
 The Lark client version must be >= 7.20. Lower versions only display the title and an upgrade prompt.
 
@@ -135,7 +139,9 @@ Next, return to Lark's Events & Callbacks page, click "Event Configuration," sel
 
 ### Setting up Events
 
-After completing the event configuration in the previous step, click "Add Event," navigate to "Messages & Groups," scroll down to find `Receive Message`, and add it.
+After completing the event configuration in the previous step, click "Add Event," navigate to "Messages & Groups," scroll down to find `Receive Message` (`im.message.receive_v1`), and add it.
+
+To receive recall, reaction, read-receipt, chat membership, or chat metadata notifications, also add `im.message.recalled_v1`, `im.message.reaction.created_v1`, `im.message.reaction.deleted_v1`, `im.message.message_read_v1`, `im.chat.member.user.added_v1`, `im.chat.member.user.deleted_v1`, `im.chat.member.user.withdrawn_v1`, `im.chat.member.bot.added_v1`, `im.chat.member.bot.deleted_v1`, `im.chat.updated_v1`, `im.chat.disbanded_v1`, and `im.chat.access_event.bot_p2p_chat_entered_v1`. Enable the `card.action.trigger` callback in the callback configuration. When using these events, confirm that `im:message:readonly`, `im:message.reactions:read`, and `im:chat:readonly` permissions are enabled; plugins must subscribe with `@filter.platform_notice(...)` because ordinary message handlers do not receive notification events.
 
 ![Add Event](https://files.astrbot.app/docs/source/images/lark/image-7.png)
 

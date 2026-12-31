@@ -24,6 +24,7 @@ from astrbot.core.star.filter.event_message_type import (
     EventMessageTypeFilter,
 )
 from astrbot.core.star.filter.permission import ActionPermissionFilter
+from astrbot.core.star.filter.platform_notice import PlatformNoticeFilter
 from astrbot.core.star.filter.telegram_callback import TelegramCallbackFilter
 from astrbot.core.star.star import StarMetadata
 from astrbot.core.star.star_handler import EventType, StarHandlerMetadata
@@ -564,9 +565,20 @@ async def test_platform_notice_event_never_starts_llm_or_command(monkeypatch):
         "on_notice",
         "test.plugin",
         lambda *_args: None,
+        [
+            PlatformNoticeFilter("im.message.recalled_v1"),
+            EventMessageTypeFilter(EventMessageType.ALL),
+        ],
+    )
+    ambient_handler = StarHandlerMetadata(
+        EventType.AdapterMessageEvent,
+        "test.plugin_all",
+        "on_all",
+        "test.plugin",
+        lambda *_args: None,
         [EventMessageTypeFilter(EventMessageType.ALL)],
     )
-    install_handlers(stage, monkeypatch, [handler])
+    install_handlers(stage, monkeypatch, [handler, ambient_handler])
     stage.ctx.execution_context = SimpleNamespace(
         turn_window_manager=SimpleNamespace(
             has_open_window=lambda _key: True,
@@ -577,7 +589,11 @@ async def test_platform_notice_event_never_starts_llm_or_command(monkeypatch):
         [Plain("/help")],
         message_text="/help",
         group_id="chat-1",
-        extras={"platform_notice_event": True, "explicit_surface": True},
+        extras={
+            "platform_notice_event": True,
+            "lark_event_type": "im.message.recalled_v1",
+            "explicit_surface": True,
+        },
     )
 
     await stage.process(event)
@@ -592,6 +608,31 @@ async def test_platform_notice_event_never_starts_llm_or_command(monkeypatch):
     assert event.get_extra("wake_reasons").isdisjoint(
         {"llm_open", "turn_continuation", "explicit_surface", "command"}
     )
+
+
+@pytest.mark.asyncio
+async def test_platform_notice_event_without_explicit_filter_stays_stopped(monkeypatch):
+    stage = await make_stage()
+    ambient_handler = StarHandlerMetadata(
+        EventType.AdapterMessageEvent,
+        "test.plugin_all",
+        "on_all",
+        "test.plugin",
+        lambda *_args: None,
+        [EventMessageTypeFilter(EventMessageType.ALL)],
+    )
+    install_handlers(stage, monkeypatch, [ambient_handler])
+    event = FakeEvent(
+        [Plain("[recalled]")],
+        message_text="[recalled]",
+        extras={"platform_notice_event": True},
+    )
+
+    await stage.process(event)
+
+    assert event.get_extra("activated_handlers") == []
+    assert event.get_extra("should_run_command") is False
+    assert event.get_extra("should_run_llm") is False
 
 
 @pytest.mark.asyncio

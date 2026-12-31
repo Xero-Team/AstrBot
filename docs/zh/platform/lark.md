@@ -36,8 +36,11 @@ pipeline。
 
 事件订阅：除 `im.message.receive_v1` 外，适配器还会处理消息撤回、表情回应新增/删除、
 消息已读、群成员（用户/机器人）加入/退出/移除、群信息变更/群解散、机器人进入私聊，
-以及 `card.action.trigger` 卡片回调。这些事件会带上 `lark_event_type` 等 extra 进入
-常规 AstrBot pipeline，但不会单独触发 LLM 唤醒；群与成员事件还会使缓存的群信息失效。
+以及 `card.action.trigger` 卡片回调。这些通知事件会带上 `lark_event_type` 等 extra
+作为 passthrough 事件进入 AstrBot pipeline，但不会触发指令或 LLM，也不会写入群消息
+历史；群与成员事件还会使缓存的群信息失效。插件必须使用
+`@filter.platform_notice()` 或 `@filter.platform_notice("im.message.recalled_v1")`
+显式订阅通知事件，普通消息处理器（包括 `EventMessageType.ALL`）不会收到这些事件。
 
 飞书客户端版本需 >= 7.20。低版本客户端将只显示标题和升级提示。
 
@@ -124,7 +127,9 @@ pipeline。
 
 ### 设置事件
 
-上一步事件配置完成后，点击添加事件，消息与群组，下拉找到 `接收消息`，添加。
+上一步事件配置完成后，点击添加事件，消息与群组，下拉找到 `接收消息`（`im.message.receive_v1`），添加。
+
+如果要接收消息撤回、表情回应、已读回执、群成员或群信息变更等通知，还需要在事件列表中添加 `im.message.recalled_v1`、`im.message.reaction.created_v1`、`im.message.reaction.deleted_v1`、`im.message.message_read_v1`、`im.chat.member.user.added_v1`、`im.chat.member.user.deleted_v1`、`im.chat.member.user.withdrawn_v1`、`im.chat.member.bot.added_v1`、`im.chat.member.bot.deleted_v1`、`im.chat.updated_v1`、`im.chat.disbanded_v1` 和 `im.chat.access_event.bot_p2p_chat_entered_v1`。卡片回调 `card.action.trigger` 在回调配置中启用。使用这些事件时，请确认已开通 `im:message:readonly`、`im:message.reactions:read` 和 `im:chat:readonly` 权限；插件需通过 `@filter.platform_notice(...)` 显式订阅，普通消息处理器不会收到通知事件。
 
 ![添加事件](https://files.astrbot.app/docs/source/images/lark/image-7.png)
 

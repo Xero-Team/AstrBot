@@ -25,6 +25,7 @@ from astrbot.core.platform.message_type import MessageType
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import ActionPermissionFilter
+from astrbot.core.star.filter.platform_notice import PlatformNoticeFilter
 from astrbot.core.star.filter.telegram_callback import TelegramCallbackFilter
 from astrbot.core.star.session_llm_manager import SessionServiceManager
 from astrbot.core.star.session_plugin_manager import SessionPluginManager
@@ -260,7 +261,12 @@ class WakingCheckStage(Stage):
             activated_handlers,
             handlers_parsed_params,
             permission_denied,
-        ) = await self._collect_activated_handlers(event)
+        ) = await self._collect_activated_handlers(
+            event,
+            required_filter_type=(
+                PlatformNoticeFilter if is_passthrough_notice_event(event) else None
+            ),
+        )
         if permission_denied:
             return
 

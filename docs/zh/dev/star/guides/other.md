@@ -49,6 +49,21 @@ if client is not None:
 回调只能使用一次并会自动过期，同时校验所属机器人、聊天、原始消息以及可选
 的操作者策略。
 
+## 平台通知事件
+
+平台通知事件（例如飞书的消息撤回、表情回应、已读回执、群成员变更和卡片回调）是
+passthrough 事件：不会运行指令或 LLM，也不会写入群消息历史。普通消息处理器不会
+收到这些事件，插件必须显式订阅：
+
+```python
+@filter.platform_notice("im.message.recalled_v1")
+async def on_recalled(self, event: AstrMessageEvent):
+    ...
+```
+
+不传参数会匹配所有平台通知事件；可通过 `event.get_extra("lark_event_type")` 读取
+平台事件类型。
+
 ## 调用 QQ 协议端 API
 
 插件侧不要再直接依赖 `event.bot`、`event.client` 或平台 SDK client。

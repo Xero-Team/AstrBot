@@ -9,6 +9,7 @@ from astrbot.core.star.filter.platform_adapter_type import (
     PlatformAdapterType,
     PlatformAdapterTypeFilter,
 )
+from astrbot.core.star.filter.platform_notice import PlatformNoticeFilter
 from astrbot.core.star.filter.telegram_callback import TelegramCallbackFilter
 from astrbot.core.star.register import register_after_message_sent as after_message_sent
 from astrbot.core.star.register import register_command as command
@@ -42,6 +43,7 @@ from astrbot.core.star.register import register_permission as permission
 from astrbot.core.star.register import (
     register_platform_adapter_type as platform_adapter_type,
 )
+from astrbot.core.star.register import register_platform_notice as platform_notice
 from astrbot.core.star.register import register_regex as regex
 from astrbot.core.star.register import register_telegram_callback as telegram_callback
 
@@ -53,6 +55,7 @@ __all__ = [
     "ActionPermissionFilter",
     "PlatformAdapterType",
     "PlatformAdapterTypeFilter",
+    "PlatformNoticeFilter",
     "after_message_sent",
     "command",
     "command_group",
@@ -74,6 +77,7 @@ __all__ = [
     "on_waiting_llm_request",
     "permission",
     "platform_adapter_type",
+    "platform_notice",
     "regex",
     "telegram_callback",
     "TelegramCallbackFilter",

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from collections.abc import AsyncGenerator, Mapping
 
@@ -30,6 +31,18 @@ from .forward_node_splitter import split_long_text_node
 
 _EXCLUSIVE_OUTBOUND_SEGMENTS = (Node, Nodes, File, Video, Record)
 _SPLIT_SEND_INTERVAL_SECONDS = 0.5
+
+
+def _encode_json_cards(segment: dict) -> None:
+    """OneBot expects JSON text in data.data, including inside forwarded nodes."""
+    match segment:
+        case {"type": "json", "data": {"data": dict() as card}}:
+            segment["data"]["data"] = json.dumps(card, ensure_ascii=False)
+        case {"type": "node", "data": {"content": list() as children}} | {
+            "messages": list() as children
+        }:
+            for child in children:
+                _encode_json_cards(child)
 
 
 def _message_id_from_result(result: object) -> str | None:
@@ -98,7 +111,9 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
             if segment.is_everyone_sentinel():
                 return {"type": "text", "data": {"text": "@all"}}
             return {"type": "at", "data": {"qq": str(segment.target)}}
-        return await segment.to_dict()
+        data = await segment.to_dict()
+        _encode_json_cards(data)
+        return data
 
     @staticmethod
     async def _parse_onebot_json(message_chain: MessageChain):
@@ -291,6 +306,7 @@ class AiocqhttpMessageEvent(AstrMessageEvent):
     ) -> tuple[str, ...]:
         nodes = segment if isinstance(segment, Nodes) else Nodes([segment])
         payload = await nodes.to_dict()
+        _encode_json_cards(payload)
         if forward_message_fallback_enabled:
             return await cls._send_forward_with_fallback(
                 bot,

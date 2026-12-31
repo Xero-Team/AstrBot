@@ -478,9 +478,9 @@ async def test_runner_skips_discovery_when_disabled_or_not_full_mode(tmp_path):
     assert light_runner._func_tool_for_provider() is not None
 
 
-def test_revision_fourteen_materializes_tool_search_defaults():
+def test_revision_fifteen_materializes_tool_search_defaults():
     conf = {
-        "schema_revision": 13,
+        "schema_revision": 14,
         "agent_runner": {
             "runner_type": "local",
             "config": {
@@ -505,16 +505,16 @@ def test_revision_fourteen_materializes_tool_search_defaults():
     assert json.dumps(conf, sort_keys=True) == snapshot
 
 
-def test_revision_fourteen_skips_third_party_and_malformed_runners():
+def test_revision_fifteen_skips_third_party_and_malformed_runners():
     third_party = {
-        "schema_revision": 13,
+        "schema_revision": 14,
         "agent_runner": {"runner_type": "dify", "config": {}},
     }
     assert migrate_config_dict(third_party) is True
     assert "misc" not in third_party["agent_runner"]["config"]
 
     missing_config = {
-        "schema_revision": 13,
+        "schema_revision": 14,
         "agent_runner": {"runner_type": "local"},
     }
     assert migrate_config_dict(missing_config) is True

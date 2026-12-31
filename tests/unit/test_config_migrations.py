@@ -522,6 +522,51 @@ def test_revision_ten_drops_retired_gemini_thinking_budget():
     assert json.dumps(conf, sort_keys=True) == snapshot
 
 
+def test_revision_eleven_sets_invalid_dashboard_body_limit():
+    conf = {
+        "schema_revision": 10,
+        "dashboard": {"host": "127.0.0.1", "max_content_length_mb": "128"},
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert conf["dashboard"]["max_content_length_mb"] == 512
+    snapshot = json.dumps(conf, sort_keys=True)
+    assert migrate_config_dict(conf) is False
+    assert json.dumps(conf, sort_keys=True) == snapshot
+
+
+def test_revision_eleven_adds_missing_dashboard_body_limit():
+    conf = {
+        "schema_revision": 10,
+        "dashboard": {"host": "127.0.0.1"},
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["dashboard"]["max_content_length_mb"] == 512
+
+
+def test_revision_eleven_preserves_valid_dashboard_body_limit():
+    conf = {
+        "schema_revision": 10,
+        "dashboard": {"max_content_length_mb": 256},
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["dashboard"]["max_content_length_mb"] == 256
+
+
+def test_revision_eleven_rejects_boolean_and_non_positive_body_limit():
+    for value in (True, 0, -5, None, 1.5):
+        conf = {
+            "schema_revision": 10,
+            "dashboard": {"max_content_length_mb": value},
+        }
+
+        assert migrate_config_dict(conf) is True
+        assert conf["dashboard"]["max_content_length_mb"] == 512
+
+
 def test_config_load_persists_removed_gemini_thinking_budget(tmp_path):
     config_path = tmp_path / "cmd_config.json"
     config_path.write_text(
@@ -555,9 +600,9 @@ def test_config_load_persists_removed_gemini_thinking_budget(tmp_path):
     assert stored["provider_sources"][0]["gm_thinking_config"] == {"level": "AUTO"}
 
 
-def test_revision_thirteen_materializes_prompt_cache_key_opt_in():
+def test_revision_twelve_materializes_prompt_cache_key_opt_in():
     conf = {
-        "schema_revision": 10,
+        "schema_revision": 11,
         "provider": [
             {
                 "id": "openai",
@@ -678,7 +723,7 @@ def test_revision_thirteen_materializes_tool_history_compress_defaults():
 
 
 def test_revision_thirteen_skips_missing_or_malformed_tool_history_policy():
-    conf = {"schema_revision": 11, "provider_settings": {}}
+    conf = {"schema_revision": 12, "provider_settings": {}}
     assert migrate_config_dict(conf) is True
     assert "tool_history_policy" not in conf["provider_settings"]
 
@@ -727,15 +772,15 @@ def test_revision_fourteen_skips_third_party_and_malformed_runners():
     assert "agent_runner" not in missing_runner
 
 
-def test_revision_fifteen_adds_empty_permission_rules_and_preserves_existing():
-    conf = {"schema_revision": 14, "timezone": "UTC"}
+def test_revision_sixteen_adds_empty_permission_rules_and_preserves_existing():
+    conf = {"schema_revision": 15, "timezone": "UTC"}
     assert migrate_config_dict(conf) is True
     assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
     assert conf["permission_rules"] == []
     assert conf["timezone"] == "UTC"
 
     existing = {
-        "schema_revision": 14,
+        "schema_revision": 15,
         "permission_rules": [{"id": "kept", "match": "p_user-1", "tools_deny": ["x"]}],
     }
     assert migrate_config_dict(existing) is True

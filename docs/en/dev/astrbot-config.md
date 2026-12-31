@@ -134,20 +134,20 @@ Configuration schema revision 9 removes the retired `max_turns`, `trim_turns`, a
 `overflow_strategy` keys from saved `agent_runner.config.compression` objects while
 preserving the remaining compression settings. Revision 10 removes the retired
 Gemini 2.x `gm_thinking_config.budget` key from saved provider entries while
-preserving `gm_thinking_config.level`. Revision 10 replaces a missing or invalid
-`dashboard.max_content_length_mb` with the default `512` MB. Revision 11 materializes
+preserving `gm_thinking_config.level`. Revision 11 replaces a missing or invalid
+`dashboard.max_content_length_mb` with the default `512` MB. Revision 12 materializes
 `enable_prompt_cache_key` on saved OpenAI-compatible provider entries: `true`
 for the official OpenAI source and `false` for other compatible sources.
-Revision 12 materializes
+Revision 13 materializes
 `provider_settings.tool_history_policy.compress_old_turns` (default `false`),
 `keep_recent_turns` (default `3`), and `compress_batch_size` (default `5`) on
-saved documents to match the runtime defaults. Revision 13 materializes
+saved documents to match the runtime defaults. Revision 14 materializes
 `enable` (default `false`), `hour` (default `3`), and `threshold_ratio` (default
 `0.8`) under `agent_runner.config.upkeep.night_compact` for saved local runners.
-Revision 14 materializes `agent_runner.config.misc.tool_search_threshold`
+Revision 15 materializes `agent_runner.config.misc.tool_search_threshold`
 (default `25`), `tool_search_max_results` (default `5`), and
 `tool_search_auto_load_builtin` (default `true`) for saved local runners.
-Revision 15 adds an empty `permission_rules` list to saved configurations while
+Revision 16 adds an empty `permission_rules` list to saved configurations while
 preserving existing rules.
 
 See [Automatic Context Compression](../use/context-compress) for the full behavior.

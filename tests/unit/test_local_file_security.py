@@ -29,8 +29,9 @@ from astrbot.core.astr_agent_runtime.computer.local_file_security import (
     ],
 )
 def test_reject_secret_path_blocks_host_credentials(secret_path):
-    with pytest.raises(PermissionError, match="credential"):
+    with pytest.raises(PermissionError, match="credential") as excinfo:
         reject_secret_path(Path(secret_path).expanduser())
+    assert secret_path not in str(excinfo.value)
 
 
 @pytest.mark.parametrize(

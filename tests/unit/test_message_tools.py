@@ -743,7 +743,7 @@ async def test_local_runtime_admin_can_send_cached_tool_images(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_send_message_rejects_credential_files_in_workspace(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
     tool = SendMessageToUserTool()
     ctx = _make_context(
@@ -767,6 +767,8 @@ async def test_send_message_rejects_credential_files_in_workspace(
             messages=[{"type": "file", "path": str(secret_file)}],
         )
         assert "error: Access denied: credential files cannot be sent" in result
+        assert str(secret_file) not in result
+    assert "Blocked outbound attachment path" in caplog.text
     ctx.context.context.send_message.assert_not_called()
 
 

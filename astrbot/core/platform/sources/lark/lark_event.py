@@ -1272,4 +1272,4 @@ class LarkMessageEvent(AstrMessageEvent):
         finally:
             await _finish_text_segment()
 
-        return await self._record_streaming_send()
+        return await self._record_streaming_send(self._success_send_result())

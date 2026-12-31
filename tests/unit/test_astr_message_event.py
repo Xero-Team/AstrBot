@@ -1067,8 +1067,10 @@ class TestSendStreaming:
     """Tests for send_streaming method."""
 
     @pytest.mark.asyncio
-    async def test_send_streaming_sets_has_send_oper(self, astr_message_event):
-        """Test send_streaming sets _has_send_oper flag."""
+    async def test_send_streaming_without_receipt_does_not_record_output(
+        self, astr_message_event
+    ):
+        """A base streaming call without a platform receipt is not delivered."""
         assert astr_message_event._has_send_oper is False
 
         async def generator():
@@ -1079,11 +1081,8 @@ class TestSendStreaming:
         await astr_message_event.send_streaming(generator())
         await asyncio.sleep(0)
 
-        assert astr_message_event._has_send_oper is True
-        metrics.record_platform_event.assert_awaited_once_with(
-            platform_id="test_platform_id",
-            platform_type="test_platform",
-        )
+        assert astr_message_event._has_send_oper is False
+        metrics.record_platform_event.assert_not_awaited()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

@@ -336,6 +336,7 @@ class SatoriPlatformEvent(AstrMessageEvent):
 
     async def send_streaming(self, generator, use_fallback: bool = False):
         send_failure: PlatformSendResult | None = None
+        sent_any = False
         try:
             content_parts = []
 
@@ -351,6 +352,8 @@ class SatoriPlatformEvent(AstrMessageEvent):
                                 and not result.success
                             ):
                                 send_failure = result
+                            else:
+                                sent_any = True
                             content_parts = []
                         continue
 
@@ -362,6 +365,7 @@ class SatoriPlatformEvent(AstrMessageEvent):
                                 content = "".join(content_parts)
                                 temp_chain = MessageChain([Plain(text=content)])
                                 await self.send(temp_chain)
+                                sent_any = True
                                 content_parts = []
                             try:
                                 image_data_url = await self._image_to_data_url(
@@ -377,6 +381,8 @@ class SatoriPlatformEvent(AstrMessageEvent):
                                         and not result.success
                                     ):
                                         send_failure = result
+                                    else:
+                                        sent_any = True
                             except Exception as e:
                                 logger.error(f"图片转换为base64失败: {e}")
                         else:
@@ -388,6 +394,8 @@ class SatoriPlatformEvent(AstrMessageEvent):
                 result = await self.send(temp_chain)
                 if isinstance(result, PlatformSendResult) and not result.success:
                     send_failure = result
+                else:
+                    sent_any = True
 
         except Exception as e:
             logger.error(f"Satori 流式消息发送异常: {e}")
@@ -397,7 +405,12 @@ class SatoriPlatformEvent(AstrMessageEvent):
 
         if send_failure is not None:
             return send_failure
-        return await self._record_streaming_send()
+        result = (
+            self._success_send_result(message_count=1)
+            if sent_any
+            else self._skipped_send_result()
+        )
+        return await self._record_streaming_send(result)
 
     async def _convert_component_to_satori(self, component) -> str:
         """将单个消息组件转换为 Satori 格式"""

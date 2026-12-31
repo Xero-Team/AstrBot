@@ -52,13 +52,13 @@ def _job_belongs_to_current_sender(
     )
 
 
-def _is_non_targetless_cron_run(event: Any) -> bool:
-    """Return whether this run descends from a delivery-targeted cron job."""
+def _is_cron_originated_run(event: Any) -> bool:
+    """Return whether this run descends from a scheduled cron job."""
     if not isinstance(event, CronMessageEvent):
         return False
-    if getattr(event, "targetless", False) is True:
-        return False
-    return event.source == "cron" or bool(getattr(event, "cron_origin", False))
+    return bool(
+        getattr(event, "cron_origin", False) or getattr(event, "source", "") == "cron"
+    )
 
 
 async def _manages_current_session(context: ContextWrapper[AstrAgentContext]) -> bool:
@@ -465,13 +465,20 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
 
         action = str(kwargs.get("action") or "").strip().lower()
         event = context.context.event
-        if action in ("create", "edit", "delete") and _is_non_targetless_cron_run(
-            event
-        ):
-            return (
-                "error: a scheduled run cannot create, edit, or delete future tasks; "
-                "tasks must be scheduled from a normal chat request."
-            )
+        if _is_cron_originated_run(event):
+            if action in ("edit", "delete"):
+                return (
+                    "error: a scheduled run cannot edit or delete future tasks; "
+                    "tasks must be scheduled from a normal chat request."
+                )
+            # A targetless cron run is the one intentional internal scheduling
+            # caller: it carries no delivery target, so it may chain another
+            # targetless task. Editing and deleting stay blocked for it.
+            if action == "create" and getattr(event, "targetless", False) is not True:
+                return (
+                    "error: a scheduled run cannot create future tasks; "
+                    "tasks must be scheduled from a normal chat request."
+                )
         if action == "create":
             if not await _authorize_tool_action(
                 context, self.name, "tool.schedule_write"

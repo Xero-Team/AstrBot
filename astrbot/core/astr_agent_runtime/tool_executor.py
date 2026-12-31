@@ -758,10 +758,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         }
 
         session = MessageSession.from_str(event.unified_msg_origin)
-        cron_origin = (
-            isinstance(event, CronMessageEvent)
-            and getattr(event, "targetless", False) is not True
-            and (event.source == "cron" or bool(getattr(event, "cron_origin", False)))
+        cron_origin = isinstance(event, CronMessageEvent) and (
+            event.source == "cron" or bool(getattr(event, "cron_origin", False))
         )
         cron_event = CronMessageEvent(
             context=ctx,

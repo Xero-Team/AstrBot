@@ -8,7 +8,8 @@ import io
 import time
 import uuid
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -195,6 +196,7 @@ class WeixinOCAdapter(StatefulPlatform[WeixinOCAccountState]):
 
         self._shutdown_event = asyncio.Event()
         self._send_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._send_locks_guard = asyncio.Lock()
         self._login_session: OpenClawLoginSession | None = None
         self._sync_buf = ""
         self._qr_expired_count = 0
@@ -1153,12 +1155,16 @@ class WeixinOCAdapter(StatefulPlatform[WeixinOCAccountState]):
     def _api_errcode(payload: dict[str, Any]) -> int:
         return int(payload.get("errcode") or 0)
 
-    def _send_lock_for(self, user_id: str) -> asyncio.Lock:
-        lock = self._send_locks.get(user_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._send_locks[user_id] = lock
-        return lock
+    @asynccontextmanager
+    async def _send_lock_for(self, user_id: str) -> AsyncIterator[None]:
+        """Serialize sends per target while keeping the lock alive when held."""
+        async with self._send_locks_guard:
+            lock = self._send_locks.get(user_id)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._send_locks[user_id] = lock
+        async with lock:
+            yield
 
     def _is_retryable_send_payload(self, payload: dict[str, Any]) -> bool:
         return (

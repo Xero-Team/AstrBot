@@ -8,8 +8,10 @@ import stat
 from pathlib import Path
 from typing import Literal, NoReturn
 
+from astrbot import logger
 from astrbot.core.astr_agent_runtime.computer.local_policy import LocalFilesystemPolicy
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+from astrbot.core.utils.error_redaction import redact_sensitive_text
 
 SECRET_DIRECTORY_NAMES = frozenset(
     {
@@ -198,26 +200,29 @@ def reject_secret_path(path: str | Path) -> None:
         resolved = candidate.resolve(strict=False)
     except OSError, RuntimeError:
         resolved = candidate
+
+    def _deny(reason: str) -> None:
+        logger.warning(
+            "Blocked outbound attachment path %s: %s",
+            redact_sensitive_text(str(path)),
+            reason,
+        )
+        raise PermissionError(reason)
+
     parts = (*candidate.parts, *resolved.parts)
     if any(part.lower() in SECRET_DIRECTORY_NAMES for part in parts):
-        raise PermissionError(
-            "Access denied: credential directories cannot be sent as attachments. "
-            f"Blocked path: {path}."
-        )
+        _deny("Access denied: credential directories cannot be sent as attachments.")
     names = (candidate.name.lower(), resolved.name.lower())
     if (
         any(name in SECRET_FILE_NAMES or name.startswith(".env.") for name in names)
         or candidate.suffix.lower() in SECRET_FILE_SUFFIXES
         or resolved.suffix.lower() in SECRET_FILE_SUFFIXES
     ):
-        raise PermissionError(
-            "Access denied: credential files cannot be sent as attachments. "
-            f"Blocked path: {path}."
-        )
+        _deny("Access denied: credential files cannot be sent as attachments.")
     if _is_astrbot_runtime_secret(resolved):
-        raise PermissionError(
+        _deny(
             "Access denied: AstrBot runtime configuration, database, and backups "
-            f"cannot be sent as attachments. Blocked path: {path}."
+            "cannot be sent as attachments."
         )
 
 

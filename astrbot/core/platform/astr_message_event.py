@@ -856,13 +856,18 @@ class AstrMessageEvent:
         self,
         result: PlatformSendResult | None = None,
     ) -> PlatformSendResult:
-        """Record one logical streaming response from its delivery outcome."""
+        """Record one logical streaming response from its delivery outcome.
+
+        A missing outcome means the caller never produced a platform
+        acceptance receipt, so it must not be counted as delivered output.
+        """
         if result is None:
-            result = self._success_send_result()
+            result = self._skipped_send_result()
         self._record_delivery_outcome(result)
-        if delivery_has_output(result):
+        platform_meta = getattr(self, "platform_meta", None)
+        if delivery_has_output(result) and platform_meta is not None:
             self._schedule_metric(
-                name=f"metric:stream:{self.platform_meta.name}",
+                name=f"metric:stream:{platform_meta.name}",
             )
         return result
 
@@ -1055,11 +1060,20 @@ class AstrMessageEvent:
 
     """平台适配器"""
 
-    async def send(self, message: MessageChain) -> PlatformSendResult | None:
+    async def send(
+        self,
+        message: MessageChain,
+        *,
+        outcome: PlatformSendResult | DeliveryReceipt | None = None,
+    ) -> PlatformSendResult | None:
         """发送消息到消息平台。
 
         Args:
             message (MessageChain): 消息链，具体使用方式请参考文档。
+            outcome: The platform acceptance outcome already obtained by the
+                adapter. Adapters that completed their platform submission
+                without a concrete receipt may omit it, which records a
+                successful acceptance for framework bookkeeping.
 
         """
         trace = getattr(self, "trace", None)
@@ -1089,10 +1103,21 @@ class AstrMessageEvent:
         elif gate is not None and umo:
             await gate.hold_turn(umo, self)
         result = self._success_send_result(message_count=len(message.chain))
-        self._schedule_metric(
-            name=f"metric:send:{self.platform_meta.name}",
-        )
-        self._record_delivery_outcome(result)
+        platform_meta = getattr(self, "platform_meta", None)
+        if outcome is None:
+            if platform_meta is not None:
+                self._schedule_metric(
+                    name=f"metric:send:{platform_meta.name}",
+                )
+            self._record_delivery_outcome(result)
+            return result
+        self._record_delivery_outcome(outcome)
+        if delivery_has_output(outcome) and platform_meta is not None:
+            self._schedule_metric(
+                name=f"metric:send:{platform_meta.name}",
+            )
+        if isinstance(outcome, PlatformSendResult):
+            return outcome
         return result
 
     async def react(self, emoji: str) -> None:

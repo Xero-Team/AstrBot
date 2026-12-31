@@ -906,6 +906,32 @@ async def test_scheduled_cron_run_cannot_create_edit_or_delete_future_tasks(acti
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["edit", "delete"])
+async def test_targetless_cron_run_cannot_edit_or_delete_future_tasks(action):
+    """Targetless cron runs may only create further targetless tasks."""
+    cron_mgr = SimpleNamespace(
+        add_active_job=AsyncMock(),
+        update_job=AsyncMock(),
+        delete_job=AsyncMock(),
+        db=SimpleNamespace(get_cron_job=AsyncMock()),
+    )
+
+    result = await FutureTaskTool().call(
+        _cron_event_run_context(
+            cron_mgr, _cron_message_event(source="cron", targetless=True)
+        ),
+        action=action,
+        job_id="job-1",
+        note="note",
+    )
+
+    assert result.startswith("error: a scheduled run cannot")
+    cron_mgr.update_job.assert_not_awaited()
+    cron_mgr.delete_job.assert_not_awaited()
+    cron_mgr.db.get_cron_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["create", "edit", "delete"])
 async def test_cron_background_wake_cannot_create_edit_or_delete_future_tasks(action):
     """Background descendants inherit the cron scheduling restriction."""

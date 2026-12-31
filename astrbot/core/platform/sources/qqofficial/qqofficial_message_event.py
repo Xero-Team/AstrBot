@@ -40,8 +40,11 @@ from astrbot.core.message.components import (
 )
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import AstrBotMessage, Group, PlatformMetadata
-from astrbot.core.platform.astr_message_event import AstrMessageEvent
-from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.platform.astr_message_event import (
+    STREAMING_DELIVERY_ATTEMPTS_EXTRA,
+    AstrMessageEvent,
+)
+from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
 from astrbot.core.platform.sources.qqofficial.qqofficial_chunked_upload import (
     QQOFFICIAL_CHUNKED_UPLOAD_THRESHOLD,
     QQOfficialChunkedUploader,
@@ -285,6 +288,14 @@ class QQOfficialMessageEvent(AstrMessageEvent):
 
         return group
 
+    def _send_platform_id(self) -> str:
+        platform_meta = getattr(self, "platform_meta", None)
+        return str(getattr(platform_meta, "id", "") or "")
+
+    def _send_target_id(self) -> str:
+        route_identity = getattr(self, "route_identity", None)
+        return str(getattr(route_identity, "target_id", "") or "")
+
     async def send(self, message: MessageChain) -> PlatformSendResult | None:
         self.send_buffer = message
         return await self._post_send()
@@ -359,7 +370,23 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         stream_payload = {"state": 1, "id": None, "index": 0, "reset": False}
         last_edit_time = 0  # 上次发送分片的时间
         throttle_interval = 1  # 分片间最短间隔 (秒)
-        ret = None
+        attempts: list[DeliveryAttempt] = []
+
+        def _record_segment(ret) -> None:
+            if ret is None:
+                return
+            if isinstance(ret, PlatformSendResult):
+                attempts.extend(ret.to_delivery_attempts())
+                return
+            message_id = self._extract_response_message_id(ret)
+            attempts.append(
+                DeliveryAttempt(
+                    status="accepted",
+                    message_count=1,
+                    message_ids=(message_id,) if message_id is not None else (),
+                )
+            )
+
         try:
             async for chain in generator:
                 # ---- C2C 流式场景 ----
@@ -370,8 +397,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                         stream_payload.get("id") is not None
                     ):
                         segment_ret = await self._close_stream_segment(stream_payload)
-                        if segment_ret is not None:
-                            ret = segment_ret
+                        _record_segment(segment_ret)
                         ret_id = self._extract_response_message_id(segment_ret)
                         if ret_id is not None:
                             stream_payload["id"] = ret_id
@@ -393,8 +419,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 current_time = asyncio.get_running_loop().time()
                 if current_time - last_edit_time >= throttle_interval:
                     intermediate_ret = await self._post_send(stream=stream_payload)
-                    if intermediate_ret is not None:
-                        ret = cast(message.Message, intermediate_ret)
+                    _record_segment(intermediate_ret)
                     stream_payload["index"] += 1
                     ret_id = self._extract_response_message_id(intermediate_ret)
                     if ret_id is not None:
@@ -404,24 +429,44 @@ class QQOfficialMessageEvent(AstrMessageEvent):
 
             # 结束流式对话，发送 buffer 中剩余内容（空尾也要补收尾帧）
             final_ret = await self._close_stream_segment(stream_payload)
-            if final_ret is not None:
-                ret = final_ret
+            _record_segment(final_ret)
 
         except asyncio.CancelledError:
+            await self._publish_streaming_attempts(attempts)
             raise
         except Exception as e:
             logger.error(f"Error sending streaming message: {e}", exc_info=True)
+            await self._publish_streaming_attempts(attempts)
             raise
         finally:
             # Clear accumulated buffer to prevent replaying an already-posted prefix
             self.send_buffer = None
 
         result = (
-            ret
-            if isinstance(ret, PlatformSendResult)
+            PlatformSendResult.from_delivery_attempts(
+                attempts,
+                platform_id=self._send_platform_id(),
+                target=self._send_target_id(),
+            )
+            if attempts
             else self._streaming_send_result()
         )
         return await self._record_streaming_send(result)
+
+    async def _publish_streaming_attempts(
+        self,
+        attempts: list[DeliveryAttempt],
+    ) -> None:
+        """Publish already submitted stream segments when streaming aborts."""
+        if not attempts:
+            return
+        self.set_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA, tuple(attempts))
+        result = PlatformSendResult.from_delivery_attempts(
+            attempts,
+            platform_id=self._send_platform_id(),
+            target=self._send_target_id(),
+        )
+        await self._record_streaming_send(result)
 
     def _streaming_send_result(self) -> PlatformSendResult:
         """Build a receipt when no final QQ response object is available."""
@@ -764,12 +809,23 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 stream=stream,
             )
 
-        send_result = await super().send(message_to_send)
+        message_id = self._extract_response_message_id(ret)
+        result = PlatformSendResult(
+            platform_id=self._send_platform_id(),
+            success=True,
+            target=self._send_target_id(),
+            message_count=1,
+            message_id=message_id,
+            message_ids=(message_id,) if message_id is not None else (),
+            status="accepted",
+        )
+        if stream is not None:
+            # Streaming segments are aggregated by send_streaming() into one
+            # receipt; an intermediate state=1 chunk is not delivered output.
+            return result
+        send_result = await super().send(message_to_send, outcome=result)
         if not isinstance(send_result, PlatformSendResult):
             return send_result
-        message_id = self._extract_response_message_id(ret)
-        if message_id is not None:
-            send_result.message_id = str(message_id)
         return send_result
 
     @staticmethod

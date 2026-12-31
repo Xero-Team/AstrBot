@@ -922,7 +922,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
         )
         # Preserve AstrMessageEvent's metrics and outbound-state bookkeeping
         # while returning the platform's concrete message IDs.
-        await super().send(message)
+        await super().send(message, outcome=result)
         return result
 
     async def get_group(
@@ -1219,9 +1219,13 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 if on_media_attempt is not None:
                     on_media_attempt(result, i)
 
-    async def _send_final_segment(self, delta: str, payload: dict[str, Any]) -> None:
+    async def _send_final_segment(
+        self,
+        delta: str,
+        payload: dict[str, Any],
+    ) -> list[str]:
         """将累积文本作为 MarkdownV2 真实消息发送，失败时回退到纯文本。"""
-        await self._send_text_chunks(self._client, delta, payload)
+        return await self._send_text_chunks(self._client, delta, payload)
 
     async def send_streaming(self, generator, use_fallback: bool = False):
         user_name, message_thread_id, business_connection_id = (
@@ -1243,20 +1247,41 @@ class TelegramPlatformEvent(AstrMessageEvent):
 
         if use_draft:
             logger.info("[Telegram] 流式输出: 使用 sendMessageDraft (私聊)")
-            await self._send_streaming_draft(
+            result = await self._send_streaming_draft(
                 user_name, message_thread_id, payload, generator
             )
-        else:
-            logger.info("[Telegram] Streaming through send/edit messages")
-            # One stream per bot and destination; group IDs include the topic.
-            destination = self.get_group_id() or self.route_identity.target_id
-            key = f"{self.get_platform_id()}:{destination}"
-            async with _group_stream_locks.acquire_lock(key):
-                return await self._send_streaming_edit(
-                    user_name, message_thread_id, payload, generator
-                )
+            return await self._record_streaming_send(result)
+        logger.info("[Telegram] Streaming through send/edit messages")
+        # One stream per bot and destination; group IDs include the topic.
+        destination = self.get_group_id() or self.route_identity.target_id
+        key = f"{self.get_platform_id()}:{destination}"
+        async with _group_stream_locks.acquire_lock(key):
+            return await self._send_streaming_edit(
+                user_name, message_thread_id, payload, generator
+            )
 
-        return await self._record_streaming_send()
+    def _final_segment_attempt(self, text: str, sent: Any) -> DeliveryAttempt:
+        """Convert one final-segment submission into a delivery attempt."""
+        if sent is None:
+            return DeliveryAttempt(
+                status="unknown",
+                semantic_text=text,
+                error_summary="telegram final segment returned no receipt",
+            )
+        if isinstance(sent, PlatformSendResult):
+            return sent.to_delivery_attempt(semantic_text=text)
+        message_ids = tuple(str(message_id) for message_id in sent)
+        if not message_ids:
+            return DeliveryAttempt(
+                status="skipped",
+                semantic_text=text,
+            )
+        return DeliveryAttempt(
+            status="accepted",
+            message_count=len(message_ids),
+            message_ids=message_ids,
+            semantic_text=text,
+        )
 
     async def _send_streaming_draft(
         self,
@@ -1264,7 +1289,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
         message_thread_id: str | None,
         payload: dict[str, Any],
         generator,
-    ) -> None:
+    ) -> PlatformSendResult:
         """使用 sendMessageDraft API 进行流式推送（私聊专用）。
 
         流式过程中使用 sendMessageDraft 推送草稿动画，
@@ -1277,6 +1302,22 @@ class TelegramPlatformEvent(AstrMessageEvent):
         last_sent_text = ""
         done = False  # 信号：生成器已结束
         text_changed = asyncio.Event()  # 有新 token 到达时触发
+        attempts: list[DeliveryAttempt] = []
+
+        async def _send_real_segment(text: str) -> None:
+            sent = await self._send_final_segment(text, payload)
+            attempts.append(self._final_segment_attempt(text, sent))
+
+        def _record_media_attempt(result: Any, component: Any) -> None:
+            message_id = getattr(result, "message_id", None)
+            attempts.append(
+                DeliveryAttempt(
+                    status="accepted",
+                    message_count=1,
+                    message_ids=(str(message_id),) if message_id is not None else (),
+                    semantic_text=f"[{component.__class__.__name__}]",
+                )
+            )
 
         async def _draft_sender_loop() -> None:
             """信号驱动的草稿发送循环，有新内容就发，RTT 自然限流。"""
@@ -1341,53 +1382,71 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 "\u23f3",
                 message_thread_id,
             )
-            await self._send_final_segment(pending, payload)
+            await _send_real_segment(pending)
             draft_id = self._allocate_draft_id()
             return True
 
         try:
-            async for chain in generator:
-                if not isinstance(chain, MessageChain):
-                    continue
+            try:
+                async for chain in generator:
+                    if not isinstance(chain, MessageChain):
+                        continue
 
-                if chain.type == "break":
-                    # 分割符：发送真实消息保留内容，重置缓冲区
-                    if delta:
-                        # 用 emoji 清空 draft 显示，避免 draft 和真实消息同时可见
-                        await self._send_message_draft(
-                            user_name,
-                            draft_id,
-                            "\u23f3",
-                            message_thread_id,
-                        )
-                        await self._send_final_segment(delta, payload)
-                    delta = ""
-                    last_sent_text = ""
-                    draft_id = self._allocate_draft_id()
-                    continue
+                    if chain.type == "break":
+                        # 分割符：发送真实消息保留内容，重置缓冲区
+                        if delta:
+                            # 用 emoji 清空 draft 显示，避免 draft 和真实消息同时可见
+                            await self._send_message_draft(
+                                user_name,
+                                draft_id,
+                                "\u23f3",
+                                message_thread_id,
+                            )
+                            await _send_real_segment(delta)
+                        delta = ""
+                        last_sent_text = ""
+                        draft_id = self._allocate_draft_id()
+                        continue
 
-                await self._process_chain_items(
-                    chain,
-                    payload,
+                    await self._process_chain_items(
+                        chain,
+                        payload,
+                        user_name,
+                        message_thread_id,
+                        _append_text,
+                        _flush_before_media,
+                        _record_media_attempt,
+                    )
+            finally:
+                done = True
+                text_changed.set()  # 唤醒循环使其退出
+                await sender_task
+
+            # 流式结束：用 emoji 清空 draft，然后发真实消息持久化
+            if delta:
+                await self._send_message_draft(
                     user_name,
+                    draft_id,
+                    "\u23f3",
                     message_thread_id,
-                    _append_text,
-                    _flush_before_media,
                 )
-        finally:
-            done = True
-            text_changed.set()  # 唤醒循环使其退出
-            await sender_task
-
-        # 流式结束：用 emoji 清空 draft，然后发真实消息持久化
-        if delta:
-            await self._send_message_draft(
-                user_name,
-                draft_id,
-                "\u23f3",
-                message_thread_id,
+                await _send_real_segment(delta)
+        except BaseException:
+            attempts.append(
+                DeliveryAttempt(
+                    status="unknown",
+                    semantic_text=delta,
+                    error_summary="platform streaming interrupted before completion",
+                )
             )
-            await self._send_final_segment(delta, payload)
+            await self._publish_streaming_attempts(attempts)
+            raise
+
+        return PlatformSendResult.from_delivery_attempts(
+            attempts,
+            platform_id=self.get_platform_id(),
+            target=self.route_identity.target_id,
+        )
 
     async def _send_streaming_edit(
         self,

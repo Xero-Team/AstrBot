@@ -310,7 +310,7 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                         },
                     },
                 )
-                return await self._record_streaming_send()
+                return await self._record_streaming_send(self._success_send_result())
 
             increment_plain = ""
             last_stream_update_time = 0.0
@@ -354,14 +354,14 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                     },
                 },
             )
-            return await self._record_streaming_send()
+            return await self._record_streaming_send(self._success_send_result())
 
         if self.only_use_webhook_url_to_send and self.webhook_client:
             merged_chain = await collect_stream(generator)
             if merged_chain is not None:
                 await self.webhook_client.send_message_chain(merged_chain)
             await self._mark_stream_complete(stream_id)
-            return await self._record_streaming_send()
+            return await self._record_streaming_send(self._success_send_result())
 
         # 企业微信智能机器人不支持增量发送，因此我们需要在这里将增量内容累积起来，按间隔推送
         increment_plain = ""
@@ -432,4 +432,4 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                 "session_id": stream_id,
             },
         )
-        return await self._record_streaming_send()
+        return await self._record_streaming_send(self._success_send_result())

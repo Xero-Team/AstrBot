@@ -142,6 +142,9 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 `compress_batch_size`（默认 `5`），与运行时缺省值一致。
 配置 schema revision 13 会为已保存的本地 Runner `agent_runner.config.upkeep.night_compact`
 补充 `enable`（默认 `false`）、`hour`（默认 `3`）与 `threshold_ratio`（默认 `0.8`）。
+配置 schema revision 14 会为已保存的本地 Runner `agent_runner.config.misc`
+补充 `tool_search_threshold`（默认 `25`）、`tool_search_max_results`（默认 `5`）与
+`tool_search_auto_load_builtin`（默认 `true`）。
 
 完整行为见 [自动上下文压缩](../use/context-compress)。
 

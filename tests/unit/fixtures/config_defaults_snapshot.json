@@ -24,13 +24,7 @@
         "words_count_threshold": 150,
         "split_mode": "regex",
         "regex": "(?>“[^”]*”|\\[[^\\]]*\\]|「[^」]*」|（[^）]*）|[^。])*?。|[\\s\\S]+\\Z",
-        "split_words": [
-          "。",
-          "？",
-          "！",
-          "~",
-          "…"
-        ],
+        "split_words": ["。", "？", "！", "~", "…"],
         "content_cleanup_rule": "[。.]+(?=\\s*\\Z)"
       },
       "no_permission_reply": true,
@@ -49,14 +43,9 @@
       "enable": true,
       "default_image_caption_provider_id": "",
       "image_caption_prompt": "Please describe the image using Chinese.",
-      "provider_pool": [
-        "*"
-      ],
+      "provider_pool": ["*"],
       "web_search": false,
-      "websearch_route": [
-        "searxng",
-        "duckduckgo"
-      ],
+      "websearch_route": ["searxng", "duckduckgo"],
       "websearch_oversample": 8,
       "websearch_searxng_url": "",
       "websearch_tavily_key": [],
@@ -73,9 +62,7 @@
       "identifier": false,
       "group_name_display": false,
       "datetime_system_prompt": true,
-      "prompt_pool": [
-        "*"
-      ],
+      "prompt_pool": ["*"],
       "prompt_prefix": "{{prompt}}",
       "streaming_response": false,
       "show_tool_use_status": false,
@@ -266,13 +253,7 @@
       "forward_card": true
     },
     "http_proxy": "",
-    "no_proxy": [
-      "localhost",
-      "127.0.0.1",
-      "::1",
-      "10.*",
-      "192.168.*"
-    ],
+    "no_proxy": ["localhost", "127.0.0.1", "::1", "10.*", "192.168.*"],
     "dashboard": {
       "enable": true,
       "username": "astrbot",
@@ -321,35 +302,25 @@
       "lark": {
         "pre_ack_emoji": {
           "enable": false,
-          "emojis": [
-            "Typing"
-          ]
+          "emojis": ["Typing"]
         }
       },
       "telegram": {
         "pre_ack_emoji": {
           "enable": false,
-          "emojis": [
-            "✍️"
-          ]
+          "emojis": ["✍️"]
         }
       },
       "discord": {
         "pre_ack_emoji": {
           "enable": false,
-          "emojis": [
-            "🤔"
-          ]
+          "emojis": ["🤔"]
         }
       }
     },
-    "command_prefixes": [
-      "/"
-    ],
+    "command_prefixes": ["/"],
     "llm_access": {
-      "prefixes": [
-        "/"
-      ],
+      "prefixes": ["/"],
       "private": "prefix",
       "group": "prefix",
       "reply_to_bot": false
@@ -389,9 +360,7 @@
     "pypi_index_url": "https://mirrors.aliyun.com/pypi/simple/",
     "timezone": "Asia/Shanghai",
     "callback_api_base": "",
-    "plugin_set": [
-      "*"
-    ],
+    "plugin_set": ["*"],
     "knowledge_base": {
       "names": [],
       "fusion_top_k": 20,
@@ -824,14 +793,8 @@
             "lark_connection_mode": {
               "description": "订阅方式",
               "type": "string",
-              "options": [
-                "socket",
-                "webhook"
-              ],
-              "labels": [
-                "长连接模式",
-                "推送至服务器模式"
-              ]
+              "options": ["socket", "webhook"],
+              "labels": ["长连接模式", "推送至服务器模式"]
             },
             "lark_encrypt_key": {
               "description": "Encrypt Key",
@@ -899,10 +862,7 @@
             "slack_connection_mode": {
               "description": "Slack Connection Mode",
               "type": "string",
-              "options": [
-                "webhook",
-                "socket"
-              ],
+              "options": ["webhook", "socket"],
               "hint": "The connection mode for Slack. `webhook` uses a webhook server, `socket` uses Slack's Socket Mode."
             },
             "slack_webhook_host": {
@@ -1008,11 +968,7 @@
             "misskey_default_visibility": {
               "description": "默认帖子可见性",
               "type": "string",
-              "options": [
-                "public",
-                "home",
-                "followers"
-              ],
+              "options": ["public", "home", "followers"],
               "hint": "机器人发帖时的默认可见性设置。public：公开，home：主页时间线，followers：仅关注者。"
             },
             "misskey_local_only": {
@@ -1169,14 +1125,8 @@
             "wecom_ai_bot_connection_mode": {
               "description": "企业微信智能机器人连接模式",
               "type": "string",
-              "options": [
-                "webhook",
-                "long_connection"
-              ],
-              "labels": [
-                "Webhook 回调",
-                "长连接"
-              ],
+              "options": ["webhook", "long_connection"],
+              "labels": ["Webhook 回调", "长连接"],
               "hint": "Webhook 回调模式需要配置 Token/EncodingAESKey。长连接模式需要配置 BotID/Secret。"
             },
             "wecomaibot_init_respond_text": {
@@ -1401,10 +1351,7 @@
           "items": {
             "locale": {
               "type": "string",
-              "options": [
-                "zh-CN",
-                "en-US"
-              ]
+              "options": ["zh-CN", "en-US"]
             },
             "unique_session": {
               "type": "bool"
@@ -1423,10 +1370,7 @@
                 },
                 "strategy": {
                   "type": "string",
-                  "options": [
-                    "stall",
-                    "discard"
-                  ]
+                  "options": ["stall", "discard"]
                 }
               }
             },
@@ -1462,10 +1406,7 @@
                 },
                 "interval_method": {
                   "type": "string",
-                  "options": [
-                    "random",
-                    "log"
-                  ]
+                  "options": ["random", "log"]
                 },
                 "interval": {
                   "type": "string"
@@ -1972,9 +1913,7 @@
               "type": "openai_chat_completions",
               "provider_type": "chat_completion",
               "enable": true,
-              "key": [
-                "ollama"
-              ],
+              "key": ["ollama"],
               "api_base": "http://127.0.0.1:11434/v1",
               "proxy_mode": "inherit",
               "proxy_url": "",
@@ -1987,9 +1926,7 @@
               "type": "openai_chat_completions",
               "provider_type": "chat_completion",
               "enable": true,
-              "key": [
-                "lmstudio"
-              ],
+              "key": ["lmstudio"],
               "api_base": "http://127.0.0.1:1234/v1",
               "proxy_mode": "inherit",
               "proxy_url": "",
@@ -2587,11 +2524,7 @@
             "genie_language": {
               "description": "Language",
               "type": "string",
-              "options": [
-                "Japanese",
-                "English",
-                "Chinese"
-              ]
+              "options": ["Japanese", "English", "Chinese"]
             },
             "provider_source_id": {
               "invisible": true,
@@ -2662,11 +2595,7 @@
               "description": "文本截断策略",
               "type": "string",
               "hint": "当输入文本过长时，是否截断输入以适应模型的最大上下文长度。",
-              "options": [
-                "",
-                "NONE",
-                "END"
-              ]
+              "options": ["", "NONE", "END"]
             },
             "modalities": {
               "description": "模型能力",
@@ -2674,18 +2603,8 @@
               "items": {
                 "type": "string"
               },
-              "options": [
-                "text",
-                "image",
-                "audio",
-                "tool_use"
-              ],
-              "labels": [
-                "文本",
-                "图像",
-                "音频",
-                "工具使用"
-              ],
+              "options": ["text", "image", "audio", "tool_use"],
+              "labels": ["文本", "图像", "音频", "工具使用"],
               "render_type": "checkbox",
               "hint": "模型支持的模态及能力。"
             },
@@ -2757,11 +2676,7 @@
             "responses_state_mode": {
               "description": "Responses 会话状态模式",
               "type": "string",
-              "options": [
-                "stateless",
-                "previous_response_id",
-                "conversation"
-              ],
+              "options": ["stateless", "previous_response_id", "conversation"],
               "labels": [
                 "无状态（本地重放）",
                 "Previous response ID",
@@ -2816,11 +2731,7 @@
                 "search_context_size": {
                   "description": "搜索上下文大小",
                   "type": "string",
-                  "options": [
-                    "low",
-                    "medium",
-                    "high"
-                  ]
+                  "options": ["low", "medium", "high"]
                 },
                 "allowed_domains": {
                   "description": "允许域名",
@@ -2902,14 +2813,7 @@
                   "description": "切分文本的方法",
                   "type": "string",
                   "hint": "可选值：  `cut0`：不切分    `cut1`：四句一切   `cut2`：50字一切    `cut3`：按中文句号切    `cut4`：按英文句号切    `cut5`：按标点符号切",
-                  "options": [
-                    "cut0",
-                    "cut1",
-                    "cut2",
-                    "cut3",
-                    "cut4",
-                    "cut5"
-                  ]
+                  "options": ["cut0", "cut1", "cut2", "cut3", "cut4", "cut5"]
                 },
                 "gsv_batch_size": {
                   "description": "批处理大小",
@@ -2972,11 +2876,7 @@
             "embedding_dimensions_mode": {
               "description": "嵌入维度参数发送模式",
               "type": "string",
-              "options": [
-                "auto",
-                "always",
-                "never"
-              ],
+              "options": ["auto", "always", "never"],
               "hint": "控制是否在 OpenAI 兼容 Embedding 请求中发送 dimensions 参数。auto 会仅对官方 OpenAI embedding-3 模型自动发送；第三方兼容 API 如需该参数可改为 always，报错时改为 never。"
             },
             "embedding_model": {
@@ -3197,10 +3097,7 @@
                 "type": {
                   "description": "思考类型",
                   "type": "string",
-                  "options": [
-                    "",
-                    "adaptive"
-                  ],
+                  "options": ["", "adaptive"],
                   "hint": "Opus 4.6+ / Sonnet 4.6+ 推荐设为 'adaptive'。留空则使用手动 budget 模式。参见: https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking"
                 },
                 "budget": {
@@ -3211,13 +3108,7 @@
                 "effort": {
                   "description": "思考深度",
                   "type": "string",
-                  "options": [
-                    "",
-                    "low",
-                    "medium",
-                    "high",
-                    "max"
-                  ],
+                  "options": ["", "low", "medium", "high", "max"],
                   "hint": "type 为 'adaptive' 时控制思考深度。默认 'high'。'max' 仅限 Opus 4.6。参见: https://platform.claude.com/docs/en/build-with-claude/effort"
                 }
               }
@@ -3401,14 +3292,8 @@
               "description": "音色",
               "type": "string",
               "hint": "DeepSeek TTS 音色，实际请求使用对应的 voice_id。",
-              "options": [
-                "stella",
-                "tide"
-              ],
-              "labels": [
-                "海星（女声，默认）",
-                "暗潮（男声）"
-              ]
+              "options": ["stella", "tide"],
+              "labels": ["海星（女声，默认）", "暗潮（男声）"]
             },
             "deepseek-tts-filter-markdown": {
               "description": "过滤 Markdown",
@@ -3453,20 +3338,13 @@
             "fishaudio-tts-format": {
               "description": "音频格式",
               "type": "string",
-              "options": [
-                "wav",
-                "mp3"
-              ],
+              "options": ["wav", "mp3"],
               "hint": "FishAudio TTS 返回的音频格式。默认 wav 保持兼容；长语音场景推荐选择 mp3 以显著减小音频体积并降低传输开销。"
             },
             "fishaudio-tts-mp3-bitrate": {
               "description": "MP3 码率 (kbps)",
               "type": "string",
-              "options": [
-                "64",
-                "128",
-                "192"
-              ],
+              "options": ["64", "128", "192"],
               "hint": "仅当音频格式选择 mp3 时生效，可选 64 / 128 / 192 kbps，默认 128。"
             },
             "whisper_hint": {
@@ -3478,10 +3356,7 @@
               "description": "推理设备",
               "type": "string",
               "hint": "Whisper 推理设备。Apple Silicon 可选 mps；其他环境建议使用 cpu。若指定 mps 但当前环境不可用，将自动回退到 cpu。",
-              "options": [
-                "cpu",
-                "mps"
-              ]
+              "options": ["cpu", "mps"]
             },
             "id": {
               "description": "ID",
@@ -3547,12 +3422,7 @@
               "description": "Dify 应用类型",
               "type": "string",
               "hint": "Dify API 类型。根据 Dify 官网，目前支持 chat, chatflow, agent, workflow 三种应用类型。",
-              "options": [
-                "chat",
-                "chatflow",
-                "agent",
-                "workflow"
-              ]
+              "options": ["chat", "chatflow", "agent", "workflow"]
             },
             "dify_workflow_output_key": {
               "description": "Dify Workflow 输出变量名",
@@ -3799,19 +3669,11 @@
             },
             "private": {
               "type": "string",
-              "options": [
-                "open",
-                "prefix",
-                "off"
-              ]
+              "options": ["open", "prefix", "off"]
             },
             "group": {
               "type": "string",
-              "options": [
-                "open",
-                "prefix",
-                "off"
-              ]
+              "options": ["open", "prefix", "off"]
             },
             "reply_to_bot": {
               "type": "bool"
@@ -3823,17 +3685,11 @@
           "items": {
             "unlisted_sessions": {
               "type": "string",
-              "options": [
-                "allow",
-                "deny"
-              ]
+              "options": ["allow", "deny"]
             },
             "unlisted_senders": {
               "type": "string",
-              "options": [
-                "allow",
-                "deny"
-              ]
+              "options": ["allow", "deny"]
             }
           }
         },
@@ -3896,13 +3752,7 @@
           "items": {
             "level": {
               "type": "string",
-              "options": [
-                "DEBUG",
-                "INFO",
-                "WARNING",
-                "ERROR",
-                "CRITICAL"
-              ]
+              "options": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
             },
             "file_enable": {
               "type": "bool"
@@ -4021,13 +3871,7 @@
             "agent_runner.runner_type": {
               "description": "执行器",
               "type": "string",
-              "options": [
-                "local",
-                "dify",
-                "coze",
-                "dashscope",
-                "deerflow"
-              ],
+              "options": ["local", "dify", "coze", "dashscope", "deerflow"],
               "labels": [
                 "内置 Agent",
                 "Dify",
@@ -4145,12 +3989,7 @@
             "agent_runner.config.dify_api_type": {
               "description": "应用类型",
               "type": "string",
-              "options": [
-                "chat",
-                "chatflow",
-                "agent",
-                "workflow"
-              ]
+              "options": ["chat", "chatflow", "agent", "workflow"]
             },
             "agent_runner.config.dify_api_key": {
               "description": "API Key",
@@ -4259,10 +4098,7 @@
             "agent_runner.config.dashscope_app_type": {
               "description": "应用类型",
               "type": "string",
-              "options": [
-                "agent",
-                "workflow"
-              ]
+              "options": ["agent", "workflow"]
             },
             "agent_runner.config.dashscope_api_key": {
               "description": "API Key",
@@ -4509,9 +4345,7 @@
               "description": "健康模式策略",
               "type": "string",
               "invisible": true,
-              "options": [
-                "system_prompt"
-              ],
+              "options": ["system_prompt"],
               "hint": "选择健康模式的实现策略。",
               "condition": {
                 "agent_runner.config.safety_mode": true
@@ -4584,10 +4418,7 @@
             "knowledge_base.vector_store": {
               "description": "向量存储后端",
               "type": "string",
-              "options": [
-                "faiss",
-                "exact"
-              ],
+              "options": ["faiss", "exact"],
               "hint": "Linux/macOS 默认 faiss 单节点本地索引；Windows 因 FAISS 暂无 Python 3.15 轮子而默认 exact。exact 使用纯 NumPy 精确检索，无需安装 FAISS，适合小型知识库。更改后端不会自动迁移已有索引。"
             }
           },
@@ -4788,14 +4619,8 @@
             "provider_settings.computer_use_runtime": {
               "description": "Computer Use Runtime",
               "type": "string",
-              "options": [
-                "none",
-                "local"
-              ],
-              "labels": [
-                "不允许任何环境",
-                "本机环境"
-              ],
+              "options": ["none", "local"],
+              "labels": ["不允许任何环境", "本机环境"],
               "hint": "选择 Computer Use 运行环境。"
             },
             "provider_settings.computer_use_local_permissions": {
@@ -4812,22 +4637,14 @@
                     },
                     "filesystem_scope": {
                       "type": "string",
-                      "options": [
-                        "none",
-                        "workspace",
-                        "host"
-                      ]
+                      "options": ["none", "workspace", "host"]
                     },
                     "network": {
                       "type": "object",
                       "items": {
                         "mode": {
                           "type": "string",
-                          "options": [
-                            "off",
-                            "allowlist",
-                            "unrestricted"
-                          ]
+                          "options": ["off", "allowlist", "unrestricted"]
                         },
                         "allowed_domains": {
                           "type": "list"
@@ -4859,10 +4676,7 @@
                       "items": {
                         "mode": {
                           "type": "string",
-                          "options": [
-                            "deny",
-                            "allow_all"
-                          ]
+                          "options": ["deny", "allow_all"]
                         },
                         "allowed_paths": {
                           "type": "list"
@@ -4879,22 +4693,14 @@
                     },
                     "filesystem_scope": {
                       "type": "string",
-                      "options": [
-                        "none",
-                        "workspace",
-                        "host"
-                      ]
+                      "options": ["none", "workspace", "host"]
                     },
                     "network": {
                       "type": "object",
                       "items": {
                         "mode": {
                           "type": "string",
-                          "options": [
-                            "off",
-                            "allowlist",
-                            "unrestricted"
-                          ]
+                          "options": ["off", "allowlist", "unrestricted"]
                         },
                         "allowed_domains": {
                           "type": "list"
@@ -4926,10 +4732,7 @@
                       "items": {
                         "mode": {
                           "type": "string",
-                          "options": [
-                            "deny",
-                            "allow_all"
-                          ]
+                          "options": ["deny", "allow_all"]
                         },
                         "allowed_paths": {
                           "type": "list"
@@ -5068,15 +4871,9 @@
             "provider_settings.unsupported_streaming_strategy": {
               "description": "不支持流式回复的平台",
               "type": "string",
-              "options": [
-                "realtime_segmenting",
-                "turn_off"
-              ],
+              "options": ["realtime_segmenting", "turn_off"],
               "hint": "选择在不支持流式回复的平台上的处理方式。实时分段回复会在系统接收流式响应检测到诸如标点符号等分段点时，立即发送当前已接收的内容",
-              "labels": [
-                "实时分段回复",
-                "关闭流式回复"
-              ],
+              "labels": ["实时分段回复", "关闭流式回复"],
               "condition": {
                 "provider_settings.streaming_response": true
               }
@@ -5151,14 +4948,8 @@
             "agent_runner.config.misc.tool_schema_mode": {
               "description": "工具调用模式",
               "type": "string",
-              "options": [
-                "skills_like",
-                "full"
-              ],
-              "labels": [
-                "Skills-like（两阶段）",
-                "Full（完整参数）"
-              ],
+              "options": ["skills_like", "full"],
+              "labels": ["Skills-like（两阶段）", "Full（完整参数）"],
               "hint": "skills-like 先下发工具名称与描述，再下发参数；full 一次性下发完整参数。",
               "condition": {
                 "agent_runner.runner_type": "local"
@@ -5191,14 +4982,8 @@
             "agent_runner.config.misc.follow_up_mode": {
               "description": "生成中收到消息的处理方式",
               "type": "string",
-              "options": [
-                "steer",
-                "queue"
-              ],
-              "labels": [
-                "插话（Steer）",
-                "排队（Queue）"
-              ],
+              "options": ["steer", "queue"],
+              "labels": ["插话（Steer）", "排队（Queue）"],
               "hint": "steer 会取消当前请求并将新消息并入当前轮；queue 会等待当前轮结束后再作为新的一轮处理。",
               "condition": {
                 "agent_runner.runner_type": "local"
@@ -5382,16 +5167,8 @@
             "btw.work_loop.computer_use_runtime": {
               "description": "工作循环 Computer Use 运行时",
               "type": "string",
-              "options": [
-                "inherit",
-                "none",
-                "local"
-              ],
-              "labels": [
-                "继承",
-                "无",
-                "本地"
-              ],
+              "options": ["inherit", "none", "local"],
+              "labels": ["继承", "无", "本地"],
               "hint": "inherit 沿用当前 Computer Use 配置。对话循环始终禁用电脑和文件工具；工作循环仍须满足已有角色、路径和沙箱授权规则。",
               "condition": {
                 "btw.enabled": true
@@ -5490,14 +5267,8 @@
             "platform_settings.locale": {
               "description": "系统语言",
               "type": "string",
-              "options": [
-                "zh-CN",
-                "en-US"
-              ],
-              "labels": [
-                "🇨🇳 简体中文",
-                "🇺🇸 English"
-              ],
+              "options": ["zh-CN", "en-US"],
+              "labels": ["🇨🇳 简体中文", "🇺🇸 English"],
               "hint": "设置系统的语言，用于插件、错误信息回复等地方。不会改变模型回答或 WebUI 的语言。"
             },
             "platform_settings.unique_session": {
@@ -5527,20 +5298,12 @@
             "llm_access.private": {
               "description": "私聊 LLM 访问",
               "type": "string",
-              "options": [
-                "open",
-                "prefix",
-                "off"
-              ]
+              "options": ["open", "prefix", "off"]
             },
             "llm_access.group": {
               "description": "群聊 LLM 访问",
               "type": "string",
-              "options": [
-                "open",
-                "prefix",
-                "off"
-              ]
+              "options": ["open", "prefix", "off"]
             },
             "llm_access.reply_to_bot": {
               "description": "回复机器人时允许 LLM",
@@ -5613,27 +5376,15 @@
             "admission.unlisted_sessions": {
               "description": "未列入会话策略",
               "type": "string",
-              "options": [
-                "allow",
-                "deny"
-              ],
-              "labels": [
-                "允许",
-                "拒绝"
-              ],
+              "options": ["allow", "deny"],
+              "labels": ["允许", "拒绝"],
               "hint": "allow 放行没有覆盖的会话。deny 只放行规范会话键上已有覆盖的会话。升级迁移按配置档列入；Dashboard 自定义规则和 IM /llm 会写入该覆盖。"
             },
             "admission.unlisted_senders": {
               "description": "未列入发送者策略",
               "type": "string",
-              "options": [
-                "allow",
-                "deny"
-              ],
-              "labels": [
-                "允许",
-                "拒绝"
-              ],
+              "options": ["allow", "deny"],
+              "labels": ["允许", "拒绝"],
               "hint": "allow 放行没有覆盖的发送者。deny 只放行已有 blocked 或 llm_enabled 覆盖的发送者。Dashboard 自定义规则的发送者目标和 /user block、/user unblock、/user llm on|off 写入同一份覆盖。"
             }
           }
@@ -5654,10 +5405,7 @@
             "platform_settings.rate_limit.strategy": {
               "description": "速率限制策略",
               "type": "string",
-              "options": [
-                "stall",
-                "discard"
-              ]
+              "options": ["stall", "discard"]
             }
           }
         },
@@ -5835,10 +5583,7 @@
               "description": "间隔方法。",
               "hint": "random 为随机时间，log 为根据消息长度计算，$y=log_<log_base>(x)$，x为字数，y的单位为秒。",
               "type": "string",
-              "options": [
-                "random",
-                "log"
-              ],
+              "options": ["random", "log"],
               "condition": {
                 "platform_settings.segmented_reply.enable": true
               }
@@ -5872,14 +5617,8 @@
             "platform_settings.segmented_reply.split_mode": {
               "description": "分段模式",
               "type": "string",
-              "options": [
-                "regex",
-                "words"
-              ],
-              "labels": [
-                "正则表达式",
-                "分段词列表"
-              ],
+              "options": ["regex", "words"],
+              "labels": ["正则表达式", "分段词列表"],
               "condition": {
                 "platform_settings.segmented_reply.enable": true
               }
@@ -5969,11 +5708,7 @@
             "provider_ltm_settings.image_caption_scope": {
               "description": "群聊图片转述范围",
               "type": "string",
-              "options": [
-                "all",
-                "allowlist",
-                "denylist"
-              ],
+              "options": ["all", "allowlist", "denylist"],
               "hint": "all 允许全部群；allowlist 仅完整 UMO 列表；denylist 拒绝列表中的完整 UMO。",
               "condition": {
                 "provider_ltm_settings.image_caption": true
@@ -6061,13 +5796,7 @@
               "description": "控制台日志级别",
               "type": "string",
               "hint": "控制台输出日志的级别。",
-              "options": [
-                "DEBUG",
-                "INFO",
-                "WARNING",
-                "ERROR",
-                "CRITICAL"
-              ]
+              "options": ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
             },
             "dashboard.ssl.enable": {
               "description": "启用 WebUI HTTPS",

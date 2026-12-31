@@ -326,6 +326,46 @@ async def test_conversation_history_keeps_unicode_unencoded(temp_db, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_history_lock_waiters_keep_the_same_lock_across_gc(temp_db, tmp_path):
+    import asyncio
+    import gc
+
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db, tmp_path / "preferences.json")
+    await preferences.initialize()
+    manager = ConversationManager(temp_db, preferences)
+    try:
+        umo = "webchat:FriendMessage:alice"
+        cid = await manager.new_conversation(umo, title="Alice")
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+        order: list[str] = []
+
+        async def writer(name: str) -> None:
+            async with manager.history_lock(cid):
+                order.append(f"enter {name}")
+                if name == "first":
+                    first_entered.set()
+                    await release_first.wait()
+                order.append(f"exit {name}")
+
+        first = asyncio.create_task(writer("first"))
+        await first_entered.wait()
+        second = asyncio.create_task(writer("second"))
+        await asyncio.sleep(0)
+        gc.collect()
+        assert order == ["enter first"]
+
+        release_first.set()
+        await asyncio.gather(first, second)
+
+        assert order == ["enter first", "exit first", "enter second", "exit second"]
+        assert cid not in manager._conversation_locks
+    finally:
+        await preferences.terminate()
+
+
+@pytest.mark.asyncio
 async def test_history_lock_serializes_history_writes_and_releases_idle_entries(
     temp_db, tmp_path
 ):

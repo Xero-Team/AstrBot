@@ -484,10 +484,13 @@ async def test_capability_resolver_matches_live_catalog_and_keeps_request_inert(
     original = dict(event._extras)
     profile["btw"]["skill_routes"] = [{"skill_name": "weather", "loop": "work"}]
     caps = await btw_capabilities.resolve_btw_capabilities(event, context)
-    assert caps["conversation"] == []
+    assert {item["name"] for item in caps["conversation"]} == {
+        "tool:astrbot_tool_task",
+    }
     assert {item["name"] for item in caps["work"]} == {
         "tool:query",
         "tool:read_skill",
+        "tool:astrbot_tool_task",
         "skill:weather",
     }
     assert "secret_schema" not in json.dumps(caps)
@@ -496,7 +499,10 @@ async def test_capability_resolver_matches_live_catalog_and_keeps_request_inert(
     context.skill_manager.list_workspace_skills.assert_not_called()
     profile["btw"]["plugin_routes"] = [{"plugin_id": "weather", "loop": "both"}]
     caps = await btw_capabilities.resolve_btw_capabilities(event, context)
-    assert {item["name"] for item in caps["conversation"]} == {"tool:query"}
+    assert {item["name"] for item in caps["conversation"]} == {
+        "tool:query",
+        "tool:astrbot_tool_task",
+    }
     skill.source_type = "plugin"
     skill.plugin_name = "weather"
     profile["plugin_set"] = []
@@ -510,7 +516,10 @@ async def test_capability_resolver_matches_live_catalog_and_keeps_request_inert(
         None,
         False,
     )
-    assert await btw_capabilities.resolve_btw_capabilities(event, context) == {
-        "conversation": [],
-        "work": [],
+    restricted = await btw_capabilities.resolve_btw_capabilities(event, context)
+    assert {item["name"] for item in restricted["conversation"]} == {
+        "tool:astrbot_tool_task",
+    }
+    assert {item["name"] for item in restricted["work"]} == {
+        "tool:astrbot_tool_task",
     }

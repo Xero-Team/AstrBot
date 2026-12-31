@@ -1036,8 +1036,6 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             return None
         if entry_holder is not None:
             entry_holder[0] = entry
-        if registry is not None:
-            registry.register_background_task(event, driver)
         return timeout_reminder(entry, timeout)
 
     @staticmethod
@@ -1149,26 +1147,30 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                             wake.set()
             except asyncio.CancelledError:
                 raise
-            except BaseException as exc:
+            except Exception as exc:
                 failure.append(exc)
                 if handed_over:
                     raise
             finally:
                 wake.set()
 
-        background_tasks = getattr(
-            getattr(run_context.context, "context", None),
-            "background_tasks",
-            None,
-        )
+        runtime_context = getattr(run_context.context, "context", None)
+        background_tasks = getattr(runtime_context, "background_tasks", None)
         if not isinstance(background_tasks, set):
             background_tasks = set()
+        active_event_registry = getattr(runtime_context, "active_event_registry", None)
         with plugin_scope(plugin_id):
             driver = create_tracked_task(
                 background_tasks,
                 _drive(),
                 name=f"local_tool:{tool.name}",
             )
+        # Register the driver from the start, so /stop can cancel a tool call
+        # even before it is handed over or while the caller is being cancelled.
+        if active_event_registry is not None and callable(
+            getattr(active_event_registry, "register_background_task", None)
+        ):
+            active_event_registry.register_background_task(event, driver)
         delivered = 0
         try:
             while True:
@@ -1187,6 +1189,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         raise failure.pop(0)
                     if driver.cancelled():
                         raise asyncio.CancelledError
+                    driver_error = driver.exception()
+                    if driver_error is not None:
+                        raise driver_error
                     break
                 wake.clear()
                 request_next.set()
@@ -1200,7 +1205,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     ):
                         continue
                     reminder = None
-                    if allow_tool_task and run_context.tool_tasks:
+                    if allow_tool_task and getattr(run_context, "tool_tasks", False):
                         reminder = cls._hand_over_local_tool_task(
                             tool,
                             run_context,
@@ -1217,13 +1222,18 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                             f"tool {tool.name} execution timeout after "
                             f"{effective_timeout} seconds."
                         ) from None
+                    # Mark the handover and release the driver before yielding
+                    # the reminder, so the task continues after this call returns.
                     handed_over = True
                     request_next.set()
+                    wake.set()
                     yield CallToolResult(
                         content=[TextContent(type="text", text=reminder)]
                     )
                     return
         finally:
+            # A driver that was not handed over as a task must not outlive the
+            # call, including when the caller is cancelled while it waits.
             if not handed_over and not driver.done():
                 driver.cancel()
                 with suppress(asyncio.CancelledError):

@@ -142,6 +142,9 @@ Revision 12 materializes
 saved documents to match the runtime defaults. Revision 13 materializes
 `enable` (default `false`), `hour` (default `3`), and `threshold_ratio` (default
 `0.8`) under `agent_runner.config.upkeep.night_compact` for saved local runners.
+Revision 14 materializes `agent_runner.config.misc.tool_search_threshold`
+(default `25`), `tool_search_max_results` (default `5`), and
+`tool_search_auto_load_builtin` (default `true`) for saved local runners.
 
 See [Automatic Context Compression](../use/context-compress) for the full behavior.
 

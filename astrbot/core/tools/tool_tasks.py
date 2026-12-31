@@ -25,7 +25,6 @@ from astrbot import logger
 from astrbot.core.agent.mcp_wire_types import CallToolResult, TextContent
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
-from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.astr_agent_runtime.tools.registry import builtin_tool
 from astrbot.core.auth.models import Resource
 from astrbot.core.tool_catalog import TOOL_TASK_TOOL_NAME
@@ -329,7 +328,7 @@ def _already_reported(entry: ToolTask) -> CallToolResult:
 
 
 async def _may_manage(
-    context: ContextWrapper[AstrAgentContext],
+    context: ContextWrapper[Any],
     entry: ToolTask,
 ) -> bool:
     """Whether this event's actor may manage the task.
@@ -370,7 +369,7 @@ async def _may_manage(
 
 @builtin_tool(required_actions=("tool.task_manage",))
 @pydantic_dataclass
-class ToolTaskTool(FunctionTool[AstrAgentContext]):
+class ToolTaskTool(FunctionTool):
     name: str = TOOL_TASK_TOOL_NAME
     description: str = (
         "Manage a tool call that is still running after its timeout (the "
@@ -401,9 +400,7 @@ class ToolTaskTool(FunctionTool[AstrAgentContext]):
         }
     )
 
-    async def call(
-        self, context: ContextWrapper[AstrAgentContext], **kwargs: Any
-    ) -> ToolExecResult:
+    async def call(self, context: ContextWrapper[Any], **kwargs: Any) -> ToolExecResult:
         """Wait for, check on, or cancel a tool task of the current chat.
 
         Args:

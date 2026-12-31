@@ -150,6 +150,110 @@ async def test_local_tool_timeout_hands_the_running_call_over_to_a_task():
 
 
 @pytest.mark.asyncio
+async def test_handed_over_tool_that_already_yielded_keeps_running_and_reports():
+    event = _Event()
+    run_context = _context(event)
+    release = asyncio.Event()
+
+    async def handler(event, **kwargs):
+        yield "first"
+        await release.wait()
+        yield "second"
+
+    tool = FunctionTool(
+        name="stream_tool",
+        description="streaming tool",
+        parameters={"type": "object", "properties": {}},
+        handler=handler,
+        required_actions=("tool.file_read",),
+    )
+    results = [
+        result
+        async for result in FunctionToolExecutor._execute_local(
+            tool,
+            run_context,
+            tool_call_timeout=0.05,
+        )
+    ]
+    assert results[0].content[0].text == "first"
+    assert TOOL_TASK_TOOL_NAME in results[1].content[0].text
+    task_id = next(iter(tool_tasks._tasks))
+    entry = get_tool_task(task_id, event.unified_msg_origin)
+    assert entry is not None
+    assert not entry.done
+
+    waiter = asyncio.create_task(
+        ToolTaskTool().call(
+            run_context, task_id=task_id, action="wait", wait_seconds=10
+        )
+    )
+    await asyncio.sleep(0)
+    release.set()
+    collected = await waiter
+
+    assert collected.content[0].text == "second"
+    assert entry.done
+
+
+@pytest.mark.asyncio
+async def test_cancelled_local_tool_call_stops_its_driver():
+    event = _Event()
+    run_context = _context(event)
+    release = asyncio.Event()
+    tool = _slow_tool(release)
+
+    async def consume():
+        async for _ in FunctionToolExecutor._execute_local(
+            tool,
+            run_context,
+            tool_call_timeout=10,
+        ):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.02)
+    background_tasks = run_context.context.context.background_tasks
+    assert len(background_tasks) == 1
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+
+    assert background_tasks == set()
+    assert not release.is_set()
+
+
+@pytest.mark.asyncio
+async def test_stop_request_cancels_an_in_flight_local_tool_call():
+    event = _Event()
+    run_context = _context(event)
+    release = asyncio.Event()
+    tool = _slow_tool(release)
+    registry = run_context.context.context.active_event_registry
+
+    async def consume():
+        async for _ in FunctionToolExecutor._execute_local(
+            tool,
+            run_context,
+            tool_call_timeout=10,
+        ):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.02)
+    assert registry.has_background_tasks(event)
+
+    registry.request_agent_stop_all(event.unified_msg_origin)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+
+    assert not registry.has_background_tasks(event)
+    assert not release.is_set()
+
+
+@pytest.mark.asyncio
 async def test_handed_over_tool_task_is_tracked_for_shutdown():
     from astrbot.core.utils.task_utils import cancel_tracked_tasks
 

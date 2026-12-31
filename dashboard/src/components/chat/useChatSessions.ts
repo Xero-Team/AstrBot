@@ -35,7 +35,8 @@ interface ChatSessionsOptions {
   ) => Promise<boolean>;
   deleteProject: (projectId: string) => Promise<boolean>;
   getProjectSessions: (projectId: string) => Promise<Session[]>;
-  loadSessionMessages: (sessionId: string) => Promise<void>;
+  loadSessionMessages: (sessionId: string) => Promise<boolean>;
+  restoreSessionRun?: (sessionId: string) => Promise<void> | void;
   restoreSessionProviderSelection: (sessionId: string) => void;
   clearSessionDraft: (sessionId: string) => void;
   replyTarget: Ref<ChatRecord | null>;
@@ -237,7 +238,7 @@ export function useChatSessions(options: ChatSessionsOptions) {
     options.restoreSessionProviderSelection(sessionId);
     // Enter the loading state before route navigation can render an empty chat.
     const messagesReady = options.loadedSessions.get(sessionId)
-      ? Promise.resolve()
+      ? Promise.resolve(options.restoreSessionRun?.(sessionId))
       : options.loadSessionMessages(sessionId);
     if (pushRoute && route.path !== `/chat/${sessionId}`) {
       await router.push(`/chat/${sessionId}`);

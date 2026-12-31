@@ -134,6 +134,8 @@ To replace the TOTP secret, you can do so in the TOTP management window, where y
 
 System-wide settings have moved from the old Config → System Config route to **Settings** at the bottom of the sidebar. The page groups General, Appearance, Network, Security, Maintenance, and OpenAPI settings. The `Network` group holds the HTTP proxy, Python package sources, and GitHub mirror; for the address to use when AstrBot runs in Docker, see [Deploy with Docker](/en/deploy/astrbot/docker#configure-an-http-proxy-in-docker). System changes are saved automatically and a restart notice appears when required.
 
+In the Security group, `max_content_length_mb` sets the default Dashboard API request body limit in MB, 512 by default, and requires an AstrBot restart. File upload, knowledge-base, and config import routes keep their own fixed per-route limits; over-limit requests return 413 with the effective limit expressed in MB.
+
 Backups under `Maintenance` include session aliases, scheduled tasks, model usage statistics, OpenAPI access keys, and MCP server configuration. Workspace files require a separate backup. TOTP trusted devices are excluded; replacing data from a backup clears existing device trust and requires device verification again. Older backups cannot recover data they did not include: export a new backup from the original instance before migrating. If a backup has no MCP configuration, the target instance's MCP configuration is kept.
 
 Config profiles still control routed Agent, model, message-processing, and plugin behavior. Do not confuse profile settings with the system-level network and security controls under Settings.
@@ -144,7 +146,7 @@ Config profiles still control routed Agent, model, message-processing, and plugi
 
 ### Statistics
 
-The Statistics tab summarizes platform instances, messages, model calls, tokens, and uptime. It also shows message trends, platform rankings, model-call trends, and token usage by provider and session. Session rankings show UMO aliases, can copy the raw UMO, and can open that UMO in the Conversations tab. Call counts combine historical Agent turns with individual Chat Provider request attempts, including retries and fallbacks. You can switch the window between 1 day, 3 days, and 1 week.
+The Statistics tab summarizes platform instances, messages, model calls, tokens, and uptime. It also shows message trends, platform rankings, model-call trends, and token usage by provider and session. Session rankings show UMO aliases, can copy the raw UMO, and can open that UMO in the Conversations tab. Call counts combine historical Agent turns with individual Chat Provider request attempts, including retries and fallbacks. You can switch the range between 1 day, 3 days, and 7 days; range statistics use a rolling window, where message and platform ranges start at the query time while token ranges align the window start down to the whole hour, so token spans can slightly exceed the selected number of days. The overview "Today's Token Usage" card totals tokens since 00:00 in the server's local calendar day, which is a different definition from the range statistics.
 
 Average cache hit rate is the share of input tokens served from cache in the selected range.
 

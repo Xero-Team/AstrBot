@@ -1593,6 +1593,10 @@
           "description": "信任代理请求头获取客户端 IP",
           "hint": "关闭时忽略 X-Forwarded-For/X-Real-IP，仅使用连接地址。"
         },
+        "max_content_length_mb": {
+          "description": "Dashboard 请求体大小上限 (MB)",
+          "hint": "Dashboard API 默认请求体大小上限，单位为 MB，默认 512。超过上限时返回 413 并提示换算后的 MB 上限。修改后需要重启 AstrBot。"
+        },
         "chatui_multi_model": {
           "enable": {
             "description": "启用 ChatUI 多模型并行对话",

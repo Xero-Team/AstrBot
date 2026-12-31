@@ -16,10 +16,13 @@ from astrbot.core.skills.skill_manager import SkillManager
 from astrbot.core.star.star import PluginRegistry
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.error_redaction import safe_error
-from astrbot.dashboard.upload_utils import save_upload_to_path
+from astrbot.dashboard.upload_utils import UploadLimitError, save_upload_to_path
 
 _SKILL_NAME_RE = re.compile(r"^(?!\.{1,2}$)[A-Za-z0-9._-]+$")
-_SKILL_FILE_MAX_BYTES = 512 * 1024
+SKILL_FILE_MAX_BYTES = 512 * 1024
+SKILL_UPLOAD_MAX_BYTES = 512 * 1024
+SKILL_BATCH_MAX_FILES = 8
+SKILL_BATCH_MAX_BYTES = SKILL_BATCH_MAX_FILES * SKILL_UPLOAD_MAX_BYTES
 _EDITABLE_SKILL_FILE_SUFFIXES = {
     ".css",
     ".html",
@@ -229,7 +232,7 @@ class SkillsService:
                 not readonly
                 and (not is_dir)
                 and self.is_editable_skill_file(path)
-                and stat.st_size <= _SKILL_FILE_MAX_BYTES
+                and stat.st_size <= SKILL_FILE_MAX_BYTES
             ),
         }
 
@@ -287,7 +290,17 @@ class SkillsService:
         temp_path = _next_available_temp_path(temp_dir, filename)
 
         try:
-            await save_upload_to_path(file, temp_path, root=temp_dir)
+            try:
+                await save_upload_to_path(
+                    file,
+                    temp_path,
+                    root=temp_dir,
+                    max_bytes=SKILL_UPLOAD_MAX_BYTES,
+                )
+            except UploadLimitError as exc:
+                raise SkillsServiceError(
+                    "Skill archive exceeds the 512 KiB limit"
+                ) from exc
             skill_name = skill_mgr.install_skill_from_zip(
                 temp_path,
                 overwrite=False,
@@ -312,6 +325,11 @@ class SkillsService:
 
         if not file_list:
             raise SkillsServiceError("No files provided")
+        if len(file_list) > SKILL_BATCH_MAX_FILES:
+            raise SkillsServiceError(
+                f"At most {SKILL_BATCH_MAX_FILES} skill archives can be "
+                "uploaded in one batch"
+            )
 
         succeeded = []
         failed = []
@@ -335,7 +353,21 @@ class SkillsService:
                     continue
 
                 temp_path = _next_available_temp_path(temp_dir, filename)
-                await save_upload_to_path(file, temp_path, root=temp_dir)
+                try:
+                    await save_upload_to_path(
+                        file,
+                        temp_path,
+                        root=temp_dir,
+                        max_bytes=SKILL_UPLOAD_MAX_BYTES,
+                    )
+                except UploadLimitError:
+                    failed.append(
+                        {
+                            "filename": filename,
+                            "error": "Skill archive exceeds the 512 KiB limit",
+                        }
+                    )
+                    continue
 
                 try:
                     skill_name = skill_mgr.install_skill_from_zip(
@@ -490,7 +522,7 @@ class SkillsService:
             raise SkillsServiceError("Unsupported file type")
 
         size = target_file.stat().st_size
-        if size > _SKILL_FILE_MAX_BYTES:
+        if size > SKILL_FILE_MAX_BYTES:
             raise SkillsServiceError("File is too large")
 
         try:
@@ -516,7 +548,7 @@ class SkillsService:
             raise SkillsServiceError("Missing file content")
 
         encoded = content.encode("utf-8")
-        if len(encoded) > _SKILL_FILE_MAX_BYTES:
+        if len(encoded) > SKILL_FILE_MAX_BYTES:
             raise SkillsServiceError("File content is too large")
 
         skill_dir = self.resolve_local_skill_dir(skill_name)

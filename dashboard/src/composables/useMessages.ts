@@ -38,6 +38,7 @@ import type {
   ContinueEditedMessageOptions,
   CreateLocalExchangeOptions,
   HistoryPaginationState,
+  ResumeStreamOptions,
   SendMessageStreamOptions,
   UseMessagesOptions,
 } from './messagesTypes';
@@ -67,6 +68,26 @@ export {
   upsertToolCall,
 } from './messageRecordMutations';
 
+class ChatStreamRejectedError extends Error {}
+
+/**
+ * Local placeholder exchange whose connection ended before the server reply
+ * could be confirmed. Reconciliation only drops a placeholder once a persisted
+ * record is bound to the same turn checkpoint or run.
+ */
+interface PendingLocalTurn {
+  runId?: string;
+  userRecord?: ChatRecord;
+  botRecord?: ChatRecord;
+  /** Persisted record ids that already existed when the turn was tracked. */
+  baselineRecordIds?: Set<string>;
+  /** Regenerated row and the fingerprint of the exact row it replaced. */
+  replacedRecordId?: string;
+  replacedRecordFingerprint?: string;
+}
+
+const WEBSOCKET_RECOVERY_DELAYS_MS = [250, 500, 1000];
+
 /** Manage request-scoped chat messages, history pages, and live transports. */
 export function useMessages(options: UseMessagesOptions) {
   const { locale } = useI18n();
@@ -80,6 +101,11 @@ export function useMessages(options: UseMessagesOptions) {
   const activeConnections = reactive<Record<string, ActiveConnection>>({});
   const chatWebSockets = new Map<string, WebSocket>();
   const closingChatWebSockets = new WeakSet<WebSocket>();
+  const disconnectedSessions = new Set<string>();
+  const pendingTurns = new Map<string, PendingLocalTurn[]>();
+  const resumeRunsInFlight = new Map<string, Promise<void>>();
+  const pendingRecoveryTimers = new Set<() => void>();
+  let disposed = false;
   const deferredBotAnchors = new WeakMap<ChatRecord, ChatRecord>();
   const attachmentBlobCache = new Map<string, Promise<string>>();
   const sessionLoadEpochs = reactive(new Map<string, number>());
@@ -122,6 +148,8 @@ export function useMessages(options: UseMessagesOptions) {
     });
 
   onBeforeUnmount(() => {
+    disposed = true;
+    for (const cancel of [...pendingRecoveryTimers]) cancel();
     cleanupConnections();
     for (const promise of attachmentBlobCache.values()) {
       promise
@@ -261,8 +289,8 @@ export function useMessages(options: UseMessagesOptions) {
     resumeRuns = true,
     showLoading = true,
     preserveLoadedPages = false,
-  ) {
-    if (!sessionId) return;
+  ): Promise<boolean> {
+    if (!sessionId || disposed) return false;
     if (showLoading) {
       loadingMessagesState.value = true;
       loadingSessionId.value = sessionId;
@@ -287,7 +315,7 @@ export function useMessages(options: UseMessagesOptions) {
       );
       attachThreads(records, payload.threads || []);
       await resolveRecordMedia(records);
-      if (sessionLoadEpochs.get(sessionId) !== epoch) return;
+      if (sessionLoadEpochs.get(sessionId) !== epoch) return false;
       commitLoadedSession(sessionId, records, payload, preserveLoadedPages);
       sessionProjects.set(sessionId, normalizeSessionProject(payload.project));
       const sessionMeta = payload.session;
@@ -298,9 +326,11 @@ export function useMessages(options: UseMessagesOptions) {
       if (resumeRuns && Array.isArray(payload.active_runs)) {
         await restoreNextActiveRun(sessionId, payload.active_runs);
       }
+      return true;
     } catch (error) {
-      if (sessionLoadEpochs.get(sessionId) !== epoch) return;
+      if (sessionLoadEpochs.get(sessionId) !== epoch) return false;
       recordSessionLoadError(sessionId, error);
+      return false;
     } finally {
       if (
         showLoading &&
@@ -360,13 +390,26 @@ export function useMessages(options: UseMessagesOptions) {
     const run = activeRuns[0];
     if (!run?.run_id || isSessionRunning(sessionId)) return;
 
+    // Only the first active run is restored below, so keep placeholders that
+    // belong to the other concurrent runs pending.
+    const pendingTurn = (pendingTurns.get(sessionId) || []).find(
+      (turn) => turn.runId === run.run_id,
+    );
+    const pendingBranch =
+      pendingTurn?.botRecord?.branchGroup ||
+      pendingTurn?.userRecord?.branchGroup;
+    reconcilePendingTurns(sessionId, new Set([run.run_id]));
+    const remainingTurn = (pendingTurns.get(sessionId) || []).find(
+      (turn) => turn.runId === run.run_id,
+    );
+
     const checkpointId = run.llm_checkpoint_id || null;
     const records = (messagesBySession.get(sessionId) || []).filter(
       (record) => {
         return !(
-          checkpointId &&
-          record.llm_checkpoint_id === checkpointId &&
-          messageContent(record).type === 'bot'
+          messageContent(record).type === 'bot' &&
+          ((checkpointId && record.llm_checkpoint_id === checkpointId) ||
+            String(record.id) === `active-run-${run.run_id}`)
         );
       },
     );
@@ -376,13 +419,19 @@ export function useMessages(options: UseMessagesOptions) {
       llm_checkpoint_id: checkpointId,
       created_at: new Date().toISOString(),
     });
+    if (!botRecord.branchGroup && pendingBranch) {
+      botRecord.branchGroup = pendingBranch;
+      registerBranchLabel(pendingBranch);
+    }
     botRecord.content.isLoading = botRecord.content.message.length === 0;
     records.push(botRecord);
     messagesBySession.set(sessionId, records);
     const restoredRecords = messagesBySession.get(sessionId) || records;
     const reactiveBotRecord = restoredRecords[restoredRecords.length - 1];
     await resolveRecordMedia([reactiveBotRecord]);
-    startResumeStream(sessionId, run.run_id, reactiveBotRecord);
+    startResumeStream(sessionId, run.run_id, reactiveBotRecord, {
+      userRecord: remainingTurn?.userRecord,
+    });
   }
 
   function createLocalExchange({
@@ -638,9 +687,12 @@ export function useMessages(options: UseMessagesOptions) {
       return;
     }
     const targetMessageId = botRecord.id;
+    const replacedRecordFingerprint = persistedRecordFingerprint(botRecord);
+    const requestId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 
-    botRecord.id = `local-regenerate-${Date.now()}`;
+    botRecord.id = `local-regenerate-${requestId}`;
     botRecord.created_at = new Date().toISOString();
+    botRecord.llm_checkpoint_id = null;
     botRecord.content = {
       type: 'bot',
       message: [],
@@ -651,17 +703,20 @@ export function useMessages(options: UseMessagesOptions) {
     const abort = new AbortController();
     const connection: ActiveConnection = {
       sessionId,
-      messageId: String(botRecord.id),
+      messageId: requestId,
+      runId: requestId,
       transport: 'sse',
       abort,
       botRecord,
       botVisible: true,
+      replacedRecordId: String(targetMessageId),
+      replacedRecordFingerprint,
     };
     activeConnections[connection.messageId] = connection;
     const stepUpTokens = takeWebChatStepUpTokens();
 
     try {
-      const response = await fetchWithAuth(
+      const responsePromise = fetchWithAuth(
         chatApi.regenerateMessageUrl(sessionId, targetMessageId),
         {
           method: 'POST',
@@ -669,6 +724,7 @@ export function useMessages(options: UseMessagesOptions) {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
+            request_id: requestId,
             selected_provider: selectedProvider,
             selected_model: selectedModel,
             flags: buildChatRequestFlags(enableStreaming, enableReasoning),
@@ -678,29 +734,16 @@ export function useMessages(options: UseMessagesOptions) {
           signal: abort.signal,
         },
       );
-      if (!response.ok || !response.body) {
-        throw new Error(`Regenerate failed: ${response.status}`);
-      }
-      const contentType = response.headers.get('content-type') || '';
-      if (!contentType.includes('text/event-stream')) {
-        const payload = await response.json().catch(() => null);
-        throw new Error(payload?.message || 'Regenerate failed.');
-      }
-      clearWebChatStepUpTokens();
-      await readSseStream(response.body, (payload) => {
-        processStreamPayload(botRecord, payload, undefined, connection);
-        options.onStreamUpdate?.(sessionId);
-      });
-    } catch (error) {
-      if (!abort.signal.aborted) {
-        appendError(botRecord, error, 'connection_error');
-        console.error('Regenerate failed:', error);
-      }
+      await consumeSseConnection(sessionId, connection, abort, responsePromise);
     } finally {
       if (activeConnections[connection.messageId]?.abort === abort) {
         delete activeConnections[connection.messageId];
+        await options.onSessionsChanged?.();
+        // Completing a regenerate can settle another pending turn in the
+        // same session, matching the SSE and WebSocket stream completion
+        // paths, but only while this connection still owns the session.
+        await resumeSessionRun(sessionId);
       }
-      await options.onSessionsChanged?.();
     }
   }
 
@@ -709,7 +752,23 @@ export function useMessages(options: UseMessagesOptions) {
     await chatApi.stopSession(sessionId);
   }
 
-  function cleanupConnections() {
+  function cleanupConnections(sessionId?: string) {
+    if (sessionId) {
+      let disconnected = false;
+      Object.values(activeConnections).forEach((connection) => {
+        if (connection.sessionId !== sessionId) return;
+        // WebSocket runs are bound to their socket: closing it makes the
+        // backend cancel the run. Keep the socket alive while the user is
+        // away so the reply keeps streaming into its reactive record.
+        if (connection.transport === 'websocket') return;
+        disconnected = true;
+        if (!connection.completed) trackPendingTurn(sessionId, connection);
+        connection.abort?.abort();
+        delete activeConnections[connection.messageId];
+      });
+      if (disconnected) disconnectedSessions.add(sessionId);
+      return;
+    }
     Object.values(activeConnections).forEach((connection) => {
       connection.abort?.abort();
     });
@@ -758,6 +817,85 @@ export function useMessages(options: UseMessagesOptions) {
     branchLabels.set(group.group_id, labels);
   }
 
+  async function readSseRejectionMessage(
+    response: Response,
+    fallback = `SSE connection failed: ${response.status}`,
+  ) {
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return fallback;
+    const payload = (await response.json().catch(() => null)) as {
+      message?: unknown;
+    } | null;
+    return typeof payload?.message === 'string' && payload.message
+      ? payload.message
+      : fallback;
+  }
+
+  async function consumeSseConnection(
+    sessionId: string,
+    connection: ActiveConnection,
+    abort: AbortController,
+    responsePromise: Promise<Response>,
+  ) {
+    const botRecord = connection.botRecord;
+    if (!botRecord) return;
+    let receivedEnd = false;
+    try {
+      const response = await responsePromise;
+      if (!response.ok || !response.body) {
+        throw new ChatStreamRejectedError(
+          await readSseRejectionMessage(response),
+        );
+      }
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('text/event-stream')) {
+        throw new ChatStreamRejectedError(
+          await readSseRejectionMessage(response),
+        );
+      }
+      clearWebChatStepUpTokens();
+      await readSseStream(response.body, (payload) => {
+        if (payload?.type === 'end' || payload?.t === 'end') {
+          receivedEnd = true;
+        }
+        processStreamPayload(
+          botRecord,
+          payload,
+          connection.userRecord,
+          connection,
+        );
+        options.onStreamUpdate?.(sessionId);
+      });
+      if (!receivedEnd && !abort.signal.aborted) {
+        console.error('SSE chat stream closed before completion:', sessionId);
+      }
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      if (error instanceof ChatStreamRejectedError) {
+        ensureBotRecordVisible(connection);
+        appendError(botRecord, error, 'connection_error');
+        console.error('SSE chat failed:', error);
+        return;
+      }
+      console.error('SSE chat stream interrupted:', error);
+    }
+    if (abort.signal.aborted || receivedEnd) return;
+    ensureBotRecordVisible(connection);
+    startResumeStream(
+      sessionId,
+      connection.runId || connection.messageId,
+      botRecord,
+      {
+        replacingAbort: abort,
+        replacingMessageId: connection.messageId,
+        userRecord: connection.userRecord,
+        deferredBeforeBot: connection.deferredBeforeBot,
+        replacedRecordId: connection.replacedRecordId,
+        replacedRecordFingerprint: connection.replacedRecordFingerprint,
+      },
+    );
+  }
+
   function startSseStream(
     sessionId: string,
     messageId: string,
@@ -773,6 +911,9 @@ export function useMessages(options: UseMessagesOptions) {
     stepUpTokens?: Record<string, string>,
     branch?: BranchGroup,
   ) {
+    if (llmCheckpointId && !botRecord.llm_checkpoint_id) {
+      botRecord.llm_checkpoint_id = llmCheckpointId;
+    }
     const abort = new AbortController();
     const connection: ActiveConnection = {
       sessionId,
@@ -787,7 +928,7 @@ export function useMessages(options: UseMessagesOptions) {
     };
     activeConnections[messageId] = connection;
 
-    fetchWithAuth(chatApi.sendStreamUrl(), {
+    const responsePromise = fetchWithAuth(chatApi.sendStreamUrl(), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -806,27 +947,19 @@ export function useMessages(options: UseMessagesOptions) {
         _branch: branch || undefined,
       }),
       signal: abort.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok || !response.body) {
-          throw new Error(`SSE connection failed: ${response.status}`);
-        }
-        clearWebChatStepUpTokens();
-        await readSseStream(response.body, (payload) => {
-          processStreamPayload(botRecord, payload, userRecord, connection);
-          options.onStreamUpdate?.(sessionId);
-        });
-      })
+    });
+
+    void consumeSseConnection(sessionId, connection, abort, responsePromise)
       .catch((error) => {
-        if (abort.signal.aborted) return;
-        ensureBotRecordVisible(connection);
-        appendError(botRecord, error, 'connection_error');
-        console.error('SSE chat failed:', error);
+        console.error('SSE chat recovery failed:', error);
       })
       .finally(async () => {
         if (activeConnections[messageId]?.abort === abort) {
           delete activeConnections[messageId];
           await options.onSessionsChanged?.();
+          // A completed SSE run can leave another turn pending in the same
+          // session, so settle it once this connection is no longer active.
+          await resumeSessionRun(sessionId);
         }
       });
   }
@@ -845,25 +978,444 @@ export function useMessages(options: UseMessagesOptions) {
     });
   }
 
+  function isLocalPlaceholderRecord(record: ChatRecord) {
+    if (record.id === undefined || record.id === null) return true;
+    const id = String(record.id);
+    return id.startsWith('local-') || id.startsWith('active-run-');
+  }
+
+  function persistedRecordFingerprint(record: ChatRecord) {
+    return `${String(record.id ?? '')}:${record.llm_checkpoint_id || ''}:${record.created_at || ''}`;
+  }
+
+  function branchKey(group?: BranchGroup) {
+    return group ? `${group.group_id}:${group.index}` : '';
+  }
+
+  function trackPendingTurn(sessionId: string, connection: ActiveConnection) {
+    const { userRecord, botRecord } = connection;
+    if (!userRecord && !botRecord) return;
+    const turns = pendingTurns.get(sessionId) || [];
+    if (
+      turns.some(
+        (turn) =>
+          turn.userRecord === userRecord && turn.botRecord === botRecord,
+      )
+    ) {
+      return;
+    }
+    const baselineRecordIds = new Set<string>();
+    for (const record of messagesBySession.get(sessionId) || []) {
+      if (isLocalPlaceholderRecord(record)) continue;
+      if (record.id === undefined || record.id === null) continue;
+      baselineRecordIds.add(String(record.id));
+    }
+    // messageId is the server request/run id for send requests, so it still
+    // matches active_runs when the connection drops before run_started.
+    turns.push({
+      runId: connection.runId || connection.messageId,
+      userRecord,
+      botRecord,
+      baselineRecordIds,
+      replacedRecordId: connection.replacedRecordId,
+      replacedRecordFingerprint: connection.replacedRecordFingerprint,
+    });
+    pendingTurns.set(sessionId, turns);
+  }
+
+  function clearPendingTurn(
+    sessionId: string,
+    runId: string,
+    connection?: ActiveConnection,
+  ) {
+    const turns = pendingTurns.get(sessionId);
+    if (!turns?.length) return;
+    const remaining = turns.filter((turn) => {
+      const matchesRecord =
+        (connection?.botRecord && turn.botRecord === connection.botRecord) ||
+        (connection?.userRecord && turn.userRecord === connection.userRecord);
+      return !matchesRecord && !(runId && turn.runId === runId);
+    });
+    if (remaining.length) pendingTurns.set(sessionId, remaining);
+    else pendingTurns.delete(sessionId);
+  }
+
+  function markPendingTurnErrorShown(
+    sessionId: string,
+    botRecord?: ChatRecord,
+  ) {
+    if (!botRecord) return;
+    const turns = pendingTurns.get(sessionId);
+    if (!turns?.length) return;
+    // A terminal connection error settles the turn. Dropping it prevents a
+    // later turn's checkpoint from being bound to this failed placeholder.
+    const remaining = turns.filter((turn) => turn.botRecord !== botRecord);
+    if (remaining.length) pendingTurns.set(sessionId, remaining);
+    else pendingTurns.delete(sessionId);
+  }
+
+  /**
+   * Insert a deferred bot placeholder at its anchor once it must be visible.
+   *
+   * Follow-ups sent while another run is active keep their bot placeholder out
+   * of the message list until the run starts. Recovery must materialize it
+   * before reporting a connection error, otherwise the error lands on an
+   * off-list record and the user never sees it.
+   */
+  function materializeDeferredBotRecord(
+    records: ChatRecord[],
+    botRecord: ChatRecord,
+    userRecord?: ChatRecord,
+  ) {
+    const anchor = deferredBotAnchors.get(botRecord);
+    deferredBotAnchors.delete(botRecord);
+    if (records.includes(botRecord)) return;
+    const anchorIndex = anchor ? records.indexOf(anchor) : -1;
+    if (anchorIndex >= 0) {
+      records.splice(anchorIndex + 1, 0, botRecord);
+      return;
+    }
+    const userIndex = userRecord ? records.indexOf(userRecord) : -1;
+    if (userIndex >= 0) {
+      records.splice(userIndex + 1, 0, botRecord);
+      return;
+    }
+    records.push(botRecord);
+  }
+
+  /**
+   * Drop local placeholders that a persisted record now represents.
+   *
+   * A placeholder is only superseded when the server row belongs to the same
+   * turn: either both records share the turn checkpoint, or the restored
+   * active run is the placeholder's own run. Matching by message text is not
+   * safe because an older identical exchange would swallow a pending request.
+   */
+  function reconcilePendingTurns(
+    sessionId: string,
+    activeRunIds: Set<string> = new Set(),
+  ): boolean {
+    const turns = pendingTurns.get(sessionId);
+    if (!turns?.length) return true;
+    const records = messagesBySession.get(sessionId) || [];
+    const serverCheckpoints = new Set<string>();
+    for (const record of records) {
+      if (isLocalPlaceholderRecord(record) || !record.llm_checkpoint_id) {
+        continue;
+      }
+      serverCheckpoints.add(
+        `${messageContent(record).type}:${record.llm_checkpoint_id}`,
+      );
+    }
+    const claimedCheckpoints = new Set<string>();
+    for (const turn of turns) {
+      const known =
+        turn.userRecord?.llm_checkpoint_id || turn.botRecord?.llm_checkpoint_id;
+      if (known) claimedCheckpoints.add(known);
+    }
+    // A stream that drops before any checkpoint-bearing frame leaves the
+    // placeholders without a checkpoint. Bind them to the newest persisted
+    // checkpoint group that appeared after the turn was tracked so the local
+    // rows reconcile to the saved reply instead of duplicating it.
+    const unboundTurns: Array<{
+      turn: PendingLocalTurn;
+      userIsPlaceholder: boolean;
+      botIsPlaceholder: boolean;
+      candidates: Array<{
+        checkpoint: string;
+        hasUser: boolean;
+        hasBot: boolean;
+        newestId: number;
+      }>;
+    }> = [];
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const turn = turns[index];
+      if (
+        turn.userRecord?.llm_checkpoint_id ||
+        turn.botRecord?.llm_checkpoint_id
+      ) {
+        continue;
+      }
+      const userIsPlaceholder = Boolean(
+        turn.userRecord &&
+        isLocalPlaceholderRecord(turn.userRecord) &&
+        records.includes(turn.userRecord),
+      );
+      const botIsPlaceholder = Boolean(
+        turn.botRecord &&
+        isLocalPlaceholderRecord(turn.botRecord) &&
+        (records.includes(turn.botRecord) ||
+          deferredBotAnchors.has(turn.botRecord)),
+      );
+      if (!userIsPlaceholder && !botIsPlaceholder) continue;
+      const turnBranchKey = branchKey(
+        turn.botRecord?.branchGroup || turn.userRecord?.branchGroup,
+      );
+      const baseline = turn.baselineRecordIds || new Set<string>();
+      const candidates: Array<{
+        checkpoint: string;
+        hasUser: boolean;
+        hasBot: boolean;
+        newestId: number;
+      }> = [];
+      const candidateByCheckpoint = new Map<
+        string,
+        {
+          hasUser: boolean;
+          hasBot: boolean;
+          newestId: number;
+          branchKeys: Set<string>;
+        }
+      >();
+      for (const record of records) {
+        if (isLocalPlaceholderRecord(record) || !record.llm_checkpoint_id) {
+          continue;
+        }
+        if (record.id === undefined || record.id === null) continue;
+        const recordId = String(record.id);
+        if (baseline.has(recordId)) {
+          // A regenerated row may reuse the deleted row's SQLite id; only the
+          // exact row the placeholder replaced is stale.
+          const isReplacedRow =
+            recordId === turn.replacedRecordId &&
+            persistedRecordFingerprint(record) ===
+              turn.replacedRecordFingerprint;
+          if (!isReplacedRow) continue;
+        } else if (
+          recordId === turn.replacedRecordId &&
+          persistedRecordFingerprint(record) === turn.replacedRecordFingerprint
+        ) {
+          continue;
+        }
+        const checkpoint = record.llm_checkpoint_id;
+        if (claimedCheckpoints.has(checkpoint)) continue;
+        const numericId = Number(recordId);
+        const newestId = Number.isFinite(numericId) ? numericId : 0;
+        const entry = candidateByCheckpoint.get(checkpoint) || {
+          hasUser: false,
+          hasBot: false,
+          newestId: 0,
+          branchKeys: new Set<string>(),
+        };
+        if (messageContent(record).type === 'user') entry.hasUser = true;
+        else entry.hasBot = true;
+        const recordBranchKey = branchKey(record.branchGroup);
+        if (recordBranchKey) entry.branchKeys.add(recordBranchKey);
+        entry.newestId = Math.max(entry.newestId, newestId);
+        candidateByCheckpoint.set(checkpoint, entry);
+      }
+      for (const [checkpoint, entry] of candidateByCheckpoint) {
+        const resolvesUser = userIsPlaceholder && entry.hasUser;
+        const resolvesBot = botIsPlaceholder && entry.hasBot;
+        if (!resolvesUser && !resolvesBot) continue;
+        // Branch metadata must match in both directions so a primary turn
+        // never claims a tagged branch row and vice versa.
+        if (
+          turnBranchKey
+            ? !entry.branchKeys.has(turnBranchKey)
+            : entry.branchKeys.size > 0
+        ) {
+          continue;
+        }
+        candidates.push({
+          checkpoint,
+          hasUser: entry.hasUser,
+          hasBot: entry.hasBot,
+          newestId: entry.newestId,
+        });
+      }
+      candidates.sort((left, right) => right.newestId - left.newestId);
+      const fullMatches = candidates.filter(
+        (candidate) =>
+          (!userIsPlaceholder || candidate.hasUser) &&
+          (!botIsPlaceholder || candidate.hasBot),
+      );
+      if (fullMatches.length) {
+        const candidate = fullMatches[0];
+        claimedCheckpoints.add(candidate.checkpoint);
+        if (turn.userRecord && !turn.userRecord.llm_checkpoint_id) {
+          turn.userRecord.llm_checkpoint_id = candidate.checkpoint;
+        }
+        if (turn.botRecord && !turn.botRecord.llm_checkpoint_id) {
+          turn.botRecord.llm_checkpoint_id = candidate.checkpoint;
+        }
+        continue;
+      }
+      unboundTurns.push({
+        turn,
+        userIsPlaceholder,
+        botIsPlaceholder,
+        candidates,
+      });
+    }
+    // Partial groups only resolve the placeholder side they actually contain,
+    // and only when no other candidate could belong to the same turn.
+    for (const entry of unboundTurns) {
+      const remaining = entry.candidates.filter(
+        (candidate) => !claimedCheckpoints.has(candidate.checkpoint),
+      );
+      if (remaining.length !== 1) continue;
+      const candidate = remaining[0];
+      claimedCheckpoints.add(candidate.checkpoint);
+      if (
+        entry.userIsPlaceholder &&
+        candidate.hasUser &&
+        entry.turn.userRecord &&
+        !entry.turn.userRecord.llm_checkpoint_id
+      ) {
+        entry.turn.userRecord.llm_checkpoint_id = candidate.checkpoint;
+      }
+      if (
+        entry.botIsPlaceholder &&
+        candidate.hasBot &&
+        entry.turn.botRecord &&
+        !entry.turn.botRecord.llm_checkpoint_id
+      ) {
+        entry.turn.botRecord.llm_checkpoint_id = candidate.checkpoint;
+      }
+    }
+    const removable = new Set<ChatRecord>();
+    const remaining: PendingLocalTurn[] = [];
+    for (const turn of turns) {
+      const checkpoint =
+        turn.userRecord?.llm_checkpoint_id ||
+        turn.botRecord?.llm_checkpoint_id ||
+        null;
+      const userIsPlaceholder = Boolean(
+        turn.userRecord &&
+        isLocalPlaceholderRecord(turn.userRecord) &&
+        records.includes(turn.userRecord),
+      );
+      const botIsDeferred = Boolean(
+        turn.botRecord && deferredBotAnchors.has(turn.botRecord),
+      );
+      const botIsPlaceholder = Boolean(
+        turn.botRecord &&
+        isLocalPlaceholderRecord(turn.botRecord) &&
+        (records.includes(turn.botRecord) || botIsDeferred),
+      );
+      const userResolved =
+        !userIsPlaceholder ||
+        Boolean(checkpoint && serverCheckpoints.has(`user:${checkpoint}`));
+      const botResolved =
+        !botIsPlaceholder ||
+        Boolean(checkpoint && serverCheckpoints.has(`bot:${checkpoint}`)) ||
+        Boolean(turn.runId && activeRunIds.has(turn.runId));
+      if (userIsPlaceholder && userResolved) removable.add(turn.userRecord!);
+      if (botIsPlaceholder && botResolved) {
+        if (records.includes(turn.botRecord!)) removable.add(turn.botRecord!);
+        else deferredBotAnchors.delete(turn.botRecord!);
+      }
+      if (!userResolved || !botResolved) {
+        if (botIsDeferred && !botResolved && turn.botRecord) {
+          materializeDeferredBotRecord(
+            records,
+            turn.botRecord,
+            turn.userRecord,
+          );
+        }
+        remaining.push(turn);
+      }
+    }
+    if (removable.size) {
+      const reconciled = records.filter((record) => !removable.has(record));
+      for (const turn of remaining) {
+        const botRecord = turn.botRecord;
+        const checkpoint =
+          turn.userRecord?.llm_checkpoint_id || botRecord?.llm_checkpoint_id;
+        if (
+          !botRecord ||
+          !checkpoint ||
+          !isLocalPlaceholderRecord(botRecord) ||
+          !reconciled.includes(botRecord)
+        ) {
+          continue;
+        }
+        const persistedUserIndex = reconciled.findIndex(
+          (record) =>
+            !isLocalPlaceholderRecord(record) &&
+            record.llm_checkpoint_id === checkpoint &&
+            messageContent(record).type === 'user',
+        );
+        const botIndex = reconciled.indexOf(botRecord);
+        if (persistedUserIndex >= 0 && botIndex < persistedUserIndex) {
+          reconciled.splice(botIndex, 1);
+          const userIndex = reconciled.findIndex(
+            (record) =>
+              !isLocalPlaceholderRecord(record) &&
+              record.llm_checkpoint_id === checkpoint &&
+              messageContent(record).type === 'user',
+          );
+          reconciled.splice(userIndex + 1, 0, botRecord);
+        }
+      }
+      messagesBySession.set(sessionId, reconciled);
+    }
+    if (remaining.length) pendingTurns.set(sessionId, remaining);
+    else pendingTurns.delete(sessionId);
+    return remaining.length === 0;
+  }
+
+  function placeholderBotStillPending(
+    sessionId: string,
+    botRecord?: ChatRecord,
+  ) {
+    if (!botRecord) return false;
+    const records = messagesBySession.get(sessionId) || [];
+    return (
+      isLocalPlaceholderRecord(botRecord) &&
+      (records.includes(botRecord) || deferredBotAnchors.has(botRecord))
+    );
+  }
+
   async function finalizeResumeConnection(
     runId: string,
     abort: AbortController,
     sessionId: string,
-  ) {
+    connection: ActiveConnection,
+    completed: boolean,
+  ): Promise<{ resolved: boolean; authoritative: boolean }> {
     const ownsConnection = activeConnections[runId]?.abort === abort;
     if (ownsConnection) delete activeConnections[runId];
-    if (abort.signal.aborted || !ownsConnection) return;
+    if (abort.signal.aborted || !ownsConnection) {
+      return { resolved: false, authoritative: false };
+    }
+    trackPendingTurn(sessionId, connection);
+    let reloaded = false;
     if (!isSessionRunning(sessionId)) {
-      await loadSessionMessages(sessionId, true, false, true);
+      reloaded = await loadSessionMessages(sessionId, true, false, true);
+    }
+    const reconciled = reconcilePendingTurns(sessionId);
+    if (completed && (reconciled || reloaded)) {
+      clearPendingTurn(sessionId, runId, connection);
     }
     await options.onSessionsChanged?.();
+    return {
+      resolved: !placeholderBotStillPending(sessionId, connection.botRecord),
+      authoritative: reloaded,
+    };
   }
 
   function startResumeStream(
     sessionId: string,
     runId: string,
     botRecord: ChatRecord,
+    resumeOptions?: ResumeStreamOptions,
   ) {
+    if (!runId) return;
+    const existing = activeConnections[runId];
+    if (existing && existing.abort !== resumeOptions?.replacingAbort) return;
+
+    const replacedAbort = resumeOptions?.replacingAbort;
+    if (replacedAbort) {
+      for (const [key, value] of Object.entries(activeConnections)) {
+        if (value.abort === replacedAbort) delete activeConnections[key];
+      }
+    }
+    if (resumeOptions?.replacingMessageId) {
+      delete activeConnections[resumeOptions.replacingMessageId];
+    }
+
     const abort = new AbortController();
     const connection: ActiveConnection = {
       sessionId,
@@ -872,12 +1424,17 @@ export function useMessages(options: UseMessagesOptions) {
       transport: 'sse',
       abort,
       botRecord,
+      userRecord: resumeOptions?.userRecord,
       botVisible: true,
+      deferredBeforeBot: resumeOptions?.deferredBeforeBot,
+      replacedRecordId: resumeOptions?.replacedRecordId,
+      replacedRecordFingerprint: resumeOptions?.replacedRecordFingerprint,
     };
     activeConnections[runId] = connection;
 
     void (async () => {
       let receivedEnd = false;
+      let unavailable = false;
       let lastError: unknown = null;
 
       for (
@@ -901,11 +1458,23 @@ export function useMessages(options: UseMessagesOptions) {
             !contentType.includes('text/event-stream')
           ) {
             retryable = response.status >= 500;
-            throw new Error(`Resume stream failed: ${response.status}`);
+            if (!retryable) unavailable = true;
+            lastError = new Error(
+              await readSseRejectionMessage(
+                response,
+                `Resume stream failed: ${response.status}`,
+              ),
+            );
+            throw lastError;
           }
 
           await readSseStream(response.body, (payload) => {
-            processStreamPayload(botRecord, payload, undefined, connection);
+            processStreamPayload(
+              botRecord,
+              payload,
+              connection.userRecord,
+              connection,
+            );
             options.onStreamUpdate?.(sessionId);
             const payloadType = payload?.type || payload?.t;
             if (payloadType === 'end') receivedEnd = true;
@@ -913,7 +1482,7 @@ export function useMessages(options: UseMessagesOptions) {
           if (receivedEnd) break;
           lastError = new Error('Resume stream closed before completion.');
         } catch (error) {
-          if (abort.signal.aborted) return;
+          if (abort.signal.aborted) break;
           lastError = error;
         }
 
@@ -921,11 +1490,59 @@ export function useMessages(options: UseMessagesOptions) {
         await delayWithAbort(250 * 2 ** attempt, abort.signal);
       }
 
-      if (!receivedEnd && lastError && !abort.signal.aborted) {
-        console.error('Resume chat stream failed:', lastError);
+      const { resolved, authoritative } = await finalizeResumeConnection(
+        runId,
+        abort,
+        sessionId,
+        connection,
+        receivedEnd,
+      );
+      if (receivedEnd || abort.signal.aborted) {
+        if (receivedEnd) await resumeSessionRun(sessionId);
+        return;
       }
-
-      await finalizeResumeConnection(runId, abort, sessionId);
+      console.error('Resume chat stream failed:', lastError);
+      if (unavailable && resolved) return;
+      if (resolved) {
+        // Reconciliation already replaced the placeholder; attach the failure
+        // to the persisted row instead of re-inserting a stale duplicate.
+        const records = messagesBySession.get(sessionId) || [];
+        const checkpoint =
+          botRecord.llm_checkpoint_id ||
+          connection.userRecord?.llm_checkpoint_id ||
+          null;
+        const target = records.includes(botRecord)
+          ? botRecord
+          : records.find(
+              (record) =>
+                !isLocalPlaceholderRecord(record) &&
+                messageContent(record).type === 'bot' &&
+                Boolean(checkpoint) &&
+                record.llm_checkpoint_id === checkpoint,
+            );
+        if (target) {
+          appendError(
+            target,
+            lastError || new Error('Resume stream failed.'),
+            'connection_error',
+          );
+        }
+        return;
+      }
+      if (!authoritative) {
+        // The history reload failed or another run still owns the session.
+        // Keep the pending turn and disconnected marker so resumeSessionRun
+        // can retry instead of settling it with a terminal error.
+        return;
+      }
+      ensureBotRecordVisible(connection);
+      markPendingTurnErrorShown(sessionId, botRecord);
+      appendError(
+        botRecord,
+        lastError || new Error('Resume stream failed.'),
+        'connection_error',
+      );
+      disconnectedSessions.delete(sessionId);
     })();
   }
 
@@ -1002,16 +1619,7 @@ export function useMessages(options: UseMessagesOptions) {
       handleWebSocketMessage(sessionId, event);
     };
     ws.onerror = () => {
-      for (const connection of getWebSocketConnections(sessionId, ws)) {
-        if (!connection.botRecord) continue;
-        connection.errorShown = true;
-        ensureBotRecordVisible(connection);
-        appendError(
-          connection.botRecord,
-          'WebSocket connection failed.',
-          'connection_error',
-        );
-      }
+      console.error('Chat WebSocket error:', sessionId);
     };
     ws.onclose = async () => {
       if (chatWebSockets.get(sessionId) === ws) {
@@ -1019,21 +1627,24 @@ export function useMessages(options: UseMessagesOptions) {
       }
 
       const connections = getWebSocketConnections(sessionId, ws);
+      const intentionallyClosed = closingChatWebSockets.has(ws);
       for (const connection of connections) {
-        if (
-          !connection.completed &&
-          !connection.errorShown &&
-          !closingChatWebSockets.has(ws) &&
-          connection.botRecord
-        ) {
-          ensureBotRecordVisible(connection);
-          appendError(
-            connection.botRecord,
-            'WebSocket connection closed.',
-            'connection_error',
-          );
-        }
         delete activeConnections[connection.messageId];
+      }
+      if (!intentionallyClosed) {
+        let pending = false;
+        for (const connection of connections) {
+          if (connection.completed || !connection.botRecord) continue;
+          trackPendingTurn(sessionId, connection);
+          pending = true;
+        }
+        if (pending) {
+          // WebChatService owns WebSocket runs and finalizes them when the
+          // socket drops, so recovery reloads the persisted reply instead of
+          // reattaching to an SSE run that no longer exists.
+          disconnectedSessions.add(sessionId);
+          void recoverWebSocketSession(sessionId);
+        }
       }
       if (connections.length) await options.onSessionsChanged?.();
     };
@@ -1140,6 +1751,9 @@ export function useMessages(options: UseMessagesOptions) {
     connection.completed = true;
     delete activeConnections[messageId];
     await options.onSessionsChanged?.();
+    // A session can hold pending turns from an aborted SSE connection while a
+    // WebSocket run stays active, so reconcile once the socket stream ends.
+    await resumeSessionRun(sessionId);
   }
 
   function closeTrackedWebSocket(ws: WebSocket) {
@@ -1150,6 +1764,114 @@ export function useMessages(options: UseMessagesOptions) {
     ) {
       ws.close();
     }
+  }
+
+  function delayUntilDisposed(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (disposed) {
+        resolve();
+        return;
+      }
+      let timeout = 0;
+      const cancel = () => {
+        window.clearTimeout(timeout);
+        pendingRecoveryTimers.delete(cancel);
+        resolve();
+      };
+      timeout = window.setTimeout(() => {
+        pendingRecoveryTimers.delete(cancel);
+        resolve();
+      }, ms);
+      pendingRecoveryTimers.add(cancel);
+    });
+  }
+
+  async function recoverWebSocketSession(sessionId: string) {
+    let reloadedOnce = false;
+    for (const delay of WEBSOCKET_RECOVERY_DELAYS_MS) {
+      await delayUntilDisposed(delay);
+      if (disposed) return;
+      if (options.currentSessionId.value !== sessionId) {
+        // Leave the pending turn for resumeSessionRun when the user returns
+        // instead of failing it with a background error they cannot see.
+        return;
+      }
+      if (!pendingTurns.has(sessionId)) return;
+      const reloaded = await loadSessionMessages(sessionId, true, false, true);
+      if (disposed) return;
+      if (!reloaded) continue;
+      reloadedOnce = true;
+      if (reconcilePendingTurns(sessionId)) {
+        disconnectedSessions.delete(sessionId);
+        await options.onSessionsChanged?.();
+        return;
+      }
+    }
+    if (disposed || !reloadedOnce || isSessionRunning(sessionId)) return;
+    if (options.currentSessionId.value !== sessionId) {
+      // The last reload resumed a session the user already left; keep the
+      // pending turn for resumeSessionRun instead of settling it unseen.
+      return;
+    }
+    const pending = [...(pendingTurns.get(sessionId) || [])];
+    for (const turn of pending) {
+      if (!turn.botRecord) continue;
+      appendError(
+        turn.botRecord,
+        'WebSocket connection closed.',
+        'connection_error',
+      );
+    }
+    pendingTurns.delete(sessionId);
+    disconnectedSessions.delete(sessionId);
+    await options.onSessionsChanged?.();
+  }
+
+  function resumeSessionRun(sessionId: string): Promise<void> {
+    if (!sessionId || disposed) return Promise.resolve();
+    // Concurrent triggers (stream completion, session switch, WebSocket
+    // recovery) must share one reload: a second load bumps the session load
+    // epoch and discards the first, leaving callers to settle stale state.
+    const inFlight = resumeRunsInFlight.get(sessionId);
+    if (inFlight) return inFlight;
+    if (isSessionRunning(sessionId)) return Promise.resolve();
+    if (!disconnectedSessions.has(sessionId) && !pendingTurns.has(sessionId)) {
+      return Promise.resolve();
+    }
+    let run: Promise<void> | undefined = undefined;
+    run = (async () => {
+      try {
+        const reloaded = await loadSessionMessages(
+          sessionId,
+          true,
+          false,
+          true,
+        );
+        if (!reloaded || disposed) return;
+        disconnectedSessions.delete(sessionId);
+        if (reconcilePendingTurns(sessionId) || isSessionRunning(sessionId)) {
+          await options.onSessionsChanged?.();
+          return;
+        }
+        const pending = [...(pendingTurns.get(sessionId) || [])];
+        for (const turn of pending) {
+          if (!turn.botRecord) continue;
+          appendError(
+            turn.botRecord,
+            'Connection closed before the reply was saved.',
+            'connection_error',
+          );
+        }
+        pendingTurns.delete(sessionId);
+        await options.onSessionsChanged?.();
+      } finally {
+        if (resumeRunsInFlight.get(sessionId) === run) {
+          resumeRunsInFlight.delete(sessionId);
+        }
+      }
+    })();
+    resumeRunsInFlight.set(sessionId, run);
+    return run;
   }
 
   return {
@@ -1179,5 +1901,6 @@ export function useMessages(options: UseMessagesOptions) {
     regenerateMessage,
     stopSession,
     cleanupConnections,
+    resumeSessionRun,
   };
 }

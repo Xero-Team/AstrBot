@@ -37,7 +37,7 @@ def test_flat_keys_move_to_groups_without_losing_values():
     assert conf["t2i"]["active_template"] == "custom"
     assert conf["knowledge_base"]["names"] == ["docs"]
     assert conf["knowledge_base"]["fusion_top_k"] == 3
-    assert conf["dashboard"] == {"host": "127.0.0.1"}
+    assert conf["dashboard"] == {"host": "127.0.0.1", "max_content_length_mb": 512}
     assert "log_level" not in conf
     assert "t2i_word_threshold" not in conf
     assert "kb_names" not in conf
@@ -547,3 +547,48 @@ def test_config_load_persists_removed_gemini_thinking_budget(tmp_path):
     assert stored["schema_revision"] == CONFIG_SCHEMA_REVISION
     assert stored["provider"][0]["gm_thinking_config"] == {"level": "HIGH"}
     assert stored["provider_sources"][0]["gm_thinking_config"] == {"level": "AUTO"}
+
+
+def test_revision_eleven_sets_invalid_dashboard_body_limit():
+    conf = {
+        "schema_revision": 10,
+        "dashboard": {"host": "127.0.0.1", "max_content_length_mb": "128"},
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert conf["dashboard"]["max_content_length_mb"] == 512
+    snapshot = json.dumps(conf, sort_keys=True)
+    assert migrate_config_dict(conf) is False
+    assert json.dumps(conf, sort_keys=True) == snapshot
+
+
+def test_revision_eleven_adds_missing_dashboard_body_limit():
+    conf = {
+        "schema_revision": 10,
+        "dashboard": {"host": "127.0.0.1"},
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["dashboard"]["max_content_length_mb"] == 512
+
+
+def test_revision_eleven_preserves_valid_dashboard_body_limit():
+    conf = {
+        "schema_revision": 10,
+        "dashboard": {"max_content_length_mb": 256},
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["dashboard"]["max_content_length_mb"] == 256
+
+
+def test_revision_eleven_rejects_boolean_and_non_positive_body_limit():
+    for value in (True, 0, -5, None, 1.5):
+        conf = {
+            "schema_revision": 10,
+            "dashboard": {"max_content_length_mb": value},
+        }
+
+        assert migrate_config_dict(conf) is True
+        assert conf["dashboard"]["max_content_length_mb"] == 512

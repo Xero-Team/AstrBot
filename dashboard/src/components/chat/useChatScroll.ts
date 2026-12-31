@@ -13,7 +13,7 @@ interface ChatScrollOptions {
     resumeRuns?: boolean,
     showLoading?: boolean,
     preserveLoadedPages?: boolean,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   hideThreadSelection: () => void;
 }
 

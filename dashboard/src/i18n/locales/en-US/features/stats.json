@@ -8,13 +8,14 @@
   "ranges": {
     "oneDay": "1 Day",
     "threeDays": "3 Days",
-    "oneWeek": "1 Week"
+    "oneWeek": "7 Days"
   },
   "rangeLabels": {
-    "oneDay": "Last 1 day",
-    "threeDays": "Last 3 days",
-    "oneWeek": "Last 1 week"
+    "oneDay": "Past 1 day",
+    "threeDays": "Past 3 days",
+    "oneWeek": "Past 7 days"
   },
+  "rangeNote": "Message and platform ranges start at the query time; token ranges align the window start down to the whole hour.",
   "overviewCards": {
     "platformCount": {
       "label": "Platform Instances",
@@ -24,9 +25,9 @@
       "label": "Messages",
       "note": "Total accumulated messages"
     },
-    "todayModelCalls": {
-      "label": "Today's Model Calls",
-      "note": "Tokens"
+    "todayTokenUsage": {
+      "label": "Today's Token Usage",
+      "note": "Since 00:00 server local time"
     },
     "cpu": {
       "label": "CPU",
@@ -93,7 +94,7 @@
     "subtitle": "Token trend for model calls"
   },
   "modelTotal": {
-    "title": "{range} total model calls",
+    "title": "{range} token usage",
     "callCount": "{count} calls",
     "avgTtft": "Average TTFT",
     "avgDuration": "Average Response Time",

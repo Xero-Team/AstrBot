@@ -404,6 +404,7 @@ Important `dashboard` defaults:
 | `username`               | `astrbot`        | Initial username.                                                                                                                |
 | `host`                   | `127.0.0.1`      | Listen on loopback only. Remote access requires an explicit `0.0.0.0` or interface binding plus firewall/reverse-proxy controls. |
 | `port`                   | `6185`           | HTTP(S) listening port.                                                                                                          |
+| `max_content_length_mb`  | `512`            | Default Dashboard API request body limit in MB; over-limit requests return 413 in MB. Restart to apply.                          |
 | `trust_proxy_headers`    | `false`          | Trust `X-Forwarded-For` / `X-Real-IP` only behind a controlled reverse proxy.                                                    |
 | `auth_rate_limit.enable` | `true`           | Rate-limit login, TOTP, and other authentication endpoints.                                                                      |
 | `totp.*`                 | Managed by WebUI | Dashboard TOTP snapshot retained for configuration export; it is not the authority for account authentication.                   |

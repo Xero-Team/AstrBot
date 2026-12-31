@@ -60,6 +60,7 @@ class WebChatRunCoordinator:
         self._queue_manager = queue_manager
         self._runs: dict[str, WebChatRun] = {}
         self._client_runs: dict[str, WebChatRun] = {}
+        self._reserved_request_ids: dict[str, str] = {}
         self._run_ids_by_session: dict[str, dict[str, None]] = {}
 
     @property
@@ -74,6 +75,7 @@ class WebChatRunCoordinator:
         username: str,
         request_id: str | None = None,
         client_request_id: str | None = None,
+        reservation_token: str | None = None,
         kind: str = "request",
     ) -> WebChatRun:
         """Create and index a run before input can reach the platform adapter.
@@ -84,13 +86,16 @@ class WebChatRunCoordinator:
             request_id: Optional transport-provided request identifier.
             client_request_id: Optional client correlation identifier that must
                 be unique among active runs without becoming the queue key.
+            reservation_token: Token returned by ``reserve_request_id`` for a
+                request that already reserved its identifier.
             kind: Human-readable request category used for diagnostics.
 
         Returns:
             The newly active request-scoped run.
 
         Raises:
-            DuplicateWebChatRunError: If the identifier is already active.
+            DuplicateWebChatRunError: If the identifier is already active or
+                reserved by another in-flight request.
         """
         resolved_request_id = str(request_id or uuid4())
         resolved_client_request_id = (
@@ -101,9 +106,16 @@ class WebChatRunCoordinator:
             or resolved_request_id in self._client_runs
         ):
             raise DuplicateWebChatRunError(resolved_request_id)
+        reserved_token = self._reserved_request_ids.get(resolved_request_id)
+        if reserved_token is not None and reserved_token != reservation_token:
+            raise DuplicateWebChatRunError(resolved_request_id)
         if resolved_client_request_id is not None and (
             resolved_client_request_id in self._runs
             or resolved_client_request_id in self._client_runs
+            or (
+                resolved_client_request_id in self._reserved_request_ids
+                and resolved_client_request_id != resolved_request_id
+            )
         ):
             raise DuplicateWebChatRunError(resolved_client_request_id)
 
@@ -119,6 +131,7 @@ class WebChatRunCoordinator:
             client_request_id=resolved_client_request_id,
             kind=kind,
         )
+        self._reserved_request_ids.pop(resolved_request_id, None)
         self._runs[resolved_request_id] = run
         if resolved_client_request_id is not None:
             self._client_runs[resolved_client_request_id] = run
@@ -321,6 +334,38 @@ class WebChatRunCoordinator:
     def get_run(self, request_id: str) -> WebChatRun | None:
         """Return one active run, if present."""
         return self._runs.get(request_id)
+
+    def is_request_id_active(self, request_id: str) -> bool:
+        """Return whether a request or client correlation identifier is in use."""
+        return (
+            request_id in self._runs
+            or request_id in self._client_runs
+            or request_id in self._reserved_request_ids
+        )
+
+    def reserve_request_id(self, request_id: str) -> str:
+        """Reserve an identifier before a request mutates durable state.
+
+        Args:
+            request_id: Identifier the upcoming run will use.
+
+        Returns:
+            Opaque token required to claim or release the reserved identifier.
+
+        Raises:
+            DuplicateWebChatRunError: If the identifier is already active or
+                reserved by another in-flight request.
+        """
+        if self.is_request_id_active(request_id):
+            raise DuplicateWebChatRunError(request_id)
+        token = uuid4().hex
+        self._reserved_request_ids[request_id] = token
+        return token
+
+    def release_request_id(self, request_id: str, token: str) -> None:
+        """Drop a reservation that never reached ``create_run``."""
+        if self._reserved_request_ids.get(request_id) == token:
+            self._reserved_request_ids.pop(request_id, None)
 
     def get_session_runs(self, session_id: str) -> list[WebChatRun]:
         """Return active runs for one session in insertion order."""

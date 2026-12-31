@@ -1705,6 +1705,7 @@ async def test_prepare_regenerate_message_payload_rewrites_latest_turn():
         {
             "session_id": "session-1",
             "message_id": 20,
+            "request_id": "regenerate-run-1",
             "enable_streaming": False,
             "selected_provider": "provider-1",
             "selected_model": "model-1",
@@ -1731,6 +1732,8 @@ async def test_prepare_regenerate_message_payload_rewrites_latest_turn():
     update_kwargs = service.platform_history_mgr.update.await_args.kwargs
     assert update_kwargs["message_id"] == 19
     assert isinstance(update_kwargs["llm_checkpoint_id"], str)
+    reservation_token = result.pop("_reserved_message_id")
+    assert isinstance(reservation_token, str) and reservation_token
     assert result == {
         "session_id": "session-1",
         "message": [{"type": "plain", "text": "question"}],
@@ -1743,9 +1746,214 @@ async def test_prepare_regenerate_message_payload_rewrites_latest_turn():
         "selected_provider": "provider-1",
         "selected_model": "model-1",
         "locale": None,
+        "message_id": "regenerate-run-1",
         "_skip_user_history": True,
         "_llm_checkpoint_id": update_kwargs["llm_checkpoint_id"],
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_id",
+    ["", "   ", "x" * 129, 42, "a/b", "a b", "run?1", "run%2F1", ".", ".."],
+)
+async def test_prepare_regenerate_message_payload_rejects_invalid_request_id(
+    request_id,
+):
+    service = _service()
+
+    with pytest.raises(ChatServiceError, match="Invalid key: request_id"):
+        await service.prepare_regenerate_message_payload(
+            "alice",
+            {
+                "session_id": "session-1",
+                "message_id": 20,
+                "request_id": request_id,
+            },
+        )
+
+    service.db.get_platform_session_by_id.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_prepare_regenerate_rejects_active_request_id_before_history_rewrite():
+    service = _service()
+    service.conv_mgr.update_conversation = AsyncMock()
+    service.platform_history_mgr.delete_by_id = AsyncMock()
+    service.platform_history_mgr.update = AsyncMock()
+    active = _create_webchat_run(
+        service,
+        session_id="session-1",
+        username="alice",
+        request_id="regenerate-run-1",
+    )
+
+    with pytest.raises(ChatServiceError, match="Request ID is already active"):
+        await service.prepare_regenerate_message_payload(
+            "alice",
+            {
+                "session_id": "session-1",
+                "message_id": 20,
+                "request_id": "regenerate-run-1",
+            },
+        )
+
+    service.db.get_platform_session_by_id.assert_not_awaited()
+    service.conv_mgr.update_conversation.assert_not_awaited()
+    service.platform_history_mgr.delete_by_id.assert_not_awaited()
+    await service.webchat_run_coordinator.close_run(active)
+
+
+def _configure_regenerate_rewrite(service: ChatService) -> None:
+    session = _session()
+    target_record = _history_record(
+        20,
+        {"type": "bot", "message": [{"type": "plain", "text": "answer"}]},
+        checkpoint_id="ck-1",
+    )
+    source_user_record = _history_record(
+        19,
+        {"type": "user", "message": [{"type": "plain", "text": "question"}]},
+        checkpoint_id="ck-1",
+    )
+    service.db.get_platform_session_by_id = AsyncMock(return_value=session)
+    service.db.get_platform_message_history_by_id = AsyncMock(
+        return_value=target_record
+    )
+    service.load_current_conversation_history = AsyncMock(
+        return_value=(
+            "conv-1",
+            [
+                {"role": "user", "content": "question"},
+                {"role": "assistant", "content": "answer"},
+                {"role": "_checkpoint", "content": {"id": "ck-1"}},
+            ],
+        )
+    )
+    service.get_sorted_platform_history = AsyncMock(
+        return_value=[source_user_record, target_record]
+    )
+    service.conv_mgr.update_conversation = AsyncMock()
+    service.db.delete_webchat_threads_by_parent_message_ids = AsyncMock(return_value=[])
+    service.platform_history_mgr.delete_by_id = AsyncMock()
+    service.platform_history_mgr.update = AsyncMock()
+
+
+@pytest.mark.asyncio
+async def test_prepare_regenerate_reserves_request_id_before_history_rewrite():
+    service = _service()
+    _configure_regenerate_rewrite(service)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_history(_session):
+        return await _slow_regenerate_history(entered, release)
+
+    service.load_current_conversation_history = AsyncMock(side_effect=slow_history)
+
+    first = asyncio.create_task(
+        service.prepare_regenerate_message_payload(
+            "alice",
+            {
+                "session_id": "session-1",
+                "message_id": 20,
+                "request_id": "regenerate-run-1",
+            },
+        )
+    )
+    await entered.wait()
+    session_calls = service.db.get_platform_session_by_id.await_count
+    with pytest.raises(ChatServiceError, match="Request ID is already active"):
+        await service.prepare_regenerate_message_payload(
+            "alice",
+            {
+                "session_id": "session-1",
+                "message_id": 20,
+                "request_id": "regenerate-run-1",
+            },
+        )
+    assert service.db.get_platform_session_by_id.await_count == session_calls
+    assert service.conv_mgr.update_conversation.await_count == 0
+
+    release.set()
+    result = await first
+    assert result["message_id"] == "regenerate-run-1"
+    assert isinstance(result["_reserved_message_id"], str)
+    assert service.conv_mgr.update_conversation.await_count == 1
+    with pytest.raises(ChatServiceError, match="Request ID is already active"):
+        await service.prepare_regenerate_message_payload(
+            "alice",
+            {
+                "session_id": "session-1",
+                "message_id": 20,
+                "request_id": "regenerate-run-1",
+            },
+        )
+
+
+async def _slow_regenerate_history(
+    entered: asyncio.Event,
+    release: asyncio.Event,
+):
+    entered.set()
+    await release.wait()
+    return (
+        "conv-1",
+        [
+            {"role": "user", "content": "question"},
+            {"role": "assistant", "content": "answer"},
+            {"role": "_checkpoint", "content": {"id": "ck-1"}},
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_prepare_regenerate_releases_request_id_when_rewrite_fails():
+    service = _service()
+    _configure_regenerate_rewrite(service)
+    service.platform_history_mgr.delete_by_id = AsyncMock(
+        side_effect=RuntimeError("storage unavailable")
+    )
+
+    with pytest.raises(RuntimeError, match="storage unavailable"):
+        await service.prepare_regenerate_message_payload(
+            "alice",
+            {
+                "session_id": "session-1",
+                "message_id": 20,
+                "request_id": "regenerate-run-1",
+            },
+        )
+
+    assert not service.webchat_run_coordinator.is_request_id_active("regenerate-run-1")
+    service.platform_history_mgr.delete_by_id = AsyncMock()
+    result = await service.prepare_regenerate_message_payload(
+        "alice",
+        {
+            "session_id": "session-1",
+            "message_id": 20,
+            "request_id": "regenerate-run-1",
+        },
+    )
+    assert result["message_id"] == "regenerate-run-1"
+
+
+@pytest.mark.asyncio
+async def test_build_chat_stream_releases_unused_regenerate_reservation():
+    service = _service()
+    token = service.webchat_run_coordinator.reserve_request_id("regenerate-run-1")
+
+    with pytest.raises(ChatServiceError, match="Missing key: message or files"):
+        await service.build_chat_stream(
+            "alice",
+            {
+                "session_id": "session-1",
+                "message_id": "regenerate-run-1",
+                "_reserved_message_id": token,
+            },
+        )
+
+    assert not service.webchat_run_coordinator.is_request_id_active("regenerate-run-1")
 
 
 @pytest.mark.asyncio

@@ -465,6 +465,43 @@ async def test_resumed_stream_starts_with_full_snapshot(chat_service_instance):
 
 
 @pytest.mark.asyncio
+async def test_resumed_stream_snapshot_includes_branch_metadata(chat_service_instance):
+    service = chat_service_instance
+    session_id = "branch-resume-session"
+    branch = {
+        "group_id": "group-1",
+        "index": 1,
+        "total": 2,
+        "provider": "openai",
+        "model": "gpt-4o",
+    }
+    legacy_stream = await service.build_chat_stream(
+        "alice",
+        {"message": "hello", "session_id": session_id, "_branch": branch},
+    )
+    run_state = next(iter(service.chat_run_states.values()))
+    run = run_state.run
+
+    try:
+        await anext(legacy_stream)
+        await legacy_stream.aclose()
+
+        active_runs = service.get_active_chat_runs("alice", session_id)
+        assert active_runs[0]["content"]["branch"] == branch
+
+        resumed_stream = await service.build_chat_run_stream("alice", run.request_id)
+        snapshot_event = _decode_sse_event(await anext(resumed_stream))
+        assert snapshot_event["type"] == "run_snapshot"
+        assert snapshot_event["data"]["content"]["branch"] == branch
+        await resumed_stream.aclose()
+    finally:
+        if run.task and not run.task.done():
+            run.task.cancel()
+            await asyncio.gather(run.task, return_exceptions=True)
+        service.webchat_run_coordinator.queue_manager.remove_queues(session_id)
+
+
+@pytest.mark.asyncio
 async def test_active_chat_runs_keep_creation_order(chat_service_instance):
     service = chat_service_instance
     session_id = "ordered-runs-session"
@@ -708,6 +745,37 @@ async def test_legacy_chat_stream_keeps_existing_event_shape(chat_service_instan
         assert (
             _decode_sse_event(await asyncio.wait_for(anext(stream), 1)) == plain_payload
         )
+    finally:
+        await stream.aclose()
+        if run.task and not run.task.done():
+            run.task.cancel()
+            await asyncio.gather(run.task, return_exceptions=True)
+        service.webchat_run_coordinator.queue_manager.remove_queues(session_id)
+
+
+@pytest.mark.asyncio
+async def test_skip_user_history_stream_announces_checkpoint_on_session_frame(
+    chat_service_instance,
+):
+    service = chat_service_instance
+    session_id = "skip-history-session"
+    stream = await service.build_chat_stream(
+        "alice",
+        {
+            "message": "hello",
+            "session_id": session_id,
+            "_skip_user_history": True,
+        },
+    )
+    run_state = next(iter(service.chat_run_states.values()))
+    run = run_state.run
+
+    try:
+        assert _decode_sse_event(await anext(stream)) == {
+            "type": "session_id",
+            "data": {"llm_checkpoint_id": run_state.llm_checkpoint_id},
+            "session_id": session_id,
+        }
     finally:
         await stream.aclose()
         if run.task and not run.task.done():

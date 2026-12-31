@@ -1599,6 +1599,10 @@
           "description": "Trust Proxy Headers for Client IP",
           "hint": "When disabled, ignore X-Forwarded-For/X-Real-IP and use the connection address only."
         },
+        "max_content_length_mb": {
+          "description": "Dashboard Request Body Size Limit (MB)",
+          "hint": "Default maximum Dashboard API request body size in MB, 512 by default. Requests over the limit receive 413 with the limit expressed in MB. Requires an AstrBot restart."
+        },
         "chatui_multi_model": {
           "enable": {
             "description": "Enable multi-model parallel chat in ChatUI",

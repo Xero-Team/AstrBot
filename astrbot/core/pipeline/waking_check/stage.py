@@ -264,7 +264,9 @@ class WakingCheckStage(Stage):
         ) = await self._collect_activated_handlers(
             event,
             required_filter_type=(
-                PlatformNoticeFilter if is_passthrough_notice_event(event) else None
+                PlatformNoticeFilter
+                if event.get_extra("platform_notice_event")
+                else None
             ),
         )
         if permission_denied:

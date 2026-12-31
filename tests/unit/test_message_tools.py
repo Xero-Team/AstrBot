@@ -18,7 +18,11 @@ from astrbot.core.message.message_event_result import (
 )
 from astrbot.core.pipeline.respond.stage import RespondStage
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
-from astrbot.core.platform.send_result import PlatformSendResult
+from astrbot.core.platform.send_result import (
+    DeliveryAttempt,
+    PlatformSendResult,
+    delivery_has_output,
+)
 
 
 @pytest_asyncio.fixture
@@ -77,6 +81,11 @@ def _make_context(
     event.set_extra = lambda key, value: extras.__setitem__(key, value)
     event.get_extra = lambda key, default=None: extras.get(key, default)
     event._outline_chain = lambda chain: AstrMessageEvent._outline_chain(event, chain)
+    event._record_delivery_outcome = lambda outcome: setattr(
+        event,
+        "_has_send_oper",
+        event._has_send_oper or delivery_has_output(outcome),
+    )
     return SimpleNamespace(
         context=SimpleNamespace(
             event=event,
@@ -284,6 +293,28 @@ async def test_send_message_returns_error_when_delivery_fails():
 
 
 @pytest.mark.asyncio
+async def test_send_message_records_partial_delivery_as_output():
+    ctx = _make_context(current_session="feishu:GroupMessage:oc_xxx")
+    ctx.context.context.send_message.return_value = (
+        PlatformSendResult.from_delivery_attempts(
+            [
+                DeliveryAttempt(status="accepted", semantic_text="hello"),
+                DeliveryAttempt(status="failed", semantic_text="file"),
+            ],
+            platform_id="feishu",
+            target="oc_xxx",
+        )
+    )
+
+    result = await SendMessageToUserTool().call(
+        ctx, messages=[{"type": "plain", "text": "hello"}]
+    )
+
+    assert result.startswith("error:")
+    assert ctx.context.event._has_send_oper is True
+
+
+@pytest.mark.asyncio
 async def test_send_message_missing_platform_does_not_record_delivery():
     """Keep missing-platform failures out of delivered-response traces."""
     ctx = _make_context()
@@ -402,6 +433,34 @@ async def test_respond_stage_logs_failed_send_result():
 
     assert error_mock.call_count == 1
     assert "发送消息链失败" in error_mock.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_respond_stage_does_not_log_skipped_send_result():
+    stage = _make_respond_stage()
+    event = _DummyRespondEvent(
+        result_text="empty reply",
+        sent_plain_texts=[],
+    )
+    event.send = AsyncMock(
+        return_value=PlatformSendResult(
+            platform_id="test",
+            success=False,
+            target="session-1",
+            message_count=0,
+            status="skipped",
+        )
+    )
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        error_mock = MagicMock()
+        monkeypatch.setattr(
+            "astrbot.core.pipeline.respond.stage.logger.error",
+            error_mock,
+        )
+        await stage.process(event)
+
+    error_mock.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -588,6 +647,128 @@ async def test_non_admin_cannot_send_arbitrary_local_absolute_file(tmp_path):
 
     assert "error: Local file send is restricted for this user" in result
     assert str(secret_path) in result
+    ctx.context.context.send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_local_runtime_admin_cannot_send_host_file_outside_roots(tmp_path):
+    """Admin host filesystem scope does not open an arbitrary outbound path."""
+    tool = SendMessageToUserTool()
+    ctx = _make_context(role="admin", runtime="local")
+    host_file = tmp_path / "report.txt"
+    host_file.write_text("host file", encoding="utf-8")
+
+    result = await tool.call(
+        ctx,
+        messages=[{"type": "file", "path": str(host_file)}],
+    )
+
+    assert "error: Local file send is restricted for this user" in result
+    assert "Allowed directories:" in result
+    ctx.context.context.send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_local_runtime_admin_can_send_workspace_and_system_temp_files(
+    tmp_path, monkeypatch
+):
+    tool = SendMessageToUserTool()
+    ctx = _make_context(
+        current_session="feishu:GroupMessage:oc_workspace",
+        role="admin",
+        runtime="local",
+    )
+    workspace_root = tmp_path / "workspaces"
+    workspace_file = workspace_root / "feishu_GroupMessage_oc_workspace" / "report.txt"
+    workspace_file.parent.mkdir(parents=True)
+    workspace_file.write_text("result", encoding="utf-8")
+    system_tmp = tmp_path / "system-tmp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_workspaces_path",
+        lambda: str(workspace_root),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_system_tmp_path",
+        lambda: str(system_tmp),
+    )
+    system_temp_dir = session_temp_roots(ctx.context.event.unified_msg_origin)[0]
+    system_temp_dir.mkdir(parents=True)
+    system_temp_file = system_temp_dir / "render.png"
+    system_temp_file.write_bytes(b"png")
+
+    for path in (workspace_file, system_temp_file):
+        result = await tool.call(
+            ctx,
+            messages=[{"type": "file", "path": str(path)}],
+        )
+        assert "Message sent to session" in result
+    assert ctx.context.context.send_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_local_runtime_admin_can_send_cached_tool_images(tmp_path, monkeypatch):
+    tool = SendMessageToUserTool()
+    ctx = _make_context(
+        current_session="feishu:GroupMessage:oc_tool_image",
+        role="admin",
+        runtime="local",
+    )
+    temp_root = tmp_path / "temp"
+    tool_images = temp_root / "tool_images"
+    tool_images.mkdir(parents=True)
+    cached_image = tool_images / "call_0_deadbeef.png"
+    cached_image.write_bytes(b"png")
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_temp_path",
+        lambda: str(temp_root),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_system_tmp_path",
+        lambda: str(tmp_path / "system-tmp"),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_workspaces_path",
+        lambda: str(tmp_path / "workspaces"),
+    )
+
+    result = await tool.call(
+        ctx,
+        messages=[{"type": "image", "path": str(cached_image)}],
+    )
+
+    assert "Message sent to session" in result
+    ctx.context.context.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_send_message_rejects_credential_files_in_workspace(
+    tmp_path, monkeypatch, caplog
+):
+    tool = SendMessageToUserTool()
+    ctx = _make_context(
+        current_session="feishu:GroupMessage:oc_workspace",
+        role="admin",
+        runtime="local",
+    )
+    workspace_root = tmp_path / "workspaces"
+    workspace_dir = workspace_root / "feishu_GroupMessage_oc_workspace"
+    workspace_dir.mkdir(parents=True)
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_workspaces_path",
+        lambda: str(workspace_root),
+    )
+
+    for name in ("id_rsa", "server.pem", "credentials"):
+        secret_file = workspace_dir / name
+        secret_file.write_text("secret", encoding="utf-8")
+        result = await tool.call(
+            ctx,
+            messages=[{"type": "file", "path": str(secret_file)}],
+        )
+        assert "error: Access denied: credential files cannot be sent" in result
+        assert str(secret_file) not in result
+    assert "Blocked outbound attachment path" in caplog.text
     ctx.context.context.send_message.assert_not_called()
 
 

@@ -18,8 +18,8 @@ from typing import Any
 SKILL_DIR = Path(__file__).resolve().parents[1]
 LOCAL_RULES = SKILL_DIR / "rules" / "astrbot.yml"
 DEFAULT_OUTPUT_DIR = Path(".tmp") / "semgrep-project-review"
-DEFAULT_SEMGREP_VERSION = "1.157.0"
-DEFAULT_CONTAINER_IMAGE = "docker.io/semgrep/semgrep:1.182.0"
+DEFAULT_SEMGREP_VERSION = "1.190.0"
+DEFAULT_CONTAINER_IMAGE = "docker.io/semgrep/semgrep:1.190.0"
 DEFAULT_CONFIGS = ("p/python", "p/typescript", "p/security-audit")
 DEFAULT_EXCLUDES = (
     ".git",

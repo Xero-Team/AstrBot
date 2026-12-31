@@ -8,8 +8,8 @@ troubleshooting. Policy lives in [SKILL.md](./SKILL.md).
 
 - Upstream: [alibaba/open-code-review](https://github.com/alibaba/open-code-review)
 - License: Apache-2.0
-- Pinned while writing this skill: `375f64cd6f67a48a135da83cfcf59c52669a09cb`
-  (2026-10-20T09:50:03Z)
+- Pinned while writing this skill: `34d4de49d02571a686dc661277767a4ca101bad04`
+  (2026-12-30T13:43:14Z)
 - This skill is an AstrBot overlay, not a copy of the upstream agent skill. It
   adds `.env` credential loading, a dedicated provider, a whole-repository scan
   workflow, a syntax/compiler exclusion rule, a custom Markdown report, and a
@@ -82,14 +82,18 @@ The URL may be a base URL (`https://host/v1`) or the full
 
 ## Provider and config facts
 
-OCR's user config is `~/.opencodereview/config.json`. The dedicated provider
-lives under `custom_providers.<name>` and uses these keys:
+OCR's user state lives in `OCR_HOME` when set (must be an absolute path),
+otherwise `~/.opencodereview`. The user config is `<ocr-home>/config.json` and
+session storage sits under the same directory. The dedicated provider lives
+under `custom_providers.<name>` and uses these keys:
 
 - `url`
-- `protocol` (`openai` for Chat Completions)
-- `model`
+- `protocol` (`openai` for Chat Completions; other values are `anthropic`,
+  `anthropic-bedrock`, `openai-responses`)
+- `model` (or `models`)
 - `api_key_cmd` (preferred here) or `api_key`
-- optional `timeout_sec`, `extra_body`, `extra_headers`, `retry_codes`
+- optional `timeout_sec`, `extra_body`, `extra_headers`, `retry_codes`,
+  `max_retries`, `auth_header`, `aws_region`, `aws_profile`
 
 Provider selection order is: explicit `--provider`, then the saved config,
 then `OCR_LLM_*`, then Claude Code variables, then shell rc files. This skill
@@ -105,27 +109,32 @@ environment fallback for the key outside our `api_key_cmd`.
 `ocr scan` reads current files, not a diff. With no `--path`, it scans the
 whole repository. Relevant flags:
 
-| Flag                                      | Notes                                                               |
-| ----------------------------------------- | ------------------------------------------------------------------- |
-| `--path a,b`                              | Repo-relative directories or files; nonexistent paths are errors    |
-| `--exclude globs`                         | Comma-separated gitignore-style patterns, merged with rule excludes |
-| `--rule PATH`                             | Highest-priority rule file                                          |
-| `--provider`, `--model`                   | Per-run provider/model override                                     |
-| `--background TEXT`                       | Business context; **scan has no `--background-file`**               |
-| `--concurrency N`                         | Parallel items, default 8                                           |
-| `--timeout N`                             | Per-item minutes, default 15; `0` disables the task deadline        |
-| `--max-tokens N`                          | Per-file prompt ceiling                                             |
-| `--max-tokens-budget N`                   | Total input + output cap; partial results are published             |
-| `--format text\|json\|sarif`              | JSON is required by this skill                                      |
-| `--audience human\|agent`                 | `agent` suppresses progress; always use it                          |
-| `--output PATH`                           | Write results to a file; use this for large scans                   |
-| `--preview`                               | Enumerate and filter without calling the LLM                        |
-| `--no-plan`, `--no-dedup`, `--no-summary` | Skip optional phases                                                |
-| `--batch none\|by-language\|by-directory` | Batch strategy                                                      |
-| `--resume ID`                             | Resume an interrupted scan                                          |
+| Flag                                      | Notes                                                                      |
+| ----------------------------------------- | -------------------------------------------------------------------------- |
+| `--path a,b`                              | Relative directories or files; absolute paths and missing paths are errors |
+| `--exclude globs`                         | Comma-separated gitignore-style patterns, merged with rule excludes        |
+| `--rule PATH`                             | Highest-priority rule file                                                 |
+| `--provider`, `--model`                   | Per-run provider/model override                                            |
+| `--background TEXT`                       | Business context; **scan has no `--background-file`**                      |
+| `--concurrency N`                         | Parallel items, default 8                                                  |
+| `--timeout N`                             | Per-item minutes, default 15; `0` disables the task deadline               |
+| `--max-tokens N`                          | Per-file prompt ceiling                                                    |
+| `--max-tokens-budget N`                   | Total input + output cap; partial results are published                    |
+| `--format text\|json\|sarif`              | JSON is required by this skill                                             |
+| `--audience human\|agent`                 | `agent` suppresses progress; always use it                                 |
+| `--output PATH`                           | Write results to a file; use this for large scans                          |
+| `--preview`                               | Enumerate and filter without calling the LLM                               |
+| `--no-plan`, `--no-dedup`, `--no-summary` | Skip optional phases                                                       |
+| `--batch none\|by-language\|by-directory` | Batch strategy                                                             |
+| `--resume ID`                             | Resume an interrupted scan                                                 |
 
-`ocr scan` does **not** accept `--effort` or `--background-file`; those belong
-to `ocr review`. Keep background context concise.
+`ocr scan` does **not** accept `--effort`, `--background-file`, `--analysis`,
+or `--plan`; those belong to `ocr review` (where `--analysis` is the newer
+behavior/impact report and `--tools` no longer exists). Keep background context
+concise. `--timeout` on scan is a single per-item budget; on review it is
+multiplied by the effort's review rounds. `--max-tools` is a minimum-50 cap that
+can lower the template default on both commands, and `--format sarif` is
+rejected with `--preview`.
 
 ### Sharded runs
 
@@ -383,6 +392,10 @@ justifies it.
 - `missing .../.env`: copy `.env.example` and fill the three required keys.
 - `ocr llm test` fails: check URL, key, model, gateway path, and whether the
   endpoint requires extra headers. The vendor error is in the command output.
+- `ocr session list` shows a stale summary for an edited journal: remove the
+  repository session directory's `.ocr-list-v1.cache` and list again.
+- `OCR_HOME must be an absolute path`: set an absolute `OCR_HOME` or unset it;
+  `install` and `doctor` resolve the config file through it.
 - `unknown flag: --output` or other missing flags: the CLI is old; run
   `install --upgrade` or `npm i -g @alibaba-group/open-code-review@latest`.
 - `provider ... is not configured`: rerun `install`; the dedicated provider was

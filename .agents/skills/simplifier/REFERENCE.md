@@ -10,13 +10,14 @@ at the commit in `VENDOR.json` (MIT). Keep the ladder and the "never skip
 safety" rule. Do not vendor the upstream plugin, hooks, commands, or skill
 tree.
 
-| Kept                                       | Dropped                                                          |
-| ------------------------------------------ | ---------------------------------------------------------------- |
-| Seven-rung ladder after reading the code   | `lite` / `full` / `ultra` levels                                 |
-| Root-cause bug fix via shared callers      | Always-on injection and `/ponytail` commands                     |
-| Skip speculative work; name when to add it | `ponytail-review`, `-audit`, `-debt`, `-gain`, `-help`           |
-| No unrequested abstractions or new deps    | `ponytail:` code comments (this repo forbids unasked comments)   |
-| Review delete-list as a mode of this skill | Hardware calibration notes; caveman pairing; npm/OpenCode plugin |
+| Kept                                                      | Dropped                                                          |
+| --------------------------------------------------------- | ---------------------------------------------------------------- |
+| Scope-first read, then the six-rung ladder                | `lite` / `full` / `ultra` / `off` levels                         |
+| Root-cause bug fix via shared callers                     | Always-on injection and `/ponytail` commands                     |
+| Skip speculative work; name when to add it                | `ponytail-review`, `-audit`, `-debt`, `-gain`, `-help`           |
+| Keep the codebase's structure and existing error handling | `shortcut:` code comments (this repo forbids unasked comments)   |
+| Finish callers/tests/fixtures the change breaks           | Hardware calibration notes; caveman pairing; npm/OpenCode plugin |
+| Review delete-list as a mode of this skill                | Vague-request chat framing beyond the one-line skip/risk reply   |
 
 Karpathy-style KISS / inline-first rules already live in `AGENTS.md`. This
 skill adds an explicit stop-at-first-rung pass and a skip report. It must

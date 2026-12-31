@@ -56,6 +56,53 @@ def _scoped_cache_key(unified_msg_origin: str, scope: str) -> str:
     return f"{unified_msg_origin}{_SCOPE_KEY_SEP}{scope}"
 
 
+class _HistoryLock:
+    """Per-conversation lock that may be re-entered by its owning task.
+
+    Compaction and the assistant-history committer hold the lock across their
+    compare-then-write section and call :meth:`ConversationManager.update_conversation`,
+    which locks history writes itself.  Allowing the owning task back in keeps
+    those nested writes serialized without an unlocked bypass.
+    """
+
+    def __init__(self, on_idle: Callable[[_HistoryLock], None] | None = None) -> None:
+        self._lock = asyncio.Lock()
+        self._owner: asyncio.Task | None = None
+        self._depth = 0
+        self._users = 0
+        self._on_idle = on_idle
+
+    async def __aenter__(self) -> None:
+        task = asyncio.current_task()
+        if task is not None and self._owner is task:
+            self._depth += 1
+            return
+        self._users += 1
+        acquired = False
+        try:
+            await self._lock.acquire()
+            acquired = True
+        finally:
+            if not acquired:
+                self._users -= 1
+                self._cleanup_if_idle()
+        self._owner = task
+        self._depth = 1
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self._depth -= 1
+        if self._depth == 0:
+            self._owner = None
+            self._lock.release()
+            self._users -= 1
+            self._cleanup_if_idle()
+
+    def _cleanup_if_idle(self) -> None:
+        if self._users == 0 and self._depth == 0 and not self._lock.locked():
+            if self._on_idle is not None:
+                self._on_idle(self)
+
+
 def load_sanitized_history(history_json: str | None) -> list[dict]:
     """Deserialize provider history while removing legacy base64 image data.
 
@@ -91,7 +138,7 @@ class ConversationManager:
         self.db = db_helper
         self.preferences = preferences
         self.save_interval = 60  # 每 60 秒保存一次
-        self._conversation_locks: dict[str, asyncio.Lock] = {}
+        self._conversation_locks: dict[str, _HistoryLock] = {}
 
         # 会话删除回调函数列表（用于级联清理，如知识库配置）
         self._on_session_deleted_callbacks: list[Callable[[str], Awaitable[None]]] = []
@@ -536,7 +583,20 @@ class ConversationManager:
         if not conversation_id:
             # 如果没有提供 conversation_id，则获取当前的
             conversation_id = await self.get_curr_conversation_id(unified_msg_origin)
-        if conversation_id:
+        if not conversation_id:
+            return
+        # A history rewrite serializes against every other writer of the same
+        # conversation, including compaction's compare-then-write section.
+        if history is None:
+            await self.db.update_conversation(
+                cid=conversation_id,
+                title=title,
+                prompt_id=prompt_id,
+                content=None,
+                token_usage=token_usage,
+            )
+            return
+        async with self.history_lock(conversation_id):
             await self.db.update_conversation(
                 cid=conversation_id,
                 title=title,
@@ -589,6 +649,35 @@ class ConversationManager:
             prompt_id=prompt_id,
         )
 
+    def history_lock(self, conversation_id: str) -> _HistoryLock:
+        """Return the per-conversation lock that serializes history writes.
+
+        The map keeps a strong reference while writers or waiters use a lock,
+        so a waiter cannot lose its lock to garbage collection, and discards the
+        entry when the last user leaves so idle conversations keep no state.
+
+        Args:
+            conversation_id: Conversation identifier.
+
+        Returns:
+            Lock guarding multi-step history reads and writes for the conversation.
+        """
+        lock = self._conversation_locks.get(conversation_id)
+        if lock is None:
+            lock = _HistoryLock(
+                on_idle=lambda idle: self._release_history_lock(conversation_id, idle)
+            )
+            self._conversation_locks[conversation_id] = lock
+        return lock
+
+    def _release_history_lock(
+        self,
+        conversation_id: str,
+        lock: _HistoryLock,
+    ) -> None:
+        if self._conversation_locks.get(conversation_id) is lock:
+            self._conversation_locks.pop(conversation_id, None)
+
     async def add_message_pair(
         self,
         cid: str,
@@ -605,8 +694,7 @@ class ConversationManager:
         Raises:
             Exception: If the conversation with the given ID is not found
         """
-        lock = self._conversation_locks.setdefault(cid, asyncio.Lock())
-        async with lock:
+        async with self.history_lock(cid):
             conv = await self.db.get_conversation_by_id(cid=cid)
             if not conv:
                 raise Exception(f"Conversation with id {cid} not found")

@@ -12,9 +12,13 @@ from astrbot.core.db.po.auth import (
     DashboardAccount,
     DashboardExternalIdentity,
     DashboardTrustedDevice,
+    PermissionUsage,
 )
 from astrbot.core.db.po.commands import CommandConfig, CommandConflict
-from astrbot.core.db.po.conversations import ConversationV2
+from astrbot.core.db.po.conversations import (
+    ConversationCompressionSnapshot,
+    ConversationV2,
+)
 from astrbot.core.db.po.cron import CronJob
 from astrbot.core.db.po.knowledge_base import KnowledgeBaseTask
 from astrbot.core.db.po.memory import (
@@ -51,6 +55,7 @@ TABLE_MODELS: tuple[type, ...] = (
     ChatUIProject,
     CommandConfig,
     CommandConflict,
+    ConversationCompressionSnapshot,
     ConversationShare,
     ConversationV2,
     CronJob,
@@ -64,6 +69,7 @@ TABLE_MODELS: tuple[type, ...] = (
     MemoryProfile,
     MemoryScopePolicyRecord,
     MemoryTuningTask,
+    PermissionUsage,
     Prompt,
     PromptFolder,
     PlatformMessageHistory,

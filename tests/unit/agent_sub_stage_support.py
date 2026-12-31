@@ -42,6 +42,12 @@ class FakeEvent:
     def get_platform_name(self) -> str:
         return self._platform_name
 
+    def is_callback_event(self) -> bool:
+        return False
+
+    def get_callback_data(self) -> str | None:
+        return None
+
     def is_stopped(self) -> bool:
         return self._stopped
 

@@ -48,6 +48,11 @@ SYSTEM_CONFIG_GROUP = {
                         "type": "bool",
                         "hint": "关闭时忽略 X-Forwarded-For/X-Real-IP，仅使用连接地址。",
                     },
+                    "dashboard.max_content_length_mb": {
+                        "description": "Dashboard 请求体大小上限 (MB)",
+                        "type": "int",
+                        "hint": "Dashboard API 默认请求体大小上限，单位为 MB，默认 512。超过上限时返回 413 并提示换算后的 MB 上限。修改后需要重启 AstrBot。",
+                    },
                     "dashboard.chatui_multi_model.enable": {
                         "description": "启用 ChatUI 多模型并行对话",
                         "type": "bool",

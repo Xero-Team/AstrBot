@@ -38,6 +38,8 @@ Orbit 不执行变量、命令、算术或波浪号展开，也不执行 glob、
 
 指令由配置档的 `command_prefixes`（默认 `["/"]`）标记，并在已启用的指令 catalog 中匹配。路由总是先匹配指令，再判断 LLM 访问：命中指令时只执行指令，裸指令组显示帮助，未知子指令返回 Orbit 诊断，不会被当作 LLM 提示词。非指令消息遵循当前配置档的 `llm_access` 策略；其中的前缀是用户实际输入的完整字符串，不会与 `command_prefixes` 自动拼接。群聊何时会进 LLM 见 [群聊何时会理我](./group-wake)。
 
+指令前缀、LLM 前缀和指令头匹配会把全角 ASCII 字符（例如 `／ｃｏｍｍａｎｄ`）和表意空格归一为半角，因此全角输入与半角输入命中同一指令；参数正文保持用户原文，不会被改写。
+
 已启用的指令路径、别名、子路径和非空 LLM 前缀根共享同一作用域命名空间。发生冲突时，路径会被拒绝或从运行时 catalog 排除，直到 Dashboard 重命名只剩一个所有者，或指令更新 API 记录接管。Dashboard 会高亮冲突并提供重命名，没有接管按钮。内置 LLM 状态指令是 `/llm status`、`/llm enable` 和 `/llm disable`；`/chat` 不是它们的兼容别名。
 
 ## 指令列表
@@ -107,8 +109,10 @@ LINE 等需要公网媒体 URL 的目标要求配置可访问的 HTTPS `callback
 - `/conversation rename <新标题>`：重命名当前对话，标题可以包含空格。
 - `/conversation delete`：删除当前对话。
 - `/conversation create-for <会话 ID>`：为指定群会话创建新对话，需要 `session.assign` 和 `session.manage`。
+- `/conversation compact`：使用压缩模型总结当前对话历史，并将压缩前历史保存为可回看的快照；仅在本地 Agent Runner 下可用，压缩失败或期间历史发生变化时保留原历史。需要 `session.manage`。
+- `/conversation snapshot [--index N|-i N] [--page N|-p N]`：查看当前对话保留的压缩前快照，默认显示最新快照，每页 6 条；每个对话最多保留最近 5 份。需要 `session.read`。
 
-`reset`、`delete`、`create`、`switch`、`rename` 始终声明 `session.manage`。私聊对端是当前会话的 `session_owner`，因此可以直接 `/conversation reset` 等管理指令；群聊仍需要 `session_admin` 及以上。Dashboard 中的指令权限配置优先于默认行为。
+`reset`、`delete`、`create`、`switch`、`rename`、`compact` 始终声明 `session.manage`。私聊对端是当前会话的 `session_owner`，因此可以直接 `/conversation reset` 等管理指令；群聊仍需要 `session_admin` 及以上。Dashboard 中的指令权限配置优先于默认行为。
 
 ### 运行任务
 

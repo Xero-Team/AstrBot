@@ -4,6 +4,7 @@ import type {
   MessagePart,
   StreamPayload,
 } from '@/domain/chat';
+import { normalizeBranchGroup } from './messageHistory';
 import { messageContent } from './messageContent';
 import {
   appendCompletePlainSuffix,
@@ -110,7 +111,11 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
     ensureBotRecordVisible(connection);
   }
 
-  function applyRunSnapshot(botRecord: ChatRecord, data: unknown) {
+  function applyRunSnapshot(
+    botRecord: ChatRecord,
+    data: unknown,
+    connection?: ActiveConnection,
+  ) {
     const snapshot = isRecord(data) ? data : {};
     const snapshotContent = isRecord(snapshot.content)
       ? snapshot.content
@@ -134,6 +139,7 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
           ? snapshotContent.agent_stats
           : null,
         refs: isRecord(snapshotContent.refs) ? snapshotContent.refs : null,
+        branch: normalizeBranchGroup(snapshotContent.branch),
       },
       llm_checkpoint_id:
         typeof snapshot.llm_checkpoint_id === 'string'
@@ -145,6 +151,13 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
       snapshotRecord.content.message.length === 0;
     botRecord.content = snapshotRecord.content;
     botRecord.llm_checkpoint_id = snapshotRecord.llm_checkpoint_id;
+    if (snapshotRecord.branchGroup) {
+      botRecord.branchGroup = snapshotRecord.branchGroup;
+    }
+    if (connection?.userRecord && !connection.userRecord.llm_checkpoint_id) {
+      connection.userRecord.llm_checkpoint_id =
+        snapshotRecord.llm_checkpoint_id;
+    }
     void deps.resolveRecordMedia([botRecord]);
   }
 
@@ -320,12 +333,23 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
       if (connection) applyRunStarted(connection, data);
       return;
     }
-    if (msgType === 'session_id' || msgType === 'session_bound') return;
+    if (msgType === 'session_id' || msgType === 'session_bound') {
+      // Skip-user-history streams emit no user_message_saved frame, so the
+      // server checkpoint arrives on the opening session frame instead.
+      const checkpoint = isRecord(data) ? data.llm_checkpoint_id : undefined;
+      if (typeof checkpoint === 'string' && checkpoint) {
+        botRecord.llm_checkpoint_id = checkpoint;
+        if (userRecord && !userRecord.llm_checkpoint_id) {
+          userRecord.llm_checkpoint_id = checkpoint;
+        }
+      }
+      return;
+    }
     if (connection && msgType !== 'user_message_saved' && msgType !== 'end') {
       ensureBotRecordVisible(connection);
     }
     if (msgType === 'run_snapshot') {
-      applyRunSnapshot(botRecord, data);
+      applyRunSnapshot(botRecord, data, connection);
       return;
     }
     if (msgType === 'user_message_saved') {

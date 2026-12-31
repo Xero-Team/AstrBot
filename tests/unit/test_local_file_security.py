@@ -1,11 +1,117 @@
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from astrbot.core.astr_agent_runtime.computer.local_file_security import (
     open_file_in_allowed_roots,
+    reject_secret_path,
 )
+
+
+@pytest.mark.parametrize(
+    "secret_path",
+    [
+        "~/.ssh/id_rsa",
+        "~/.aws/credentials",
+        "/home/user/.docker/config.json",
+        "/home/user/.gnupg/secring.gpg",
+        "/home/user/.kube/config",
+        "/home/user/.netrc",
+        "/home/user/project/server.pem",
+        "/home/user/project/private.key",
+        "/home/user/project/.env",
+        "/home/user/project/.env.local",
+        "/home/user/project/.env.production",
+        "/home/user/project/credentials.json",
+        "/home/user/project/.git/config",
+    ],
+)
+def test_reject_secret_path_blocks_host_credentials(secret_path):
+    with pytest.raises(PermissionError, match="credential") as excinfo:
+        reject_secret_path(Path(secret_path).expanduser())
+    assert secret_path not in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "secret_path",
+    [
+        "~/.SSH/ID_RSA",
+        "/home/user/.AWS/CREDENTIALS",
+        "/home/user/Project/server.PEM",
+    ],
+)
+def test_reject_secret_path_matches_case_variants(secret_path):
+    with pytest.raises(PermissionError, match="credential"):
+        reject_secret_path(Path(secret_path).expanduser())
+
+
+def test_reject_secret_path_blocks_astrbot_runtime_state(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.computer.local_file_security.get_astrbot_data_path",
+        lambda: str(data_root),
+    )
+
+    for name in (
+        "cmd_config.json",
+        "astrbot.db",
+        "astrbot.db-wal",
+        "astrbot.db-shm",
+        "data_v4.db",
+        "data_v4.db-wal",
+        "data_v4.db-shm",
+        "logs/traces.db",
+        "logs/traces.db-wal",
+        "logs/traces.db-shm",
+        "mcp_auth.json",
+        "mcp_server.json",
+        "mcp_auth.tmp",
+        "mcp_server.tmp",
+        "mcp_auth.json.bak",
+        "mcp_server.json.bak",
+        ".mcp_server.json.abc123.tmp",
+        ".cmd_config.json.abc123.tmp",
+    ):
+        with pytest.raises(PermissionError, match="AstrBot runtime"):
+            reject_secret_path(data_root / name)
+    for relative in (
+        "config/astrbot.json",
+        "backups/backup.zip",
+        "plugins/example/main.py",
+        "Config/astrbot.json",
+        "Backups/backup.zip",
+        "CMD_CONFIG.JSON",
+    ):
+        with pytest.raises(PermissionError, match="AstrBot runtime"):
+            reject_secret_path(data_root / relative)
+
+
+def test_reject_secret_path_allows_workspace_attachments(tmp_path):
+    for relative in (
+        "report.txt",
+        "photo.png",
+        "data/export.csv",
+        "workspace/report.html",
+    ):
+        reject_secret_path(tmp_path / relative)
+
+
+def test_reject_secret_path_allows_runtime_named_workspace_files(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.computer.local_file_security.get_astrbot_data_path",
+        lambda: str(data_root),
+    )
+
+    for relative in (
+        "workspace/astrbot.db",
+        "workspace/cmd_config.json",
+        "workspace/logs/traces.db",
+        "session/astrbot.db-wal",
+    ):
+        reject_secret_path(data_root / relative)
 
 
 @pytest.mark.parametrize("access", ["read", "write", "edit"])

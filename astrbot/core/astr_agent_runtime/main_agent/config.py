@@ -21,6 +21,12 @@ class MainAgentBuildConfig:
     """
     tool_schema_mode: str = "full"
     """The tool schema mode, can be 'full' or 'skills-like'."""
+    tool_search_threshold: int = 25
+    """Maximum active tool count kept fully inlined; larger sets use deferred discovery."""
+    tool_search_max_results: int = 5
+    """Maximum number of deferred tools returned by one discovery search."""
+    tool_search_auto_load_builtin: bool = True
+    """Whether builtin tools stay always-loaded when deferred discovery is active."""
     streaming_response: bool = True
     """Whether to use streaming response."""
     sanitize_context_by_modalities: bool = False

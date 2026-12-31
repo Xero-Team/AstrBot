@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
-CONFIG_SCHEMA_REVISION = 10
+CONFIG_SCHEMA_REVISION = 16
 
 
 class ConfigMigrationError(RuntimeError):
@@ -255,6 +255,18 @@ def _migrate_removed_runner_compression_options(conf: dict) -> bool:
     return changed
 
 
+def _migrate_dashboard_max_content_length_mb(conf: dict) -> bool:
+    """Give the Dashboard request body limit a valid positive MB value."""
+    dashboard = conf.get("dashboard")
+    if not isinstance(dashboard, dict):
+        return False
+    value = dashboard.get("max_content_length_mb")
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        dashboard["max_content_length_mb"] = 512
+        return True
+    return False
+
+
 def _migrate_removed_gemini_thinking_budget(conf: dict) -> bool:
     """Drop the retired Gemini 2.x thinking-budget key from saved providers.
 
@@ -274,6 +286,127 @@ def _migrate_removed_gemini_thinking_budget(conf: dict) -> bool:
                 thinking.pop("budget")
                 changed = True
     return changed
+
+
+def _migrate_prompt_cache_key_opt_in(conf: dict) -> bool:
+    """Materialize the new prompt_cache_key switch on saved chat sources.
+
+    The runtime treats a missing switch as enabled only for the official
+    OpenAI provider, so writing that default explicitly keeps saved
+    configurations on the same behavior while letting the Dashboard show the
+    effective value.
+    """
+    changed = False
+    for key in ("provider", "provider_sources"):
+        entries = conf.get(key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if (
+                isinstance(entry, dict)
+                and entry.get("type") == "openai_chat_completions"
+                and "enable_prompt_cache_key" not in entry
+            ):
+                entry["enable_prompt_cache_key"] = entry.get("provider") == "openai"
+                changed = True
+    return changed
+
+
+def _migrate_tool_history_compress_defaults(conf: dict) -> bool:
+    """Materialize the old-turn compression defaults on saved tool policies.
+
+    The runtime treats missing keys as disabled with a three-round keep window
+    and a five-round staircase, so writing those defaults explicitly keeps the
+    saved document equivalent while letting settings show the effective values.
+    """
+    settings = conf.get("provider_settings")
+    if not isinstance(settings, dict):
+        return False
+    policy = settings.get("tool_history_policy")
+    if not isinstance(policy, dict):
+        return False
+    changed = False
+    defaults = {
+        "compress_old_turns": False,
+        "keep_recent_turns": 3,
+        "compress_batch_size": 5,
+    }
+    for key, value in defaults.items():
+        if key not in policy:
+            policy[key] = value
+            changed = True
+    return changed
+
+
+def _migrate_night_compact_defaults(conf: dict) -> bool:
+    """Materialize nightly idle compaction defaults on saved local runners.
+
+    Nightly compaction is off by default; writing the defaults keeps the saved
+    document equivalent while letting settings show the effective values.
+    """
+    agent_runner = conf.get("agent_runner")
+    if not isinstance(agent_runner, dict):
+        return False
+    if agent_runner.get("runner_type", "local") != "local":
+        return False
+    config = agent_runner.get("config")
+    if not isinstance(config, dict):
+        return False
+    upkeep = config.get("upkeep")
+    if not isinstance(upkeep, dict):
+        upkeep = {}
+        config["upkeep"] = upkeep
+    night_compact = upkeep.get("night_compact")
+    if not isinstance(night_compact, dict):
+        night_compact = {}
+        upkeep["night_compact"] = night_compact
+    changed = False
+    defaults = {"enable": False, "hour": 3, "threshold_ratio": 0.8}
+    for key, value in defaults.items():
+        if key not in night_compact:
+            night_compact[key] = value
+            changed = True
+    return changed
+
+
+def _migrate_tool_search_defaults(conf: dict) -> bool:
+    """Materialize deferred tool discovery defaults on saved local runners.
+
+    Discovery is configured by threshold, result count, and the builtin
+    auto-load switch. Writing the defaults keeps the saved document equivalent
+    while letting settings show the effective values.
+    """
+    agent_runner = conf.get("agent_runner")
+    if not isinstance(agent_runner, dict):
+        return False
+    if agent_runner.get("runner_type", "local") != "local":
+        return False
+    config = agent_runner.get("config")
+    if not isinstance(config, dict):
+        return False
+    misc = config.get("misc")
+    if not isinstance(misc, dict):
+        misc = {}
+        config["misc"] = misc
+    changed = False
+    defaults = {
+        "tool_search_threshold": 25,
+        "tool_search_max_results": 5,
+        "tool_search_auto_load_builtin": True,
+    }
+    for key, value in defaults.items():
+        if key not in misc:
+            misc[key] = value
+            changed = True
+    return changed
+
+
+def _migrate_add_permission_rules(conf: dict) -> bool:
+    """Ensure the sender-scoped permission-rule list exists in saved configs."""
+    if "permission_rules" in conf:
+        return False
+    conf["permission_rules"] = []
+    return True
 
 
 def migrate_config_dict(conf: dict) -> bool:
@@ -328,6 +461,18 @@ def migrate_config_dict(conf: dict) -> bool:
             changed |= _migrate_removed_runner_compression_options(conf)
         elif revision == 9:
             changed |= _migrate_removed_gemini_thinking_budget(conf)
+        elif revision == 10:
+            changed |= _migrate_dashboard_max_content_length_mb(conf)
+        elif revision == 11:
+            changed |= _migrate_prompt_cache_key_opt_in(conf)
+        elif revision == 12:
+            changed |= _migrate_tool_history_compress_defaults(conf)
+        elif revision == 13:
+            changed |= _migrate_night_compact_defaults(conf)
+        elif revision == 14:
+            changed |= _migrate_tool_search_defaults(conf)
+        elif revision == 15:
+            changed |= _migrate_add_permission_rules(conf)
         revision += 1
         changed = True
 

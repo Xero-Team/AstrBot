@@ -29,6 +29,8 @@ AstrBot 引入了主动 Agent（Proactive Agent）系统，使 AstrBot 不仅能
 
 主 Agent 会调用内置的定时任务工具来安排这些计划。
 
+定时任务执行时被唤醒的 Agent 不能新建、修改或删除未来任务，避免任务在无人监督时继续串联调度；请从普通会话中安排或调整任务。目标为空（无投递会话）的内部定时运行是唯一保留的嵌套创建路径，用于继续生成无投递任务，同样不能修改或删除已有任务。
+
 你可以在 AstrBot WebUI 左侧导航栏中点击 **未来任务** 来查看和管理所有未来任务。
 
 ![](https://files.astrbot.app/docs/source/images/proactive-agent/image-1.png)

@@ -1,7 +1,7 @@
 import ast
 from pathlib import Path
 
-from astrbot.core.utils.string_utils import interpolate_placeholders
+from astrbot.core.utils.string_utils import interpolate_placeholders, to_halfwidth
 
 ROOT = Path(__file__).resolve().parents[2]
 LLM_PLACEHOLDER_MODULES = (
@@ -59,6 +59,20 @@ def test_interpolate_placeholders_rejects_inner_whitespace():
 def test_interpolate_placeholders_stringifies_values():
     assert interpolate_placeholders("{{n}}", {"n": None}) == ""
     assert interpolate_placeholders("{{n}}", {"n": 3}) == "3"
+
+
+def test_to_halfwidth_maps_fullwidth_ascii_and_space():
+    assert to_halfwidth("！你好") == "!你好"
+    assert to_halfwidth("／help") == "/help"
+    assert to_halfwidth("～在吗") == "~在吗"
+    assert to_halfwidth("ｗａｋｅ　你好") == "wake 你好"
+
+
+def test_to_halfwidth_keeps_length_and_non_fullwidth_text():
+    text = "ＡＢＣ\u3000中文 abc"
+    assert len(to_halfwidth(text)) == len(text)
+    assert to_halfwidth("hello") == "hello"
+    assert to_halfwidth("") == ""
 
 
 def test_llm_placeholder_modules_do_not_import_jinja2():

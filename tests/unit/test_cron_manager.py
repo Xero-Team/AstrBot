@@ -1392,3 +1392,35 @@ def test_cron_message_event_stamps_explicit_surface():
     )
 
     assert event.get_extra("explicit_surface") is True
+
+
+def test_shortest_cron_gap_reports_shortest_interval():
+    from astrbot.core.cron.manager import shortest_cron_gap
+
+    assert shortest_cron_gap("0 8 * * *") == 86400
+    assert shortest_cron_gap("0 * * * *") == 3600
+    assert shortest_cron_gap("0 8 * * mon-fri") == 86400
+    assert shortest_cron_gap("not a cron") is None
+
+
+@pytest.mark.asyncio
+async def test_active_agent_job_propagates_group_id_to_wake(cron_manager):
+    job = CronJob(
+        job_id="job-group",
+        name="Group task",
+        job_type="active_agent",
+        cron_expression="0 8 * * *",
+        enabled=True,
+        persistent=True,
+        payload={
+            "session": "telegram:GroupMessage:group-1",
+            "group_id": "group-1",
+            "note": "run in group",
+        },
+    )
+    cron_manager._woke_main_agent = AsyncMock()
+
+    await cron_manager._run_active_agent_job(job, datetime(2026, 1, 1, tzinfo=UTC))
+
+    kwargs = cron_manager._woke_main_agent.await_args.kwargs
+    assert kwargs["group_id"] == "group-1"

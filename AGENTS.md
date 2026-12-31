@@ -498,7 +498,7 @@ checksum fails startup.
   A partial document must never remain queryable after a reported upload
   failure.
 - Configuration documents carry a monotonic `schema_revision`
-  (`astrbot/core/config/migrations/`, currently 10). A configuration-shape change
+  (`astrbot/core/config/migrations/`, currently 16). A configuration-shape change
   adds a forward migration step; never edit an applied step, and never accept a
   document whose revision is newer than the build. Unlike the SQLite ledger,
   config migrations are keyed only by revision integer, so immutability is a
@@ -507,9 +507,13 @@ checksum fails startup.
   dropped the removed QQ Official `use_markdown` platform option, revision 8
   drops the removed UI-only platform `logo_token` field, and revision 9 drops
   the removed local agent-runner compression `max_turns`, `trim_turns`, and
-  `overflow_strategy` options, and revision 10 drops the removed Gemini 2.x
+  `overflow_strategy` options, revision 10 drops the removed Gemini 2.x
   `gm_thinking_config.budget` field from saved provider entries while keeping
-  `gm_thinking_config.level`.
+  `gm_thinking_config.level`, revision 11 sanitizes `dashboard.max_content_length_mb`,
+  revision 12 materializes `enable_prompt_cache_key`, revision 13 materializes
+  the tool-history compression defaults, revision 14 materializes the nightly
+  idle-compaction defaults, revision 15 materializes the deferred tool-search
+  defaults, and revision 16 adds an empty `permission_rules` list.
 - Message traces persist to `data/logs/traces.db` behind the nested `trace.*`
   config keys (`trace.db_path`, `trace.db_max_mb` 80, `trace.retention_days` 7)
   and feed the Dashboard trace explorer plus the log-broker diagnostics export.

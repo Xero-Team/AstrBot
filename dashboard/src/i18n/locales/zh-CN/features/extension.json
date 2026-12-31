@@ -381,6 +381,7 @@
     "openParentDir": "打开上级目录",
     "uploadSuccess": "上传成功",
     "uploadFailed": "上传失败",
+    "uploadSummary": "共 {total} 个文件：成功 {success} 个，失败 {failed} 个，跳过 {skipped} 个",
     "download": "下载",
     "downloadSuccess": "下载成功",
     "downloadFailed": "下载失败",

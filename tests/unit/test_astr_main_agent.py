@@ -3800,6 +3800,85 @@ class TestBuildMainAgent:
         assert not req.prompt
 
     @pytest.mark.asyncio
+    async def test_prepare_request_for_agent_reads_tool_history_policy(
+        self, mock_event, mock_context, mock_provider
+    ):
+        req = ProviderRequest(prompt="hello")
+        config = ma_config.MainAgentBuildConfig(
+            tool_call_timeout=60,
+            llm_safety_mode=False,
+            computer_use_runtime="none",
+            provider_settings={
+                "tool_history_policy": {
+                    "mode": "compact_consumed",
+                    "placeholder": "[stale]",
+                    "compress_old_turns": True,
+                    "keep_recent_turns": 0,
+                    "compress_batch_size": -3,
+                }
+            },
+        )
+
+        with (
+            patch.object(ma_request, "_decorate_llm_request", AsyncMock()),
+            patch.object(ma_knowledge_base, "_apply_kb", AsyncMock()),
+            patch.object(
+                ma_request.web_search, "_assemble_request_tool_catalog", MagicMock()
+            ),
+            patch.object(
+                ma_request.computer_use, "_apply_btw_work_loop_prompt", MagicMock()
+            ),
+        ):
+            ok = await ma_request._prepare_request_for_agent(
+                mock_event,
+                req,
+                mock_context,
+                config,
+                mock_provider,
+            )
+
+        assert ok is True
+        assert req.tool_history_mode == "compact_consumed"
+        assert req.tool_history_placeholder == "[stale]"
+        assert req.compress_old_turns is True
+        assert req.compress_keep_recent_turns == 1
+        assert req.compress_batch_size == 1
+
+    @pytest.mark.asyncio
+    async def test_prepare_request_for_agent_defaults_tool_history_policy_off(
+        self, mock_event, mock_context, mock_provider
+    ):
+        req = ProviderRequest(prompt="hello")
+        config = ma_config.MainAgentBuildConfig(
+            tool_call_timeout=60,
+            llm_safety_mode=False,
+            computer_use_runtime="none",
+            provider_settings={"tool_history_policy": {"compress_old_turns": "true"}},
+        )
+
+        with (
+            patch.object(ma_request, "_decorate_llm_request", AsyncMock()),
+            patch.object(ma_knowledge_base, "_apply_kb", AsyncMock()),
+            patch.object(
+                ma_request.web_search, "_assemble_request_tool_catalog", MagicMock()
+            ),
+            patch.object(
+                ma_request.computer_use, "_apply_btw_work_loop_prompt", MagicMock()
+            ),
+        ):
+            await ma_request._prepare_request_for_agent(
+                mock_event,
+                req,
+                mock_context,
+                config,
+                mock_provider,
+            )
+
+        assert req.compress_old_turns is False
+        assert req.compress_keep_recent_turns == 3
+        assert req.compress_batch_size == 5
+
+    @pytest.mark.asyncio
     async def test_build_main_agent_json_card_prompt(
         self, mock_event, mock_context, mock_provider
     ):

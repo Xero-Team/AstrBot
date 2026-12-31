@@ -12,6 +12,11 @@ from astrbot.core.agent.loop_policy import (
     work_loop_is_read_only,
 )
 from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.auth.rules import (
+    PermissionPolicy,
+    resolve_config_policy,
+    rule_facts_from_event,
+)
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.skills._skill_snapshot import (
@@ -104,6 +109,9 @@ def _assemble_request_tool_catalog(
         metadata if isinstance(metadata, dict) else None
     )
     cfg = plugin_context.get_config(umo=event.unified_msg_origin)
+    permission_policy = getattr(auth_context, "permission_policy", None)
+    if not isinstance(permission_policy, PermissionPolicy):
+        permission_policy = resolve_config_policy(cfg, rule_facts_from_event(event))
     provider_settings = cfg.get("provider_settings", {})
     ltm_settings = cfg.get("provider_ltm_settings", {})
     btw_config = btw_config_for(cfg)
@@ -171,6 +179,7 @@ def _assemble_request_tool_catalog(
         work_loop_read_only=work_loop_is_read_only(cfg, loop_mode),
         work_loop_delegation=loop_mode == "work"
         and computer_use._has_enabled_coding_agent(cfg),
+        permission_policy=permission_policy,
     )
     existing = req.func_tool
     if existing is not None:

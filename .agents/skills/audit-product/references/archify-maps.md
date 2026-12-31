@@ -6,17 +6,19 @@ current code at the frozen SHA. Use `schema_version: 2`. Author
 verbatim.
 
 Write IR under `.tmp/product-audit/<run-id>/diagrams/<name>.json`, deliver
-HTML beside it, and also keep the archify working copies under
-`.tmp/archify/` if the renderer expects that tree.
+HTML beside it, and keep any `draft`/`inspect` working output under
+`.tmp/archify/` (gitignored); do not create a checkout-level `.archify/` tree.
 
 ```bash
 node .agents/skills/archify/bin/archify.mjs doctor
 node .agents/skills/archify/bin/archify.mjs validate <type> <ir.json> --quality showcase --json
-node .agents/skills/archify/bin/archify.mjs deliver <type> <ir.json> <out.html> --quality showcase --json
+ARCHIFY_UPDATE_CHECK_DISABLED=1 node .agents/skills/archify/bin/archify.mjs deliver <type> <ir.json> <out.html> --quality showcase --json
 ```
 
-Record each success with `audit_ledger.py diagram`. Skip `visual-check` when
-Playwright cannot run; say so in the appendix.
+`ARCHIFY_UPDATE_CHECK_DISABLED=1` keeps `deliver` from making an update request
+or injecting an update notice. Record each success with
+`audit_ledger.py diagram`. Skip `visual-check` when Playwright cannot run; say
+so in the appendix.
 
 ## Required for a full-product run
 

@@ -10,7 +10,6 @@ import copy
 import hashlib
 import json
 import random
-import re
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -32,15 +31,27 @@ from astrbot.core.agent.llm_types import (
 )
 from astrbot.core.agent.message import ContentPart, Message, ProviderMessageState
 from astrbot.core.agent.tool import ToolSet
-from astrbot.core.exceptions import ProviderResponseError, ToolCallArgumentError
-from astrbot.core.platform.current_event import current_message_event
+from astrbot.core.exceptions import (
+    LLMContentFilteredError,
+    ProviderResponseError,
+    ToolCallArgumentError,
+)
+from astrbot.core.provider.entities import StructuredOutputSpec
 from astrbot.core.provider.provider import Provider
+from astrbot.core.provider.structured_output import (
+    ensure_native_structured_output,
+    openai_responses_text_format,
+)
 from astrbot.core.utils.media_utils import resolve_media_ref_to_base64_data
 from astrbot.core.utils.network_utils import create_proxy_client
 
 from ..register import register_provider_adapter
 from .chat_request import ChatAttempt, chat_request
 from .openai_chat_completions_source import ProviderOpenAIChatCompletions
+from .prompt_cache import (
+    build_prompt_cache_key,
+    is_unsupported_prompt_cache_key_error,
+)
 from .request_extra_headers import extra_headers_kwargs
 from .request_retry import retry_provider_request
 
@@ -175,19 +186,6 @@ def _merge_responses_stream_event(
 @register_provider_adapter("openai_responses", "OpenAI Responses API Provider Adapter")
 class ProviderOpenAIResponses(Provider):
     """Provider for the public OpenAI Responses API."""
-
-    _REJECTION = re.compile(
-        r"unsupported|not\s+supported|does\s+not\s+support|unknown|unrecognized|"
-        r"unexpected|extra|disallowed|forbidden|not\s+allowed|not\s+permitted",
-        re.IGNORECASE,
-    )
-    # Match the parameter name in prose, excluding fields in echoed request bodies.
-    _KEY_NAME = r"['\"`]?prompt_cache_key['\"`]?(?![a-z0-9_]|['\"`]?\s*:)"
-    _UNSUPPORTED_CACHE_KEY = re.compile(
-        rf"(?:{_REJECTION.pattern})(?:[:\s]+[a-z_]+){{0,4}}[:\s]+{_KEY_NAME}"
-        rf"|(?<![a-z0-9_]){_KEY_NAME}(?:[:\s]+[a-z_]+){{0,4}}\s+(?:{_REJECTION.pattern})",
-        re.IGNORECASE,
-    )
 
     def __init__(self, provider_config: dict, provider_settings: dict) -> None:
         super().__init__(provider_config, provider_settings)
@@ -922,7 +920,7 @@ class ProviderOpenAIResponses(Provider):
                 f"OpenAI Responses ended with status={status}: {error or 'unknown error'}"
             )
         if incomplete_reason == "content_filter":
-            raise ProviderResponseError(
+            raise LLMContentFilteredError(
                 "OpenAI Responses was blocked by content filtering."
             )
         finish_reason = (
@@ -1120,67 +1118,26 @@ class ProviderOpenAIResponses(Provider):
         conversation_id: str | None,
     ) -> str:
         """Build a stable hashed prompt_cache_key without leaking raw identifiers."""
-        if not conversation_id:
-            session = getattr(current_message_event.get(), "agent_session", None)
-            session_id = getattr(session, "session_id", None)
-            if isinstance(session_id, str):
-                conversation_id = session_id.strip()
-
-        if conversation_id:
-            seed = f"conv:{conversation_id}"
-        else:
-            provider = self.provider_config.get("id") or self.get_model()
-            prefix = extra_body.get("instructions") or payloads.get("instructions")
-            items = payloads.get("input")
-            if not prefix and isinstance(items, list):
-                roles = {"system", "developer"}
-                for item in items:
-                    if isinstance(item, dict) and item.get("role") in roles:
-                        prefix = item.get("content")
-                        break
-            if isinstance(prefix, (dict, list)):
-                prefix = json.dumps(
-                    prefix, sort_keys=True, ensure_ascii=False, default=str
-                )
-            else:
-                prefix = str(prefix) if prefix else ""
-            seed = f"provider:{provider}:{prefix}"
-
-        return hashlib.sha256(f"astrbot-responses:{seed}".encode()).hexdigest()[:32]
+        provider = self.provider_config.get("id") or self.get_model()
+        prefix = extra_body.get("instructions") or payloads.get("instructions")
+        items = payloads.get("input")
+        if not prefix and isinstance(items, list):
+            roles = {"system", "developer"}
+            for item in items:
+                if isinstance(item, dict) and item.get("role") in roles:
+                    prefix = item.get("content")
+                    break
+        return build_prompt_cache_key(
+            provider=provider,
+            conversation_id=conversation_id,
+            prefix=prefix,
+            salt="astrbot-responses",
+        )
 
     @classmethod
     def _is_unsupported_prompt_cache_key_error(cls, exc: Exception) -> bool:
         """Return whether an upstream HTTP 400/422 error rejected prompt_cache_key."""
-        status = getattr(exc, "status_code", None)
-        if not isinstance(status, int) or isinstance(status, bool):
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-        if status not in (400, 422):
-            return False
-
-        body = getattr(exc, "body", None)
-        if isinstance(body, dict):
-            detail = body.get("detail")
-            if isinstance(detail, list) and detail:
-                return any(
-                    cls._REJECTION.search(f"{e.get('type', '')} {e.get('msg', '')}")
-                    for e in detail
-                    if isinstance(e, dict)
-                    and isinstance(e.get("loc"), (list, tuple))
-                    and tuple(e["loc"])
-                    in (("body", "prompt_cache_key"), ("prompt_cache_key",))
-                )
-            err = body.get("error")
-            if not isinstance(err, dict):
-                err = body
-            if err.get("param") is not None:
-                reason = f"{err.get('code', '')} {err.get('message', '')}"
-                return err["param"] == "prompt_cache_key" and bool(
-                    cls._REJECTION.search(reason)
-                )
-            if isinstance(err.get("message"), str):
-                return bool(cls._UNSUPPORTED_CACHE_KEY.search(err["message"]))
-
-        return bool(cls._UNSUPPORTED_CACHE_KEY.search(str(exc)))
+        return is_unsupported_prompt_cache_key_error(exc)
 
     def _response_request_headers(
         self, client: Any, conversation_id: str | None
@@ -1448,6 +1405,9 @@ class ProviderOpenAIResponses(Provider):
                     task.cancel()
             await asyncio.gather(event_task, abort_task, return_exceptions=True)
 
+    def supports_native_structured_output(self) -> bool:
+        return True
+
     async def text_chat(
         self,
         prompt: str | None = None,
@@ -1460,10 +1420,12 @@ class ProviderOpenAIResponses(Provider):
         tool_calls_result: ToolCallsResult | list[ToolCallsResult] | None = None,
         model: str | None = None,
         extra_user_content_parts: list[ContentPart] | None = None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> LLMResponse:
+        ensure_native_structured_output(self, response_format)
         _ = session_id
         conversation_id = kwargs.pop("conversation_id", None)
         if audio_urls:
@@ -1496,6 +1458,10 @@ class ProviderOpenAIResponses(Provider):
             tool_choice=tool_choice,
             extra=kwargs,
         )
+        if response_format is not None:
+            text_options = dict(options.get("text") or {})
+            text_options.update(openai_responses_text_format(response_format))
+            options["text"] = text_options
         key = random.choice(self.api_keys or [self.chosen_api_key])  # noqa: S311  # non-cryptographic jitter/identifier selection
         client = self._client_for(key)
         mode = self.provider_config.get("responses_state_mode", "stateless")
@@ -1636,6 +1602,8 @@ class ProviderOpenAIResponses(Provider):
     ) -> AsyncGenerator[LLMResponse]:
         kwargs["stream"] = True
         conversation_id = kwargs.pop("conversation_id", None)
+        response_format = kwargs.pop("response_format", None)
+        ensure_native_structured_output(self, response_format)
         # Build the request independently; a streamed response is not replayed after visible output.
         prompt = (
             kwargs.get("prompt") if "prompt" in kwargs else (args[0] if args else None)
@@ -1673,6 +1641,10 @@ class ProviderOpenAIResponses(Provider):
             tool_choice=kwargs.get("tool_choice", "auto"),
             extra=kwargs,
         )
+        if response_format is not None:
+            text_options = dict(options.get("text") or {})
+            text_options.update(openai_responses_text_format(response_format))
+            options["text"] = text_options
         options["stream"] = True
         client = self._client_for(random.choice(self.api_keys or [self.chosen_api_key]))  # noqa: S311  # non-cryptographic jitter/identifier selection
         mode = self.provider_config.get("responses_state_mode", "stateless")

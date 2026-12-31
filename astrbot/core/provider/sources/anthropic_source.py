@@ -20,7 +20,9 @@ from astrbot.core.agent.llm_types import (
 from astrbot.core.agent.message import AudioURLPart, ContentPart, ImageURLPart, TextPart
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.exceptions import EmptyModelOutputError, ToolCallArgumentError
+from astrbot.core.provider.entities import StructuredOutputSpec
 from astrbot.core.provider.provider import Provider
+from astrbot.core.provider.structured_output import ensure_native_structured_output
 from astrbot.core.utils.media_utils import (
     describe_media_ref,
     resolve_media_ref_to_base64_data,
@@ -597,15 +599,40 @@ class ProviderAnthropic(Provider):
         logger.warning(f"未知的 tool_choice 值: {tool_choice}，已回退为 'auto'")
         return {"type": "auto"}
 
+    _CACHEABLE_HISTORY_BLOCK_TYPES = frozenset(
+        {"text", "image", "document", "tool_use", "tool_result"}
+    )
+
     @classmethod
     def _apply_explicit_prompt_cache_breakpoints(cls, payloads: dict) -> None:
+        """Mark the system prompt and history tail for Anthropic prompt caching."""
         system_blocks = payloads.get("system")
-        if not isinstance(system_blocks, list) or not system_blocks:
-            return
+        if isinstance(system_blocks, list) and system_blocks:
+            last_block = system_blocks[-1]
+            if isinstance(last_block, dict) and "cache_control" not in last_block:
+                last_block["cache_control"] = dict(cls._PROMPT_CACHE_CONTROL)
 
-        last_block = system_blocks[-1]
-        if isinstance(last_block, dict) and "cache_control" not in last_block:
-            last_block["cache_control"] = dict(cls._PROMPT_CACHE_CONTROL)
+        messages = payloads.get("messages")
+        if not isinstance(messages, list):
+            return
+        for message in reversed(messages):
+            if not isinstance(message, dict):
+                continue
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for index in range(len(content) - 1, -1, -1):
+                block = content[index]
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") not in cls._CACHEABLE_HISTORY_BLOCK_TYPES:
+                    continue
+                if "cache_control" not in block:
+                    content[index] = {
+                        **block,
+                        "cache_control": dict(cls._PROMPT_CACHE_CONTROL),
+                    }
+                return
 
     def _default_max_tokens(self) -> int:
         configured = self.provider_config.get("max_tokens")
@@ -646,9 +673,9 @@ class ProviderAnthropic(Provider):
 
         if "max_tokens" not in payloads:
             payloads["max_tokens"] = self._default_max_tokens()
-        self._apply_explicit_prompt_cache_breakpoints(payloads)
         self._apply_thinking_config(payloads)
         self._sanitize_assistant_messages(payloads)
+        self._apply_explicit_prompt_cache_breakpoints(payloads)
 
         try:
             async with chat_request(
@@ -866,9 +893,9 @@ class ProviderAnthropic(Provider):
 
         if "max_tokens" not in payloads:
             payloads["max_tokens"] = self._default_max_tokens()
-        self._apply_explicit_prompt_cache_breakpoints(payloads)
         self._apply_thinking_config(payloads)
         self._sanitize_assistant_messages(payloads)
+        self._apply_explicit_prompt_cache_breakpoints(payloads)
         replay_origin = self.get_replay_origin(
             model=payloads.get("model"),
             extra_body=extra_body,
@@ -1028,12 +1055,14 @@ class ProviderAnthropic(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: (
             Literal["auto", "required", "any", "tool", "none"] | dict[str, str]
         ) = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> LLMResponse:
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         if contexts is None:
             contexts = []
@@ -1107,12 +1136,14 @@ class ProviderAnthropic(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: (
             Literal["auto", "required", "any", "tool", "none"] | dict[str, str]
         ) = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ):
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         if contexts is None:
             contexts = []

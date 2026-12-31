@@ -8,6 +8,7 @@ platform has accepted the corresponding message submission.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -106,6 +107,24 @@ class AssistantHistoryCommitter:
         self._sequence += 1
         return self._sequence
 
+    def remember_history(
+        self,
+        conversation_id: str,
+        history: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Record a history a non-agent writer just persisted.
+
+        Compaction rewrites a conversation without an assistant projection.
+        Remembering the resulting structure lets a turn that started before the
+        rewrite append its own messages to the compacted history instead of
+        replacing it.
+
+        Args:
+            conversation_id: Conversation whose history was rewritten.
+            history: The persisted history messages.
+        """
+        _remember_structure_receipt(self._structure_receipts, conversation_id, history)
+
     def _prune_latest_sequences(self) -> None:
         """Drop idle conversation counters while preserving in-flight ordering."""
         overflow = len(self._latest_sequence_by_conversation) - _LATEST_SEQUENCE_LIMIT
@@ -131,7 +150,16 @@ class AssistantHistoryCommitter:
 
         lock = self._locks.setdefault(pending.conversation_id, asyncio.Lock())
         self._prune_latest_sequences()
-        async with lock:
+        manager_lock_ctx: contextlib.AbstractAsyncContextManager[object] = (
+            contextlib.nullcontext()
+        )
+        manager_lock = getattr(conversation_manager, "history_lock", None)
+        if callable(manager_lock):
+            manager_lock_ctx = cast(
+                contextlib.AbstractAsyncContextManager[object],
+                manager_lock(pending.conversation_id),
+            )
+        async with lock, manager_lock_ctx:
             # A selected work conversation can receive an independent chat
             # snapshot while a work turn is waiting for its receipt.
             chat_sequence, work_sequence = self._latest_sequence_by_conversation.get(

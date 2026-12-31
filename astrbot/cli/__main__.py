@@ -17,6 +17,7 @@ class LazyCommandGroup(click.Group):
     """Resolve command modules only after process bootstrap has completed."""
 
     _commands = {
+        "client": ("astrbot.cli.commands.cmd_client", "client"),
         "conf": ("astrbot.cli.commands.cmd_conf", "conf"),
         "init": ("astrbot.cli.commands.cmd_init", "init"),
         "install-browser": (

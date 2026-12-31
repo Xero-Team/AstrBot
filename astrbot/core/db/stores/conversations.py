@@ -7,7 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlmodel import col, delete, desc, func, or_, select, update
 
-from astrbot.core.db.po import ConversationV2, PlatformSession, Preference, Prompt
+from astrbot.core.db.po import (
+    ConversationCompressionSnapshot,
+    ConversationV2,
+    PlatformSession,
+    Preference,
+    Prompt,
+)
 from astrbot.core.db.stores.mixin import DatabaseStoreMixin, store_session
 
 
@@ -382,6 +388,11 @@ class ConversationStoreMixin(DatabaseStoreMixin):
             session: AsyncSession
             async with session.begin():
                 await session.execute(
+                    delete(ConversationCompressionSnapshot).where(
+                        col(ConversationCompressionSnapshot.conversation_id) == cid,
+                    ),
+                )
+                await session.execute(
                     delete(ConversationV2).where(
                         col(ConversationV2.conversation_id) == cid,
                     ),
@@ -392,10 +403,100 @@ class ConversationStoreMixin(DatabaseStoreMixin):
             session: AsyncSession
             async with session.begin():
                 await session.execute(
+                    delete(ConversationCompressionSnapshot).where(
+                        col(ConversationCompressionSnapshot.user_id) == user_id,
+                    ),
+                )
+                await session.execute(
                     delete(ConversationV2).where(
                         col(ConversationV2.user_id) == user_id
                     ),
                 )
+
+    async def save_conversation_compression_snapshot(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        history: list[dict],
+        source: str = "manual",
+        retain: int = 5,
+    ) -> ConversationCompressionSnapshot:
+        """Save a pre-compression snapshot and bound retained history.
+
+        Args:
+            conversation_id: Conversation whose history is being snapshotted.
+            user_id: Owner of the conversation.
+            history: Persisted message list before compression.
+            source: Trigger that produced the snapshot.
+            retain: Maximum snapshots kept per conversation.
+
+        Returns:
+            The newly saved snapshot.
+
+        Raises:
+            ValueError: If the conversation does not belong to ``user_id``.
+        """
+        async with store_session(self) as session:
+            session: AsyncSession
+            async with session.begin():
+                owner = await session.scalar(
+                    select(col(ConversationV2.user_id)).where(
+                        col(ConversationV2.conversation_id) == conversation_id,
+                    ),
+                )
+                if owner != user_id:
+                    raise ValueError("Conversation not found or inaccessible")
+                snapshot = ConversationCompressionSnapshot(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    history=history,
+                    source=source,
+                )
+                session.add(snapshot)
+                await session.flush()
+                keep = max(1, retain)
+                stale_ids = (
+                    select(ConversationCompressionSnapshot.id)
+                    .where(
+                        col(ConversationCompressionSnapshot.conversation_id)
+                        == conversation_id,
+                    )
+                    .order_by(desc(col(ConversationCompressionSnapshot.id)))
+                    .offset(keep)
+                )
+                await session.execute(
+                    delete(ConversationCompressionSnapshot).where(
+                        col(ConversationCompressionSnapshot.id).in_(stale_ids),
+                    ),
+                )
+        return snapshot
+
+    async def get_conversation_compression_snapshots(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> list[ConversationCompressionSnapshot]:
+        """Return newest-first pre-compression snapshots for one conversation."""
+        async with store_session(self) as session:
+            session: AsyncSession
+            query = (
+                select(ConversationCompressionSnapshot)
+                .where(
+                    col(ConversationCompressionSnapshot.conversation_id)
+                    == conversation_id,
+                    col(ConversationCompressionSnapshot.user_id) == user_id,
+                )
+                .order_by(desc(col(ConversationCompressionSnapshot.id)))
+                .offset(max(0, offset))
+            )
+            if limit is not None:
+                query = query.limit(max(0, limit))
+            result = await session.execute(query)
+            return list(result.scalars().all())
 
     async def get_session_conversations(
         self,

@@ -499,6 +499,8 @@ class InternalAgentSubStage:
         Returns:
             None.
         """
+        if event.is_callback_event():
+            return
         try:
             await event.send_typing()
         except Exception as exc:

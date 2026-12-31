@@ -21,17 +21,20 @@
               {{ t('messageOverview.subtitle') }}
             </div>
           </div>
-          <div class="range-switch">
-            <button
-              v-for="option in rangeOptions"
-              :key="`toolbar-${option.value}`"
-              type="button"
-              class="range-chip"
-              :class="{ active: selectedRange === option.value }"
-              @click="selectedRange = option.value"
-            >
-              {{ t(option.labelKey) }}
-            </button>
+          <div class="range-controls">
+            <div class="range-switch">
+              <button
+                v-for="option in rangeOptions"
+                :key="`toolbar-${option.value}`"
+                type="button"
+                class="range-chip"
+                :class="{ active: selectedRange === option.value }"
+                @click="selectedRange = option.value"
+              >
+                {{ t(option.labelKey) }}
+              </button>
+            </div>
+            <div class="range-note">{{ t('rangeNote') }}</div>
           </div>
         </div>
 
@@ -357,9 +360,9 @@ const overviewCards = computed(() => [
     icon: 'mdi-message-outline',
   },
   {
-    label: t('overviewCards.todayModelCalls.label'),
+    label: t('overviewCards.todayTokenUsage.label'),
     value: formatCompactNumber(providerStats.value?.today_total_tokens ?? 0),
-    note: t('overviewCards.todayModelCalls.note'),
+    note: t('overviewCards.todayTokenUsage.note'),
     icon: 'mdi-creation-outline',
   },
   {
@@ -794,6 +797,13 @@ onBeforeUnmount(() => {
   margin-bottom: 16px;
 }
 
+.range-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
 .range-switch {
   display: inline-flex;
   gap: 8px;
@@ -801,6 +811,12 @@ onBeforeUnmount(() => {
   border: 1px solid var(--stats-border);
   border-radius: 999px;
   background: var(--stats-surface);
+}
+
+.range-note {
+  color: var(--stats-subtle);
+  font-size: 12px;
+  text-align: right;
 }
 
 .stats-page.is-dark .range-switch {

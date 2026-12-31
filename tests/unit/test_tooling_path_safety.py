@@ -75,4 +75,4 @@ console.log(JSON.stringify({{ calls, result }}));
     call = payload["calls"][0]
     assert call["command"] == "powershell.exe"
     assert str(target) not in call["args"]
-    assert call["env"]["ASTRBOT_OPEN_TARGET"] == str(target)
+    assert call["env"]["ARCHIFY_OPEN_TARGET"] == str(target)

@@ -8,13 +8,14 @@
   "ranges": {
     "oneDay": "1 天",
     "threeDays": "3 天",
-    "oneWeek": "1 周"
+    "oneWeek": "7 天"
   },
   "rangeLabels": {
-    "oneDay": "最近 1 天",
-    "threeDays": "最近 3 天",
-    "oneWeek": "最近 1 周"
+    "oneDay": "过去 1 天",
+    "threeDays": "过去 3 天",
+    "oneWeek": "过去 7 天"
   },
+  "rangeNote": "消息与平台范围统计从查询时刻起计算；Token 范围统计的起点向下取整到整点。",
   "overviewCards": {
     "platformCount": {
       "label": "平台实例数",
@@ -24,9 +25,9 @@
       "label": "消息总数",
       "note": "累计消息量"
     },
-    "todayModelCalls": {
-      "label": "今日模型调用",
-      "note": "Tokens"
+    "todayTokenUsage": {
+      "label": "今日 Token 用量",
+      "note": "服务器本地日历日 00:00 起"
     },
     "cpu": {
       "label": "CPU",
@@ -93,7 +94,7 @@
     "subtitle": "模型调用词元（Tokens）趋势统计"
   },
   "modelTotal": {
-    "title": "{range}模型调用总量",
+    "title": "{range} Token 用量",
     "callCount": "共 {count} 次调用",
     "avgTtft": "平均首字延迟（TTFT）",
     "avgDuration": "平均响应时间",

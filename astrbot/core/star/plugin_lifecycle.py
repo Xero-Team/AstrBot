@@ -4,17 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import os
+import shutil
 import sys
+import tempfile
 import traceback
-from collections.abc import Awaitable, Callable
+import unicodedata
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Protocol, cast
 
 from astrbot import logger
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
+from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
 from astrbot.core.utils.io import remove_dir
 from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.shared_preferences import SharedPreferences
@@ -25,7 +30,7 @@ from .error_messages import format_plugin_error
 from .plugin_catalog import PluginCatalog, PluginPackageSnapshot
 from .plugin_context import PluginContext
 from .plugin_extension_coordinator import PluginExtensionCoordinator
-from .plugin_package_installer import PluginPackageInstaller
+from .plugin_package_installer import PluginPackageInstaller, RenameUndo
 from .plugin_runtime_loader import PluginRuntimeLoader, _PluginDiscoveryFailure
 from .star import StarMetadata
 from .star_handler import EventType
@@ -38,6 +43,362 @@ except ImportError:
 
 
 _MISSING = object()
+PLUGIN_INSTALL_SOURCES_KEY = "plugin_install_sources"
+_SESSION_PLUGIN_CONFIG_KEY = "session_plugin_config"
+
+
+class _SavableProfileConfig(Protocol):
+    """Profile configuration mapping that can persist its own changes."""
+
+    def get(self, key: str, default: Any = None) -> Any: ...
+
+    async def save_config_async(
+        self,
+        replace_config: dict | None = None,
+        *,
+        indent: int = 2,
+        managed_fields: frozenset[str] = frozenset(),
+    ) -> bool: ...
+
+
+def _undo_actions(
+    actions: list[Callable[[], Awaitable[None]]],
+    plugin_name: str,
+) -> Callable[[], Awaitable[None]]:
+    async def _undo() -> None:
+        for action in reversed(actions):
+            try:
+                await action()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "还原插件 %s 的改名迁移状态失败",
+                    plugin_name,
+                    exc_info=True,
+                )
+
+    return _undo
+
+
+async def _rollback_undo_actions(
+    actions: list[Callable[[], Awaitable[None]]],
+    plugin_name: str,
+) -> None:
+    """Best-effort undo of migrations that ran before an error."""
+    for action in reversed(actions):
+        try:
+            await action()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning(
+                "还原插件 %s 的改名迁移状态失败",
+                plugin_name,
+                exc_info=True,
+            )
+
+
+def _cleanup_actions(
+    actions: list[Callable[[], Awaitable[None]]],
+    plugin_name: str,
+) -> Callable[[], Awaitable[None]]:
+    """Release temporary rename snapshots once they are no longer needed."""
+
+    async def _cleanup() -> None:
+        for action in reversed(actions):
+            try:
+                await action()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "清理插件 %s 的改名快照失败",
+                    plugin_name,
+                    exc_info=True,
+                )
+
+    return _cleanup
+
+
+async def _profile_save_committed(save_task: asyncio.Task[bool]) -> bool:
+    """Return whether a profile save task committed its snapshot."""
+    if save_task.done():
+        if save_task.cancelled():
+            return False
+        try:
+            return save_task.result() is True
+        except Exception:
+            return False
+    try:
+        return (await asyncio.shield(save_task)) is True
+    except asyncio.CancelledError:
+        if save_task.cancelled():
+            return False
+        raise
+    except Exception:
+        return False
+
+
+async def _save_profile_migration(
+    *,
+    profile: _SavableProfileConfig,
+    profile_key: str,
+    payload: dict[str, Any],
+    build_restore_payload: Callable[[], dict[str, Any] | None],
+    undo_actions: list[Callable[[], Awaitable[None]]],
+    on_restored: Callable[[dict[str, Any]], None] | None = None,
+) -> None:
+    """Persist one profile migration and register its rollback before awaiting.
+
+    The rollback payload is built from the live profile so concurrent edits
+    made while the replacement loads are preserved instead of overwritten by
+    the pre-migration snapshot.
+    """
+    save_task = asyncio.create_task(profile.save_config_async(payload))
+
+    async def _restore() -> None:
+        if not await _profile_save_committed(save_task):
+            return
+        restore_payload = build_restore_payload()
+        if not restore_payload:
+            return
+        try:
+            restored_ok = await profile.save_config_async(restore_payload)
+        except Exception:
+            logger.warning(
+                "还原插件路由配置失败: %s",
+                getattr(profile, "config_path", ""),
+                exc_info=True,
+            )
+            return
+        if restored_ok is False:
+            # A newer snapshot won the save; deleting this scope from
+            # the catalog would describe a state that is not persisted.
+            logger.warning(
+                "还原插件路由配置被更新的保存覆盖: %s",
+                getattr(profile, "config_path", ""),
+            )
+            return
+        if on_restored is not None:
+            on_restored(restore_payload)
+
+    undo_actions.append(_restore)
+    try:
+        committed_ok = await asyncio.shield(save_task)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning(
+            "迁移插件路由配置失败: %s",
+            getattr(profile, "config_path", ""),
+            exc_info=True,
+        )
+        raise RuntimeError(f"迁移插件路由配置失败: {profile_key}") from exc
+    if committed_ok is False:
+        # A newer revision already committed a snapshot that may not
+        # contain this rename, so abort the whole rename and let the
+        # caller roll the replacement back.
+        raise RuntimeError(f"插件路由配置在并发保存中已被替换: {profile_key}")
+
+
+def _renamed_command_id(command_id: str, old_name: str, new_name: str) -> str:
+    if not old_name:
+        return command_id
+    prefix = f"{old_name}:"
+    if command_id.startswith(prefix):
+        return f"{new_name}:{command_id[len(prefix) :]}"
+    return command_id
+
+
+def _names_match_ignoring_case(left: str, right: str) -> bool:
+    """Return whether two plugin names differ only by case or Unicode form."""
+    return (
+        unicodedata.normalize("NFC", left).casefold()
+        == unicodedata.normalize("NFC", right).casefold()
+    )
+
+
+def _rename_alter_cmd_entries(
+    old_entries: Mapping[str, Any],
+    old_name: str,
+    new_name: str,
+) -> list[Any]:
+    """Return the command ids that a plugin rename rewrites."""
+    prefix = f"{old_name}:"
+    return [
+        (
+            f"{new_name}:{command_id[len(prefix) :]}"
+            if isinstance(command_id, str) and command_id.startswith(prefix)
+            else command_id
+        )
+        for command_id in old_entries
+    ]
+
+
+def _rename_alter_cmd_permission_action(
+    value: Any,
+    old_prefix: str,
+    new_prefix: str,
+) -> Any:
+    """Rewrite a qualified plugin action stored in one alter_cmd entry."""
+    if not old_prefix or not new_prefix or not isinstance(value, dict):
+        return value
+    action = value.get("permission_action")
+    if not isinstance(action, str) or not action.startswith(old_prefix):
+        return value
+    renamed = dict(value)
+    renamed["permission_action"] = f"{new_prefix}{action[len(old_prefix) :]}"
+    return renamed
+
+
+def _rename_alter_cmd_plugin(
+    alter_cmd: dict[str, Any],
+    old_name: str,
+    new_name: str,
+    *,
+    old_plugin_id: str = "",
+    new_plugin_id: str = "",
+) -> dict[str, Any] | None:
+    old_entries = alter_cmd.get(old_name)
+    if old_name not in alter_cmd or not isinstance(old_entries, dict):
+        return None
+    migrated = dict(alter_cmd)
+    migrated.pop(old_name)
+    existing = migrated.get(new_name)
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    prefix = f"{old_name}:"
+    old_action_prefix = f"plugin:{old_plugin_id}:" if old_plugin_id else ""
+    new_action_prefix = f"plugin:{new_plugin_id}:" if new_plugin_id else ""
+    for command_id, value in old_entries.items():
+        target_id = (
+            f"{new_name}:{command_id[len(prefix) :]}"
+            if isinstance(command_id, str) and command_id.startswith(prefix)
+            else command_id
+        )
+        merged[target_id] = _rename_alter_cmd_permission_action(
+            value,
+            old_action_prefix,
+            new_action_prefix,
+        )
+    migrated[new_name] = merged
+    return migrated
+
+
+def _rename_plugin_names(values: Any, old_name: str, new_name: str) -> list[Any] | None:
+    if not isinstance(values, list) or old_name not in values:
+        return None
+    updated: list[Any] = []
+    for item in values:
+        renamed = new_name if item == old_name else item
+        if renamed not in updated:
+            updated.append(renamed)
+    return updated
+
+
+def _rename_session_plugin_config(
+    session_config: dict[str, Any],
+    old_name: str,
+    new_name: str,
+) -> dict[str, Any] | None:
+    migrated = dict(session_config)
+    changed = False
+    for key in ("enabled_plugins", "disabled_plugins"):
+        original = migrated.get(key)
+        updated = _rename_plugin_names(original, old_name, new_name)
+        if updated is None:
+            continue
+        migrated[key] = updated
+        changed = True
+    return migrated if changed else None
+
+
+def _command_config_snapshot(config: Any) -> dict[str, Any]:
+    return {
+        "handler_full_name": config.handler_full_name,
+        "plugin_name": config.plugin_name,
+        "module_path": config.module_path,
+        "original_command": config.original_command,
+        "command_id": config.command_id,
+        "resolved_command": config.resolved_command,
+        "enabled": config.enabled,
+        "conflict_key": config.conflict_key,
+        "resolution_strategy": config.resolution_strategy,
+        "note": config.note,
+        "extra_data": config.extra_data,
+        "auto_managed": config.auto_managed,
+    }
+
+
+def _command_config_undo(
+    database: Any,
+    handler_full_name: str,
+    snapshot: dict[str, Any],
+    destination_snapshot: dict[str, Any] | None = None,
+) -> Callable[[], Awaitable[None]]:
+    async def _restore() -> None:
+        await database.delete_command_config(handler_full_name)
+        await database.upsert_command_config(**snapshot)
+        if destination_snapshot is not None:
+            await database.upsert_command_config(**destination_snapshot)
+
+    return _restore
+
+
+def _command_conflict_snapshot(conflict: Any) -> dict[str, Any]:
+    return {
+        "id": getattr(conflict, "id", None),
+        "config_id": getattr(conflict, "config_id", "") or "",
+        "conflict_key": getattr(conflict, "conflict_key", "") or "",
+        "handler_full_name": getattr(conflict, "handler_full_name", "") or "",
+        "plugin_name": getattr(conflict, "plugin_name", "") or "",
+        "command_id": getattr(conflict, "command_id", "") or "",
+        "status": getattr(conflict, "status", None),
+        "resolution": getattr(conflict, "resolution", None),
+        "resolved_command": getattr(conflict, "resolved_command", None),
+        "note": getattr(conflict, "note", None),
+        "extra_data": getattr(conflict, "extra_data", None),
+        "auto_generated": getattr(conflict, "auto_generated", None),
+    }
+
+
+def _command_conflict_undo(
+    database: Any,
+    snapshot: dict[str, Any],
+) -> Callable[[], Awaitable[None]]:
+    async def _restore() -> None:
+        await database.update_command_conflict(
+            snapshot["id"],
+            handler_full_name=snapshot["handler_full_name"],
+            plugin_name=snapshot["plugin_name"],
+            command_id=snapshot["command_id"],
+        )
+
+    return _restore
+
+
+def _command_conflict_restore_undo(
+    database: Any,
+    snapshot: dict[str, Any],
+) -> Callable[[], Awaitable[None]]:
+    """Recreate a destination conflict row removed before a rename migration."""
+
+    async def _restore() -> None:
+        await database.upsert_command_conflict(
+            snapshot["conflict_key"],
+            snapshot["handler_full_name"],
+            snapshot["plugin_name"],
+            config_id=snapshot["config_id"],
+            command_id=snapshot["command_id"],
+            status=snapshot["status"],
+            resolution=snapshot["resolution"],
+            resolved_command=snapshot["resolved_command"],
+            note=snapshot["note"],
+            extra_data=snapshot["extra_data"],
+            auto_generated=snapshot["auto_generated"],
+        )
+
+    return _restore
 
 
 class _StagedModuleCache:
@@ -243,12 +604,14 @@ class PluginLifecycle:
         specified_dir_name: str | None = None,
         ignore_version_check: bool = False,
         specified_reserved: bool | None = None,
+        live_import_deferred: bool | None = None,
     ) -> tuple[bool, str | None]:
         result = await self._loader.load(
             specified_module_path=specified_module_path,
             specified_dir_name=specified_dir_name,
             ignore_version_check=ignore_version_check,
             specified_reserved=specified_reserved,
+            live_import_deferred=live_import_deferred,
         )
         await self._refresh_command_surfaces()
         return result
@@ -675,6 +1038,10 @@ class PluginLifecycle:
         deferred_activation = (
             current.import_deferred and module_path not in inactivated_plugins
         )
+        self._loader.clear_plugin_bytecode(
+            root_dir_name,
+            reserved=current.reserved,
+        )
         try:
             success, error = await staging_loader.load(
                 specified_module_path=module_path,
@@ -883,6 +1250,7 @@ class PluginLifecycle:
                 load_plugin=self._load_unlocked,
                 reload_plugin=self._reload_unlocked,
                 terminate_plugin=self.terminate_plugin,
+                begin_rename=self._begin_rename,
             )
 
     async def install_plugin_from_file(
@@ -899,6 +1267,7 @@ class PluginLifecycle:
                 load_plugin=self._load_unlocked,
                 reload_plugin=self._reload_unlocked,
                 terminate_plugin=self.terminate_plugin,
+                begin_rename=self._begin_rename,
             )
 
     async def update_plugin(
@@ -921,8 +1290,1450 @@ class PluginLifecycle:
                 load_plugin=self._load_unlocked,
                 reload_plugin=self._reload_unlocked,
                 terminate_plugin=self.terminate_plugin,
+                begin_rename=self._begin_rename,
                 failed_dir_name=failed_dir_name,
             )
+
+    async def _begin_rename(
+        self,
+        metadata: StarMetadata,
+        replacement: StarMetadata,
+    ) -> RenameUndo:
+        """Retire one case-renamed generation and migrate its persisted state."""
+        await self._retire_replaced_plugin(metadata)
+        undo = await self._migrate_renamed_plugin_state(metadata, replacement)
+
+        async def _discard_replacement() -> None:
+            current = None
+            module_path = replacement.module_path
+            if module_path:
+                current = self._catalog.plugins.get_by_module(module_path)
+            if current is None and replacement.root_dir_name:
+                plugins = getattr(self._catalog, "plugins", None)
+                if plugins is not None:
+                    for candidate in plugins.all():
+                        if (
+                            candidate is not metadata
+                            and candidate.root_dir_name == replacement.root_dir_name
+                        ):
+                            current = candidate
+                            break
+            if current is None:
+                return
+            try:
+                await self._extensions.deactivate(
+                    current,
+                    reason="rename_rollback",
+                    release=True,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "插件 %s 回滚时停用 Dashboard 扩展失败",
+                    current.name,
+                    exc_info=True,
+                )
+            try:
+                await self.terminate_plugin(current)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "插件 %s 回滚时终止失败",
+                    current.name,
+                    exc_info=True,
+                )
+            if current.module_path:
+                self._loader.unpublish_plugin(current.module_path)
+            await self._refresh_command_surfaces()
+
+        return RenameUndo(
+            undo,
+            commit=undo.commit,
+            discard_replacement=_discard_replacement,
+        )
+
+    async def _retire_replaced_plugin(self, metadata: StarMetadata) -> None:
+        """Drop a live generation before its directory is case-renamed."""
+        try:
+            await self._extensions.deactivate(metadata, reason="rename", release=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning(
+                "插件 %s 替换时停用 Dashboard 扩展失败",
+                metadata.name,
+                exc_info=True,
+            )
+        if metadata.module_path:
+            self._loader.unpublish_plugin(metadata.module_path)
+        await self._refresh_command_surfaces()
+
+    async def _migrate_renamed_plugin_state(
+        self,
+        old: StarMetadata,
+        new: StarMetadata,
+    ) -> RenameUndo:
+        """Move state keyed by the old plugin directory to the renamed one.
+
+        All preference, config-file, data-directory, and command rows that
+        embed the plugin name are migrated before the replacement loads. That
+        ordering keeps a disabled plugin's activation state, plugin config,
+        and command settings attached to the renamed package. The returned
+        undo restores the old keys when loading the replacement fails.
+        """
+        old_root = old.root_dir_name or ""
+        new_root = new.root_dir_name or ""
+        old_name = old.name or old_root
+        new_name = new.name or new_root
+        old_module_path = old.module_path or ""
+        new_module_path = new.module_path or ""
+        old_prefix = (
+            PluginCatalog.module_prefix(old)
+            if old_module_path and old.root_dir_name
+            else ""
+        )
+        new_prefix = (
+            PluginCatalog.module_prefix(new)
+            if new_module_path and new.root_dir_name
+            else ""
+        )
+        undo_actions: list[Callable[[], Awaitable[None]]] = []
+        cleanup_actions: list[Callable[[], Awaitable[None]]] = []
+
+        def _transaction() -> RenameUndo:
+            undo = _undo_actions(undo_actions, old_name)
+            cleanup = _cleanup_actions(cleanup_actions, old_name)
+
+            async def _restore_and_cleanup() -> None:
+                try:
+                    await undo()
+                finally:
+                    await cleanup()
+
+            return RenameUndo(_restore_and_cleanup, commit=cleanup)
+
+        if old_root == new_root and old_name == new_name:
+            return _transaction()
+        # Name-keyed state belongs to one logical plugin identity. A failed
+        # residue can record a stale name unrelated to the incoming package,
+        # so only a case-equivalent name change may move that state.
+        name_renamed = bool(
+            old_name
+            and new_name
+            and old_name != new_name
+            and _names_match_ignoring_case(old_name, new_name)
+        )
+        state_old_name = old_name if name_renamed else ""
+        state_new_name = new_name if name_renamed else ""
+        raw_old_plugin_id = getattr(old, "plugin_id", "")
+        raw_new_plugin_id = getattr(new, "plugin_id", "")
+        old_plugin_id = raw_old_plugin_id if isinstance(raw_old_plugin_id, str) else ""
+        new_plugin_id = raw_new_plugin_id if isinstance(raw_new_plugin_id, str) else ""
+        plugin_id_renamed = bool(
+            name_renamed
+            and old_plugin_id
+            and new_plugin_id
+            and old_plugin_id != new_plugin_id
+            and _names_match_ignoring_case(old_plugin_id, new_plugin_id)
+        )
+
+        try:
+            if (
+                old_module_path
+                and new_module_path
+                and old_module_path != new_module_path
+            ):
+                await self._migrate_inactivated_plugin_preference(
+                    old_module_path,
+                    new_module_path,
+                    undo_actions,
+                )
+            if old_prefix and new_prefix and old_prefix != new_prefix:
+                await self._migrate_parallel_tool_preference(
+                    old_prefix,
+                    new_prefix,
+                    undo_actions,
+                )
+
+            if name_renamed:
+                await self._migrate_alter_cmd_preference(
+                    old_name,
+                    new_name,
+                    undo_actions,
+                    old_plugin_id=old_plugin_id if plugin_id_renamed else "",
+                    new_plugin_id=new_plugin_id if plugin_id_renamed else "",
+                )
+                await self._migrate_plugin_set_preferences(
+                    old_name,
+                    new_name,
+                    undo_actions,
+                )
+                action = self._migrate_plugin_log_level(old_name, new_name)
+                if action is not None:
+                    undo_actions.append(action)
+                await self._migrate_session_plugin_preferences(
+                    old_name,
+                    new_name,
+                    undo_actions,
+                )
+                if plugin_id_renamed:
+                    await self._migrate_plugin_scoped_preferences(
+                        old_plugin_id,
+                        new_plugin_id,
+                        undo_actions,
+                    )
+                    await self._migrate_plugin_authorization_actions(
+                        old_plugin_id,
+                        new_plugin_id,
+                        undo_actions,
+                    )
+
+            if old_root and new_root:
+                await self._migrate_plugin_route_preferences(
+                    old_root,
+                    new_root,
+                    undo_actions,
+                )
+                await self._migrate_plugin_install_sources_preference(
+                    old_root,
+                    new_root,
+                    state_old_name,
+                    state_new_name,
+                    undo_actions,
+                )
+
+            self._rename_plugin_file_state(
+                old_root,
+                new_root,
+                state_old_name,
+                state_new_name,
+                undo_actions,
+                cleanup_actions,
+            )
+
+            database = getattr(self._loader._execution_context, "database", None)
+            if (
+                database is not None
+                and old_prefix
+                and new_prefix
+                and (old_prefix != new_prefix or name_renamed)
+            ):
+                await self._migrate_renamed_command_state(
+                    database,
+                    old_module_prefix=old_prefix,
+                    new_module_prefix=new_prefix,
+                    old_name=state_old_name,
+                    new_name=new_name,
+                    conflict_old_name=old_name,
+                    undo_actions=undo_actions,
+                )
+        except BaseException:
+            await _rollback_undo_actions(undo_actions, old_name)
+            await _cleanup_actions(cleanup_actions, old_name)()
+            raise
+        return _transaction()
+
+    async def _migrate_inactivated_plugin_preference(
+        self,
+        old_module_path: str,
+        new_module_path: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        original = await self._preferences.global_get("inactivated_plugins", [])
+        if not isinstance(original, list) or old_module_path not in original:
+            return
+        migrated = [
+            new_module_path if item == old_module_path else item for item in original
+        ]
+
+        async def _restore() -> None:
+            # Re-read the live list so concurrent edits to other plugins
+            # survive; only this migration's rename is reversed.
+            current = await self._preferences.global_get("inactivated_plugins", [])
+            if not isinstance(current, list):
+                return
+            restored = [
+                old_module_path if item == new_module_path else item for item in current
+            ]
+            await self._preferences.global_put("inactivated_plugins", restored)
+
+        undo_actions.append(_restore)
+        await self._preferences.global_put("inactivated_plugins", migrated)
+
+    async def _migrate_alter_cmd_preference(
+        self,
+        old_name: str,
+        new_name: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+        *,
+        old_plugin_id: str = "",
+        new_plugin_id: str = "",
+    ) -> None:
+        original = await self._preferences.global_get("alter_cmd", {})
+        if not isinstance(original, dict):
+            return
+        old_entries = original.get(old_name)
+        if old_name not in original or not isinstance(old_entries, dict):
+            return
+        migrated = _rename_alter_cmd_plugin(
+            original,
+            old_name,
+            new_name,
+            old_plugin_id=old_plugin_id,
+            new_plugin_id=new_plugin_id,
+        )
+        if migrated is None:
+            return
+        had_destination = new_name in original
+        raw_destination = copy.deepcopy(original[new_name]) if had_destination else None
+        destination_entries = (
+            raw_destination if isinstance(raw_destination, dict) else None
+        )
+        migrated_command_ids = _rename_alter_cmd_entries(
+            old_entries, old_name, new_name
+        )
+        old_snapshot = copy.deepcopy(old_entries)
+
+        async def _restore() -> None:
+            current = await self._preferences.global_get("alter_cmd", {})
+            if not isinstance(current, dict):
+                return
+            restored = dict(current)
+            restored_old = copy.deepcopy(old_snapshot)
+            if isinstance(current.get(old_name), dict):
+                restored_old.update(copy.deepcopy(current[old_name]))
+            restored[old_name] = restored_old
+            if had_destination and destination_entries is None:
+                restored[new_name] = copy.deepcopy(raw_destination)
+            elif isinstance(current.get(new_name), dict):
+                destination = dict(current[new_name])
+                for command_id in migrated_command_ids:
+                    if (
+                        destination_entries is not None
+                        and command_id in destination_entries
+                    ):
+                        destination[command_id] = copy.deepcopy(
+                            destination_entries[command_id]
+                        )
+                    else:
+                        destination.pop(command_id, None)
+                if destination or had_destination:
+                    restored[new_name] = destination
+                else:
+                    restored.pop(new_name, None)
+            elif not had_destination:
+                restored.pop(new_name, None)
+            await self._preferences.global_put("alter_cmd", restored)
+
+        undo_actions.append(_restore)
+        await self._preferences.global_put("alter_cmd", migrated)
+
+    async def _migrate_plugin_set_preferences(
+        self,
+        old_name: str,
+        new_name: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        """Rewrite profile plugin allowlists that reference the old plugin name."""
+        config_manager = getattr(
+            self._loader._execution_context,
+            "astrbot_config_mgr",
+            None,
+        )
+        confs = getattr(config_manager, "confs", None)
+        if not isinstance(confs, Mapping):
+            return
+        committed: list[tuple[str, _SavableProfileConfig]] = []
+        for conf_id, conf in list(confs.items()):
+            if not isinstance(conf, Mapping) or not callable(
+                getattr(conf, "save_config_async", None)
+            ):
+                continue
+            profile = cast(_SavableProfileConfig, conf)
+            raw_plugin_set = profile.get("plugin_set")
+            if not isinstance(raw_plugin_set, list) or old_name not in raw_plugin_set:
+                continue
+            profile_key = str(conf_id)
+            previous = list(raw_plugin_set)
+            had_destination = new_name in previous
+            updated = _rename_plugin_names(previous, old_name, new_name)
+            if updated is None:
+                continue
+
+            def _build_restore_payload(
+                profile: _SavableProfileConfig = profile,
+                had_destination: bool = had_destination,
+            ) -> dict[str, Any] | None:
+                current = profile.get("plugin_set")
+                if not isinstance(current, list):
+                    return None
+                restored: list[Any] = []
+                replaced = False
+                for index, item in enumerate(current):
+                    if item == new_name and not replaced:
+                        restored.append(old_name)
+                        if had_destination and new_name not in current[index + 1 :]:
+                            # The pre-existing destination entry and the
+                            # migrated source entry collapsed into one value;
+                            # restore both so neither is dropped.
+                            restored.append(new_name)
+                        replaced = True
+                    else:
+                        restored.append(item)
+                if not replaced:
+                    return None
+                return {"plugin_set": restored}
+
+            def _refresh(
+                profile_key: str = profile_key,
+            ) -> Callable[[dict[str, Any]], None]:
+                def _on_restored(restored: dict[str, Any]) -> None:
+                    plugin_set = restored.get("plugin_set")
+                    if isinstance(plugin_set, list):
+                        self._refresh_command_catalog_scope(profile_key, plugin_set)
+
+                return _on_restored
+
+            await _save_profile_migration(
+                profile=profile,
+                profile_key=profile_key,
+                payload={"plugin_set": updated},
+                build_restore_payload=_build_restore_payload,
+                undo_actions=undo_actions,
+                on_restored=_refresh(),
+            )
+            committed.append((profile_key, profile))
+        for conf_id, profile in committed:
+            current = profile.get("plugin_set")
+            if isinstance(current, list):
+                self._refresh_command_catalog_scope(conf_id, current)
+
+    async def _migrate_plugin_route_preferences(
+        self,
+        old_root: str,
+        new_root: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        """Rewrite profile BTW plugin routes keyed by the plugin directory name."""
+        if not old_root or not new_root or old_root == new_root:
+            return
+        config_manager = getattr(
+            self._loader._execution_context,
+            "astrbot_config_mgr",
+            None,
+        )
+        confs = getattr(config_manager, "confs", None)
+        if not isinstance(confs, Mapping):
+            return
+        for conf_id, conf in list(confs.items()):
+            if not isinstance(conf, Mapping) or not callable(
+                getattr(conf, "save_config_async", None)
+            ):
+                continue
+            profile = cast(_SavableProfileConfig, conf)
+            raw_btw = profile.get("btw")
+            if not isinstance(raw_btw, Mapping):
+                continue
+            raw_routes = raw_btw.get("plugin_routes")
+            if not isinstance(raw_routes, list):
+                continue
+            destination_routes = [
+                copy.deepcopy(route)
+                for route in raw_routes
+                if isinstance(route, Mapping) and route.get("plugin_id") == new_root
+            ]
+            updated_routes: list[Any] = []
+            migrated_slots: list[tuple[int, dict[str, Any], Any]] = []
+            changed = False
+            for route in raw_routes:
+                if isinstance(route, Mapping) and route.get("plugin_id") == old_root:
+                    migrated_route = dict(route)
+                    migrated_route["plugin_id"] = new_root
+                    migrated_slots.append(
+                        (len(updated_routes), migrated_route, copy.deepcopy(route))
+                    )
+                    updated_routes.append(migrated_route)
+                    changed = True
+                elif (
+                    destination_routes
+                    and isinstance(route, Mapping)
+                    and route.get("plugin_id") == new_root
+                ):
+                    # The live source route replaces a stale destination route
+                    # instead of leaving two routes for the same plugin id.
+                    continue
+                else:
+                    updated_routes.append(route)
+            if not changed:
+                continue
+            updated_btw = copy.deepcopy(dict(raw_btw))
+            updated_btw["plugin_routes"] = updated_routes
+
+            def _build_restore_payload(
+                profile: _SavableProfileConfig = profile,
+                destination_routes: list[Any] = destination_routes,
+                migrated_slots: list[tuple[int, dict[str, Any], Any]] = migrated_slots,
+            ) -> dict[str, Any] | None:
+                current_btw = profile.get("btw")
+                if not isinstance(current_btw, Mapping):
+                    return None
+                current_routes = current_btw.get("plugin_routes")
+                if not isinstance(current_routes, list):
+                    return None
+                remaining = list(migrated_slots)
+                restored_routes: list[Any] = []
+                changed = False
+                for index, route in enumerate(current_routes):
+                    if (
+                        isinstance(route, Mapping)
+                        and route.get("plugin_id") == new_root
+                    ):
+                        matched = next(
+                            (
+                                slot
+                                for slot in remaining
+                                if slot[0] == index or dict(route) == slot[1]
+                            ),
+                            None,
+                        )
+                        if matched is not None:
+                            remaining.remove(matched)
+                            restored_route = dict(route)
+                            restored_route["plugin_id"] = old_root
+                            restored_routes.append(restored_route)
+                            changed = True
+                            continue
+                    restored_routes.append(route)
+                for _index, _migrated, original in remaining:
+                    restored_routes.append(copy.deepcopy(original))
+                    changed = True
+                if destination_routes and not any(
+                    isinstance(route, Mapping) and route.get("plugin_id") == new_root
+                    for route in restored_routes
+                ):
+                    # Restore the stale destination routes the migration
+                    # replaced, unless a destination route was added again.
+                    restored_routes.extend(copy.deepcopy(destination_routes))
+                    changed = True
+                if not changed:
+                    return None
+                restored_btw = copy.deepcopy(dict(current_btw))
+                restored_btw["plugin_routes"] = restored_routes
+                return {"btw": restored_btw}
+
+            await _save_profile_migration(
+                profile=profile,
+                profile_key=str(conf_id),
+                payload={"btw": updated_btw},
+                build_restore_payload=_build_restore_payload,
+                undo_actions=undo_actions,
+            )
+
+    def _refresh_command_catalog_scope(
+        self,
+        config_id: str,
+        plugin_set: list[Any],
+    ) -> None:
+        """Rebuild the profile command catalog after its plugin allowlist changed."""
+        refresh = getattr(self._catalog, "refresh_command_catalog_scope", None)
+        if not callable(refresh):
+            return
+        plugin_names = (
+            None
+            if plugin_set == ["*"]
+            else [str(item) for item in plugin_set if str(item).strip()]
+        )
+        refresh(config_id, plugin_names)
+
+    async def _migrate_session_plugin_preferences(
+        self,
+        old_name: str,
+        new_name: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        """Rewrite per-session plugin enable/disable lists keyed by plugin name."""
+        raw_range_get = getattr(self._preferences, "range_get_async", None)
+        if not callable(raw_range_get):
+            return
+        range_get = cast(Callable[..., Awaitable[Any]], raw_range_get)
+        try:
+            rows = await range_get("umo", None, _SESSION_PLUGIN_CONFIG_KEY)
+        except Exception:
+            logger.warning("读取会话插件规则失败，跳过改名迁移", exc_info=True)
+            return
+        if not isinstance(rows, list):
+            return
+        for row in rows:
+            scope_id = getattr(row, "scope_id", None)
+            stored = getattr(row, "value", None)
+            if not isinstance(scope_id, str) or not isinstance(stored, dict):
+                continue
+            raw_value = stored.get("val")
+            if not isinstance(raw_value, dict):
+                continue
+            session_config = raw_value.get(scope_id)
+            if not isinstance(session_config, dict):
+                continue
+            migrated = _rename_session_plugin_config(session_config, old_name, new_name)
+            if migrated is None:
+                continue
+            new_value = dict(raw_value)
+            new_value[scope_id] = migrated
+            original_value = copy.deepcopy(raw_value)
+
+            async def _restore(
+                scope_id=scope_id,
+                original_value=original_value,
+            ) -> None:
+                try:
+                    await self._preferences.session_put(
+                        scope_id,
+                        _SESSION_PLUGIN_CONFIG_KEY,
+                        original_value,
+                    )
+                except Exception:
+                    logger.warning(
+                        "还原会话插件规则失败: %s",
+                        scope_id,
+                        exc_info=True,
+                    )
+
+            undo_actions.append(_restore)
+            await self._preferences.session_put(
+                scope_id,
+                _SESSION_PLUGIN_CONFIG_KEY,
+                new_value,
+            )
+
+    async def _migrate_plugin_install_sources_preference(
+        self,
+        old_root: str,
+        new_root: str,
+        old_name: str,
+        new_name: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        """Move the persisted install-source record to the renamed plugin root."""
+        original = await self._preferences.global_get(PLUGIN_INSTALL_SOURCES_KEY, {})
+        if not isinstance(original, dict) or old_root not in original:
+            return
+        entry = original.get(old_root)
+        if not isinstance(entry, dict):
+            return
+        migrated_entry = dict(entry)
+        if old_root != new_root:
+            migrated_entry["root_dir_name"] = new_root
+        if old_name != new_name:
+            if migrated_entry.get("name") == old_name:
+                migrated_entry["name"] = new_name
+            if migrated_entry.get("marketplace_name") == old_name.replace("_", "-"):
+                migrated_entry["marketplace_name"] = new_name.replace("_", "-")
+        if old_root == new_root and migrated_entry == entry:
+            return
+        had_destination = new_root != old_root and new_root in original
+        raw_destination = copy.deepcopy(original[new_root]) if had_destination else None
+        migrated = dict(original)
+        migrated.pop(old_root)
+        migrated[new_root] = migrated_entry
+
+        async def _restore() -> None:
+            current = await self._preferences.global_get(PLUGIN_INSTALL_SOURCES_KEY, {})
+            if not isinstance(current, dict):
+                return
+            current_entry = current.get(new_root)
+            restored = dict(current)
+            changed = False
+            if isinstance(current_entry, dict):
+                restored_entry = dict(current_entry)
+                if old_root != new_root:
+                    restored_entry["root_dir_name"] = old_root
+                if old_name != new_name:
+                    if restored_entry.get("name") == new_name:
+                        restored_entry["name"] = old_name
+                    if restored_entry.get("marketplace_name") == new_name.replace(
+                        "_", "-"
+                    ):
+                        restored_entry["marketplace_name"] = old_name.replace("_", "-")
+                restored.pop(new_root)
+                restored[old_root] = restored_entry
+                changed = True
+            if had_destination:
+                restored[new_root] = copy.deepcopy(raw_destination)
+                changed = True
+            if not changed:
+                return
+            await self._preferences.global_put(PLUGIN_INSTALL_SOURCES_KEY, restored)
+
+        undo_actions.append(_restore)
+        await self._preferences.global_put(PLUGIN_INSTALL_SOURCES_KEY, migrated)
+
+    async def _migrate_parallel_tool_preference(
+        self,
+        old_prefix: str,
+        new_prefix: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        """Rewrite persisted plugin tool ids after a module prefix change."""
+        preference_key = "tool_parallel_execution"
+        original = await self._preferences.global_get(preference_key, {})
+        if not isinstance(original, dict):
+            return
+        allowed_raw = original.get("allowed_tool_ids")
+        if not isinstance(allowed_raw, list):
+            return
+        old_tool_prefix = f"plugin:{old_prefix}"
+        new_tool_prefix = f"plugin:{new_prefix}"
+        migrated_allowed: list[Any] = []
+        changed = False
+        for tool_id in allowed_raw:
+            rewritten = tool_id
+            if isinstance(tool_id, str) and (
+                tool_id.startswith(f"{old_tool_prefix}.")
+                or tool_id.startswith(f"{old_tool_prefix}:")
+            ):
+                rewritten = f"{new_tool_prefix}{tool_id[len(old_tool_prefix) :]}"
+                changed = True
+            if rewritten not in migrated_allowed:
+                migrated_allowed.append(rewritten)
+        if not changed:
+            return
+        migrated = dict(original)
+        migrated["allowed_tool_ids"] = migrated_allowed
+
+        async def _restore() -> None:
+            current = await self._preferences.global_get(preference_key, {})
+            if not isinstance(current, dict):
+                return
+            current_allowed = current.get("allowed_tool_ids")
+            if not isinstance(current_allowed, list):
+                return
+            restored_allowed: list[Any] = []
+            for tool_id in current_allowed:
+                restored_id = tool_id
+                if isinstance(tool_id, str) and (
+                    tool_id.startswith(f"{new_tool_prefix}.")
+                    or tool_id.startswith(f"{new_tool_prefix}:")
+                ):
+                    restored_id = f"{old_tool_prefix}{tool_id[len(new_tool_prefix) :]}"
+                if restored_id not in restored_allowed:
+                    restored_allowed.append(restored_id)
+            restored = dict(current)
+            restored["allowed_tool_ids"] = restored_allowed
+            await self._preferences.global_put(preference_key, restored)
+
+        undo_actions.append(_restore)
+        await self._preferences.global_put(preference_key, migrated)
+
+    async def _migrate_plugin_scoped_preferences(
+        self,
+        old_plugin_id: str,
+        new_plugin_id: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        """Move plugin-scoped key-value state to the renamed plugin identity."""
+        if not old_plugin_id or not new_plugin_id or old_plugin_id == new_plugin_id:
+            return
+        raw_range_get = getattr(self._preferences, "range_get_async", None)
+        raw_put_async = getattr(self._preferences, "put_async", None)
+        raw_clear_async = getattr(self._preferences, "clear_async", None)
+        if not (
+            callable(raw_range_get)
+            and callable(raw_put_async)
+            and callable(raw_clear_async)
+        ):
+            return
+        range_get = cast(Any, raw_range_get)
+        put_async = cast(Any, raw_put_async)
+        clear_async = cast(Any, raw_clear_async)
+        old_rows = await range_get("plugin", old_plugin_id)
+        if not isinstance(old_rows, list):
+            return
+
+        def _snapshot(rows: list[Any]) -> dict[str, Any]:
+            values: dict[str, Any] = {}
+            for row in rows:
+                key = getattr(row, "key", None)
+                stored = getattr(row, "value", None)
+                if not isinstance(key, str) or not isinstance(stored, dict):
+                    continue
+                if "val" not in stored:
+                    continue
+                values[key] = copy.deepcopy(stored["val"])
+            return values
+
+        old_snapshot = _snapshot(old_rows)
+        if not old_snapshot:
+            return
+        new_snapshot = _snapshot(await range_get("plugin", new_plugin_id))
+
+        async def _restore() -> None:
+            await clear_async("plugin", new_plugin_id)
+            for key, value in new_snapshot.items():
+                await put_async("plugin", new_plugin_id, key, value)
+            await clear_async("plugin", old_plugin_id)
+            for key, value in old_snapshot.items():
+                await put_async("plugin", old_plugin_id, key, value)
+
+        undo_actions.append(_restore)
+        for key, value in old_snapshot.items():
+            await put_async("plugin", new_plugin_id, key, value)
+        await clear_async("plugin", old_plugin_id)
+
+    async def _migrate_plugin_authorization_actions(
+        self,
+        old_plugin_id: str,
+        new_plugin_id: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        """Rewrite persisted authorization action references for the new identity."""
+        database = getattr(self._loader._execution_context, "database", None)
+        raw_write_transaction = getattr(database, "write_transaction", None)
+        if not callable(raw_write_transaction):
+            return
+        write_transaction = cast(Any, raw_write_transaction)
+        from sqlmodel import col, select
+
+        from astrbot.core.db.po import AuthCapability, AuthPolicyOverride
+
+        old_prefix = f"plugin:{old_plugin_id}:"
+        new_prefix = f"plugin:{new_plugin_id}:"
+        overrides: list[tuple[int | None, str]] = []
+        capabilities: list[tuple[int | None, str]] = []
+        merged_capabilities: list[dict[str, Any]] = []
+
+        def _capability_snapshot(row) -> dict[str, Any]:
+            return {
+                "capability_id": row.capability_id,
+                "subject_id": row.subject_id,
+                "action": row.action,
+                "resource_type": row.resource_type,
+                "resource_id": row.resource_id,
+                "config_id": row.config_id,
+                "expires_at": row.expires_at,
+                "created_by": row.created_by,
+                "revoked_at": row.revoked_at,
+                "created_at": row.created_at,
+            }
+
+        async with write_transaction() as session:
+            override_rows = (
+                (
+                    await session.execute(
+                        select(AuthPolicyOverride).where(
+                            col(AuthPolicyOverride.action).startswith(old_prefix)
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for row in override_rows:
+                action = row.action
+                if not action.startswith(old_prefix):
+                    continue
+                overrides.append((row.id, action))
+                row.action = f"{new_prefix}{action[len(old_prefix) :]}"
+            capability_rows = (
+                (
+                    await session.execute(
+                        select(AuthCapability).where(
+                            col(AuthCapability.action).startswith(old_prefix)
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for row in capability_rows:
+                action = row.action
+                if not action.startswith(old_prefix):
+                    continue
+                new_action = f"{new_prefix}{action[len(old_prefix) :]}"
+                existing = (
+                    (
+                        await session.execute(
+                            select(AuthCapability).where(
+                                col(AuthCapability.subject_id) == row.subject_id,
+                                col(AuthCapability.action) == new_action,
+                                col(AuthCapability.resource_type) == row.resource_type,
+                                col(AuthCapability.resource_id) == row.resource_id,
+                                col(AuthCapability.config_id) == row.config_id,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .first()
+                )
+                if existing is None:
+                    capabilities.append((row.id, action))
+                    row.action = new_action
+                    continue
+                merged_capabilities.append(
+                    {
+                        "destination_id": existing.id,
+                        "destination": _capability_snapshot(existing),
+                        "source": _capability_snapshot(row),
+                    }
+                )
+                if existing.revoked_at is not None and row.revoked_at is None:
+                    existing.revoked_at = None
+                if existing.expires_at is not None and (
+                    row.expires_at is None or row.expires_at > existing.expires_at
+                ):
+                    existing.expires_at = row.expires_at
+                if existing.created_by is None:
+                    existing.created_by = row.created_by
+                await session.delete(row)
+        if not overrides and not capabilities and not merged_capabilities:
+            return
+
+        async def _restore() -> None:
+            try:
+                async with write_transaction() as session:
+                    for row_id, action in overrides:
+                        if row_id is None:
+                            continue
+                        row = await session.get(AuthPolicyOverride, row_id)
+                        if row is not None:
+                            row.action = action
+                    for row_id, action in capabilities:
+                        if row_id is None:
+                            continue
+                        row = await session.get(AuthCapability, row_id)
+                        if row is not None:
+                            row.action = action
+                    for merged in merged_capabilities:
+                        destination = await session.get(
+                            AuthCapability, merged["destination_id"]
+                        )
+                        if destination is not None:
+                            snapshot = merged["destination"]
+                            destination.subject_id = snapshot["subject_id"]
+                            destination.action = snapshot["action"]
+                            destination.resource_type = snapshot["resource_type"]
+                            destination.resource_id = snapshot["resource_id"]
+                            destination.config_id = snapshot["config_id"]
+                            destination.expires_at = snapshot["expires_at"]
+                            destination.created_by = snapshot["created_by"]
+                            destination.revoked_at = snapshot["revoked_at"]
+                        source = merged["source"]
+                        existing_source = (
+                            (
+                                await session.execute(
+                                    select(AuthCapability).where(
+                                        col(AuthCapability.capability_id)
+                                        == source["capability_id"]
+                                    )
+                                )
+                            )
+                            .scalars()
+                            .first()
+                        )
+                        if existing_source is None:
+                            session.add(AuthCapability(**source))
+            except Exception:
+                logger.warning("还原插件授权动作失败", exc_info=True)
+
+        undo_actions.append(_restore)
+
+    def _migrate_plugin_log_level(
+        self,
+        old_name: str,
+        new_name: str,
+    ) -> Callable[[], Awaitable[None]] | None:
+        """Move a persisted plugin log-level override to the renamed plugin."""
+        from astrbot.core.log import LogManager
+
+        previous_old = LogManager.get_plugin_log_level(old_name)
+        if previous_old is None:
+            return None
+        previous_new = LogManager.get_plugin_log_level(new_name)
+        try:
+            LogManager.set_plugin_log_level(new_name, previous_old)
+            LogManager.set_plugin_log_level(old_name, None)
+        except Exception:
+            logger.warning("迁移插件日志级别失败", exc_info=True)
+            try:
+                LogManager.set_plugin_log_level(new_name, previous_new)
+            except Exception:
+                logger.warning("还原插件日志级别失败", exc_info=True)
+            return None
+
+        async def _restore() -> None:
+            try:
+                LogManager.set_plugin_log_level(new_name, previous_new)
+                LogManager.set_plugin_log_level(old_name, previous_old)
+            except Exception:
+                logger.warning("还原插件日志级别失败", exc_info=True)
+
+        return _restore
+
+    @staticmethod
+    def _rename_state_entry(old_path: Path, new_path: Path) -> bool:
+        """Rename a persisted state entry, including case-only renames.
+
+        On case-insensitive filesystems ``new_path.exists()`` is already true
+        when only the old-cased entry exists, so a two-step rename is needed
+        to change the stored casing. A distinct existing destination is a
+        collision that aborts the rename instead of leaving the active state
+        attached to the old name. Returns whether a rename happened.
+        """
+        if new_path.exists():
+            try:
+                same_entry = os.path.samefile(old_path, new_path)
+            except OSError as exc:
+                raise FileExistsError(
+                    f"插件状态目标已存在，无法迁移: {new_path}"
+                ) from exc
+            if not same_entry:
+                raise FileExistsError(f"插件状态目标已存在，无法迁移: {new_path}")
+            temp_path = old_path.with_name(f"{old_path.name}.case-rename")
+            old_path.rename(temp_path)
+            try:
+                temp_path.rename(new_path)
+            except OSError:
+                # Leave neither half-renamed entry behind when the second step
+                # fails; the caller aborts the replacement on this error.
+                try:
+                    temp_path.rename(old_path)
+                except OSError:
+                    logger.warning(
+                        "还原插件状态临时目录失败: %s",
+                        temp_path,
+                        exc_info=True,
+                    )
+                raise
+            return True
+        old_path.rename(new_path)
+        return True
+
+    @staticmethod
+    def _restore_state_entry(old_path: Path, new_path: Path) -> bool:
+        """Rename a persisted state entry back after a failed rename."""
+        if not new_path.exists():
+            return False
+        if old_path.exists():
+            try:
+                if not os.path.samefile(old_path, new_path):
+                    return False
+            except OSError:
+                return False
+            temp_path = new_path.with_name(f"{new_path.name}.case-rename")
+            new_path.rename(temp_path)
+            try:
+                temp_path.rename(old_path)
+            except OSError:
+                try:
+                    temp_path.rename(new_path)
+                except OSError:
+                    logger.warning(
+                        "还原插件状态临时目录失败: %s",
+                        temp_path,
+                        exc_info=True,
+                    )
+                raise
+            return True
+        new_path.rename(old_path)
+        return True
+
+    @staticmethod
+    def _state_path_component(name: str) -> str:
+        """Reject state directory or config names with path components."""
+        if (
+            not name
+            or name in {".", ".."}
+            or "/" in name
+            or "\\" in name
+            or ":" in name
+            or Path(name).name != name
+        ):
+            raise ValueError(f"插件状态目录名称不合法: {name!r}")
+        return name
+
+    @staticmethod
+    def _restore_state_snapshot(old_path: Path, new_path: Path, snapshot: Path) -> None:
+        """Restore an original state entry after a failed rename.
+
+        The replacement may have rewritten the migrated config or data under
+        the new name before it failed, so the snapshot replaces whatever is
+        there now instead of renaming the mutated entry back.
+        """
+        for path in (new_path, old_path):
+            if path.exists() or path.is_symlink():
+                remove_dir(str(path))
+        if snapshot.is_dir():
+            shutil.copytree(snapshot, old_path, symlinks=True)
+        else:
+            shutil.copy2(snapshot, old_path)
+
+    def _rename_plugin_file_state(
+        self,
+        old_root: str,
+        new_root: str,
+        old_name: str,
+        new_name: str,
+        undo_actions: list[Callable[[], Awaitable[None]]],
+        cleanup_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        snapshot_root: Path | None = None
+        snapshots: list[Path] = []
+
+        def _snapshot(source: Path) -> Path:
+            nonlocal snapshot_root
+            if snapshot_root is None:
+                base = Path(get_astrbot_system_tmp_path())
+                base.mkdir(parents=True, exist_ok=True)
+                snapshot_root = Path(
+                    tempfile.mkdtemp(prefix=".plugin-rename-state-", dir=base)
+                )
+
+                async def _cleanup(root: Path = snapshot_root) -> None:
+                    remove_dir(str(root))
+
+                cleanup_actions.append(_cleanup)
+            target = snapshot_root / f"{len(snapshots)}"
+            if source.is_dir():
+                shutil.copytree(source, target, symlinks=True)
+            else:
+                shutil.copy2(source, target)
+            snapshots.append(target)
+            return target
+
+        def _register_restore(old_path: Path, new_path: Path, snapshot: Path) -> None:
+            async def _restore(
+                old_path: Path = old_path,
+                new_path: Path = new_path,
+                snapshot: Path = snapshot,
+            ) -> None:
+                self._restore_state_snapshot(old_path, new_path, snapshot)
+
+            undo_actions.append(_restore)
+
+        if old_root and new_root and old_root != new_root:
+            old_root = self._state_path_component(old_root)
+            new_root = self._state_path_component(new_root)
+            config_root = Path(self._loader._plugin_config_path)
+            old_config = config_root / f"{old_root}_config.json"
+            new_config = config_root / f"{new_root}_config.json"
+            if old_config.is_file():
+                try:
+                    snapshot = _snapshot(old_config)
+                    if self._rename_state_entry(old_config, new_config):
+                        _register_restore(old_config, new_config, snapshot)
+                except OSError:
+                    logger.warning(
+                        "迁移插件配置文件失败: %s",
+                        old_config,
+                        exc_info=True,
+                    )
+                    raise
+        if old_name and new_name and old_name != new_name:
+            old_name = self._state_path_component(old_name)
+            new_name = self._state_path_component(new_name)
+            data_base = Path(self._plugin_store_path).parent
+            for data_dir_name in ("plugin_data", "plugins_data"):
+                old_data = data_base / data_dir_name / old_name
+                new_data = data_base / data_dir_name / new_name
+                if old_data.is_dir():
+                    try:
+                        snapshot = _snapshot(old_data)
+                        if self._rename_state_entry(old_data, new_data):
+                            _register_restore(old_data, new_data, snapshot)
+                    except OSError:
+                        logger.warning(
+                            "迁移插件数据目录失败: %s",
+                            old_data,
+                            exc_info=True,
+                        )
+                        raise
+
+    async def _migrate_renamed_command_state(
+        self,
+        database: Any,
+        *,
+        old_module_prefix: str,
+        new_module_prefix: str,
+        old_name: str,
+        new_name: str,
+        conflict_old_name: str = "",
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        def _renamed_handler_full_name(handler_full_name: str) -> str | None:
+            if not handler_full_name.startswith(old_module_prefix):
+                return None
+            suffix = handler_full_name[len(old_module_prefix) :]
+            if not suffix.startswith((".", "_")):
+                return None
+            return f"{new_module_prefix}{suffix}"
+
+        def _renamed_module_path(module_path: str) -> str | None:
+            if not PluginCatalog.is_plugin_module_path(module_path, old_module_prefix):
+                return None
+            return f"{new_module_prefix}{module_path[len(old_module_prefix) :]}"
+
+        get_configs = getattr(database, "get_command_configs", None)
+        if callable(get_configs):
+            try:
+                configs = get_configs()
+                if inspect.isawaitable(configs):
+                    configs = await configs
+            except Exception:
+                logger.warning("读取插件命令配置失败，跳过改名迁移", exc_info=True)
+                configs = []
+            if isinstance(configs, list):
+                snapshots_by_handler = {
+                    getattr(config, "handler_full_name", ""): config
+                    for config in configs
+                }
+                for config in configs:
+                    handler_full_name = getattr(config, "handler_full_name", "")
+                    module_path = getattr(config, "module_path", "")
+                    renamed_module_path = _renamed_module_path(module_path)
+                    new_handler_full_name = _renamed_handler_full_name(
+                        handler_full_name
+                    )
+                    if renamed_module_path is None or new_handler_full_name is None:
+                        continue
+                    snapshot = _command_config_snapshot(config)
+                    destination = (
+                        snapshots_by_handler.get(new_handler_full_name)
+                        if new_handler_full_name != handler_full_name
+                        else None
+                    )
+                    destination_snapshot = (
+                        _command_config_snapshot(destination)
+                        if destination is not None
+                        else None
+                    )
+                    deleted_destination = False
+                    try:
+                        if (
+                            destination_snapshot is not None
+                            and new_handler_full_name != handler_full_name
+                        ):
+                            # upsert_command_config preserves existing values
+                            # when an argument is None, so remove the
+                            # destination row before migrating the old one to
+                            # keep its null overrides instead of stale fields.
+                            await database.delete_command_config(new_handler_full_name)
+                            deleted_destination = True
+                        await database.upsert_command_config(
+                            handler_full_name=new_handler_full_name,
+                            previous_handler_full_name=handler_full_name,
+                            plugin_name=new_name,
+                            module_path=renamed_module_path,
+                            original_command=config.original_command,
+                            command_id=_renamed_command_id(
+                                config.command_id,
+                                old_name,
+                                new_name,
+                            ),
+                            resolved_command=config.resolved_command,
+                            enabled=config.enabled,
+                            conflict_key=config.conflict_key,
+                            resolution_strategy=config.resolution_strategy,
+                            note=config.note,
+                            extra_data=config.extra_data,
+                            auto_managed=config.auto_managed,
+                        )
+                    except Exception:
+                        if deleted_destination and destination_snapshot is not None:
+                            try:
+                                await database.upsert_command_config(
+                                    **destination_snapshot
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "还原被替换的命令配置 %s 失败",
+                                    new_handler_full_name,
+                                    exc_info=True,
+                                )
+                        logger.warning(
+                            "迁移插件命令配置 %s 失败",
+                            handler_full_name,
+                            exc_info=True,
+                        )
+                        continue
+                    undo_actions.append(
+                        _command_config_undo(
+                            database,
+                            new_handler_full_name,
+                            snapshot,
+                            destination_snapshot,
+                        )
+                    )
+                    if new_handler_full_name != handler_full_name:
+                        try:
+                            await database.delete_command_config(handler_full_name)
+                        except Exception:
+                            logger.warning(
+                                "迁移插件命令配置 %s 删除旧记录失败",
+                                handler_full_name,
+                                exc_info=True,
+                            )
+                            continue
+
+        await self._migrate_renamed_command_conflicts(
+            database,
+            old_module_prefix=old_module_prefix,
+            new_module_prefix=new_module_prefix,
+            old_name=old_name,
+            new_name=new_name,
+            conflict_old_name=conflict_old_name,
+            undo_actions=undo_actions,
+        )
+
+    async def _migrate_renamed_command_conflicts(
+        self,
+        database: Any,
+        *,
+        old_module_prefix: str,
+        new_module_prefix: str,
+        old_name: str,
+        new_name: str,
+        conflict_old_name: str = "",
+        undo_actions: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        def _renamed_handler_full_name(handler_full_name: str) -> str | None:
+            if not handler_full_name.startswith(old_module_prefix):
+                return None
+            suffix = handler_full_name[len(old_module_prefix) :]
+            if not suffix.startswith((".", "_")):
+                return None
+            return f"{new_module_prefix}{suffix}"
+
+        list_conflicts = getattr(database, "list_command_conflicts", None)
+        update_conflict = getattr(database, "update_command_conflict", None)
+        delete_conflicts = getattr(database, "delete_command_conflicts", None)
+        if callable(list_conflicts) and callable(update_conflict):
+            try:
+                conflicts = list_conflicts()
+                if inspect.isawaitable(conflicts):
+                    conflicts = await conflicts
+            except Exception:
+                logger.warning("读取插件指令冲突失败，跳过改名迁移", exc_info=True)
+                conflicts = []
+            if isinstance(conflicts, list):
+                destination_snapshots_by_id = {}
+
+                async def _restore_destination_conflicts() -> None:
+                    for destination_snapshot in destination_snapshots_by_id.values():
+                        try:
+                            await _command_conflict_restore_undo(
+                                database,
+                                destination_snapshot,
+                            )()
+                        except Exception:
+                            logger.warning(
+                                "还原被替换的指令冲突 %s 失败",
+                                destination_snapshot.get("command_id", ""),
+                                exc_info=True,
+                            )
+
+                old_root = old_module_prefix.rsplit(".", 1)[-1]
+                legacy_plugin_names = {
+                    name.casefold()
+                    for name in (conflict_old_name, old_name, old_root)
+                    if name
+                }
+                conflict_snapshots = [
+                    (conflict, _command_conflict_snapshot(conflict))
+                    for conflict in conflicts
+                ]
+                for conflict, snapshot in conflict_snapshots:
+                    handler_full_name = snapshot["handler_full_name"]
+                    new_handler_full_name = _renamed_handler_full_name(
+                        handler_full_name
+                    )
+                    conflict_id = snapshot["id"]
+                    conflict_plugin = snapshot["plugin_name"]
+                    if (
+                        conflict_plugin
+                        and conflict_plugin.casefold() not in legacy_plugin_names
+                    ):
+                        continue
+                    if new_handler_full_name is None or conflict_id is None:
+                        continue
+                    new_command_id = _renamed_command_id(
+                        snapshot["command_id"],
+                        old_name,
+                        new_name,
+                    )
+                    destination_snapshots = (
+                        [
+                            other_snapshot
+                            for other, other_snapshot in conflict_snapshots
+                            if other is not conflict
+                            and other_snapshot["id"] is not None
+                            and other_snapshot["config_id"] == snapshot["config_id"]
+                            and other_snapshot["conflict_key"]
+                            == snapshot["conflict_key"]
+                            and other_snapshot["command_id"] == new_command_id
+                        ]
+                        if new_command_id != snapshot["command_id"]
+                        else []
+                    )
+                    if destination_snapshots and not callable(delete_conflicts):
+                        logger.warning(
+                            "无法清理重名的指令冲突 %s，跳过改名迁移",
+                            new_command_id,
+                        )
+                        continue
+                    destination_snapshots_by_id = {
+                        item["id"]: item for item in destination_snapshots
+                    }
+                    deleted_destination = False
+                    if destination_snapshots and callable(delete_conflicts):
+                        try:
+                            deleted = delete_conflicts(
+                                [
+                                    item["id"]
+                                    for item in destination_snapshots
+                                    if item["id"] is not None
+                                ]
+                            )
+                            if inspect.isawaitable(deleted):
+                                await deleted
+                            deleted_destination = True
+                        except Exception:
+                            logger.warning(
+                                "清理重名的指令冲突 %s 失败",
+                                new_command_id,
+                                exc_info=True,
+                            )
+                            continue
+                    try:
+                        updated = update_conflict(
+                            conflict_id,
+                            handler_full_name=new_handler_full_name,
+                            plugin_name=new_name,
+                            command_id=new_command_id,
+                        )
+                        if inspect.isawaitable(updated):
+                            updated = await updated
+                        if updated is None:
+                            if deleted_destination:
+                                await _restore_destination_conflicts()
+                            continue
+                    except Exception:
+                        if deleted_destination:
+                            await _restore_destination_conflicts()
+                        logger.warning(
+                            "迁移插件指令冲突 %s 失败",
+                            handler_full_name,
+                            exc_info=True,
+                        )
+                        continue
+                    for destination_snapshot in destination_snapshots:
+                        undo_actions.append(
+                            _command_conflict_restore_undo(
+                                database,
+                                destination_snapshot,
+                            )
+                        )
+                    undo_actions.append(_command_conflict_undo(database, snapshot))
 
     async def uninstall_plugin(
         self,

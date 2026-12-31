@@ -1,7 +1,7 @@
 {
   "source": "https://github.com/semgrep/semgrep",
-  "cli_version": "1.157.0",
-  "container_image": "docker.io/semgrep/semgrep:1.182.0",
+  "cli_version": "1.190.0",
+  "container_image": "docker.io/semgrep/semgrep:1.190.0",
   "license": "LGPL-2.1",
   "purpose": "checkout-only wrapper around the Semgrep OSS CLI; not a copy of the upstream source tree",
   "local_patches": [

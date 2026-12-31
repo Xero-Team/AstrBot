@@ -16,6 +16,7 @@ from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import ActionPermissionFilter
 from astrbot.core.star.star_handler import HandlerRegistry, StarHandlerMetadata
 from astrbot.core.utils.shared_preferences import SharedPreferences
+from astrbot.core.utils.string_utils import to_halfwidth
 
 
 @dataclass
@@ -348,8 +349,8 @@ async def list_command_conflicts(
     conflict_groups = _group_conflicts(descriptors)
     stored = await db.list_command_conflicts(config_id=config_id)
     stored_status = {
-        (row.conflict_key, row.command_id): row.status
-        for row in stored
+        (_canonical_command_path(row.conflict_key or ""), row.command_id): row.status
+        for row in sorted(stored, key=_conflict_row_order)
         if row.command_id
     }
     details = [
@@ -388,7 +389,7 @@ async def takeover_command(
     descriptor = _build_descriptor_by_command_id(handler_registry, command_id)
     if not descriptor:
         raise ValueError("指定的处理函数不存在或不是指令。")
-    public_path = (descriptor.effective_command or "").strip()
+    public_path = _canonical_command_path(descriptor.effective_command or "")
     if not public_path:
         raise ValueError("指令没有可接管的对外路径。")
 
@@ -400,7 +401,7 @@ async def takeover_command(
         for item in descriptors
         if item.enabled
         and item.plugin_activated
-        and (item.effective_command or "").strip() == public_path
+        and _canonical_command_path(item.effective_command or "") == public_path
     ]
     if descriptor.command_id not in {item.command_id for item in claimants}:
         claimants.append(descriptor)
@@ -409,6 +410,7 @@ async def takeover_command(
     ):
         raise ValueError("该对外路径没有需要接管的冲突。")
 
+    claimant_ids = {item.command_id for item in claimants}
     for item in claimants:
         status = "takeover" if item.command_id == descriptor.command_id else "pending"
         await db.upsert_command_conflict(
@@ -421,7 +423,25 @@ async def takeover_command(
             resolution="takeover" if status == "takeover" else None,
             auto_generated=False,
         )
+    stale_ids = [
+        row.id
+        for row in await db.list_command_conflicts(config_id=config_id)
+        if row.id is not None
+        and _canonical_command_path(row.conflict_key or "") == public_path
+        and (
+            (row.conflict_key or "") != public_path
+            or row.command_id not in claimant_ids
+        )
+    ]
+    if stale_ids:
+        await db.delete_command_conflicts(stale_ids)
     return descriptor
+
+
+def _conflict_row_order(row: Any) -> tuple[Any, int]:
+    """Return a deterministic recency sort key for stored conflict rows."""
+    updated = getattr(row, "updated_at", None) or getattr(row, "created_at", None)
+    return (updated, getattr(row, "id", 0) or 0)
 
 
 async def load_path_winners(
@@ -431,8 +451,8 @@ async def load_path_winners(
     """Return takeover winners for one configuration profile."""
     records = await db.list_command_conflicts(status="takeover", config_id=config_id)
     winners: dict[tuple[str, ...], str] = {}
-    for record in records:
-        path = tuple((record.conflict_key or "").split())
+    for record in sorted(records, key=_conflict_row_order):
+        path = tuple(_canonical_command_path(record.conflict_key or "").split())
         if path and record.handler_full_name:
             winners[path] = record.handler_full_name
     return winners
@@ -448,10 +468,10 @@ async def apply_path_winners(
     if lister is None:
         return
     known = set(config_ids or ())
-    stored = await lister(status="takeover")
+    stored = sorted(await lister(status="takeover"), key=_conflict_row_order)
     by_config: dict[str, dict[tuple[str, ...], str]] = defaultdict(dict)
     for record in stored:
-        path = tuple((record.conflict_key or "").split())
+        path = tuple(_canonical_command_path(record.conflict_key or "").split())
         if path and record.handler_full_name:
             by_config[record.config_id][path] = record.handler_full_name
             known.add(record.config_id)
@@ -756,6 +776,11 @@ def _find_parent_group_handler(
     return ""
 
 
+def _canonical_command_path(path: str) -> str:
+    """Return a halfwidth public command path for conflict comparisons."""
+    return " ".join(to_halfwidth(part) for part in path.split())
+
+
 def _compose_command(parent_signature: str, fragment: str | None) -> str:
     fragment = (fragment or "").strip()
     parent_signature = parent_signature.strip()
@@ -891,7 +916,7 @@ async def _persist_pending_conflicts(
         return
     existing = await lister(config_id=config_id)
     protected = {
-        (row.conflict_key, row.command_id)
+        (_canonical_command_path(row.conflict_key or ""), row.command_id)
         for row in existing
         if row.status in {"takeover", "renamed"}
     }
@@ -924,12 +949,12 @@ def _group_conflicts(
 
 
 def _descriptor_public_paths(desc: CommandDescriptor) -> tuple[str, ...]:
-    """Return the effective command path and all effective alias paths."""
+    """Return the canonical effective command path and all effective alias paths."""
     paths: list[str] = []
     if desc.effective_command:
-        paths.append(desc.effective_command)
+        paths.append(_canonical_command_path(desc.effective_command))
     paths.extend(
-        _compose_command(desc.parent_signature, alias)
+        _canonical_command_path(_compose_command(desc.parent_signature, alias))
         for alias in desc.aliases
         if alias.strip()
     )
@@ -970,7 +995,7 @@ def _is_command_in_use(
     *,
     plugin_names: set[str] | None = None,
 ) -> bool:
-    candidate = candidate_full_command.strip()
+    candidate = _canonical_command_path(candidate_full_command)
     for handler in handler_registry:
         if handler.handler_full_name == target_handler_full_name:
             continue
@@ -986,7 +1011,10 @@ def _is_command_in_use(
         filter_ref = _locate_primary_filter(handler)
         if not filter_ref:
             continue
-        names = {name.strip() for name in filter_ref.get_complete_command_names()}
+        names = {
+            _canonical_command_path(name)
+            for name in filter_ref.get_complete_command_names()
+        }
         if candidate in names:
             return True
     return False

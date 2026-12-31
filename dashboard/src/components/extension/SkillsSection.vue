@@ -195,6 +195,9 @@ interface SkillItem extends SkillItemData {
 
 const { tm } = useModuleI18n('features/extension');
 
+// Matches SKILL_BATCH_MAX_FILES in astrbot/dashboard/services/skills_service.py.
+const SKILL_UPLOAD_BATCH_LIMIT = 8;
+
 const skills = ref<SkillItem[]>([]);
 const skillSearch = ref('');
 const loading = ref(false);
@@ -558,38 +561,79 @@ async function uploadSkillBatch() {
     item.validationMessage = tm('skills.validationUploading');
   }
 
-  try {
-    const res = await skillApi.uploadBatch(
-      attemptedItems.map((item) => item.file),
-    );
-    applyUploadResults(attemptedItems, res.data.data);
+  let succeededCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
+  let chunkCount = 0;
+  let hadError = false;
+  let lastMessage = '';
 
-    const payload = asRecord(res.data.data);
-    const succeededCount = Array.isArray(payload?.succeeded)
-      ? payload.succeeded.length
-      : 0;
-    const failedCount = Array.isArray(payload?.failed)
-      ? payload.failed.length
-      : 0;
+  try {
+    // The server rejects batches larger than SKILL_UPLOAD_BATCH_LIMIT, so
+    // larger selections are uploaded in sequential chunks.
+    for (
+      let index = 0;
+      index < attemptedItems.length;
+      index += SKILL_UPLOAD_BATCH_LIMIT
+    ) {
+      const chunk = attemptedItems.slice(
+        index,
+        index + SKILL_UPLOAD_BATCH_LIMIT,
+      );
+      chunkCount += 1;
+      try {
+        const res = await skillApi.uploadBatch(chunk.map((item) => item.file));
+        applyUploadResults(chunk, res.data.data);
+
+        const payload = asRecord(res.data.data);
+        if (Array.isArray(payload?.succeeded)) {
+          succeededCount += payload.succeeded.length;
+        }
+        if (Array.isArray(payload?.failed)) {
+          failedCount += payload.failed.length;
+        }
+        if (Array.isArray(payload?.skipped)) {
+          skippedCount += payload.skipped.length;
+        }
+        if (res.data.status === 'error') hadError = true;
+        if (res.data.message) lastMessage = res.data.message;
+      } catch {
+        failedCount += chunk.length;
+        hadError = true;
+        for (const item of chunk) {
+          item.status = STATUS_ERROR;
+          item.validationMessage = tm('skills.validationUploadFailed');
+        }
+      }
+    }
 
     let responseColor: SnackbarColor = 'success';
-    if (res.data.status === 'error') {
+    if (hadError) {
       responseColor = 'error';
-    } else if (failedCount > 0) {
+    } else if (failedCount > 0 || (skippedCount > 0 && succeededCount === 0)) {
       responseColor = 'warning';
     }
 
-    showMessage(res.data.message || tm('skills.uploadSuccess'), responseColor);
+    let responseMessage: string;
+    if (chunkCount === 1 && lastMessage) {
+      responseMessage = lastMessage;
+    } else if (hadError) {
+      responseMessage = tm('skills.uploadFailed');
+    } else if (succeededCount > 0 && failedCount === 0 && skippedCount === 0) {
+      responseMessage = tm('skills.uploadSuccess');
+    } else {
+      responseMessage = tm('skills.uploadSummary', {
+        total: succeededCount + failedCount + skippedCount,
+        success: succeededCount,
+        failed: failedCount,
+        skipped: skippedCount,
+      });
+    }
+    showMessage(responseMessage, responseColor);
 
     if (succeededCount > 0) {
       await fetchSkills();
     }
-  } catch {
-    for (const item of attemptedItems) {
-      item.status = STATUS_ERROR;
-      item.validationMessage = tm('skills.validationUploadFailed');
-    }
-    showMessage(tm('skills.uploadFailed'), 'error');
   } finally {
     uploading.value = false;
   }

@@ -119,7 +119,7 @@ class WebChatMessageEvent(AstrMessageEvent):
             else:
                 final_data += result
 
-        await self._webchat_queue_manager.put_back_queue(
+        accepted = await self._webchat_queue_manager.put_back_queue(
             request_id,
             {
                 "type": "complete",
@@ -129,4 +129,9 @@ class WebChatMessageEvent(AstrMessageEvent):
                 "message_id": message_id,
             },
         )
-        return await self._record_streaming_send()
+        result = (
+            self._success_send_result(message_count=1)
+            if accepted
+            else self._skipped_send_result()
+        )
+        return await self._record_streaming_send(result)

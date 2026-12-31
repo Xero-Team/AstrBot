@@ -8,7 +8,8 @@ info:
     JSON objects because their schemas are provided at runtime by template
     endpoints.
     Developer API keys currently support these scopes only: bot, provider,
-    prompt, im, config, chat, kb, memory, data, file, plugin, mcp, and skill.
+    prompt, im, config, chat, kb, memory, data, file, plugin, mcp, skill, and
+    the read-only stats scope.
     The config scope also grants bot and provider access.
 x-astrbot-scope-definitions:
   bot:
@@ -51,6 +52,9 @@ x-astrbot-scope-definitions:
   skill:
     description: Manage skills.
     description_zh: 管理技能。
+  stats:
+    description: Read usage, runtime, and provider token statistics.
+    description_zh: 读取用量、运行状态与提供商 Token 统计。
 servers:
   - url: http://localhost:6185
     description: Local AstrBot server
@@ -4666,7 +4670,7 @@ paths:
         host CPU and memory, data-filesystem disk usage in bytes, and process uptime.
         Only requested sections are computed and returned; omitting sections returns all fields.
       operationId: getStats
-      x-astrbot-scope: system
+      x-astrbot-scope: stats
       x-astrbot-action: stats.read
       parameters:
         - name: offset_sec
@@ -4718,7 +4722,7 @@ paths:
       tags: [Stats]
       summary: Get provider token usage statistics
       operationId: getProviderTokenStats
-      x-astrbot-scope: system
+      x-astrbot-scope: stats
       parameters:
         - name: days
           in: query
@@ -6400,6 +6404,7 @@ components:
                 plugin,
                 mcp,
                 skill,
+                stats,
               ]
           example:
             [
@@ -6818,6 +6823,11 @@ components:
     ChatMessageRegenerateRequest:
       type: object
       properties:
+        request_id:
+          type: string
+          maxLength: 128
+          pattern: '^[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}$'
+          description: Client-chosen request identifier for the regenerated chat run so an interrupted stream can resume by run id. Must be a URL-safe token because it becomes the run id path segment.
         locale:
           type: string
           description: UI locale for built-in LLM error messages. Omitted or unsupported locales fall back to zh-CN.

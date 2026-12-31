@@ -89,6 +89,9 @@ DEFAULT_CONFIG = {
         "tool_history_policy": {
             "mode": "full",
             "placeholder": "[Stale tool result omitted, call the tool again if needed]",
+            "compress_old_turns": False,
+            "keep_recent_turns": 3,
+            "compress_batch_size": 5,
         },
         "quoted_message_parser": {
             "max_component_chain_depth": 4,
@@ -209,6 +212,7 @@ DEFAULT_CONFIG = {
         "host": "127.0.0.1",
         "port": 6185,
         "disable_access_log": True,
+        "max_content_length_mb": 512,
         "trust_proxy_headers": False,
         "chatui_multi_model": {
             "enable": False,
@@ -265,6 +269,7 @@ DEFAULT_CONFIG = {
         "unlisted_sessions": "allow",
         "unlisted_senders": "allow",
     },
+    "permission_rules": [],
     "inbound_coalesce": {
         "enable": False,
         "private": True,

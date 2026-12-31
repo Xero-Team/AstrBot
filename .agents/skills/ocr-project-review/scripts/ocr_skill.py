@@ -357,6 +357,13 @@ def ocr_config_set(ocr: str, key: str, value: str, secret: str) -> None:
         fail(f"ocr config set {key} failed")
 
 
+def ocr_config_path() -> Path:
+    override = os.environ.get("OCR_HOME", "").strip()
+    if override:
+        return Path(override) / "config.json"
+    return Path.home() / ".opencodereview" / "config.json"
+
+
 def configure_provider(settings: dict[str, Any], ocr: str, env_path: Path) -> None:
     provider = settings["provider"]
     prefix = f"custom_providers.{provider}"
@@ -373,7 +380,7 @@ def configure_provider(settings: dict[str, Any], ocr: str, env_path: Path) -> No
     )
     ocr_config_set(ocr, "language", settings["language"], settings["key"])
     ocr_config_set(ocr, "effort", settings["effort"], settings["key"])
-    config_path = Path.home() / ".opencodereview" / "config.json"
+    config_path = ocr_config_path()
     try:
         config_path.chmod(0o600)
     except OSError:
@@ -485,10 +492,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"  provider: {settings['provider']}")
         print(f"  api key: {'set' if settings['key'] else 'missing'}")
 
-    config_path = Path.home() / ".opencodereview" / "config.json"
+    config_path = ocr_config_path()
     print(
         f"ocr config: {config_path} ({'present' if config_path.exists() else 'missing'})"
     )
+    if (
+        os.environ.get("OCR_HOME", "").strip()
+        and not ocr_config_path().parent.is_absolute()
+    ):
+        problems.append("OCR_HOME must be an absolute path")
     repo = repo_root(args.repo)
     print(f"repo: {repo}")
     project_rule = repo / ".opencodereview" / "rule.json"

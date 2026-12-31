@@ -13,18 +13,33 @@ const skillRoot = path.resolve(
 const repoRoot = path.resolve(skillRoot, '../../..');
 const cli = path.join(skillRoot, 'bin/archify.mjs');
 const examplesDir = path.join(skillRoot, 'examples');
-const typePattern =
-  /\.(architecture|workflow|sequence|dataflow|lifecycle)\.json$/;
+const nativeTypes = [
+  'architecture',
+  'workflow',
+  'sequence',
+  'dataflow',
+  'lifecycle',
+  'erd',
+  'tree',
+  'class',
+  'timeline',
+  'waterfall',
+];
+const typePattern = new RegExp(`\\.(${nativeTypes.join('|')})\\.json$`);
+const env = { ...process.env, ARCHIFY_UPDATE_CHECK_DISABLED: '1' };
 
 function run(args) {
   const result = spawnSync(process.execPath, [cli, ...args], {
     cwd: repoRoot,
+    env,
     encoding: 'utf8',
     timeout: 10 * 60 * 1000,
     maxBuffer: 32 * 1024 * 1024,
   });
   if (result.error) {
-    process.stderr.write(`archify ${args.join(' ')} failed: ${result.error.message}\n`);
+    process.stderr.write(
+      `archify ${args.join(' ')} failed: ${result.error.message}\n`,
+    );
     process.exit(1);
   }
   if (result.status !== 0) {
@@ -41,7 +56,7 @@ const files = fs
   .filter((name) => typePattern.test(name))
   .sort();
 if (files.length === 0) {
-  process.stderr.write('no Archify example JSON found\n');
+  process.stderr.write('no Archify native example JSON found\n');
   process.exit(1);
 }
 
@@ -60,10 +75,10 @@ for (const name of files) {
   process.stdout.write(`ok ${name} (${checks.length} checks)\n`);
 }
 
-// Semantic identity and references are enforced by the shared loader, not by
-// JSON Schema, so the positive examples above cannot prove those failure paths
-// stay closed. Derive negative cases from a known-good example and assert the
-// diagnostic code the loader is expected to emit.
+// Semantic identity and references are enforced by the renderer loaders, not
+// by JSON Schema, so the positive examples above cannot prove those failure
+// paths stay closed. Derive negative cases from a known-good example and
+// assert the diagnostic code the loader is expected to emit.
 const negativeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-negative-'));
 
 function expectRejected(type, diagram, expectedCode, label) {
@@ -74,6 +89,7 @@ function expectRejected(type, diagram, expectedCode, label) {
     [cli, 'validate', type, input, '--quality', 'showcase', '--json'],
     {
       cwd: repoRoot,
+      env,
       encoding: 'utf8',
       timeout: 10 * 60 * 1000,
       maxBuffer: 32 * 1024 * 1024,
@@ -118,8 +134,8 @@ duplicateId.components.push({
 expectRejected(
   'architecture',
   duplicateId,
-  'semantic/duplicate-id',
-  'duplicate-semantic-id',
+  'layout/constraint',
+  'duplicate-component-id',
 );
 
 const danglingConnection = structuredClone(baseExample);
@@ -127,7 +143,7 @@ danglingConnection.connections[0].to = 'missing-component';
 expectRejected(
   'architecture',
   danglingConnection,
-  'semantic/unknown-reference',
+  'architecture/unknown-endpoint',
   'unknown-connection-reference',
 );
 
@@ -139,7 +155,7 @@ danglingBoundary.boundaries[0].wraps = [
 expectRejected(
   'architecture',
   danglingBoundary,
-  'semantic/unknown-reference',
+  'architecture/unknown-boundary-member',
   'unknown-boundary-reference',
 );
 

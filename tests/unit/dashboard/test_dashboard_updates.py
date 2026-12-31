@@ -7,6 +7,10 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from astrbot.dashboard.services.skills_service import (
+    SKILL_BATCH_MAX_FILES,
+    SKILL_UPLOAD_MAX_BYTES,
+)
 from tests.unit.dashboard.dashboard_lifecycle_support import *  # noqa: F403
 
 
@@ -104,6 +108,42 @@ async def test_batch_upload_skills_returns_error_when_all_files_invalid(
 
 
 @pytest.mark.asyncio
+async def test_batch_upload_skills_rejects_batches_over_file_limit(
+    app: FastAPI,
+    authenticated_header: dict,
+):
+    test_client = DashboardTestClient(app)
+    boundary = "----AstrBotBatchLimitBoundary"
+    body = (
+        b"".join(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="files"; filename="skill_{index}.zip"\r\n'
+                "Content-Type: application/zip\r\n\r\n"
+            ).encode()
+            + b"fake-zip\r\n"
+            for index in range(SKILL_BATCH_MAX_FILES + 1)
+        )
+        + f"--{boundary}--\r\n".encode()
+    )
+    headers = dict(authenticated_header)
+    headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+
+    response = await test_client.post(
+        "/api/v1/skills/batch",
+        headers=headers,
+        data=body,
+    )
+
+    assert response.status_code == 200
+    data = await response.get_json()
+    assert data["status"] == "error"
+    assert data["message"] == (
+        f"At most {SKILL_BATCH_MAX_FILES} skill archives can be uploaded in one batch"
+    )
+
+
+@pytest.mark.asyncio
 async def test_batch_upload_skills_accepts_zip_files(
     app: FastAPI,
     authenticated_header: dict,
@@ -150,6 +190,40 @@ async def test_batch_upload_skills_accepts_zip_files(
         {"filename": "demo_skill.zip", "name": "demo_skill"}
     ]
     assert data["data"]["failed"] == []
+
+
+@pytest.mark.asyncio
+async def test_upload_skill_rejects_archive_over_limit(
+    app: FastAPI,
+    authenticated_header: dict,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    monkeypatch,
+    tmp_path,
+):
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.skills_service.get_astrbot_temp_path",
+        lambda: str(temp_dir),
+    )
+    test_client = DashboardTestClient(app)
+
+    response = await test_client.post(
+        "/api/v1/skills",
+        headers=authenticated_header,
+        files={
+            "file": FileStorage(
+                stream=io.BytesIO(b"a" * (SKILL_UPLOAD_MAX_BYTES + 1)),
+                filename="too_large.zip",
+                content_type="application/zip",
+            ),
+        },
+    )
+
+    assert response.status_code == 200
+    data = await response.get_json()
+    assert data["status"] == "error"
+    assert "512 KiB" in data["message"]
 
 
 @pytest.mark.asyncio

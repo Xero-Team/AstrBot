@@ -3,12 +3,18 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from astrbot.core.utils.string_utils import to_halfwidth
+
 from .models import (
     CommandResolution,
     CommandResolutionKind,
     SourceSpan,
 )
-from .registrations import CommandCatalogRegistration, CommandGroupRegistration
+from .registrations import (
+    CommandCatalogRegistration,
+    CommandGroupRegistration,
+    normalize_command_path,
+)
 from .schema import CommandSchema
 
 
@@ -37,8 +43,11 @@ class CommandCatalog:
         max_depth = 1
         for registration in commands:
             seen_paths: set[tuple[str, ...]] = set()
-            for path in registration.paths:
-                if not path or path in seen_paths:
+            for raw_path in registration.paths:
+                if not raw_path:
+                    continue
+                path = normalize_command_path(raw_path)
+                if path in seen_paths:
                     continue
                 seen_paths.add(path)
                 max_depth = max(max_depth, len(path))
@@ -52,11 +61,13 @@ class CommandCatalog:
                     )
                 )
         for registration in groups:
-            for path in dict.fromkeys(registration.paths):
-                if path:
-                    group_paths.add(path)
-                    group_owners.setdefault(path, registration.handler_id)
-                    max_depth = max(max_depth, len(path))
+            for raw_path in registration.paths:
+                if not raw_path:
+                    continue
+                path = normalize_command_path(raw_path)
+                group_paths.add(path)
+                group_owners.setdefault(path, registration.handler_id)
+                max_depth = max(max_depth, len(path))
         self._commands: Mapping[tuple[str, ...], tuple[CommandCatalogEntry, ...]] = (
             MappingProxyType(
                 {path: tuple(entries) for path, entries in command_map.items()}
@@ -157,7 +168,7 @@ class CommandCatalog:
             start = index
             while index < len(source) and source[index] not in " \t\r\n":
                 index += 1
-            tokens.append((source[start:index], start, index))
+            tokens.append((to_halfwidth(source[start:index]), start, index))
             if index < len(source) and source[index] in "\r\n":
                 break
         return tokens

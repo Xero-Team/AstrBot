@@ -192,6 +192,8 @@ vi.mock('@/composables/useMessages', () => ({
     continueEditedMessage: vi.fn(),
     regenerateMessage: testState.regenerateMessageMock,
     stopSession: vi.fn(),
+    cleanupConnections: vi.fn(),
+    resumeSessionRun: vi.fn(),
   }),
 }));
 

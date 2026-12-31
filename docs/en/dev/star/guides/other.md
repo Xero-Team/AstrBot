@@ -49,6 +49,46 @@ the immutable `TelegramCallbackEvent` from
 automatically, and are checked against their originating bot, chat, message,
 and optional actor policy.
 
+## Platform-native interaction callbacks
+
+Platform-native interaction callbacks (buttons, components, postbacks, card
+actions) declare their identity through the shared event base interface and are
+filtered with `@filter.callback`. They never enter ordinary message routing and
+never trigger LLM calls or typing/loading acknowledgements:
+
+- `event.is_callback_event()`: whether this event is a native callback.
+- `event.get_callback_data()`: the normalized callback payload, or `None` for
+  non-callback events.
+
+```python
+@filter.callback("confirm")
+async def on_confirm(self, event: AstrMessageEvent):
+    ...
+```
+
+Adapters override these two methods. Omitting `value` matches any callback
+payload. `WakingCheckStage` routes callback events as `passthrough`, activates
+only handlers carrying `CallbackFilter`, and sets `wake_reasons` to include
+`callback`. Telegram's `@filter.telegram_callback` is equivalent to
+`@filter.callback` restricted to the `telegram` platform.
+
+## Platform notification events
+
+Platform notification events (for example Lark message recall, reactions,
+read receipts, chat membership changes, and card callbacks) are passthrough
+events: they never run commands or LLM turns and are not persisted to group
+message history. Ordinary message handlers do not receive them; plugins must
+opt in explicitly:
+
+```python
+@filter.platform_notice("im.message.recalled_v1")
+async def on_recalled(self, event: AstrMessageEvent):
+    ...
+```
+
+Omitting the argument matches every platform notification event. Read the
+platform event type with `event.get_extra("lark_event_type")`.
+
 ## Call QQ protocol APIs
 
 Do not depend on `event.bot`, `event.client`, or a platform SDK client from plugin code.

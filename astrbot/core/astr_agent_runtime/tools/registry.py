@@ -18,6 +18,7 @@ BUILTIN_TOOL_MODULES = (
     "astrbot.core.astr_agent_runtime.tools.knowledge_base_tools",
     "astrbot.core.astr_agent_runtime.tools.message_tools",
     "astrbot.core.tools.skill_tools",
+    "astrbot.core.tools.tool_tasks",
     "astrbot.core.astr_agent_runtime.tools.web_search_tools",
     "astrbot.core.tools.web_search_router",
     "astrbot.core.tools.work_tools",

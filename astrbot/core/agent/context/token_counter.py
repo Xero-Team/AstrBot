@@ -1,5 +1,6 @@
 import json
 import re
+from typing import Any
 
 from ..message import AudioURLPart, ImageURLPart, Message, TextPart, ThinkPart
 
@@ -57,6 +58,34 @@ class EstimateTokenCounter:
                     )
                     total += self._estimate_tokens(tc_str)
 
+        return total
+
+    def estimate_tool_schema_tokens(self, tools: Any) -> int:
+        """Estimate fixed context tokens for tool schema definitions.
+
+        Args:
+            tools: Iterable of tool definitions with ``name``, ``description``,
+                and ``parameters`` attributes, or ``None``.
+
+        Returns:
+            Estimated token count for serialized tool definitions.
+        """
+        if not tools:
+            return 0
+        total = 0
+        for tool in sorted(tools, key=lambda item: getattr(item, "name", "")):
+            payload = {
+                "name": getattr(tool, "name", ""),
+                "description": getattr(tool, "description", ""),
+                "parameters": getattr(tool, "parameters", None),
+            }
+            encoded = json.dumps(
+                payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                default=str,
+            )
+            total += self._estimate_tokens(encoded)
         return total
 
     def _estimate_tokens(self, text: str) -> int:

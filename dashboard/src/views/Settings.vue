@@ -667,7 +667,8 @@ type ApiKeyScope =
   | 'file'
   | 'plugin'
   | 'mcp'
-  | 'skill';
+  | 'skill'
+  | 'stats';
 
 type ApiKeyExpiry = number | 'permanent';
 
@@ -878,6 +879,7 @@ const availableScopes: { value: ApiKeyScope; label: string }[] = [
   { value: 'plugin', label: 'plugin' },
   { value: 'mcp', label: 'mcp' },
   { value: 'skill', label: 'skill' },
+  { value: 'stats', label: 'stats' },
 ];
 
 const settingsNavItems = computed(() => [
@@ -1009,6 +1011,7 @@ const systemConfigGroups = computed<SystemConfigGroup[]>(() => {
     createGroup('network', ['http_proxy', 'no_proxy', 'pip_install_arg']),
     createGroup('webuiSecurity', [
       'dashboard.trust_proxy_headers',
+      'dashboard.max_content_length_mb',
       'dashboard.ssl.enable',
       'dashboard.ssl.cert_file',
       'dashboard.ssl.key_file',

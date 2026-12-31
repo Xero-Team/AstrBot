@@ -194,7 +194,11 @@ class RespondStage(Stage):
         *,
         chain: MessageChain | None = None,
     ) -> None:
-        if result is None or getattr(result, "success", True):
+        if (
+            result is None
+            or getattr(result, "success", True)
+            or getattr(result, "status", None) == "skipped"
+        ):
             return
         logger.error(
             "发送消息链失败: target=%s chain=%s error=%s",

@@ -49,12 +49,13 @@ When creating an API Key, you can configure `scopes`. Each scope controls the ra
 | `plugin`   | Manage plugins, plugin configuration, sources, and marketplace data          | `GET /api/v1/plugins`, `GET/PUT /api/v1/plugins/{plugin_id}/config`, `POST /api/v1/plugins/install/url`                         |
 | `mcp`      | Manage MCP server configuration and provider sync                            | `GET/POST /api/v1/mcp/servers`, `PATCH /api/v1/mcp/servers/{server_name}/enabled`, `POST /api/v1/mcp/providers/modelscope/sync` |
 | `skill`    | Manage Skills, archives, and files                                           | `GET/POST /api/v1/skills`, `POST /api/v1/skills/batch`, `PUT /api/v1/skills/{skill_name}/files/{file_path}`                     |
+| `stats`    | Read usage, runtime, and provider token statistics (read-only)               | `GET /api/v1/stats`, `GET /api/v1/stats/provider-tokens`                                                                        |
 
 If the API Key does not include the required scope for the target endpoint, the request will return `403 Insufficient API key scope`.
 
 `config` is a broad management scope. When an API key is created with `config`, AstrBot grants the key `config`, `bot`, and `provider` access together. The WebUI mirrors this dependency: selecting `config` selects `bot` and `provider`; deselecting `bot` or `provider` removes `config`. Configuration responses redact Dashboard credentials. API keys cannot modify `dashboard` settings: a `PUT` to `system-config` or `config-profiles` that changes any `dashboard` field returns `403`, while unchanged or redacted dashboard values keep the stored server state.
 
-Developer API keys support the 13 baseline scopes. Use the singular `skill` scope for `/api/v1/skills/*` endpoints.
+Developer API keys support the 13 baseline scopes plus the read-only `stats` scope, which only allows `GET` and `HEAD`. Use the singular `skill` scope for `/api/v1/skills/*` endpoints.
 
 Keys stored before explicit scopes used `NULL` to mean the fixed baseline scope set. It is not a wildcard and does not gain sensitive scopes. Runtime authorization uses explicit capabilities only and does not expand `*` or `NULL` onto new high-risk actions. See [Architecture](/en/dev/architecture#unified-authorization).
 

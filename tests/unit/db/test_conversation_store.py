@@ -591,3 +591,118 @@ async def test_get_session_conversations_handles_missing_related_rows_and_pagina
         }
     ]
     assert missing == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_compression_snapshots_retain_newest_five_and_enforce_ownership(
+    temp_db: SQLiteDatabase,
+):
+    await temp_db.create_conversation(
+        user_id="webchat:FriendMessage:user-1",
+        platform_id="webchat",
+        cid="conv-snap",
+    )
+
+    saved = [
+        await temp_db.save_conversation_compression_snapshot(
+            conversation_id="conv-snap",
+            user_id="webchat:FriendMessage:user-1",
+            history=[{"role": "user", "content": f"turn {index}"}],
+            source="manual" if index % 2 == 0 else "night",
+        )
+        for index in range(7)
+    ]
+
+    snapshots = await temp_db.get_conversation_compression_snapshots(
+        conversation_id="conv-snap",
+        user_id="webchat:FriendMessage:user-1",
+    )
+    assert [snapshot.history[0]["content"] for snapshot in snapshots] == [
+        "turn 6",
+        "turn 5",
+        "turn 4",
+        "turn 3",
+        "turn 2",
+    ]
+    assert [snapshot.id for snapshot in snapshots] == [
+        saved[6].id,
+        saved[5].id,
+        saved[4].id,
+        saved[3].id,
+        saved[2].id,
+    ]
+    page = await temp_db.get_conversation_compression_snapshots(
+        conversation_id="conv-snap",
+        user_id="webchat:FriendMessage:user-1",
+        offset=1,
+        limit=2,
+    )
+    assert [snapshot.history[0]["content"] for snapshot in page] == ["turn 5", "turn 4"]
+
+    assert (
+        await temp_db.get_conversation_compression_snapshots(
+            conversation_id="conv-snap",
+            user_id="webchat:FriendMessage:user-2",
+        )
+        == []
+    )
+    with pytest.raises(ValueError):
+        await temp_db.save_conversation_compression_snapshot(
+            conversation_id="conv-snap",
+            user_id="webchat:FriendMessage:user-2",
+            history=[{"role": "user", "content": "stolen"}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_compression_snapshots_cascade_on_conversation_and_user_delete(
+    temp_db: SQLiteDatabase,
+):
+    await temp_db.create_conversation(
+        user_id="webchat:FriendMessage:user-1",
+        platform_id="webchat",
+        cid="conv-delete",
+    )
+    await temp_db.create_conversation(
+        user_id="webchat:FriendMessage:user-1",
+        platform_id="webchat",
+        cid="conv-user-delete",
+    )
+    await temp_db.create_conversation(
+        user_id="webchat:FriendMessage:user-2",
+        platform_id="webchat",
+        cid="conv-survivor",
+    )
+    for cid, umo in (
+        ("conv-delete", "webchat:FriendMessage:user-1"),
+        ("conv-user-delete", "webchat:FriendMessage:user-1"),
+        ("conv-survivor", "webchat:FriendMessage:user-2"),
+    ):
+        await temp_db.save_conversation_compression_snapshot(
+            conversation_id=cid,
+            user_id=umo,
+            history=[{"role": "user", "content": cid}],
+        )
+
+    await temp_db.delete_conversation("conv-delete")
+    await temp_db.delete_conversations_by_user_id("webchat:FriendMessage:user-1")
+
+    assert (
+        await temp_db.get_conversation_compression_snapshots(
+            conversation_id="conv-delete",
+            user_id="webchat:FriendMessage:user-1",
+        )
+        == []
+    )
+    assert (
+        await temp_db.get_conversation_compression_snapshots(
+            conversation_id="conv-user-delete",
+            user_id="webchat:FriendMessage:user-1",
+        )
+        == []
+    )
+    survivor = await temp_db.get_conversation_compression_snapshots(
+        conversation_id="conv-survivor",
+        user_id="webchat:FriendMessage:user-2",
+    )
+    assert len(survivor) == 1

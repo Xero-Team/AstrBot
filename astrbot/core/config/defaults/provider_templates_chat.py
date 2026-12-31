@@ -29,6 +29,7 @@ PROVIDER_TEMPLATES_CHAT = {
         "key": [],
         "api_base": "https://api.openai.com/v1",
         "timeout": 120,
+        "enable_prompt_cache_key": True,
         "proxy_mode": "inherit",
         "proxy_url": "",
         "custom_headers": {},

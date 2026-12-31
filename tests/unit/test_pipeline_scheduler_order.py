@@ -252,6 +252,123 @@ async def test_pipeline_continues_past_generator_without_yields():
     assert "after" in event.stage_trace
 
 
+class CloseRaisingStage(Stage):
+    def __init__(self, *, error: BaseException | None = None) -> None:
+        self.error = error if error is not None else RuntimeError("close failed")
+        self.finalized = False
+
+    async def initialize(self, ctx) -> None:
+        return None
+
+    async def process(self, event: PipelineEvent):
+        try:
+            yield
+        finally:
+            self.finalized = True
+            raise self.error
+
+
+class RaisingAfterYieldStage(Stage):
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+    async def initialize(self, ctx) -> None:
+        return None
+
+    async def process(self, event: PipelineEvent):
+        yield
+        raise self.error
+
+
+class ClosingBeforePropagatingStage(Stage):
+    """Stage whose generator closes while the downstream failure unwinds."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+        self.finalized = False
+
+    async def initialize(self, ctx) -> None:
+        return None
+
+    async def process(self, event: PipelineEvent):
+        try:
+            yield
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        finally:
+            self.finalized = True
+            raise self.error
+
+
+@pytest.mark.asyncio
+async def test_stage_close_error_does_not_mask_stage_exception():
+    scheduler = _scheduler(
+        [
+            ClosingBeforePropagatingStage(RuntimeError("close failed")),
+            RaisingAfterYieldStage(ValueError("stage failed")),
+        ]
+    )
+    event = PipelineEvent()
+
+    with pytest.raises(ValueError, match="stage failed"):
+        await scheduler._process_stages(event)
+
+    assert scheduler.stages[0].finalized is True
+
+
+@pytest.mark.asyncio
+async def test_stage_close_error_does_not_mask_cancellation():
+    scheduler = _scheduler(
+        [
+            ClosingBeforePropagatingStage(RuntimeError("close failed")),
+            RaisingAfterYieldStage(asyncio.CancelledError()),
+        ]
+    )
+    event = PipelineEvent()
+
+    with pytest.raises(asyncio.CancelledError):
+        await scheduler._process_stages(event)
+
+    assert scheduler.stages[0].finalized is True
+
+
+@pytest.mark.asyncio
+async def test_stage_close_error_propagates_without_active_exception():
+    scheduler = _scheduler([CloseRaisingStage()])
+    event = PipelineEvent()
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        await scheduler._process_stages(event)
+
+
+@pytest.mark.asyncio
+async def test_stage_close_error_propagates_when_called_from_outer_exception_handler():
+    scheduler = _scheduler([CloseRaisingStage()])
+    event = PipelineEvent()
+
+    with pytest.raises(RuntimeError, match="close failed"):
+        try:
+            raise ValueError("outer failure")
+        except ValueError:
+            await scheduler._process_stages(event)
+
+
+@pytest.mark.asyncio
+async def test_stage_close_cancelled_error_is_not_swallowed():
+    scheduler = _scheduler(
+        [
+            ClosingBeforePropagatingStage(asyncio.CancelledError()),
+            RaisingAfterYieldStage(ValueError("stage failed")),
+        ]
+    )
+    event = PipelineEvent()
+
+    with pytest.raises(asyncio.CancelledError):
+        await scheduler._process_stages(event)
+
+    assert scheduler.stages[0].finalized is True
+
+
 class FinalizingStage(Stage):
     async def initialize(self, ctx) -> None:
         return None

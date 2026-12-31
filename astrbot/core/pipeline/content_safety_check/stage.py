@@ -1,6 +1,7 @@
 from collections.abc import AsyncGenerator
 
 from astrbot import logger
+from astrbot.core.content_moderation import ContentModerator
 from astrbot.core.message.components import Reply
 from astrbot.core.message.message_event_result import MessageEventResult
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
@@ -8,6 +9,7 @@ from astrbot.core.utils.quoted_message.chain_parser import ReplyChainParser
 
 from ..context import PipelineContext
 from ..stage import Stage
+from ..turn_router import is_passthrough_notice_event
 from .strategies.strategy import StrategySelector
 
 
@@ -27,6 +29,8 @@ class ContentSafetyCheckStage(Stage):
         check_text: str | None = None,
     ) -> AsyncGenerator[None]:
         """检查内容安全"""
+        if is_passthrough_notice_event(event):
+            return
         if check_text is None:
             texts = [event.get_message_str()]
             reply_parser = ReplyChainParser()
@@ -40,8 +44,10 @@ class ContentSafetyCheckStage(Stage):
         else:
             texts = [check_text]
 
-        ok, info = await self.strategy_selector.check("\n".join(texts))
-        if not ok:
+        verdict = await ContentModerator(self.strategy_selector).check_text(
+            "\n".join(texts)
+        )
+        if verdict.blocked:
             should_notify = (
                 check_text is not None
                 or bool(event.get_extra("should_run_command"))
@@ -59,6 +65,6 @@ class ContentSafetyCheckStage(Stage):
             if should_notify:
                 await event.send(result)
             event.clear_result()
-            logger.info(f"内容安全检查不通过，原因：{info}")
+            logger.info(f"内容安全检查不通过，原因：{verdict.reason}")
             yield
             return

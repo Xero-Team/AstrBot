@@ -349,7 +349,7 @@ guest:<id>
 
 拒绝、高风险 allow、step-up 和绑定变更写脱敏审计。高风险 allow 在有界审计队列已满时 fail closed；绑定变更与 step-up 签发在同一业务事务中落库。
 
-API Key 只认显式 capability，运行时不再把 `*` 或 `NULL` scope 扩权。历史 `NULL` 按冻结的 `DEFAULT_API_KEY_SCOPES` 解释，但高风险动作对 API Key 一律拒绝。API Key 不能访问 `system` scope，也不能进入数据文件管理器。capability 写入由 `ApiKeyStore.upsert_capability()` 独占，作用域键在持久化前归一化为非空 sentinel。完整 Dashboard 授权契约在 `openspec/openapi-v1.yaml`；公开 `docs/public/openapi.json` 只包含 API Key 面向路径。授权表的当前状态与审计分离见[主 SQLite 库](#主-sqlite-库)。
+API Key 只认显式 capability，运行时不再把 `*` 或 `NULL` scope 扩权。历史 `NULL` 按冻结的 `DEFAULT_API_KEY_SCOPES` 解释，但高风险动作对 API Key 一律拒绝。API Key 不能访问 `system` scope，也不能进入数据文件管理器；只有显式授予的只读 `stats` scope 可以调用统计读取接口。capability 写入由 `ApiKeyStore.upsert_capability()` 独占，作用域键在持久化前归一化为非空 sentinel。完整 Dashboard 授权契约在 `openspec/openapi-v1.yaml`；公开 `docs/public/openapi.json` 只包含 API Key 面向路径。授权表的当前状态与审计分离见[主 SQLite 库](#主-sqlite-库)。
 
 平台成员事实只从入站载荷归一化：NapCat/aiocqhttp 使用群消息 `sender.role`；Discord 使用消息上的 `guild.owner_id` 与 `administrator`；Telegram 通过有界 300 秒缓存调用 `get_chat_member` 解析群消息发送者；Misskey 仅在房间 owner 匹配时映射。Lark、DingTalk、Kook、Slack、Mattermost、Satori 保持 `member`/`unknown`。QQ 官方、微信公众号、企业微信、个微、Line 和 WebChat 不从平台事实提升。
 

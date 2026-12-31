@@ -127,3 +127,55 @@ async def test_command_conflict_upsert_filter_and_delete(temp_db: SQLiteDatabase
     remaining = await temp_db.list_command_conflicts()
     assert remaining == []
     await temp_db.delete_command_conflicts([])
+
+
+@pytest.mark.asyncio
+async def test_command_conflict_update_by_id_preserves_other_profiles(
+    temp_db: SQLiteDatabase,
+):
+    first = await temp_db.upsert_command_conflict(
+        conflict_key="ping",
+        handler_full_name="data.plugins.OldName.main_ping",
+        plugin_name="OldName",
+        config_id="profile-a",
+        command_id="OldName:ping",
+        status="renamed",
+        resolution="manual_rename",
+        note="profile a",
+    )
+    second = await temp_db.upsert_command_conflict(
+        conflict_key="ping",
+        handler_full_name="data.plugins.OldName.main_ping",
+        plugin_name="OldName",
+        config_id="profile-b",
+        command_id="OldName:ping",
+        status="renamed",
+        resolution="manual_rename",
+        note="profile b",
+    )
+
+    updated = await temp_db.update_command_conflict(
+        first.id,
+        handler_full_name="data.plugins.oldname.main_ping",
+        plugin_name="oldname",
+        command_id="oldname:ping",
+    )
+
+    assert updated is not None
+    rows = {row.id: row for row in await temp_db.list_command_conflicts()}
+    assert rows[first.id].handler_full_name == "data.plugins.oldname.main_ping"
+    assert rows[first.id].plugin_name == "oldname"
+    assert rows[first.id].command_id == "oldname:ping"
+    assert rows[first.id].config_id == "profile-a"
+    assert rows[first.id].note == "profile a"
+    assert rows[second.id].handler_full_name == "data.plugins.OldName.main_ping"
+    assert rows[second.id].command_id == "OldName:ping"
+    assert (
+        await temp_db.update_command_conflict(
+            999999,
+            handler_full_name="data.plugins.oldname.main_ping",
+            plugin_name="oldname",
+            command_id="oldname:ping",
+        )
+        is None
+    )

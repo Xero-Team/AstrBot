@@ -284,6 +284,7 @@ export type CreateApiKeyRequest = {
     | 'plugin'
     | 'mcp'
     | 'skill'
+    | 'stats'
   >;
   expires_at?: string;
   expires_in_days?: number;
@@ -496,6 +497,10 @@ export type ChatMessagePatchRequest = {
 };
 
 export type ChatMessageRegenerateRequest = {
+  /**
+   * Client-chosen request identifier for the regenerated chat run so an interrupted stream can resume by run id. Must be a URL-safe token because it becomes the run id path segment.
+   */
+  request_id?: string;
   /**
    * UI locale for built-in LLM error messages. Omitted or unsupported locales fall back to zh-CN.
    */
@@ -1294,6 +1299,10 @@ export type ChatRequestWritable = {
 };
 
 export type ChatMessageRegenerateRequestWritable = {
+  /**
+   * Client-chosen request identifier for the regenerated chat run so an interrupted stream can resume by run id. Must be a URL-safe token because it becomes the run id path segment.
+   */
+  request_id?: string;
   /**
    * UI locale for built-in LLM error messages. Omitted or unsupported locales fall back to zh-CN.
    */

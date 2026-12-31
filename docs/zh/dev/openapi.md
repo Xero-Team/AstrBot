@@ -49,12 +49,13 @@ X-API-Key: abk_xxx
 | `plugin`   | 管理插件、插件配置、插件源和市场                   | `GET /api/v1/plugins`、`GET/PUT /api/v1/plugins/{plugin_id}/config`、`POST /api/v1/plugins/install/url`                         |
 | `mcp`      | 管理 MCP 服务器配置和服务端同步                    | `GET/POST /api/v1/mcp/servers`、`PATCH /api/v1/mcp/servers/{server_name}/enabled`、`POST /api/v1/mcp/providers/modelscope/sync` |
 | `skill`    | 管理 Skills、压缩包和文件                          | `GET/POST /api/v1/skills`、`POST /api/v1/skills/batch`、`PUT /api/v1/skills/{skill_name}/files/{file_path}`                     |
+| `stats`    | 只读查看用量、运行状态和 Provider Token 统计       | `GET /api/v1/stats`、`GET /api/v1/stats/provider-tokens`                                                                        |
 
 如果 API Key 未包含目标接口所需 scope，请求会返回 `403 Insufficient API key scope`。
 
 `config` 是较大的管理 scope。创建 API Key 时如果包含 `config`，AstrBot 会同时授予该 Key `config`、`bot` 和 `provider` 访问权限。WebUI 的勾选逻辑也会体现这个依赖关系：选中 `config` 会同时选中 `bot` 和 `provider`；取消选中 `bot` 或 `provider` 时，会同步取消 `config`。配置响应会对 Dashboard 凭据进行脱敏。API Key 不能修改 `dashboard` 设置：向 `system-config` 或 `config-profiles` 发送会改动任意 `dashboard` 字段的 `PUT` 请求会返回 `403`，未改动或仅回传脱敏值则会保留服务端已存储的状态。
 
-当前开发者 API Key 支持 13 个基础 scope。`/api/v1/skills/*` 接口使用单数 `skill` scope，不使用复数 `skills`。
+当前开发者 API Key 支持 13 个基础 scope，以及新增的只读 `stats` scope（只能执行 `GET`/`HEAD`）。`/api/v1/skills/*` 接口使用单数 `skill` scope，不使用复数 `skills`。
 
 在显式 scope 存储出现前，数据库中的 `NULL` 表示固定的基础 scope 集，不是通配符，且不会获得敏感 scope。运行时授权只认显式 capability，不再把 `*` 或 `NULL` 扩权到新的高风险动作。授权模型见[项目架构](/dev/architecture#统一授权系统)。
 

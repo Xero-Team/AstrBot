@@ -78,10 +78,13 @@ MESSAGE_CAPABILITIES: dict[str, MessageDeliveryCapabilities] = {
     "lark": MessageDeliveryCapabilities(
         formatting=frozenset({"markdown", "rich_text"}),
         media=_MEDIA,
-        quote=False,
+        quote=True,
         mention=True,
         native_namespaces=frozenset({"lark"}),
         native_kinds=frozenset({"json"}),
+        # Lark allows 30 MB files/audio/video; images are prechecked at 10 MB
+        # inside the adapter because the planner limit is a single scalar.
+        max_media_size=30 * 1024 * 1024,
     ),
     "line": MessageDeliveryCapabilities(
         media=_MEDIA,

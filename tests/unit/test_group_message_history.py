@@ -156,6 +156,23 @@ async def test_group_history_stage_persists_inbound_message_before_plugins(temp_
 
 
 @pytest.mark.asyncio
+async def test_group_history_stage_skips_passthrough_notice_events(temp_db):
+    manager = PlatformMessageHistoryManager(temp_db)
+    event = _GroupHistoryEvent([Plain("[recalled]")])
+    event._extras["platform_notice_event"] = True
+    stage = GroupMessageHistoryStage()
+    await stage.initialize(
+        SimpleNamespace(execution_context=_history_context(manager)),
+    )
+
+    await stage.process(event)
+
+    rows = await manager.get_group("telegram", event.unified_msg_origin)
+    assert rows == []
+    assert event.get_extra("_group_history_current_id") is None
+
+
+@pytest.mark.asyncio
 async def test_group_history_persists_only_accepted_response_content(temp_db):
     manager = PlatformMessageHistoryManager(temp_db)
     event = _GroupHistoryEvent(

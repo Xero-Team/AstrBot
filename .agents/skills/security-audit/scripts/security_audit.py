@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -161,20 +164,52 @@ WINDOWS_RESERVED_COMPONENT_RE = re.compile(
     r"|lpt[1-9\u00b9\u00b2\u00b3])(?:\.|$)",
     re.IGNORECASE,
 )
-CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u2028\u2029]")
+
+# Unicode DerivedCoreProperties.txt Default_Ignorable_Code_Point ranges.
+DEFAULT_IGNORABLE_RANGES = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
+MAX_SOURCE_FILE_BYTES = 64 * 1024 * 1024
 MAX_UNITS = 10_000
 MAX_FINDINGS = 1_000
-MAX_LIST_ITEMS = 256
-MAX_ATTEMPTS = 64
+MAX_LIST_ITEMS = 1_000
+MAX_OBJECT_FIELDS = 1_000
+MAX_TOTAL_VALUES = 500_000
+MAX_ATTEMPTS = 1_000
 MAX_MODIFIED_PATHS = 256
 MAX_DEPTH = 64
 MAX_ERRORS = 100
+MAX_TEXT_LENGTH = 4096
+MAX_CANONICAL_REF_LENGTH = 1024
+MAX_COVERAGE_ID_LENGTH = 65_536
+MAX_SOURCE_LINE = 2_147_483_647
+MAX_DIAGNOSTIC_STRING_LENGTH = 256
 
 
 class SecurityAuditError(ValueError):
     """Raised for invalid run state or input."""
+
+
+class DuplicateKeyError(ValueError):
+    """Raised by the JSON object hook when an object repeats a key."""
 
 
 def now_utc() -> str:
@@ -207,17 +242,185 @@ def runs_root(root: Path) -> Path:
     return root / ".tmp" / "security-audit"
 
 
-def load_json(path: Path) -> Any:
-    if not path.is_file():
+def is_default_ignorable(character: str) -> bool:
+    code = ord(character)
+    return any(low <= code <= high for low, high in DEFAULT_IGNORABLE_RANGES)
+
+
+def is_unsafe_text_character(character: str) -> bool:
+    return is_default_ignorable(character) or unicodedata.category(character) in {
+        "Cc",
+        "Cf",
+        "Cs",
+        "Zl",
+        "Zp",
+    }
+
+
+def has_valid_unicode_scalars(value: str) -> bool:
+    return all(not 0xD800 <= ord(character) <= 0xDFFF for character in value)
+
+
+def sanitize_diagnostic(value: str) -> str:
+    return "".join(
+        f"\\u{ord(character):04x}"
+        if ord(character) <= 0xFFFF and is_unsafe_text_character(character)
+        else f"\\u{{{ord(character):x}}}"
+        if is_unsafe_text_character(character)
+        else character
+        for character in value
+    )
+
+
+def quote_value(value: Any) -> str:
+    if isinstance(value, str):
+        clipped = (
+            value[:MAX_DIAGNOSTIC_STRING_LENGTH] + "..."
+            if len(value) > MAX_DIAGNOSTIC_STRING_LENGTH
+            else value
+        )
+        serialized = json.dumps(clipped, ensure_ascii=False)
+    elif value is None or isinstance(value, bool):
+        serialized = str(value)
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        serialized = str(value)
+    else:
+        kind = "array" if isinstance(value, list) else type(value).__name__
+        serialized = f'"<{kind}>"'
+    return sanitize_diagnostic(serialized)
+
+
+def has_visible_prose(value: str) -> bool:
+    if not has_valid_unicode_scalars(value):
+        return False
+    return any(
+        not character.isspace()
+        and not is_default_ignorable(character)
+        and unicodedata.category(character) not in {"Cc", "Cf"}
+        for character in value
+    )
+
+
+def is_visible_text(value: Any, max_length: int = MAX_TEXT_LENGTH) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= max_length
+        and value.strip() == value
+        and has_visible_prose(value)
+    )
+
+
+def is_canonical_ref(value: Any) -> bool:
+    return (
+        is_visible_text(value, MAX_CANONICAL_REF_LENGTH)
+        and not any(is_unsafe_text_character(char) for char in value)
+        and unicodedata.normalize("NFC", value) == value
+    )
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise DuplicateKeyError(key)
+        result[key] = value
+    return result
+
+
+def _open_input_bytes(path: Path) -> bytes:
+    if path.is_symlink():
+        raise SecurityAuditError(f"{path.name} must not be a symlink")
+    if not path.exists():
         raise SecurityAuditError(f"missing {path.name}")
-    if path.stat().st_size > MAX_FILE_BYTES:
-        raise SecurityAuditError(f"{path.name} exceeds {MAX_FILE_BYTES} bytes")
+    flags = os.O_RDONLY
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    non_block = getattr(os, "O_NONBLOCK", 0)
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        before = path.lstat()
+        descriptor = os.open(path, flags | no_follow | non_block)
+    except OSError as exc:
+        raise SecurityAuditError(
+            f"{path.name} must be a readable regular file"
+        ) from exc
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise SecurityAuditError(f"{path.name} must be a regular file")
+        if no_follow == 0 and (
+            info.st_ino == 0
+            or (before.st_dev not in (0, info.st_dev))
+            or info.st_ino != before.st_ino
+        ):
+            raise SecurityAuditError(f"{path.name} changed while it was opened")
+        if info.st_size > MAX_FILE_BYTES:
+            raise SecurityAuditError(f"{path.name} exceeds {MAX_FILE_BYTES} bytes")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(descriptor, 64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_FILE_BYTES:
+                raise SecurityAuditError(f"{path.name} exceeds {MAX_FILE_BYTES} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
+
+
+def document_structure_errors(
+    value: Any, *, top_level_limit: int = MAX_UNITS
+) -> list[str]:
+    """Check depth, collection bounds, and total values without recursing."""
+    errors: list[str] = []
+    stack: list[tuple[Any, int, str, bool]] = [(value, 1, "$", True)]
+    visited = 0
+    while stack:
+        item, depth, location, is_root = stack.pop()
+        visited += 1
+        if visited > MAX_TOTAL_VALUES:
+            errors.append(f"$: exceeds {MAX_TOTAL_VALUES} total value limit")
+            return errors
+        if depth > MAX_DEPTH:
+            errors.append(f"$: exceeds {MAX_DEPTH} nesting levels")
+            return errors
+        if isinstance(item, dict):
+            if len(item) > MAX_OBJECT_FIELDS:
+                errors.append(
+                    f"{location}: exceeds {MAX_OBJECT_FIELDS} object field limit"
+                )
+                return errors
+            stack.extend((child, depth + 1, location, False) for child in item.values())
+        elif isinstance(item, list):
+            limit = top_level_limit if is_root else MAX_LIST_ITEMS
+            if len(item) > limit:
+                errors.append(f"{location}: exceeds {limit} item array limit")
+                return errors
+            stack.extend(
+                (child, depth + 1, location, False) for child in reversed(item)
+            )
+    return errors
+
+
+def load_json(path: Path) -> Any:
+    contents = _open_input_bytes(path)
+    try:
+        text = contents.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SecurityAuditError(f"{path.name} is not valid UTF-8") from exc
+    try:
+        value = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+    except DuplicateKeyError as exc:
+        raise SecurityAuditError(
+            f"{path.name}: invalid JSON (duplicate object key {quote_value(str(exc))})"
+        ) from exc
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise SecurityAuditError(f"{path.name}: invalid JSON") from exc
-    if json_depth(value) > MAX_DEPTH:
-        raise SecurityAuditError(f"{path.name} exceeds {MAX_DEPTH} nesting levels")
+    top_level_limit = MAX_FINDINGS if path.name == "findings.json" else MAX_UNITS
+    structure_errors = document_structure_errors(value, top_level_limit=top_level_limit)
+    if structure_errors:
+        raise SecurityAuditError(f"{path.name}: {structure_errors[0]}")
     return value
 
 
@@ -291,13 +494,11 @@ def next_run_id(base: Path) -> str:
 
 def add_error(errors: list[str], message: str) -> None:
     if len(errors) < MAX_ERRORS:
-        errors.append(message)
+        errors.append(sanitize_diagnostic(message))
 
 
-def is_visible(value: str) -> bool:
-    return (
-        bool(value.strip()) and CONTROL_RE.search(value) is None and "\x00" not in value
-    )
+def is_visible(value: Any) -> bool:
+    return isinstance(value, str) and is_visible_text(value)
 
 
 def path_problem(value: Any) -> str | None:
@@ -306,21 +507,23 @@ def path_problem(value: Any) -> str | None:
         return "must be a string"
     if not value.strip():
         return "must be a nonempty repository-relative path"
+    if not has_valid_unicode_scalars(value):
+        return "must contain only valid Unicode scalar values"
     if value != value.strip():
-        return f"must not start or end with whitespace: {value!r}"
+        return f"must not start or end with whitespace: {quote_value(value)}"
     if "\\" in value or ":" in value:
-        return f"must be repository-relative, not a Windows path: {value!r}"
+        return f"must be repository-relative, not a Windows path: {quote_value(value)}"
     if value.startswith(("/", "~")):
-        return f"must be repository-relative: {value!r}"
-    if CONTROL_RE.search(value):
-        return f"must not contain control characters: {value!r}"
+        return f"must be repository-relative: {quote_value(value)}"
+    if any(is_unsafe_text_character(character) for character in value):
+        return f"must not contain control or invisible characters: {quote_value(value)}"
     for segment in value.split("/"):
         if segment in {"", ".", ".."}:
-            return f"has an unsafe path segment: {value!r}"
+            return f"has an unsafe path segment: {quote_value(value)}"
         if segment.rstrip(". ") != segment:
-            return f"has a segment with a trailing dot or space: {value!r}"
+            return f"has a segment with a trailing dot or space: {quote_value(value)}"
         if WINDOWS_RESERVED_COMPONENT_RE.match(segment):
-            return f"has a Windows reserved device name: {value!r}"
+            return f"has a Windows reserved device name: {quote_value(value)}"
     return None
 
 
@@ -330,19 +533,39 @@ def check_string(
     errors: list[str],
     *,
     allow_empty: bool = False,
+    max_length: int = MAX_TEXT_LENGTH,
 ) -> bool:
     if not isinstance(value, str):
         add_error(errors, f"{where} must be a string")
         return False
-    if not allow_empty and not is_visible(value):
+    if not has_valid_unicode_scalars(value):
+        add_error(errors, f"{where} must contain only valid Unicode scalar values")
+        return False
+    if len(value) > max_length:
+        add_error(errors, f"{where} must be at most {max_length} characters")
+        return False
+    if value.strip() != value:
+        add_error(errors, f"{where} must not start or end with whitespace")
+        return False
+    if not allow_empty and not has_visible_prose(value):
         add_error(errors, f"{where} must contain visible text")
         return False
     return True
 
 
-def check_int(value: Any, where: str, errors: list[str], *, minimum: int = 1) -> bool:
+def check_int(
+    value: Any,
+    where: str,
+    errors: list[str],
+    *,
+    minimum: int = 1,
+    maximum: int | None = None,
+) -> bool:
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
         add_error(errors, f"{where} must be an integer >= {minimum}")
+        return False
+    if maximum is not None and value > maximum:
+        add_error(errors, f"{where} must be an integer <= {maximum}")
         return False
     return True
 
@@ -500,14 +723,34 @@ def validate_metadata(meta: Any) -> list[str]:
     return errors
 
 
+def artifact_file_problem(artifact: str, run_dir: Path) -> str | None:
+    """Return why the artifact is not a regular file below run_dir, else None."""
+    current = run_dir
+    segments = artifact.split("/")
+    for index, segment in enumerate(segments):
+        current = current / segment
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            return f"artifact does not exist: {artifact}"
+        except OSError:
+            return f"artifact could not be checked: {artifact}"
+        if stat.S_ISLNK(info.st_mode):
+            return f"artifact must not be or pass through a symlink: {artifact}"
+        if index == len(segments) - 1 and not stat.S_ISREG(info.st_mode):
+            return f"artifact must be a regular file: {artifact}"
+    return None
+
+
 def check_artifact_exists(
     artifacts: list[str], run_dir: Path | None, where: str, errors: list[str]
 ) -> None:
     if run_dir is None:
         return
     for artifact in artifacts:
-        if not (run_dir / artifact).is_file():
-            add_error(errors, f"{where} artifact does not exist: {artifact}")
+        problem = artifact_file_problem(artifact, run_dir)
+        if problem is not None:
+            add_error(errors, f"{where} {problem}")
 
 
 def collect_artifacts(payload: Any) -> list[str]:
@@ -555,10 +798,16 @@ def validate_refs_and_labels(
                 f"{where}.{field} and canonical_refs.{field} must appear together",
             )
     for field in CANONICAL_REF_FIELDS & set(refs):
-        check_string(refs[field], f"{where}.canonical_refs.{field}", errors)
+        ref_value = refs[field]
+        if not is_canonical_ref(ref_value):
+            add_error(
+                errors,
+                f"{where}.canonical_refs.{field} must be an NFC canonical "
+                f"reference of at most {MAX_CANONICAL_REF_LENGTH} characters",
+            )
         if field not in payload:
             add_error(errors, f"{where}.{field} must copy canonical_refs.{field}")
-        elif payload[field] != refs[field]:
+        elif payload[field] != ref_value:
             add_error(errors, f"{where}.{field} must equal canonical_refs.{field}")
 
 
@@ -692,6 +941,7 @@ def validate_attempts(
     live_paths = unit.get("starting_paths")
     live_artifacts = collect_artifacts(unit)
     prior_owners: set[str] = set()
+    prior_check_owners: set[str] = set()
     prior_artifacts: set[str] = set()
     previous_wave = 0
     for index, attempt in enumerate(attempts):
@@ -730,6 +980,12 @@ def validate_attempts(
                 add_error(
                     errors, f"{attempt_where}.agent_id must be fresh for each attempt"
                 )
+            elif owner in prior_check_owners:
+                add_error(
+                    errors,
+                    f"{attempt_where}.agent_id must keep prior verifier "
+                    "evidence in its earlier attempt",
+                )
         validate_refs_and_labels(attempt, attempt_where, errors)
         if live_signature is not None and ref_signature(attempt) != live_signature:
             add_error(
@@ -740,6 +996,7 @@ def validate_attempts(
                 errors, f"{attempt_where}.starting_paths must match the live unit"
             )
         validate_evidence_state(attempt, attempt_where, errors)
+        attempt_check_owners: set[str] = set()
         checks = attempt.get("checks")
         if isinstance(checks, list):
             for check_index, check in enumerate(checks):
@@ -752,6 +1009,14 @@ def validate_attempts(
                         f"{attempt_where}.checks[{check_index}].agent_id must keep "
                         "earlier evidence with its earlier attempt",
                     )
+                elif check_owner in prior_check_owners:
+                    add_error(
+                        errors,
+                        f"{attempt_where}.checks[{check_index}].agent_id must keep "
+                        "prior verifier evidence in its earlier attempt",
+                    )
+                if isinstance(check_owner, str):
+                    attempt_check_owners.add(check_owner)
         for artifact in collect_artifacts(attempt):
             if artifact in prior_artifacts:
                 add_error(
@@ -761,27 +1026,116 @@ def validate_attempts(
             elif artifact in live_artifacts:
                 add_error(errors, f"{attempt_where} reuses a live artifact: {artifact}")
             prior_artifacts.add(artifact)
+        prior_check_owners.update(attempt_check_owners)
         if isinstance(owner, str):
             prior_owners.add(owner)
-    if isinstance(live_owner, str) and live_owner in prior_owners:
-        add_error(errors, f"{where}.agent_id must be fresh after a reassignment")
+    if isinstance(live_owner, str):
+        if live_owner in prior_owners or live_owner in prior_check_owners:
+            add_error(errors, f"{where}.agent_id must be fresh after a reassignment")
     live_checks = unit.get("checks")
     if isinstance(live_checks, list):
         for check_index, check in enumerate(live_checks):
             if not isinstance(check, dict):
                 continue
-            if check.get("agent_id") in prior_owners:
+            check_owner = check.get("agent_id")
+            if check_owner in prior_owners:
                 add_error(
                     errors,
                     f"{where}.checks[{check_index}].agent_id must keep earlier "
                     "evidence with its archived attempt",
+                )
+            elif check_owner in prior_check_owners:
+                add_error(
+                    errors,
+                    f"{where}.checks[{check_index}].agent_id must keep prior "
+                    "verifier evidence in its archived attempt",
                 )
     for artifact in live_artifacts:
         if artifact in prior_artifacts:
             add_error(errors, f"{where} reuses an archived artifact: {artifact}")
 
 
-def validate_blocks(unit: dict[str, Any], where: str, errors: list[str]) -> None:
+def skill_directory() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def block_exists(
+    ref: str,
+    skill_dir: Path,
+    cache: dict[tuple[Path, str], str | None] | None = None,
+) -> bool:
+    file_part, _, section = ref.partition("#")
+    if not file_part or not section:
+        return False
+    segments = file_part.split("/")
+    if any(segment in {"", ".", ".."} for segment in segments):
+        return False
+    if not file_part.endswith(".md"):
+        return False
+    cache = cache if cache is not None else {}
+    key = (skill_dir, file_part)
+    if key not in cache:
+        cache[key] = None
+        candidate = skill_dir / file_part
+        try:
+            resolved = candidate.resolve(strict=True)
+            if resolved.is_relative_to(skill_dir.resolve()) and resolved.is_file():
+                if resolved.stat().st_size <= MAX_FILE_BYTES:
+                    cache[key] = resolved.read_bytes().decode("utf-8")
+        except OSError, UnicodeDecodeError, RuntimeError:
+            cache[key] = None
+    text = cache.get(key)
+    if not text:
+        return False
+    wanted = section.strip().lower()
+    if not wanted:
+        return False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            heading = stripped.lstrip("#").strip().lower()
+            if heading == wanted or heading.startswith(f"{wanted} "):
+                return True
+        label = stripped
+        if label.startswith("- "):
+            label = label[2:].strip()
+        if label.startswith("**"):
+            content = label[2:].split("**", 1)[0].rstrip(".").strip().lower()
+            if (
+                content == wanted
+                or content.startswith(f"{wanted} ")
+                or content.startswith(f"{wanted}-")
+                or content.startswith(f"{wanted}:")
+            ):
+                return True
+    return False
+
+
+def check_block_exists(
+    ref: str,
+    where: str,
+    errors: list[str],
+    skill_dir: Path,
+    cache: dict[tuple[Path, str], str | None],
+) -> None:
+    if not block_exists(ref, skill_dir, cache):
+        add_error(
+            errors,
+            f"{where} block {quote_value(ref)} is not a heading or bold class "
+            "name in the skill files",
+        )
+
+
+def validate_blocks(
+    unit: dict[str, Any],
+    where: str,
+    errors: list[str],
+    *,
+    skill_dir: Path | None = None,
+    block_cache: dict[tuple[Path, str], str | None] | None = None,
+) -> None:
+    skill_root = skill_dir if skill_dir is not None else skill_directory()
+    cache = block_cache if block_cache is not None else {}
     excluded = unit.get("excluded_blocks")
     excluded_blocks: set[str] = set()
     if excluded is not None:
@@ -799,6 +1153,13 @@ def validate_blocks(unit: dict[str, Any], where: str, errors: list[str]) -> None
                     if block["block"] in excluded_blocks:
                         add_error(errors, f"{block_where}.block is listed twice")
                     excluded_blocks.add(block["block"])
+                    check_block_exists(
+                        block["block"],
+                        f"{block_where}.block",
+                        errors,
+                        skill_root,
+                        cache,
+                    )
                 check_string(block["reason"], f"{block_where}.reason", errors)
     selected = unit.get("selected_attack_class_blocks")
     if selected is not None:
@@ -812,13 +1173,21 @@ def validate_blocks(unit: dict[str, Any], where: str, errors: list[str]) -> None
                     continue
                 if block in excluded_blocks:
                     add_error(errors, f"{block_where} is also excluded")
+                check_block_exists(block, block_where, errors, skill_root, cache)
             if len(set(selected)) != len(selected):
                 add_error(
                     errors, f"{where}.selected_attack_class_blocks repeats a block"
                 )
 
 
-def validate_unit(unit: Any, where: str, errors: list[str]) -> None:
+def validate_unit(
+    unit: Any,
+    where: str,
+    errors: list[str],
+    *,
+    skill_dir: Path | None = None,
+    block_cache: dict[tuple[Path, str], str | None] | None = None,
+) -> None:
     if not isinstance(unit, dict):
         add_error(errors, f"{where} must be an object")
         return
@@ -826,7 +1195,11 @@ def validate_unit(unit: Any, where: str, errors: list[str]) -> None:
         if key not in unit:
             add_error(errors, f"{where} is missing {key}")
     coverage_id = unit.get("coverage_id")
-    if not isinstance(coverage_id, str) or not FINGERPRINT_RE.fullmatch(coverage_id):
+    if not (
+        isinstance(coverage_id, str)
+        and FINGERPRINT_RE.fullmatch(coverage_id)
+        and is_visible_text(coverage_id, MAX_COVERAGE_ID_LENGTH)
+    ):
         add_error(errors, f"{where}.coverage_id must be a stable identifier")
     validate_refs_and_labels(unit, where, errors)
     check_paths(
@@ -847,7 +1220,7 @@ def validate_unit(unit: Any, where: str, errors: list[str]) -> None:
                 f"{where}.{legacy} is not part of the ledger contract; "
                 "use selected_attack_class_blocks",
             )
-    validate_blocks(unit, where, errors)
+    validate_blocks(unit, where, errors, skill_dir=skill_dir, block_cache=block_cache)
     validate_evidence_state(unit, where, errors)
     validate_attempts(unit.get("attempts"), unit, where, errors)
 
@@ -858,6 +1231,8 @@ def validate_ledger(
     root: Path | None = None,
     run_dir: Path | None = None,
     check_paths_exist: bool = False,
+    skill_dir: Path | None = None,
+    parent_agent: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
     if not isinstance(units, list):
@@ -866,11 +1241,16 @@ def validate_ledger(
         add_error(errors, f"coverage ledger exceeds {MAX_UNITS} units")
     if json_depth(units) > MAX_DEPTH:
         add_error(errors, f"coverage ledger exceeds {MAX_DEPTH} nesting levels")
+    resolved_skill_dir = skill_dir if skill_dir is not None else skill_directory()
+    block_cache: dict[tuple[Path, str], str | None] = {}
     identifiers: set[str] = set()
     tuples: set[tuple[str, ...]] = set()
+    previous_id: str | None = None
     for index, unit in enumerate(units):
         where = f"units[{index}]"
-        validate_unit(unit, where, errors)
+        validate_unit(
+            unit, where, errors, skill_dir=resolved_skill_dir, block_cache=block_cache
+        )
         if not isinstance(unit, dict):
             continue
         coverage_id = unit.get("coverage_id")
@@ -878,6 +1258,31 @@ def validate_ledger(
             if coverage_id in identifiers:
                 add_error(errors, f"duplicate coverage_id {coverage_id!r}")
             identifiers.add(coverage_id)
+            if previous_id is not None and previous_id > coverage_id:
+                add_error(
+                    errors,
+                    f"{where}.coverage_id: units must be sorted lexicographically",
+                )
+            previous_id = coverage_id
+        if parent_agent is not None:
+            if unit.get("agent_id") == parent_agent:
+                add_error(
+                    errors,
+                    f"{where}.agent_id: the parent owns this unit; "
+                    "a delegated agent must own it",
+                )
+            checks = unit.get("checks")
+            if isinstance(checks, list):
+                for check_index, check in enumerate(checks):
+                    if (
+                        isinstance(check, dict)
+                        and check.get("agent_id") == parent_agent
+                    ):
+                        add_error(
+                            errors,
+                            f"{where}.checks[{check_index}].agent_id: "
+                            "a check is owned by the parent",
+                        )
         signature = ref_signature(unit)
         if signature is not None and all(
             isinstance(value, str) for value in signature[:4]
@@ -917,6 +1322,7 @@ def validate_trace(trace: Any, where: str, errors: list[str]) -> None:
     if not isinstance(trace, list) or not trace:
         add_error(errors, f"{where}.trace must be a nonempty list")
         return
+    check_list_bound(trace, f"{where}.trace", errors)
     kinds: list[str] = []
     seen: set[tuple[Any, ...]] = set()
     for index, item in enumerate(trace):
@@ -928,7 +1334,7 @@ def validate_trace(trace: Any, where: str, errors: list[str]) -> None:
             add_error(errors, f"{item_where}.kind is invalid")
         kinds.append(kind if isinstance(kind, str) else "")
         check_rel_path(item["file"], f"{item_where}.file", errors)
-        check_int(item["line"], f"{item_where}.line", errors)
+        check_int(item["line"], f"{item_where}.line", errors, maximum=MAX_SOURCE_LINE)
         check_string(item["scope"], f"{item_where}.scope", errors)
         check_string(item["description"], f"{item_where}.description", errors)
         key = (item["kind"], item["file"], item["line"], item["scope"])
@@ -954,13 +1360,14 @@ def validate_evidence(evidence: Any, where: str, errors: list[str]) -> None:
     if not isinstance(evidence, list) or not evidence:
         add_error(errors, f"{where}.evidence must be a nonempty list")
         return
+    check_list_bound(evidence, f"{where}.evidence", errors)
     seen: set[tuple[Any, ...]] = set()
     for index, item in enumerate(evidence):
         item_where = f"{where}.evidence[{index}]"
         if not check_exact_fields(item, EVIDENCE_FIELDS, item_where, errors):
             continue
         check_rel_path(item["file"], f"{item_where}.file", errors)
-        check_int(item["line"], f"{item_where}.line", errors)
+        check_int(item["line"], f"{item_where}.line", errors, maximum=MAX_SOURCE_LINE)
         check_string(item["description"], f"{item_where}.description", errors)
         key = (item["file"], item["line"], item["description"])
         if key in seen:
@@ -972,6 +1379,7 @@ def validate_conditions(conditions: Any, where: str, errors: list[str]) -> None:
     if not isinstance(conditions, list):
         add_error(errors, f"{where}.conditions must be a list")
         return
+    check_list_bound(conditions, f"{where}.conditions", errors)
     for index, item in enumerate(conditions):
         item_where = f"{where}.conditions[{index}]"
         if not check_exact_fields(item, CONDITION_FIELDS, item_where, errors):
@@ -995,6 +1403,7 @@ def validate_execution(execution: Any, where: str, errors: list[str]) -> None:
     if not isinstance(payloads, list) or not payloads:
         add_error(errors, f"{where}.execution.payloads must be a nonempty list")
     else:
+        check_list_bound(payloads, f"{where}.execution.payloads", errors)
         for index, item in enumerate(payloads):
             check_string(
                 item, f"{where}.execution.payloads[{index}]", errors, allow_empty=True
@@ -1003,6 +1412,7 @@ def validate_execution(execution: Any, where: str, errors: list[str]) -> None:
     if not isinstance(instructions, list) or not instructions:
         add_error(errors, f"{where}.execution.instructions must be a nonempty list")
     else:
+        check_list_bound(instructions, f"{where}.execution.instructions", errors)
         for index, item in enumerate(instructions):
             check_string(item, f"{where}.execution.instructions[{index}]", errors)
     check_string(
@@ -1022,6 +1432,7 @@ def validate_remediation(remediation: Any, where: str, errors: list[str]) -> Non
     if not isinstance(changes, list):
         add_error(errors, f"{where}.remediation.code_changes must be a list")
         return
+    check_list_bound(changes, f"{where}.remediation.code_changes", errors)
     for index, change in enumerate(changes):
         item_where = f"{where}.remediation.code_changes[{index}]"
         if not check_exact_fields(change, CODE_CHANGE_FIELDS, item_where, errors):
@@ -1128,10 +1539,67 @@ def validate_record(record: Any, where: str, errors: list[str]) -> None:
         check_string(record["reason"], f"{where}.reason", errors)
 
 
+def count_source_lines(path: Path) -> int:
+    """Count lines like upstream: CR, LF, or CRLF end a line; trailing bytes add one."""
+    lines = 0
+    last = 0x0A
+    with path.open("rb") as handle:
+        while chunk := handle.read(64 * 1024):
+            for byte in chunk:
+                if byte == 0x0D or (byte == 0x0A and last != 0x0D):
+                    lines += 1
+                last = byte
+    return lines if last in (0x0A, 0x0D) else lines + 1
+
+
+def inspect_source_file(root: Path, file_name: str) -> tuple[int | None, str | None]:
+    """Return the line count for a repository file, or the reason it is unusable."""
+    try:
+        resolved_root = root.resolve(strict=True)
+        if not resolved_root.is_dir():
+            return None, "repository directory must be an existing directory"
+    except OSError:
+        return None, "repository directory must be an existing directory"
+    try:
+        resolved = (resolved_root / file_name).resolve(strict=True)
+    except FileNotFoundError:
+        return None, f"source file does not exist: {file_name}"
+    except OSError, RuntimeError:
+        return None, f"source file could not be read safely: {file_name}"
+    if resolved == resolved_root or not resolved.is_relative_to(resolved_root):
+        return None, f"source file resolves outside the repository: {file_name}"
+    try:
+        info = resolved.stat()
+    except OSError:
+        return None, f"source file could not be read safely: {file_name}"
+    if not stat.S_ISREG(info.st_mode):
+        return None, f"source file must be a regular file: {file_name}"
+    if info.st_size > MAX_SOURCE_FILE_BYTES:
+        return (
+            None,
+            f"source file exceeds {MAX_SOURCE_FILE_BYTES} bytes: {file_name}",
+        )
+    try:
+        return count_source_lines(resolved), None
+    except OSError:
+        return None, f"source file could not be read safely: {file_name}"
+
+
 def validate_findings(
     records: Any, *, root: Path | None = None, check_paths_exist: bool = False
 ) -> list[str]:
     errors: list[str] = []
+    if (
+        isinstance(records, dict)
+        and "findings" in records
+        and isinstance(records.get("summary"), dict)
+        and "units" in records["summary"]
+    ):
+        return [
+            "$: this is a unit-review findings.json (an object); the validators "
+            "check the files of a six-phase audit (findings.json is a top-level "
+            "array)"
+        ]
     if not isinstance(records, list):
         return ["findings.json must be a JSON array"]
     if len(records) > MAX_FINDINGS:
@@ -1139,6 +1607,7 @@ def validate_findings(
     if json_depth(records) > MAX_DEPTH:
         add_error(errors, f"findings exceed {MAX_DEPTH} nesting levels")
     fingerprints: list[str] = []
+    inspected: dict[str, tuple[int | None, str | None]] = {}
     for index, record in enumerate(records):
         where = f"findings[{index}]"
         validate_record(record, where, errors)
@@ -1149,18 +1618,37 @@ def validate_findings(
                 items = record.get(key)
                 if not isinstance(items, list):
                     continue
-                for item in items:
-                    if isinstance(item, dict) and isinstance(item.get("file"), str):
-                        if not (root / item["file"]).exists():
-                            add_error(
-                                errors,
-                                f"{where}.{key} file does not exist: {item['file']}",
-                            )
+                for item_index, item in enumerate(items):
+                    if not isinstance(item, dict):
+                        continue
+                    file_name = item.get("file")
+                    line = item.get("line")
+                    if not isinstance(file_name, str) or path_problem(file_name):
+                        continue
+                    if (
+                        not isinstance(line, int)
+                        or isinstance(line, bool)
+                        or line < 1
+                        or line > MAX_SOURCE_LINE
+                    ):
+                        continue
+                    if file_name not in inspected:
+                        inspected[file_name] = inspect_source_file(root, file_name)
+                    lines, reason = inspected[file_name]
+                    location = f"{where}.{key}[{item_index}]"
+                    if reason is not None:
+                        add_error(errors, f"{location}.file: {reason}")
+                    elif line > (lines or 0):
+                        add_error(
+                            errors,
+                            f"{location}.line: {line} is past the last line of "
+                            f"source file {file_name!r}, which has {lines} line(s)",
+                        )
     if len(fingerprints) != len(set(fingerprints)):
         add_error(errors, "findings contain duplicate fingerprints")
     if fingerprints != sorted(fingerprints):
         add_error(errors, "findings must be sorted by fingerprint")
-    return errors
+    return errors[:MAX_ERRORS]
 
 
 def cross_validate(meta: Any, units: Any, records: Any) -> list[str]:
@@ -1179,14 +1667,26 @@ def cross_validate(meta: Any, units: Any, records: Any) -> list[str]:
         if isinstance(record, dict) and isinstance(record.get("fingerprint"), str)
     }
     unit_fingerprints: set[str] = set()
+    archived_fingerprints: set[str] = set()
+    live_candidate_fingerprints: set[str] = set()
     for unit in units:
         if not isinstance(unit, dict):
             continue
         fingerprints = unit.get("result_fingerprints")
         if isinstance(fingerprints, list):
-            unit_fingerprints.update(
-                item for item in fingerprints if isinstance(item, str)
-            )
+            live = {item for item in fingerprints if isinstance(item, str)}
+            unit_fingerprints.update(live)
+            live_candidate_fingerprints.update(live)
+        attempts = unit.get("attempts")
+        if isinstance(attempts, list):
+            for attempt in attempts:
+                if not isinstance(attempt, dict):
+                    continue
+                attempt_fingerprints = attempt.get("result_fingerprints")
+                if isinstance(attempt_fingerprints, list):
+                    archived_fingerprints.update(
+                        item for item in attempt_fingerprints if isinstance(item, str)
+                    )
         if meta.get("run_status") == "complete":
             if unit.get("status") in {"planned", "in_progress"}:
                 add_error(errors, f"complete run has a {unit.get('status')} unit")
@@ -1200,11 +1700,18 @@ def cross_validate(meta: Any, units: Any, records: Any) -> list[str]:
                         f"complete run leaves unit {unit.get('coverage_id')!r} "
                         "as an unvalidated candidate",
                     )
+    linked_fingerprints = unit_fingerprints | archived_fingerprints
     for fingerprint in sorted(record_fingerprints):
-        if fingerprint not in unit_fingerprints:
+        if fingerprint not in linked_fingerprints:
             add_error(
                 errors, f"finding {fingerprint!r} is not linked from a ledger unit"
             )
+    for fingerprint in sorted(live_candidate_fingerprints - record_fingerprints):
+        add_error(
+            errors,
+            f"fingerprint {fingerprint!r} of a candidate unit has no record "
+            "in findings.json",
+        )
     if meta.get("run_status") == "complete":
         for fingerprint in sorted(unit_fingerprints - record_fingerprints):
             add_error(
@@ -1221,6 +1728,7 @@ def validate_run(
     root: Path | None = None,
     run_dir: Path | None = None,
     check_paths_exist: bool = False,
+    parent_agent: str | None = None,
 ) -> list[str]:
     errors = []
     errors.extend(validate_metadata(meta))
@@ -1230,6 +1738,7 @@ def validate_run(
             root=root,
             run_dir=run_dir,
             check_paths_exist=check_paths_exist,
+            parent_agent=parent_agent,
         )
     )
     errors.extend(
@@ -1393,6 +1902,11 @@ def cmd_validate(args: argparse.Namespace) -> int:
     meta = load_json(run_dir / "run-metadata.json")
     units = load_json(run_dir / "coverage-ledger.json")
     records = load_json(run_dir / "findings.json")
+    parent = getattr(args, "parent", None)
+    if parent is not None:
+        parent_errors: list[str] = []
+        if not check_agent_id(parent, "--parent", parent_errors):
+            raise SecurityAuditError("\n".join(parent_errors))
     errors = validate_run(
         meta,
         units,
@@ -1400,6 +1914,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
         root=root,
         run_dir=run_dir,
         check_paths_exist=args.check_paths,
+        parent_agent=parent,
     )
     if args.strict and isinstance(meta, dict) and meta.get("run_status") != "complete":
         errors.append("--strict requires run_status=complete")
@@ -1438,6 +1953,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     validate.add_argument(
         "--strict", action="store_true", help="require run_status=complete"
+    )
+    validate.add_argument(
+        "--parent",
+        help="agent id whose ownership of a live unit or check is forbidden",
     )
     validate.set_defaults(func=cmd_validate)
     return parser

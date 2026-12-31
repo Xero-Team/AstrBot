@@ -3,11 +3,12 @@
 `security-audit` is an AGPL-3.0-or-later AstrBot overlay. Its workflow,
 terminology, and parts of `SKILL.md`, `REFERENCE.md`, and `references/` are
 derived from
-[cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill),
-consumed through the `Xero-Team/security-audit-skill` fork at commit
-`c1c8a8c1471069fb0e188eeaff69b8e8db6564a8`. The derived portions stay under the
-MIT license below; `VENDOR.json` records the source, commit, license, and every
-local patch.
+[cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill)
+at commit `ff8913ca900023b4b50b7d0db54fb9c321d7d29f`. The
+`Xero-Team/security-audit-skill` fork is referenced only as provenance and is
+stale at `c1c8a8c1471069fb0e188eeaff69b8e8db6564a8`. The derived portions stay
+under the MIT license below; `VENDOR.json` records the source, commit, license,
+and every local patch.
 
 ## MIT license for the derived portions
 

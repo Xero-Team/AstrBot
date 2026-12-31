@@ -10,6 +10,11 @@ from astrbot.core.auth.models import (
     Subject,
 )
 from astrbot.core.auth.registry import policy_for
+from astrbot.core.auth.rules import (
+    PermissionPolicy,
+    resolve_config_policy,
+    rule_facts_from_event,
+)
 from astrbot.core.command import (
     CommandEngine,
     CommandError,
@@ -17,15 +22,17 @@ from astrbot.core.command import (
     CommandResolutionKind,
     render_diagnostic,
 )
+from astrbot.core.command.registrations import normalize_command_path
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import Reply
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.star.filter.callback import CallbackFilter
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import ActionPermissionFilter
-from astrbot.core.star.filter.telegram_callback import TelegramCallbackFilter
+from astrbot.core.star.filter.platform_notice import PlatformNoticeFilter
 from astrbot.core.star.session_llm_manager import SessionServiceManager
 from astrbot.core.star.session_plugin_manager import SessionPluginManager
 from astrbot.core.star.star_handler import (
@@ -41,6 +48,7 @@ from ..turn_router import (
     TurnRouteInput,
     command_prefixes_from_config,
     is_manager_flush,
+    is_passthrough_notice_event,
     llm_access_from_config,
     route_turn,
     strip_inbound_flush_flags,
@@ -158,7 +166,7 @@ class WakingCheckStage(Stage):
             event.stop_event()
             return
 
-        event.message_str = event.message_str.strip(" \t")
+        event.message_str = event.message_str.strip(" \t\u3000")
         extras = getattr(event, "_extras", None)
         if not isinstance(extras, dict):
             extras = {}
@@ -166,21 +174,22 @@ class WakingCheckStage(Stage):
         if not manager_flush:
             strip_inbound_flush_flags(extras)
         await self._resolve_reply_senders(event)
-        if event.get_extra("telegram_callback") is not None:
-            # Callback updates are already authenticated by the Telegram
-            # adapter. They are plugin surfaces, never implicit LLM turns.
+        if event.is_callback_event():
+            # Native interaction callbacks are already authenticated by the
+            # adapter that produced them. They are plugin surfaces, never
+            # implicit LLM turns.
             event.message_str = ""
             event.set_extra("should_run_command", False)
             event.set_extra("should_run_llm", False)
             event.set_extra("route_kind", "passthrough")
-            event.set_extra("wake_reasons", {"telegram_callback"})
+            event.set_extra("wake_reasons", {"callback"})
             (
                 activated_handlers,
                 handlers_parsed_params,
                 permission_denied,
             ) = await self._collect_activated_handlers(
                 event,
-                required_filter_type=TelegramCallbackFilter,
+                required_filter_type=CallbackFilter,
             )
             if permission_denied:
                 return
@@ -211,8 +220,7 @@ class WakingCheckStage(Stage):
                 llm_access=self._llm_access_for_event(event),
                 catalog=self.command_catalog.snapshot,
                 self_id=str(event.get_self_id()),
-                is_notice_or_request=event.get_extra("onebot_post_type")
-                in {"notice", "request"},
+                is_notice_or_request=is_passthrough_notice_event(event),
                 has_open_window=has_open_window
                 or bool(event.get_extra("turn_continuation")),
                 is_manager_flush=manager_flush,
@@ -260,7 +268,14 @@ class WakingCheckStage(Stage):
             activated_handlers,
             handlers_parsed_params,
             permission_denied,
-        ) = await self._collect_activated_handlers(event)
+        ) = await self._collect_activated_handlers(
+            event,
+            required_filter_type=(
+                PlatformNoticeFilter
+                if event.get_extra("platform_notice_event")
+                else None
+            ),
+        )
         if permission_denied:
             return
 
@@ -279,7 +294,7 @@ class WakingCheckStage(Stage):
                 wake_reasons = set(wake_reasons)
             wake_reasons.add(WakeReason.PLUGIN_HANDLER.value)
             event.set_extra("wake_reasons", wake_reasons)
-        if event.is_wake:
+        if event.is_wake and not is_passthrough_notice_event(event):
             self._umo_auto_name_recorder.schedule(event)
 
     def _admit_active_waiter(self, event: AstrMessageEvent) -> bool:
@@ -295,6 +310,29 @@ class WakingCheckStage(Stage):
         return self.ignore_bot_self_message and (
             event.get_self_id() == event.get_sender_id()
         )
+
+    def _resolve_permission_policy(
+        self, event: AstrMessageEvent, umo: str
+    ) -> PermissionPolicy:
+        """Snapshot the sender's permission-rule policy for this turn.
+
+        The resolved policy travels on the request's ``AuthContext`` so a
+        concurrent configuration change cannot shift an in-flight turn.
+        """
+        config: object = self.ctx.astrbot_config
+        execution_context = getattr(self.ctx, "execution_context", None)
+        get_config = getattr(execution_context, "get_config", None)
+        if callable(get_config):
+            try:
+                routed = get_config(umo=umo)
+            except Exception as exc:  # noqa: BLE001 - never block a message on rule lookup
+                logger.warning(
+                    "Permission rule config lookup failed: %s", safe_error("", exc)
+                )
+            else:
+                if isinstance(routed, dict):
+                    config = routed
+        return resolve_config_policy(config, rule_facts_from_event(event))
 
     async def _attach_authorization(self, event: AstrMessageEvent) -> None:
         """Normalize the inbound actor and explicit config-scoped resource."""
@@ -444,6 +482,7 @@ class WakingCheckStage(Stage):
                 if dashboard_session_id is not None
                 else {}
             ),
+            permission_policy=self._resolve_permission_policy(event, umo),
         )
         authorization = getattr(self.ctx, "authorization", None)
         if source == "im" and authorization is not None:
@@ -522,8 +561,7 @@ class WakingCheckStage(Stage):
                 llm_access=self._llm_access_for_event(event),
                 catalog=self.command_catalog.snapshot,
                 self_id=str(event.get_self_id()),
-                is_notice_or_request=event.get_extra("onebot_post_type")
-                in {"notice", "request"},
+                is_notice_or_request=is_passthrough_notice_event(event),
                 has_open_window=has_open_window,
                 is_manager_flush=manager_flush,
                 explicit_surface=bool(event.get_extra("explicit_surface")),
@@ -798,12 +836,15 @@ class WakingCheckStage(Stage):
         resolution: CommandResolution,
     ) -> list[CommandGroupFilter]:
         group_path = resolution.group_path
+        if not group_path:
+            return []
+        canonical_group_path = normalize_command_path(group_path)
         return [
             group_filter
             for group_filter, _handler in group_handlers.values()
-            if group_path
+            if canonical_group_path
             in {
-                tuple(name.split(" "))
+                normalize_command_path(tuple(name.split(" ")))
                 for name in group_filter.get_complete_command_names()
             }
         ]

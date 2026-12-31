@@ -41,6 +41,8 @@ class CronMessageEvent(AstrMessageEvent):
         message_type: MessageType = MessageType.FRIEND_MESSAGE,
         targetless: bool = False,
         source: str = "cron",
+        group_id: str = "",
+        cron_origin: bool = False,
     ) -> None:
         platform_meta = PlatformMetadata(
             name="cron",
@@ -54,6 +56,7 @@ class CronMessageEvent(AstrMessageEvent):
         msg_obj.session_id = session.session_id
         msg_obj.message_id = uuid.uuid4().hex
         msg_obj.sender = MessageMember(user_id=sender_id, nickname=sender_name)
+        msg_obj.group_id = group_id
         msg_obj.message = [Plain(message)]
         msg_obj.message_str = message
         msg_obj.raw_message = message
@@ -66,6 +69,7 @@ class CronMessageEvent(AstrMessageEvent):
         self.context_obj = context
         self.targetless = targetless
         self.source = source
+        self.cron_origin = cron_origin
         self.set_extra("explicit_surface", True)
 
         if extras:
@@ -80,6 +84,7 @@ class CronMessageEvent(AstrMessageEvent):
             send_result = await self.context_obj.send_message(self.session, message)
         finally:
             streaming_response_event.reset(token)
+        self._record_delivery_outcome(send_result)
         if not send_result.success:
             # Do not record a send that never reached a matching platform.
             return send_result

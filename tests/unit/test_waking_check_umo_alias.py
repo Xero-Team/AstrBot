@@ -37,6 +37,8 @@ def make_group_event(group_id: str, group_name: str | None, message: str = "/hel
     event.get_messages.return_value = []
     event.send = AsyncMock()
     event.attach_authorization = None
+    event.is_callback_event.return_value = False
+    event.get_callback_data.return_value = None
     event.is_private_chat.return_value = False
     event.get_platform_name.return_value = "test-platform"
     event.get_platform_id.return_value = "test-platform"
@@ -115,6 +117,24 @@ async def test_waking_stage_records_only_awakened_events():
         creator_sender_id="sender-1",
         auto_name="Engineering",
     )
+
+
+@pytest.mark.asyncio
+async def test_waking_stage_does_not_record_platform_notice_names():
+    """Notification events have no conversation display name to persist."""
+    store = MagicMock()
+    store.upsert_umo_sender = AsyncMock()
+    store.upsert_umo_auto_name = AsyncMock()
+    stage, _background_tasks = await make_stage(store)
+
+    event = make_group_event("group-1", "Engineering", "hello")
+    event._extras["platform_notice_event"] = True
+    await stage.process(event)
+
+    assert event.is_wake is True
+    assert stage._umo_auto_name_recorder._writer_task is None
+    store.upsert_umo_auto_name.assert_not_awaited()
+    store.upsert_umo_sender.assert_not_awaited()
 
 
 @pytest.mark.asyncio

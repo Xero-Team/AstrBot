@@ -10,6 +10,7 @@ from tenacity import (
 )
 
 from astrbot import logger
+from astrbot.core.exceptions import LLMContentFilteredError, LLMTransientError
 from astrbot.core.utils.config_number import coerce_int_config
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.network_utils import is_connection_error
@@ -40,6 +41,11 @@ def _is_retryable_provider_request_error(
     *,
     retry_rate_limits: bool,
 ) -> bool:
+    if isinstance(error, LLMContentFilteredError):
+        return False
+    if isinstance(error, LLMTransientError):
+        return True
+
     body = getattr(error, "body", None)
     if isinstance(body, dict):
         error_data = body.get("error", body)

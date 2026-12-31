@@ -35,11 +35,16 @@ from astrbot.core.agent.message import (
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.exceptions import (
     EmptyModelOutputError,
-    ProviderResponseError,
+    LLMContentFilteredError,
     ToolCallArgumentError,
 )
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.provider.entities import StructuredOutputSpec
 from astrbot.core.provider.provider import Provider
+from astrbot.core.provider.structured_output import (
+    ensure_native_structured_output,
+    openai_chat_response_format,
+)
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import (
     describe_media_ref,
@@ -54,6 +59,7 @@ from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 
 from ..register import register_provider_adapter
 from .chat_request import chat_request
+from .prompt_cache import build_prompt_cache_key, is_unsupported_prompt_cache_key_error
 from .request_extra_headers import extra_headers_kwargs
 from .request_retry import retry_provider_request
 
@@ -538,6 +544,7 @@ class ProviderOpenAIChatCompletions(Provider):
         self.set_model(model)
 
         self.reasoning_key = "reasoning_content"
+        self._unsupported_cache_key_models: set[str] = set()
 
     def _request_extra_headers(self) -> dict[str, str] | None:
         return None
@@ -882,6 +889,42 @@ class ProviderOpenAIChatCompletions(Provider):
             )
         payloads["messages"] = final
 
+    def _prompt_cache_key_enabled(self) -> bool:
+        """Return whether chat requests may carry an automatic prompt_cache_key."""
+        configured = self.provider_config.get("enable_prompt_cache_key")
+        if isinstance(configured, bool):
+            return configured
+        return self.provider_config.get("provider") == "openai"
+
+    def _build_prompt_cache_key(
+        self,
+        payloads: dict[str, Any],
+        conversation_id: str | None,
+    ) -> str:
+        """Build a stable hashed prompt_cache_key without leaking raw identifiers."""
+        provider = self.provider_config.get("id") or self.get_model()
+        prefix = None
+        messages = payloads.get("messages")
+        if isinstance(messages, list):
+            for message in messages:
+                if isinstance(message, dict) and message.get("role") in {
+                    "system",
+                    "developer",
+                }:
+                    prefix = message.get("content")
+                    break
+        return build_prompt_cache_key(
+            provider=provider,
+            conversation_id=conversation_id,
+            prefix=prefix,
+            salt="astrbot-chat",
+        )
+
+    @classmethod
+    def _is_unsupported_prompt_cache_key_error(cls, exc: Exception) -> bool:
+        """Return whether an upstream HTTP 400/422 error rejected prompt_cache_key."""
+        return is_unsupported_prompt_cache_key_error(exc)
+
     @asynccontextmanager
     async def _open_chat_request(
         self,
@@ -892,13 +935,18 @@ class ProviderOpenAIChatCompletions(Provider):
         conversation_id: str | None,
         request_max_retries: int | None,
     ) -> AsyncIterator[tuple[Any, Any]]:
-        """Open a chat request with legacy empty-schema 400 fallback.
+        """Open a chat request with compatibility fallbacks for old endpoints.
 
         Standard JSON Schema ``parameters`` (including ``properties: {}``) are
         sent for zero-argument tools. If a legacy Gemini OpenAI-compatible
         endpoint rejects empty object properties with HTTP 400 before a
         response/stream is opened, retry once on shallow copies with empty
         ``parameters`` omitted.
+
+        When an automatic ``prompt_cache_key`` is rejected with HTTP 400/422,
+        retry once without it and remember the model so later requests skip it.
+        An explicit ``prompt_cache_key`` in the request or ``custom_extra_body``
+        disables the automatic key; ``null`` opts out and is not sent.
         """
         model_name = (
             extra_body.get("model") or payloads.get("model") or self.get_model()
@@ -906,6 +954,37 @@ class ProviderOpenAIChatCompletions(Provider):
         client = self._request_client()
         active_payloads = payloads
         active_extra_body = extra_body
+
+        cache_field = "prompt_cache_key"
+        explicit_cache_key = (
+            cache_field in active_extra_body or cache_field in active_payloads
+        )
+        if active_extra_body.get(cache_field, ...) is None:
+            active_extra_body = {
+                key: value
+                for key, value in active_extra_body.items()
+                if key != cache_field
+            }
+        elif active_payloads.get(cache_field, ...) is None:
+            active_payloads = {
+                key: value
+                for key, value in active_payloads.items()
+                if key != cache_field
+            }
+        auto_cache_key = False
+        if (
+            not explicit_cache_key
+            and self._prompt_cache_key_enabled()
+            and model_name not in self._unsupported_cache_key_models
+        ):
+            auto_cache_key = True
+            active_payloads = {
+                **active_payloads,
+                cache_field: self._build_prompt_cache_key(
+                    active_payloads,
+                    conversation_id,
+                ),
+            }
 
         def _create_request():
             request_kwargs: dict[str, Any] = {
@@ -919,6 +998,7 @@ class ProviderOpenAIChatCompletions(Provider):
             return _await_abortable(client.chat.completions.create(**request_kwargs))
 
         retried_omit_empty_params = False
+        retried_without_cache_key = False
         while True:
             entered = False
             try:
@@ -935,7 +1015,7 @@ class ProviderOpenAIChatCompletions(Provider):
                     yield result
                 return
             except Exception as exc:
-                if entered or retried_omit_empty_params:
+                if entered:
                     raise
                 status_code: int | None = None
                 for attr in ("status_code", "status", "code"):
@@ -958,10 +1038,34 @@ class ProviderOpenAIChatCompletions(Provider):
                     )
                     if isinstance(err_code, int) and not isinstance(err_code, bool):
                         status_code = err_code
-                if status_code != 400 or not any(
-                    pattern in candidate.lower()
-                    for candidate in self._extract_error_text_candidates(exc)
-                    for pattern in self._EMPTY_OBJECT_PROPERTIES_ERROR_PATTERNS
+                if (
+                    auto_cache_key
+                    and not retried_without_cache_key
+                    and self._is_unsupported_prompt_cache_key_error(exc)
+                ):
+                    self._unsupported_cache_key_models.add(model_name)
+                    active_payloads = {
+                        key: value
+                        for key, value in active_payloads.items()
+                        if key != cache_field
+                    }
+                    auto_cache_key = False
+                    retried_without_cache_key = True
+                    logger.warning(
+                        "Model %s rejected prompt_cache_key (HTTP %s); "
+                        "retrying without prompt-cache routing.",
+                        model_name,
+                        status_code,
+                    )
+                    continue
+                if (
+                    retried_omit_empty_params
+                    or status_code != 400
+                    or not any(
+                        pattern in candidate.lower()
+                        for candidate in self._extract_error_text_candidates(exc)
+                        for pattern in self._EMPTY_OBJECT_PROPERTIES_ERROR_PATTERNS
+                    )
                 ):
                     raise
 
@@ -1400,7 +1504,7 @@ class ProviderOpenAIChatCompletions(Provider):
 
         # Content filter takes precedence over tool-call argument validation.
         if choice.finish_reason == "content_filter":
-            raise ProviderResponseError(
+            raise LLMContentFilteredError(
                 "OpenAI completion was blocked by content filtering."
             )
 
@@ -1810,6 +1914,9 @@ class ProviderOpenAIChatCompletions(Provider):
 
         raise e
 
+    def supports_native_structured_output(self) -> bool:
+        return True
+
     async def text_chat(
         self,
         prompt=None,
@@ -1822,10 +1929,12 @@ class ProviderOpenAIChatCompletions(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> LLMResponse:
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
@@ -1840,6 +1949,8 @@ class ProviderOpenAIChatCompletions(Provider):
         )
         if func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
+        if response_format is not None:
+            payloads["response_format"] = openai_chat_response_format(response_format)
 
         llm_response = None
         max_retries = 3
@@ -1912,11 +2023,13 @@ class ProviderOpenAIChatCompletions(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> AsyncGenerator[LLMResponse]:
         """流式对话，与服务商交互并逐步返回结果"""
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
@@ -1931,6 +2044,8 @@ class ProviderOpenAIChatCompletions(Provider):
         )
         if func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
+        if response_format is not None:
+            payloads["response_format"] = openai_chat_response_format(response_format)
 
         max_retries = 3
         available_api_keys = self.api_keys.copy()

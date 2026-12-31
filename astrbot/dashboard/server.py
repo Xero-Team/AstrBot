@@ -26,13 +26,41 @@ from astrbot.core.log import LogManager
 from astrbot.core.utils.io import get_local_ip_addresses
 from astrbot.dashboard.request_state import DashboardRequestState
 from astrbot.dashboard.responses import error
-from astrbot.dashboard.services.backup_service import CHUNK_SIZE
-from astrbot.dashboard.services.chat_service import MAX_UPLOAD_FILE_SIZE_BYTES
+from astrbot.dashboard.services.appearance_service import MAX_WALLPAPER_BYTES
+from astrbot.dashboard.services.backup_service import (
+    CHUNK_SIZE,
+    MAX_DIRECT_UPLOAD_BYTES,
+)
+from astrbot.dashboard.services.chat_service import (
+    MAX_TRANSCRIPTION_BYTES,
+    MAX_UPLOAD_FILE_SIZE_BYTES,
+)
 from astrbot.dashboard.services.config_service import MAX_FILE_BYTES
+from astrbot.dashboard.services.data_file_service import (
+    DATA_TEXT_MAX_BYTES,
+    DATA_UPLOAD_REQUEST_MAX_BYTES,
+)
+from astrbot.dashboard.services.skills_service import (
+    SKILL_BATCH_MAX_BYTES,
+    SKILL_FILE_MAX_BYTES,
+    SKILL_UPLOAD_MAX_BYTES,
+)
 
 from .api.app import create_dashboard_asgi_app
 
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+# A JSON string of N code points can encode to up to 6N bytes with escapes.
+_JSON_STRING_OVERHEAD = 6
+_DEFAULT_MAX_CONTENT_LENGTH_MB = 512
+_DATA_TEXT_REQUEST_MAX_BYTES = (
+    DATA_TEXT_MAX_BYTES * _JSON_STRING_OVERHEAD + _MULTIPART_OVERHEAD_BYTES
+)
+# Skill file edits are text updates, not archive uploads, so they must not
+# inherit the skill archive upload cap.
+_SKILL_FILE_REQUEST_MAX_BYTES = (
+    SKILL_FILE_MAX_BYTES * _JSON_STRING_OVERHEAD + _MULTIPART_OVERHEAD_BYTES
+)
+_SKILL_FILE_PATH_RE = re.compile(r"^/api/v1/skills/.+/files/")
 _BODY_LIMIT_OVERRIDES: tuple[tuple[str, int], ...] = (
     ("/api/v1/backups/upload/chunk", CHUNK_SIZE * 2),
     ("/api/v1/files/upload/chunk", CHUNK_SIZE * 2),
@@ -41,8 +69,46 @@ _BODY_LIMIT_OVERRIDES: tuple[tuple[str, int], ...] = (
         "/api/v1/knowledge-bases/",
         MAX_UPLOAD_FILE_SIZE_BYTES + _MULTIPART_OVERHEAD_BYTES,
     ),
+    ("/api/v1/data-files/content/", _DATA_TEXT_REQUEST_MAX_BYTES),
 )
+_BODY_LIMIT_EXACT_OVERRIDES: dict[str, int] = {
+    "/api/v1/backups/upload": MAX_DIRECT_UPLOAD_BYTES + _MULTIPART_OVERHEAD_BYTES,
+    "/api/v1/appearance/wallpapers": MAX_WALLPAPER_BYTES + _MULTIPART_OVERHEAD_BYTES,
+    "/api/v1/chat/transcriptions": MAX_TRANSCRIPTION_BYTES + _MULTIPART_OVERHEAD_BYTES,
+    "/api/v1/data-files/entries": _DATA_TEXT_REQUEST_MAX_BYTES,
+    "/api/v1/data-files/upload": DATA_UPLOAD_REQUEST_MAX_BYTES,
+    "/api/v1/file": MAX_UPLOAD_FILE_SIZE_BYTES + _MULTIPART_OVERHEAD_BYTES,
+    "/api/v1/skills": SKILL_UPLOAD_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES,
+    "/api/v1/skills/batch": SKILL_BATCH_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES,
+}
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
+
+
+def _resolve_max_content_length(config: Any) -> int:
+    """Resolve the Dashboard default request body limit in bytes.
+
+    Args:
+        config: The runtime configuration mapping.
+
+    Returns:
+        The configured limit in bytes, falling back to 512 MB when the value is
+        missing or not a positive integer.
+    """
+    dashboard = config.get("dashboard") if hasattr(config, "get") else None
+    value = (
+        dashboard.get("max_content_length_mb") if isinstance(dashboard, dict) else None
+    )
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        value = _DEFAULT_MAX_CONTENT_LENGTH_MB
+    return value * 1024 * 1024
+
+
+def _format_body_limit_mb(limit: int) -> str:
+    """Format a byte limit for the 413 response in MB."""
+    megabytes = limit / (1024 * 1024)
+    if megabytes == int(megabytes):
+        return f"{int(megabytes)} MB"
+    return f"{megabytes:g} MB"
 
 
 def _write_dashboard_credentials_to_terminal(credentials: str) -> bool:
@@ -96,12 +162,21 @@ def _check_body_limit(
     if "/config-files" in path:
         limit = MAX_FILE_BYTES + _MULTIPART_OVERHEAD_BYTES
     else:
-        for prefix, route_limit in _BODY_LIMIT_OVERRIDES:
-            if path.startswith(prefix):
-                limit = route_limit
-                break
+        exact_limit = _BODY_LIMIT_EXACT_OVERRIDES.get(path)
+        if exact_limit is not None:
+            limit = exact_limit
+        elif _SKILL_FILE_PATH_RE.match(path):
+            limit = _SKILL_FILE_REQUEST_MAX_BYTES
+        else:
+            for prefix, route_limit in _BODY_LIMIT_OVERRIDES:
+                if path.startswith(prefix):
+                    limit = route_limit
+                    break
     if content_length > limit:
-        return 413, f"Request body exceeds the {limit} bytes limit"
+        return (
+            413,
+            f"Request body exceeds the {_format_body_limit_mb(limit)} limit",
+        )
     return None
 
 
@@ -369,7 +444,9 @@ class AstrBotDashboard:
             static_folder=self.data_path,
         )
         self.asgi_app.state.dashboard_server = self
-        self.asgi_app.state.dashboard_config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024
+        self.asgi_app.state.dashboard_config["MAX_CONTENT_LENGTH"] = (
+            _resolve_max_content_length(self.config)
+        )
         self.app = self.asgi_app
 
         @self.asgi_app.middleware("http")

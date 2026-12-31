@@ -843,3 +843,159 @@ def test_latest_pointer_must_name_a_safe_run(tmp_path, monkeypatch):
     (base / "run-1").mkdir(parents=True)
     (base / "LATEST").write_text("../escape\n", encoding="utf-8")
     assert script.resolve_run_dir(tmp_path, None) == (base / "run-1").resolve()
+
+
+def test_load_json_rejects_duplicate_keys_and_oversized_collections(tmp_path):
+    script = _load_script()
+    path = tmp_path / "findings.json"
+    path.write_text('[{"fingerprint": "A-1", "fingerprint": "B-2"}]', encoding="utf-8")
+    with pytest.raises(script.SecurityAuditError, match="duplicate object key"):
+        script.load_json(path)
+
+    path.write_text("[" + ",".join('"x"' for _ in range(1_001)) + "]", encoding="utf-8")
+    with pytest.raises(script.SecurityAuditError, match="array limit"):
+        script.load_json(path)
+
+    payload = "{" + ",".join(f'"k{index}": 1' for index in range(1_001)) + "}"
+    path.write_text(payload, encoding="utf-8")
+    with pytest.raises(script.SecurityAuditError, match="object field limit"):
+        script.load_json(path)
+
+    real = tmp_path / "real.json"
+    real.write_text("[]\n", encoding="utf-8")
+    link = tmp_path / "link.json"
+    link.symlink_to(real)
+    with pytest.raises(script.SecurityAuditError, match="symlink"):
+        script.load_json(link)
+
+
+def test_unit_review_findings_object_gets_specific_error():
+    script = _load_script()
+    errors = script.validate_findings({"summary": {"units": []}, "findings": []})
+    assert errors == [
+        "$: this is a unit-review findings.json (an object); the validators "
+        "check the files of a six-phase audit (findings.json is a top-level array)"
+    ]
+
+
+def test_source_line_and_visible_text_bounds():
+    script = _load_script()
+    record = _confirmed()
+    record["evidence"][0]["line"] = script.MAX_SOURCE_LINE + 1
+    errors = script.validate_findings([record])
+    assert any("must be an integer <= 2147483647" in error for error in errors)
+
+    unit = _unit()
+    decomposed = "cafe\u0301"
+    unit["canonical_refs"]["subsystem"] = decomposed
+    unit["subsystem"] = decomposed
+    errors = script.validate_run(_metadata(), [unit], [])
+    assert any("NFC canonical reference" in error for error in errors)
+
+    unit = _unit()
+    unit["canonical_refs"]["attack_class"] = "invisible\u200btext"
+    unit["attack_class"] = "invisible\u200btext"
+    errors = script.validate_run(_metadata(), [unit], [])
+    assert any("NFC canonical reference" in error for error in errors)
+
+    unit = _unit()
+    unit["checks"][0]["invariant"] = "x" * (script.MAX_TEXT_LENGTH + 1)
+    errors = script.validate_run(_metadata(), [unit], [])
+    assert any("at most 4096 characters" in error for error in errors)
+
+
+def test_check_paths_validates_source_file_lines(tmp_path):
+    script = _load_script()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("one\ntwo\n", encoding="utf-8")
+    record = _confirmed()
+    record["trace"][0]["file"] = "src/a.py"
+    record["evidence"][0]["file"] = "src/a.py"
+    record["trace"][1]["file"] = "src/a.py"
+    record["trace"][0]["line"] = 2
+    record["trace"][1]["line"] = 3
+    record["evidence"][0]["line"] = 1
+    errors = script.validate_findings([record], root=tmp_path, check_paths_exist=True)
+    assert any("past the last line" in error for error in errors)
+
+    outside = tmp_path.parent / "outside-source.py"
+    outside.write_text("one\n", encoding="utf-8")
+    (tmp_path / "src" / "link.py").symlink_to(outside)
+    record["trace"][0]["file"] = "src/link.py"
+    record["trace"][0]["line"] = 1
+    errors = script.validate_findings([record], root=tmp_path, check_paths_exist=True)
+    assert any("resolves outside the repository" in error for error in errors)
+
+    record["trace"][0]["file"] = "src/a.py"
+    record["trace"][1]["line"] = 2
+    errors = script.validate_findings([record], root=tmp_path, check_paths_exist=True)
+    assert errors == []
+
+
+def test_ledger_coverage_ids_must_be_sorted():
+    script = _load_script()
+    second = _unit(coverage_id="web.z.last")
+    first = _unit(coverage_id="web.a.first")
+    errors = script.validate_run(_metadata(), [second, first], [])
+    assert any("units must be sorted lexicographically" in error for error in errors)
+
+
+def test_ledger_block_names_must_exist_in_skill_files():
+    script = _load_script()
+    unit = _unit(
+        selected_attack_class_blocks=["references/web-and-dashboard.md#no-such-block"]
+    )
+    errors = script.validate_run(_metadata(), [unit], [])
+    assert any("not a heading or bold class name" in error for error in errors)
+
+
+def test_parent_owner_and_prior_verifier_are_rejected():
+    script = _load_script()
+    unit = _unit()
+    errors = script.validate_run(_metadata(), [unit], [], parent_agent="hunter-a")
+    assert any("the parent owns this unit" in error for error in errors)
+    assert any("owned by the parent" in error for error in errors)
+
+    first = _attempt(
+        wave=1,
+        status="covered",
+        agent_id="hunter-b",
+        reviewed_paths=[PATH],
+        checks=[_check(agent_id="hunter-c", method="source")],
+    )
+    second = _attempt(
+        wave=2,
+        status="covered",
+        agent_id="hunter-c",
+        reviewed_paths=[PATH],
+        checks=[_check(agent_id="hunter-c", method="source")],
+    )
+    unit = _unit(wave=3, attempts=[first, second])
+    errors = script.validate_run(_metadata(), [unit], [])
+    assert any("prior verifier" in error for error in errors)
+
+
+def test_symlink_artifact_is_rejected(tmp_path):
+    script = _load_script()
+    unit = _unit(
+        checks=[
+            _check(
+                method="local",
+                artifact="agents/hunter-a/artifacts/out.txt",
+            )
+        ]
+    )
+    real = tmp_path / "real.txt"
+    real.write_text("evidence", encoding="utf-8")
+    artifact = tmp_path / "agents" / "hunter-a" / "artifacts" / "out.txt"
+    artifact.parent.mkdir(parents=True)
+    artifact.symlink_to(real)
+    errors = script.validate_ledger([unit], run_dir=tmp_path, check_paths_exist=True)
+    assert any("symlink" in error for error in errors)
+
+
+def test_candidate_unit_requires_a_findings_record():
+    script = _load_script()
+    unit = _candidate_unit("AUD-9")
+    errors = script.validate_run(_metadata(), [unit], [])
+    assert any("has no record in findings.json" in error for error in errors)

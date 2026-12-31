@@ -76,13 +76,16 @@ Plugin sibling repositories should call this checkout's
 `create-astrbot-plugin/scripts/check_plugin.py` rather than vendoring a copy of
 the skill.
 
-`archify` is a vendored MIT renderer from
-[tt-a1i/archify](https://github.com/tt-a1i/archify). It is a checkout-only
-maintainer tool: hatch sdist excludes `/.agents`, and `.dockerignore` drops
-`.agents/` from the image build context. Keep the overlay in
-`archify/REFERENCE.md` and the pin in `archify/VENDOR.json`. Agents load it
-from `.agents/skills/archify/SKILL.md`. Verify with `make check-archify`; that
-target is not part of `make check`.
+`archify` is a vendored Apache-2.0 renderer (with a historical MIT-licensed
+portion) from [tt-a1i/archify](https://github.com/tt-a1i/archify), keeping its
+`LICENSE`, `LICENSE-MIT`, `NOTICE`, and `THIRD_PARTY_NOTICES.md` notices. It is
+a checkout-only maintainer tool: hatch sdist excludes `/.agents`, and
+`.dockerignore` drops `.agents/` from the image build context. Keep the overlay
+in `archify/REFERENCE.md` and the pin in `archify/VENDOR.json`. Agents load it
+from `.agents/skills/archify/SKILL.md`, write working artifacts under
+`.tmp/archify/`, and set `ARCHIFY_UPDATE_CHECK_DISABLED=1` on `deliver` so
+upstream update checks and notices stay off. Verify with `make check-archify`;
+that target is not part of `make check`.
 
 `audit-product` writes working state under `.tmp/product-audit/` (gitignored)
 and diagrams via `archify`. Reports stay out of `docs/` unless the user
@@ -92,17 +95,19 @@ them, do not paste the specs. Independent disprove, variant sweeps, and GHA
 bars live in `audit-product/references/verification.md`. Do not vendor
 third-party audit skill trees into `.agents/skills/`.
 
-`security-audit` is an AstrBot overlay of the MIT
+`security-audit` is an AGPL-3.0-or-later AstrBot overlay of the MIT
 [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill)
-(consumed through the `Xero-Team/security-audit-skill` fork at the commit pinned
-in `security-audit/REFERENCE.md`). It hunts source-grounded trust-boundary
-failures, validates every candidate with an agent that did not hunt it, and
-writes runs under `.tmp/security-audit/run-<N>/` (gitignored). Coverage comes
-from `coverage-ledger.json`, never from agent count. Every local check runs
-target-controlled code in an OS sandbox (`bwrap`/`sandbox-exec`) with an empty
-allowlisted environment; without one, the candidate stays `needs_validation`.
-Findings go through `SECURITY.md`; the skill never files a public Issue or PR
-and never writes exploit chains. Mechanical bars live in
+at the upstream commit pinned in `security-audit/VENDOR.json` and
+`security-audit/REFERENCE.md`; the `Xero-Team/security-audit-skill` fork is
+recorded only as provenance and is stale. It runs guidance, default unit review,
+one-pass diff review, or threat-model draft mode, hunts source-grounded
+trust-boundary failures, validates every candidate with an agent that did not
+hunt it, and writes runs under `.tmp/security-audit/run-<N>/` (gitignored).
+Coverage comes from `coverage-ledger.json`, never from agent count. Every local
+check runs target-controlled code in an OS sandbox (`bwrap`/`sandbox-exec`) with
+an empty allowlisted environment; without one, the candidate stays
+`needs_validation`. Findings go through `SECURITY.md`; the skill never files a
+public Issue or PR and never writes exploit chains. Mechanical bars live in
 `security-audit/scripts/security_audit.py`, tested by
 `tests/unit/test_security_audit_ledger.py`; methodology and the AstrBot-specific
 false-positive traps live in `security-audit/references/`. The overlay license
@@ -152,7 +157,8 @@ gitignored `.opencode/opencode.json`.
 Credentials come from its gitignored `.env` (`OCR_LLM_URL`,
 `OCR_LLM_API_KEY`, `OCR_LLM_MODEL`); `scripts/ocr_skill.py install` creates a
 dedicated OCR provider whose `api_key_cmd` re-reads that file, so the key is
-not copied into `~/.opencodereview/config.json`. `run` executes `ocr scan`
+not copied into OCR's user config (`OCR_HOME` or
+`~/.opencodereview/config.json`). `run` executes `ocr scan`
 over the whole repository with a generated rule that suppresses
 compiler/lint/style findings, then writes normalized findings and a report
 under a new `.tmp/ocr-project-review/<timestamp>/` directory. For large
@@ -172,14 +178,15 @@ Do not vendor the upstream skill tree, edit project
 
 `semgrep-project-review` wraps the LGPL-2.1
 [semgrep/semgrep](https://github.com/semgrep/semgrep) CLI. It runs through
-`uvx --from semgrep==1.157.0 semgrep` with metrics off and explicit registry
+`uvx --from semgrep==1.190.0 semgrep` with metrics off and explicit registry
 packs (`p/python`, `p/typescript`, `p/security-audit`) plus
-`semgrep-project-review/rules/astrbot.yml`. Newer local Semgrep builds can
-crash `semgrep-core`, so `--engine auto` retries with the pinned
-`docker.io/semgrep/semgrep:1.182.0` image. Semgrep's parser does
-not understand Python 3.15 PEP 758 `except A, B:` clauses, so `run` mirrors the
-worktree and rewrites those clauses to `except (A, B):` without changing line
-numbers before scanning. Findings are normalized under
+`semgrep-project-review/rules/astrbot.yml`. Semgrep `1.158.0`–`1.182.0` crashed
+`semgrep-core` on some hosts, so `--engine auto` retries with the matching
+`docker.io/semgrep/semgrep:1.190.0` image when the local binary fails. Parsers
+before `1.190.0` do not understand Python 3.15 PEP 758 `except A, B:` clauses,
+so `run` mirrors the worktree and rewrites those clauses to `except (A, B):`
+without changing line numbers before scanning; the rewrite stays so local and
+container runs behave identically. Findings are normalized under
 `.tmp/semgrep-project-review/<timestamp>/` and every one must receive a
 `confirmed`, `false-positive`, or `uncertain` verdict before `finalize` writes
 `report-final.md`. After the audit, `issues` searches open and closed Issues and

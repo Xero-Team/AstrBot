@@ -10,7 +10,10 @@ from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.platform.sources.lark import lark_group_info
 from astrbot.core.platform.sources.lark.lark_adapter import LarkPlatformAdapter
 from astrbot.core.platform.sources.lark.lark_event import LarkMessageEvent
-from astrbot.core.platform.sources.lark.lark_group_info import get_lark_group
+from astrbot.core.platform.sources.lark.lark_group_info import (
+    get_lark_group,
+    invalidate_lark_group_cache,
+)
 
 pytestmark = pytest.mark.platform
 
@@ -300,6 +303,58 @@ async def test_lark_get_group_fetches_details_and_all_member_pages():
     assert member_requests[0].page_size == 100
     assert member_requests[0].page_token is None
     assert member_requests[1].page_token == "next-page"
+
+
+@pytest.mark.asyncio
+async def test_lark_cache_invalidation_discards_in_flight_fetch(group_bot):
+    """A fetch that started before invalidation must not repopulate the cache."""
+    stale_response = SimpleNamespace(
+        success=lambda: True,
+        data=SimpleNamespace(
+            name="Stale Group",
+            avatar=None,
+            owner_id=None,
+            user_manager_id_list=None,
+            user_count="2",
+        ),
+    )
+    fresh_response = SimpleNamespace(
+        success=lambda: True,
+        data=SimpleNamespace(
+            name="Fresh Group",
+            avatar=None,
+            owner_id=None,
+            user_manager_id_list=None,
+            user_count="2",
+        ),
+    )
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def fetch(_request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+            return stale_response
+        return fresh_response
+
+    group_bot.im.v1.chat.aget.side_effect = fetch
+    stale_task = asyncio.create_task(
+        get_lark_group(group_bot, Group(group_id="chat-1"))
+    )
+    await started.wait()
+    invalidate_lark_group_cache(group_bot, "chat-1")
+    release.set()
+
+    stale_group = await stale_task
+    assert stale_group.group_name == "Stale Group"
+    assert "chat-1" not in group_bot._astrbot_group_info_cache
+
+    fresh_group = await get_lark_group(group_bot, Group(group_id="chat-1"))
+    assert fresh_group.group_name == "Fresh Group"
+    assert group_bot.im.v1.chat.aget.await_count == 2
 
 
 @pytest.mark.asyncio

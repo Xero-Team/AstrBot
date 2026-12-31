@@ -608,6 +608,19 @@ class PluginCatalog:
                 config_id,
             )
 
+    def refresh_command_catalog_scope(
+        self,
+        config_id: str,
+        plugin_names: list[str] | None,
+    ) -> None:
+        """Rebuild one cached command catalog under an updated plugin scope."""
+        scope = tuple(sorted(plugin_names)) if plugin_names is not None else None
+        store = self._command_catalogs.get(config_id)
+        if store is None:
+            return
+        self._command_catalog_scopes[config_id] = scope
+        self._replace_command_catalog(store, scope, config_id)
+
     def _replace_command_catalog(
         self,
         store: CommandCatalogStore,

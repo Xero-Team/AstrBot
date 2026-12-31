@@ -58,7 +58,12 @@ from .current_event import current_message_event
 from .message_session import MessageSession
 from .platform_metadata import PlatformMetadata
 from .route_identity import PlatformRouteIdentity
-from .send_result import DeliveryAttempt, PlatformSendResult
+from .send_result import (
+    DeliveryAttempt,
+    DeliveryReceipt,
+    PlatformSendResult,
+    delivery_has_output,
+)
 from .streaming import iter_stream_messages
 
 
@@ -77,6 +82,9 @@ class _LazyExtraValue:
 
 streaming_response_event: ContextVar[AstrMessageEvent | None] = ContextVar(
     "streaming_response_event", default=None
+)
+_streaming_delivery_result: ContextVar[PlatformSendResult | None] = ContextVar(
+    "streaming_delivery_result", default=None
 )
 # Interrupted streaming submissions stay readable by the response stage.
 STREAMING_DELIVERY_ATTEMPTS_EXTRA = "streaming_delivery_attempts"
@@ -463,6 +471,19 @@ class AstrMessageEvent:
             return default
         return self._resolve_extra_value(key, self._extras[key])
 
+    def is_callback_event(self) -> bool:
+        """Return whether this event is a platform-native interaction callback.
+
+        Adapters override this for component interactions, postbacks, card
+        actions, and other callback payloads that are plugin surfaces rather
+        than user messages.
+        """
+        return False
+
+    def get_callback_data(self) -> str | None:
+        """Return the normalized callback payload for a callback event."""
+        return None
+
     def clear_extra(self) -> None:
         """清除额外的信息。"""
         logger.info(f"清除 {self.get_platform_name()} 的额外信息: {self._extras}")
@@ -593,6 +614,18 @@ class AstrMessageEvent:
             error_message=error_message,
         )
 
+    def _skipped_send_result(
+        self,
+        *,
+        target: str | None = None,
+    ) -> PlatformSendResult:
+        return PlatformSendResult(
+            platform_id=self.get_platform_id(),
+            success=False,
+            target=target or self.route_identity.target_id,
+            status="skipped",
+        )
+
     async def process_buffer(self, buffer: str, pattern: re.Pattern) -> str:
         """将消息缓冲区中的文本按指定正则表达式分割后发送至消息平台，作为不支持流式输出平台的Fallback。"""
         while True:
@@ -656,19 +689,26 @@ class AstrMessageEvent:
         use_fallback: bool,
     ) -> PlatformSendResult | None:
         """Record stream metrics and return a receipt-backed compatibility result."""
-        recorded = await AstrMessageEvent.send_streaming(
-            self,
-            generator,
-            use_fallback,
+        platform_meta = getattr(self, "platform_meta", None)
+        route_identity = getattr(self, "route_identity", None)
+        aggregate = PlatformSendResult.from_delivery_attempts(
+            attempts,
+            platform_id=getattr(platform_meta, "id", ""),
+            target=getattr(route_identity, "target_id", ""),
         )
+        token = _streaming_delivery_result.set(aggregate)
+        try:
+            recorded = await AstrMessageEvent.send_streaming(
+                self,
+                generator,
+                use_fallback,
+            )
+        finally:
+            _streaming_delivery_result.reset(token)
         if not isinstance(recorded, PlatformSendResult):
             # Preserve adapter/test overrides of the old metrics-only helper.
             return recorded
-        return PlatformSendResult.from_delivery_attempts(
-            attempts,
-            platform_id=self.get_platform_id(),
-            target=self.route_identity.target_id,
-        )
+        return aggregate
 
     async def _send_buffered_streaming_response(
         self,
@@ -695,8 +735,9 @@ class AstrMessageEvent:
 
         if not attempts:
             if record_empty:
-                return await AstrMessageEvent.send_streaming(
-                    self, generator, use_fallback
+                return await self._record_skipped_streaming(
+                    generator,
+                    use_fallback,
                 )
             return None
 
@@ -789,8 +830,7 @@ class AstrMessageEvent:
         await flush_text()
         if not attempts:
             if record_empty:
-                return await AstrMessageEvent.send_streaming(
-                    self,
+                return await self._record_skipped_streaming(
                     generator,
                     use_fallback,
                 )
@@ -801,13 +841,48 @@ class AstrMessageEvent:
             use_fallback,
         )
 
-    async def _record_streaming_send(self) -> PlatformSendResult:
-        """Record exactly one successful logical streaming response."""
-        self._schedule_metric(
-            name=f"metric:stream:{self.platform_meta.name}",
-        )
-        self._has_send_oper = True
-        return self._success_send_result()
+    async def _record_skipped_streaming(
+        self,
+        generator: AsyncGenerator[MessageChain],
+        use_fallback: bool,
+    ) -> PlatformSendResult | None:
+        """Record an intentionally empty streaming response as skipped."""
+        token = _streaming_delivery_result.set(self._skipped_send_result())
+        try:
+            return await AstrMessageEvent.send_streaming(
+                self,
+                generator,
+                use_fallback,
+            )
+        finally:
+            _streaming_delivery_result.reset(token)
+
+    def _record_delivery_outcome(
+        self,
+        outcome: PlatformSendResult | DeliveryReceipt | None,
+    ) -> None:
+        """Update the single send-output flag from a delivery outcome."""
+        if delivery_has_output(outcome):
+            self._has_send_oper = True
+
+    async def _record_streaming_send(
+        self,
+        result: PlatformSendResult | None = None,
+    ) -> PlatformSendResult:
+        """Record one logical streaming response from its delivery outcome.
+
+        A missing outcome means the caller never produced a platform
+        acceptance receipt, so it must not be counted as delivered output.
+        """
+        if result is None:
+            result = self._skipped_send_result()
+        self._record_delivery_outcome(result)
+        platform_meta = getattr(self, "platform_meta", None)
+        if delivery_has_output(result) and platform_meta is not None:
+            self._schedule_metric(
+                name=f"metric:stream:{platform_meta.name}",
+            )
+        return result
 
     async def send_streaming(
         self,
@@ -818,7 +893,7 @@ class AstrMessageEvent:
         目前仅支持: telegram，qq official 私聊。
         Fallback仅支持 aiocqhttp。
         """
-        return await self._record_streaming_send()
+        return await self._record_streaming_send(_streaming_delivery_result.get())
 
     async def send_typing(self) -> None:
         """发送输入中状态。
@@ -1005,6 +1080,30 @@ class AstrMessageEvent:
             message (MessageChain): 消息链，具体使用方式请参考文档。
 
         """
+        return await self._record_send(message)
+
+    async def _record_send(
+        self,
+        message: MessageChain,
+        outcome: PlatformSendResult | DeliveryReceipt | None = None,
+    ) -> PlatformSendResult | None:
+        """Record delivery bookkeeping for a completed platform send.
+
+        Adapters that submit to the platform directly call this with the
+        acceptance outcome they obtained; the public ``send`` entry point keeps
+        its original signature so every adapter override stays compatible.
+
+        Args:
+            message: Message chain handed to the platform.
+            outcome: Platform acceptance outcome already obtained by the
+                adapter. Adapters that completed their platform submission
+                without a concrete receipt may omit it, which records a
+                successful acceptance for framework bookkeeping.
+
+        Returns:
+            The supplied ``PlatformSendResult`` when there is one, otherwise a
+            synthesized success result for the message chain.
+        """
         trace = getattr(self, "trace", None)
         if (
             message is not None
@@ -1031,11 +1130,23 @@ class AstrMessageEvent:
             await turn.gate.hold_turn(turn.umo, turn.event)
         elif gate is not None and umo:
             await gate.hold_turn(umo, self)
-        self._schedule_metric(
-            name=f"metric:send:{self.platform_meta.name}",
-        )
-        self._has_send_oper = True
-        return self._success_send_result(message_count=len(message.chain))
+        result = self._success_send_result(message_count=len(message.chain))
+        platform_meta = getattr(self, "platform_meta", None)
+        if outcome is None:
+            if platform_meta is not None:
+                self._schedule_metric(
+                    name=f"metric:send:{platform_meta.name}",
+                )
+            self._record_delivery_outcome(result)
+            return result
+        self._record_delivery_outcome(outcome)
+        if delivery_has_output(outcome) and platform_meta is not None:
+            self._schedule_metric(
+                name=f"metric:send:{platform_meta.name}",
+            )
+        if isinstance(outcome, PlatformSendResult):
+            return outcome
+        return result
 
     async def react(self, emoji: str) -> None:
         """对消息添加表情回应。

@@ -38,6 +38,8 @@ Declared options can appear before or after positional arguments and support `--
 
 Commands are framed by the profile's `command_prefixes` (default `["/"]`) and matched against the enabled command catalog. Command matching happens before LLM access: a matched command always wins, a bare command group shows its help, and an unknown subcommand returns an Orbit diagnostic instead of becoming an LLM prompt. Non-command messages follow the profile's `llm_access` policy. Its prefixes are complete user-typed strings; they are not automatically combined with `command_prefixes`. When a group message reaches the LLM is in [When the bot replies in groups](./group-wake).
 
+Command prefixes, LLM prefixes, and command headers normalize fullwidth ASCII characters (for example `／ｃｏｍｍａｎｄ`) and the ideographic space to halfwidth, so fullwidth input resolves to the same command. Argument text stays verbatim as typed by the user.
+
 Enabled command paths, aliases, descendants, and non-empty LLM prefix roots share one scoped namespace. A conflict is rejected or excluded from the runtime catalog until Dashboard rename leaves one owner, or the command-update API records a takeover. Dashboard highlights conflicts and exposes rename; it does not offer a takeover button. The built-in LLM state commands are `/llm status`, `/llm enable`, and `/llm disable`; `/chat` is not their compatibility alias.
 
 ## Command Reference
@@ -107,8 +109,10 @@ This stage has no Dashboard management surface. Create, list, and stop watches, 
 - `/conversation rename <new-title>`: Rename the current conversation; spaces are accepted.
 - `/conversation delete`: Delete the current conversation.
 - `/conversation create-for <session-id>`: Create a conversation for another group session; requires `session.assign` and `session.manage`.
+- `/conversation compact`: Summarize the current conversation with the compression model and retain the pre-compression history as a viewable snapshot. Only available under the local Agent Runner; a failed summary or a concurrent history change keeps the original history. Requires `session.manage`.
+- `/conversation snapshot [--index N|-i N] [--page N|-p N]`: Show a retained pre-compression snapshot for the current conversation, defaulting to the newest one and six entries per page; up to the five newest snapshots are kept per conversation. Requires `session.read`.
 
-`reset`, `delete`, `create`, `switch`, and `rename` always declare `session.manage`. A private-chat peer is the current-session owner, so `/conversation reset` and other `session.manage` builtins work in that DM. Groups still need `session_admin` or above. Dashboard command permissions take precedence over defaults.
+`reset`, `delete`, `create`, `switch`, `rename`, and `compact` always declare `session.manage`. A private-chat peer is the current-session owner, so `/conversation reset` and other `session.manage` builtins work in that DM. Groups still need `session_admin` or above. Dashboard command permissions take precedence over defaults.
 
 ### Running Tasks
 

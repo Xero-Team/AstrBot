@@ -1,7 +1,7 @@
 {
   "source": "https://github.com/alibaba/open-code-review",
-  "commit": "375f64cd6f67a48a135da83cfcf59c52669a09cb",
-  "commit_date_utc": "2026-10-20T09:50:03Z",
+  "commit": "34d4de49d02571a686dc661277767a4ca101bad04",
+  "commit_date_utc": "2026-12-30T13:43:14Z",
   "license": "Apache-2.0",
   "purpose": "checkout-only wrapper around the ocr CLI; not a copy of the upstream agent skill",
   "local_patches": [

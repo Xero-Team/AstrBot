@@ -144,6 +144,12 @@ PROVIDER_ITEMS = {
             },
         },
     },
+    "enable_prompt_cache_key": {
+        "description": "启用提示缓存路由",
+        "type": "bool",
+        "hint": "启用后，OpenAI Chat Completions 请求会携带稳定的 prompt_cache_key，以提升服务端提示缓存命中率。服务端拒绝该字段时会自动回退并记住该模型。",
+        "condition": {"type": "openai_chat_completions"},
+    },
     "responses_state_mode": {
         "description": "Responses 会话状态模式",
         "type": "string",

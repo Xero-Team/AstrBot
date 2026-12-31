@@ -28,7 +28,7 @@ non-security defects.
 ## Locked
 
 - Run Semgrep through `uvx`; never add it to `pyproject.toml`, `uv.lock`, or the
-  runtime image. The default is `uvx --from semgrep==1.157.0 semgrep`.
+  runtime image. The default is `uvx --from semgrep==1.190.0 semgrep`.
 - Metrics are off and `--config auto` is forbidden. Auto-config logs in to the
   Semgrep registry and sends the project URL. Use explicit registry packs and
   the local rule file.
@@ -45,9 +45,10 @@ non-security defects.
   exact title; never file on `AstrBotDevs/AstrBot`.
 - Do not edit the repository's rules or ignore files to silence a finding. Triage
   the finding instead. The generated mirror and `.tmp/` output are disposable.
-- Python 3.15 `except A, B:` syntax is not understood by Semgrep's parser. The
-  wrapper rewrites those clauses in a mirror to `except (A, B):`; never disable
-  that normalization for a real audit.
+- Semgrep parsers before `1.190.0` do not understand Python 3.15 `except A, B:`
+  syntax. The wrapper rewrites those clauses in a mirror to `except (A, B):`
+  so local and container runs stay consistent; never disable that
+  normalization for a real audit.
 
 ## Workflow
 

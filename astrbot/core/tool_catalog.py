@@ -7,6 +7,7 @@ from astrbot.core.agent.loop_policy import route_is_available_in_loop
 from astrbot.core.agent.mcp_client import MCPTool
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.auth.models import WEBCHAT_INSTANCE_TOOL_ACTIONS
+from astrbot.core.auth.rules import PermissionPolicy
 from astrbot.core.skills._skill_snapshot import SkillSnapshot
 
 READ_SKILL_TOOL_NAME = "read_skill"
@@ -89,6 +90,7 @@ ACTION_GATED_WRITE_TOOL_NAMES: frozenset[str] = frozenset({"future_task"})
 
 DELEGATE_CODING_TASK_TOOL_NAME = "delegate_coding_task"
 SUBMIT_WORK_TASK_TOOL_NAME = "submit_work_task"
+TOOL_TASK_TOOL_NAME = "astrbot_tool_task"
 
 # Tools that belong to exactly one loop.  A work run must not be able to submit
 # more work, and a conversation run must not carry out the work itself, so the
@@ -146,6 +148,7 @@ class ToolCatalogInputs:
     work_loop_submission: bool = False
     work_loop_read_only: bool = False
     work_loop_delegation: bool = False
+    permission_policy: PermissionPolicy | None = None
 
 
 def assemble_tool_catalog(inputs: ToolCatalogInputs) -> ToolSet:
@@ -182,7 +185,11 @@ def assemble_tool_catalog_names(inputs: ToolCatalogInputs) -> tuple[str, ...]:
         after_visibility,
         inputs=inputs,
     )
-    return tuple(sorted(after_strip))
+    after_rules = _apply_permission_rules(
+        after_strip,
+        inputs=inputs,
+    )
+    return tuple(sorted(after_rules))
 
 
 def local_computer_tool_names() -> tuple[str, ...]:
@@ -310,6 +317,9 @@ def _platform_baseline(inputs: ToolCatalogInputs) -> set[str]:
         names.add(SUBMIT_WORK_TASK_TOOL_NAME)
     if inputs.work_loop_delegation:
         names.add(DELEGATE_CODING_TASK_TOOL_NAME)
+    # A timed-out tool is handed over as a task in every main-agent run, so
+    # the tool that manages it never leaves the catalog.
+    names.add(TOOL_TASK_TOOL_NAME)
     return names
 
 
@@ -601,6 +611,37 @@ def _apply_surface_strip(names: set[str], *, inputs: ToolCatalogInputs) -> set[s
             surface=inputs.surface,
             elevated_instance_tool_actions=elevated,
         ):
+            continue
+        kept.add(name)
+    return kept
+
+
+def mcp_server_name_of(tool: FunctionTool) -> str | None:
+    """Return the MCP server name of an MCP tool, if it is one."""
+    raw_tool = getattr(tool, "_wrapped", tool)
+    for candidate in (raw_tool, tool):
+        value = getattr(candidate, "mcp_server_name", None)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _apply_permission_rules(names: set[str], *, inputs: ToolCatalogInputs) -> set[str]:
+    """Drop tools the sender's permission rule denies from the model's view.
+
+    The call-time authorization check stays the authority; pruning here keeps
+    denied tools out of the request tool set so the model does not spend turns
+    calling tools that can only be denied.
+    """
+    policy = inputs.permission_policy
+    if policy is None or policy.is_default:
+        return set(names)
+    kept: set[str] = set()
+    for name in names:
+        tool = inputs.registered_tools.get(name)
+        if tool is None:
+            continue
+        if not policy.allows_tool(name, mcp_server_name_of(tool)):
             continue
         kept.add(name)
     return kept

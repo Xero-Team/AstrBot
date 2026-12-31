@@ -4,6 +4,26 @@ from typing import Any
 
 _PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
 
+_FULLWIDTH_TRANSLATION = {
+    **{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)},
+    0x3000: 0x20,
+}
+
+
+def to_halfwidth(text: str) -> str:
+    """Map fullwidth ASCII variants and the ideographic space to halfwidth.
+
+    The mapping is one-to-one so callers can slice the original string with
+    a prefix length measured on the normalized form.
+
+    Args:
+        text: Text that may contain fullwidth punctuation or spaces.
+
+    Returns:
+        Halfwidth-normalized text with the same length as ``text``.
+    """
+    return text.translate(_FULLWIDTH_TRANSLATION)
+
 
 def interpolate_placeholders(template: str, values: Mapping[str, object]) -> str:
     """Replace ``{{identifier}}`` for keys present in ``values``.

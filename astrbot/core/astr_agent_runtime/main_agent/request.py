@@ -142,6 +142,13 @@ async def _prepare_loop_contexts(
     )
 
 
+def _coerce_tool_history_int(value: object, *, default: int, minimum: int) -> int:
+    """Return a bounded positive integer setting for tool history projection."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return value if value >= minimum else minimum
+
+
 def _provider_only_turns(history: list[dict]) -> list[dict]:
     """Return the trailing complete turns of ``history``, marked provider-only."""
     complete: list[list[dict]] = []
@@ -347,6 +354,19 @@ async def _prepare_request_for_agent(
     if isinstance(tool_history_policy, dict):
         req.tool_history_mode = str(tool_history_policy.get("mode", "full"))
         req.tool_history_placeholder = str(tool_history_policy.get("placeholder", ""))
+        req.compress_old_turns = (
+            tool_history_policy.get("compress_old_turns", False) is True
+        )
+        req.compress_keep_recent_turns = _coerce_tool_history_int(
+            tool_history_policy.get("keep_recent_turns"),
+            default=3,
+            minimum=1,
+        )
+        req.compress_batch_size = _coerce_tool_history_int(
+            tool_history_policy.get("compress_batch_size"),
+            default=5,
+            minimum=1,
+        )
 
     req.prompt = coalesce_prompt_with_json_cards(event, req.prompt)
     has_reply = any(isinstance(comp, Reply) for comp in event.message_obj.message)

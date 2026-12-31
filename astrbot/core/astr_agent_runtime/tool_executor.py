@@ -1,12 +1,13 @@
 import asyncio
 import inspect
 import json
+import time
 import typing as T
 import uuid
 from collections.abc import AsyncGenerator as AsyncGeneratorABC
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from copy import copy
 from dataclasses import replace
 
@@ -23,7 +24,11 @@ from astrbot.core.agent.loop_policy import (
     work_loop_is_read_only,
 )
 from astrbot.core.agent.mcp_client import MCPTool
-from astrbot.core.agent.mcp_wire_types import CallToolResult, TextContent
+from astrbot.core.agent.mcp_wire_types import (
+    CallToolResult,
+    ImageContent,
+    TextContent,
+)
 from astrbot.core.agent.message import Message
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolSet
@@ -43,6 +48,11 @@ from astrbot.core.astr_main_agent_resources import (
     BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
 )
 from astrbot.core.auth.models import Resource
+from astrbot.core.auth.rules import MCP_SERVER_METADATA_KEY
+from astrbot.core.content_moderation import (
+    TOOL_RESULT_REMOVED_NOTICE,
+    get_content_moderator,
+)
 from astrbot.core.conversation_mgr import load_sanitized_history
 from astrbot.core.cron.events import CronMessageEvent
 from astrbot.core.message.components import Image
@@ -51,8 +61,18 @@ from astrbot.core.message.message_event_result import (
     MessageEventResult,
 )
 from astrbot.core.platform.message_session import MessageSession
-from astrbot.core.tool_catalog import tool_blocked_in_loop, tool_is_available_in_loop
+from astrbot.core.tool_catalog import (
+    tool_blocked_in_loop,
+    tool_is_available_in_loop,
+    tool_required_actions,
+)
 from astrbot.core.tools.coding_tools import DelegateCodingTaskTool
+from astrbot.core.tools.tool_tasks import (
+    ToolTask,
+    register_tool_task,
+    timeout_reminder,
+    trim_pending_outputs,
+)
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
@@ -64,6 +84,7 @@ from astrbot.core.utils.string_utils import (
     normalize_and_dedupe_strings,
 )
 from astrbot.core.utils.task_utils import create_tracked_task
+from astrbot.core.utils.trace import trace_execution
 
 
 class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
@@ -142,9 +163,18 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         required_actions = cls._required_actions(tool)
         if not required_actions:
             return "error: Permission denied. Tool action is not declared."
+        context = event.auth_context
+        server_name = getattr(tool, "mcp_server_name", None)
+        if isinstance(server_name, str) and server_name:
+            # Trusted server identity from the tool object, so permission
+            # rules can decide MCP tools by server name instead of guessing
+            # it from the allocated LLM-facing tool name.
+            metadata = dict(getattr(context, "metadata", {}) or {})
+            metadata[MCP_SERVER_METADATA_KEY] = server_name
+            context = replace(context, metadata=metadata)
         for action in required_actions:
             decision = await authorization.authorize(
-                event.subject, action, resource, event.auth_context
+                event.subject, action, resource, context
             )
             if not decision.allowed:
                 return "error: Permission denied. Tool action is not authorized."
@@ -224,6 +254,74 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         return sanitized
 
     @classmethod
+    def _moderation_config(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+    ) -> dict | None:
+        event = getattr(run_context.context, "event", None)
+        runtime = getattr(run_context.context, "context", None)
+        get_config = getattr(runtime, "get_config", None)
+        if event is None or not callable(get_config):
+            return None
+        try:
+            profile = get_config(umo=getattr(event, "unified_msg_origin", None))
+        except TypeError:
+            return None
+        return profile if isinstance(profile, dict) else None
+
+    @classmethod
+    async def _moderate_result(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+        result: T.Any,
+    ) -> T.Any:
+        """Drop unsafe text parts from a tool result before the model sees it."""
+        if not isinstance(result, CallToolResult):
+            return result
+        moderator = get_content_moderator(cls._moderation_config(run_context))
+        if moderator is None or not moderator.enabled:
+            return result
+        content = getattr(result, "content", None)
+        if not isinstance(content, list):
+            return result
+        kept: list[T.Any] = []
+        removed = 0
+        for part in content:
+            if isinstance(part, TextContent):
+                verdict = await moderator.check_text(
+                    str(getattr(part, "text", "")),
+                )
+                if verdict.blocked:
+                    removed += 1
+                    logger.info(
+                        "Content safety removed a tool result part: %s",
+                        verdict.reason,
+                    )
+                    continue
+            kept.append(part)
+        if removed == 0:
+            return result
+        kept.append(
+            TextContent(
+                type="text",
+                text=TOOL_RESULT_REMOVED_NOTICE.format(count=removed),
+            )
+        )
+        model_copy = getattr(result, "model_copy", None)
+        if callable(model_copy):
+            return model_copy(update={"content": kept})
+        return replace(result, content=kept)
+
+    @classmethod
+    async def _moderated_results(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+        results,
+    ):
+        async for r in results:
+            yield await cls._moderate_result(run_context, r)
+
+    @classmethod
     async def execute(cls, tool, run_context, **tool_args):
         """执行函数调用。
 
@@ -251,13 +349,13 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 async with aclosing(
                     cls._execute_handoff_background(tool, run_context, **tool_args)
                 ) as results:
-                    async for r in results:
+                    async for r in cls._moderated_results(run_context, results):
                         yield r
                 return
             async with aclosing(
                 cls._execute_handoff(tool, run_context, **tool_args)
             ) as results:
-                async for r in results:
+                async for r in cls._moderated_results(run_context, results):
                     yield r
             return
 
@@ -265,7 +363,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             async with aclosing(
                 cls._execute_mcp(tool, run_context, **tool_args)
             ) as results:
-                async for r in results:
+                async for r in cls._moderated_results(run_context, results):
                     yield r
             return
 
@@ -309,7 +407,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             async with aclosing(
                 cls._execute_local(tool, run_context, **tool_args)
             ) as results:
-                async for r in results:
+                async for r in cls._moderated_results(run_context, results):
                     yield r
             return
 
@@ -678,7 +776,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         is_error = False
         try:
             async for r in cls._execute_local(
-                tool, run_context, tool_call_timeout=3600, **tool_args
+                tool,
+                run_context,
+                tool_call_timeout=3600,
+                allow_tool_task=False,
+                **tool_args,
             ):
                 # collect results, currently we just collect the text results
                 if isinstance(r, CallToolResult):
@@ -721,6 +823,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         summary_name: str,
         is_error: bool = False,
         extra_result_fields: dict[str, T.Any] | None = None,
+        image_urls: Sequence[str] | None = None,
     ) -> None:
         # Lazy import: astr_main_agent imports this executor at module scope.
         from astrbot.core.astr_agent_runtime.main_agent.builder import (
@@ -757,6 +860,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         }
 
         session = MessageSession.from_str(event.unified_msg_origin)
+        get_group_id = getattr(event, "get_group_id", None)
+        cron_origin = isinstance(event, CronMessageEvent) and (
+            event.source == "cron" or bool(getattr(event, "cron_origin", False))
+        )
         cron_event = CronMessageEvent(
             context=ctx,
             session=session,
@@ -765,116 +872,284 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             message_type=session.message_type,
             targetless=getattr(event, "targetless", False) is True,
             source="background_task",
+            group_id=str(get_group_id() or "") if callable(get_group_id) else "",
+            cron_origin=cron_origin,
         )
-        cron_event.platform_member_role = getattr(
-            event, "platform_member_role", "unknown"
-        )
-        cron_event.platform_role_source = getattr(event, "platform_role_source", "none")
-        cron_event.platform_role_expires_at = getattr(
-            event, "platform_role_expires_at", None
-        )
-        cron_event.subject = getattr(event, "subject", None)
-        cron_event.resource = getattr(event, "resource", None)
-        auth_context = getattr(event, "auth_context", None)
-        if auth_context is not None:
-            # A background notification is a new event/run.  Do not carry a
-            # consumed WebChat proof (or its raw token) into the later agent
-            # invocation; otherwise the per-run cache becomes unbounded by
-            # the lifetime of the original AuthContext object.
-            metadata = {
-                key: value
-                for key, value in auth_context.metadata.items()
-                if key not in {"webchat_step_up_tokens", "_webchat_step_up_consumed"}
-            }
-            cron_event.auth_context = replace(
-                auth_context,
-                request_id=str(uuid.uuid4()),
-                step_up_token=None,
-                metadata=metadata,
+        with trace_execution(cron_event.trace):
+            cron_event.platform_member_role = getattr(
+                event, "platform_member_role", "unknown"
             )
-        cfg = ctx.get_config(umo=event.unified_msg_origin) or {}
-        enabled_plugins_name = cfg.get("plugin_set", ["*"])
-        cron_event.plugins_name = (
-            None if enabled_plugins_name == ["*"] else enabled_plugins_name
-        )
-        from astrbot.core.streaming_override import resolve_streaming_response
+            cron_event.platform_role_source = getattr(
+                event, "platform_role_source", "none"
+            )
+            cron_event.platform_role_expires_at = getattr(
+                event, "platform_role_expires_at", None
+            )
+            cron_event.subject = getattr(event, "subject", None)
+            cron_event.resource = getattr(event, "resource", None)
+            auth_context = getattr(event, "auth_context", None)
+            if auth_context is not None:
+                # A background notification is a new event/run.  Do not carry a
+                # consumed WebChat proof (or its raw token) into the later agent
+                # invocation; otherwise the per-run cache becomes unbounded by
+                # the lifetime of the original AuthContext object.
+                metadata = {
+                    key: value
+                    for key, value in auth_context.metadata.items()
+                    if key
+                    not in {"webchat_step_up_tokens", "_webchat_step_up_consumed"}
+                }
+                cron_event.auth_context = replace(
+                    auth_context,
+                    request_id=str(uuid.uuid4()),
+                    step_up_token=None,
+                    metadata=metadata,
+                )
+            cfg = ctx.get_config(umo=event.unified_msg_origin) or {}
+            enabled_plugins_name = cfg.get("plugin_set", ["*"])
+            cron_event.plugins_name = (
+                None if enabled_plugins_name == ["*"] else enabled_plugins_name
+            )
+            from astrbot.core.streaming_override import resolve_streaming_response
 
-        config, max_agent_step = local_agent_runtime_from_profile(
-            cfg,
-            tool_call_timeout=run_context.tool_call_timeout,
-            streaming_response=await resolve_streaming_response(
-                cron_event,
+            config, max_agent_step = local_agent_runtime_from_profile(
                 cfg,
-                getattr(ctx, "preferences", None),
-            ),
-        )
-
-        req = ProviderRequest()
-        conv = await _get_session_conv(event=cron_event, plugin_context=ctx)
-        if stop_signal.is_set():
-            return
-        req.conversation = conv
-        req.contexts = load_sanitized_history(conv.history)
-
-        bg = json.dumps(extras["background_task_result"], ensure_ascii=False)
-        req.system_prompt += interpolate_placeholders(
-            BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
-            {"background_task_result": bg},
-        )
-        req.prompt = (
-            "Proceed according to your system instructions. "
-            "Output using same language as previous conversation. "
-            "You can use `send_message_to_user` to send images, files, and other generated artifacts. "
-            "Only messages sent through `send_message_to_user` are delivered to the user. "
-            "Use it for all user-facing messages, including any necessary summary. "
-            'When finished, respond only with "Task complete".'
-        )
-        if not req.func_tool:
-            req.func_tool = ToolSet()
-        req.func_tool.add_tool(
-            ctx.get_llm_tool_manager().get_builtin_tool(SendMessageToUserTool)
-        )
-
-        result = await build_main_agent(
-            event=cron_event, plugin_context=ctx, config=config, req=req
-        )
-        if stop_signal.is_set():
-            return
-        if not result:
-            logger.error(f"Failed to build main agent for background task {tool_name}.")
-            return
-
-        runner = result.agent_runner
-        async for _ in runner.step_until_done(max_agent_step):
-            # agent will send message to user via using tools
-            pass
-        llm_resp = runner.get_final_llm_resp()
-        task_meta = extras.get("background_task_result", {})
-        summary_note = (
-            f"[BackgroundTask] {summary_name} "
-            f"(task_id={task_meta.get('task_id', task_id)}) finished. "
-            f"Result: {task_meta.get('result') or result_text or 'no content'}"
-        )
-        if llm_resp and llm_resp.completion_text:
-            summary_note += (
-                f"I finished the task, here is the result: {llm_resp.completion_text}"
+                tool_call_timeout=run_context.tool_call_timeout,
+                streaming_response=await resolve_streaming_response(
+                    cron_event,
+                    cfg,
+                    getattr(ctx, "preferences", None),
+                ),
             )
-        await persist_agent_history(
-            ctx.conversation_manager,
-            event=cron_event,
-            req=req,
-            summary_note=summary_note,
-        )
-        if not llm_resp:
-            logger.warning("background task agent got no response")
-            return
-        # Set once anything reaches this session, e.g. via send_message_to_user.
-        if not cron_event._has_send_oper:
-            logger.warning(
-                f"Background task {tool_name} (task_id={task_id}) finished, but "
-                "nothing was sent to the user. The result was only saved to the "
-                "conversation history."
+
+            req = ProviderRequest()
+            req.image_urls = list(image_urls) if image_urls else []
+            conv = await _get_session_conv(event=cron_event, plugin_context=ctx)
+            if stop_signal.is_set():
+                return
+            req.conversation = conv
+            req.contexts = load_sanitized_history(conv.history)
+
+            bg = json.dumps(extras["background_task_result"], ensure_ascii=False)
+            req.system_prompt += interpolate_placeholders(
+                BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
+                {"background_task_result": bg},
             )
+            req.prompt = (
+                "Proceed according to your system instructions. "
+                "Output using same language as previous conversation. "
+                "You can use `send_message_to_user` to send images, files, and other generated artifacts. "
+                "Only messages sent through `send_message_to_user` are delivered to the user. "
+                "Use it for all user-facing messages, including any necessary summary. "
+                'When finished, respond only with "Task complete".'
+            )
+            if not req.func_tool:
+                req.func_tool = ToolSet()
+            req.func_tool.add_tool(
+                ctx.get_llm_tool_manager().get_builtin_tool(SendMessageToUserTool)
+            )
+
+            result = await build_main_agent(
+                event=cron_event, plugin_context=ctx, config=config, req=req
+            )
+            if stop_signal.is_set():
+                return
+            if not result:
+                logger.error(
+                    f"Failed to build main agent for background task {tool_name}."
+                )
+                return
+
+            runner = result.agent_runner
+            async for _ in runner.step_until_done(max_agent_step):
+                # agent will send message to user via using tools
+                pass
+            llm_resp = runner.get_final_llm_resp()
+            task_meta = extras.get("background_task_result", {})
+            summary_note = (
+                f"[BackgroundTask] {summary_name} "
+                f"(task_id={task_meta.get('task_id', task_id)}) finished. "
+                f"Result: {task_meta.get('result') or result_text or 'no content'}"
+            )
+            if llm_resp and llm_resp.completion_text:
+                summary_note += f"I finished the task, here is the result: {llm_resp.completion_text}"
+            await persist_agent_history(
+                ctx.conversation_manager,
+                event=cron_event,
+                req=req,
+                summary_note=summary_note,
+                assistant_history_committer=getattr(
+                    ctx, "assistant_history_committer", None
+                ),
+            )
+            if not llm_resp:
+                logger.warning("background task agent got no response")
+                return
+            # Set once anything reaches this session, e.g. via send_message_to_user.
+            if not cron_event._has_send_oper:
+                logger.warning(
+                    f"Background task {tool_name} (task_id={task_id}) finished, but "
+                    "nothing was sent to the user. The result was only saved to the "
+                    "conversation history."
+                )
+
+    @classmethod
+    async def _normalize_local_output(
+        cls,
+        resp: T.Any,
+        run_context: ContextWrapper[AstrAgentContext],
+    ) -> CallToolResult | None:
+        """Normalize one local tool output; ``None`` means it was sent already."""
+        if isinstance(resp, CallToolResult):
+            return resp
+        if resp is not None:
+            return CallToolResult(content=[TextContent(type="text", text=str(resp))])
+        # Tools may send a direct message and return ``None``.  If they did not
+        # produce a direct result either, still emit a deterministic tool result
+        # so the model loop cannot stall on an empty assistant turn.
+        event = run_context.context.event
+        if res := event.get_result():
+            if res.chain:
+                try:
+                    await event.send(
+                        MessageChain(chain=res.chain, type="tool_direct_result")
+                    )
+                    return None
+                except Exception as e:
+                    logger.error("Tool direct send failed: %s", safe_error("", e))
+        return CallToolResult(
+            content=[TextContent(type="text", text="工具没有返回内容")]
+        )
+
+    @classmethod
+    def _tool_task_report(
+        cls,
+        task_run_context: ContextWrapper[AstrAgentContext],
+        tool_args: dict[str, T.Any],
+    ) -> T.Callable[[ToolTask, CallToolResult], T.Awaitable[None]]:
+        """Build the callback that reports an unclaimed tool task result."""
+
+        async def _report(entry: ToolTask, result: CallToolResult) -> None:
+            text_parts: list[str] = []
+            image_urls: list[str] = []
+            for content in result.content:
+                if isinstance(content, TextContent):
+                    text_parts.append(content.text)
+                    continue
+                if isinstance(content, ImageContent):
+                    data = getattr(content, "data", None)
+                    if isinstance(data, str) and data:
+                        image_urls.append(f"base64://{data}")
+                        text_parts.append("The tool returned an image.")
+                    else:
+                        text_parts.append(
+                            "The tool returned image content without image data."
+                        )
+                    continue
+                text_parts.append(
+                    "The tool returned content that is not supported in this report."
+                )
+            await cls._wake_main_agent_for_background_result(
+                task_run_context,
+                task_id=entry.id,
+                tool_name=entry.tool_name,
+                result_text="\n".join(part for part in text_parts if part),
+                tool_args=tool_args,
+                note=f"Tool `{entry.tool_name}` task {entry.id} finished.",
+                summary_name=f"Tool `{entry.tool_name}` task",
+                is_error=bool(getattr(result, "is_error", False)),
+                extra_result_fields={"tool_task_id": entry.id},
+                image_urls=image_urls,
+            )
+
+        return _report
+
+    @classmethod
+    def _hand_over_local_tool_task(
+        cls,
+        tool: FunctionTool,
+        run_context: ContextWrapper[AstrAgentContext],
+        *,
+        timeout: float,
+        started_at: float,
+        driver: asyncio.Task[None],
+        outputs: list[CallToolResult | None],
+        delivered: int,
+        tool_args: dict[str, T.Any],
+        entry_holder: list[ToolTask | None] | None = None,
+    ) -> str | None:
+        """Register a timed-out local tool call as a chat-scoped tool task.
+
+        Args:
+            tool: The tool that outlived its call timeout.
+            run_context: Agent context of the turn that started it.
+            timeout: The tool call timeout it outlived, in seconds.
+            started_at: When the call started (epoch seconds).
+            driver: Task still consuming the tool's outputs into ``outputs``.
+            outputs: The results produced so far.
+            delivered: How many of ``outputs`` the model already received.
+            tool_args: Arguments the tool was called with.
+
+        Returns:
+            The reminder text for the model, or None when the task could not be
+            registered and the call must still report its timeout error.
+        """
+        event = run_context.context.event
+        registry = getattr(
+            getattr(run_context.context, "context", None),
+            "active_event_registry",
+            None,
+        )
+        if registry is not None and registry.get_background_stop_signal(event).is_set():
+            return None
+        get_sender_id = getattr(event, "get_sender_id", None)
+        sender_id = str(get_sender_id() or "") if callable(get_sender_id) else ""
+        background_tasks = getattr(
+            getattr(run_context.context, "context", None),
+            "background_tasks",
+            None,
+        )
+        entry = register_tool_task(
+            tool_name=tool.name,
+            umo=event.unified_msg_origin,
+            started_at=started_at,
+            task=driver,
+            outputs=outputs,
+            delivered=delivered,
+            sender_id=sender_id,
+            required_actions=tool_required_actions(tool),
+            on_unclaimed=cls._tool_task_report(copy(run_context), dict(tool_args)),
+            background_tasks=background_tasks
+            if isinstance(background_tasks, set)
+            else None,
+            event=event,
+            active_event_registry=registry,
+        )
+        if entry is None:
+            return None
+        if entry_holder is not None:
+            entry_holder[0] = entry
+        return timeout_reminder(entry, timeout)
+
+    @staticmethod
+    def _resolve_local_callable(tool: FunctionTool) -> tuple[T.Any, str]:
+        """Return the callable and method name used to execute a local tool."""
+        is_override_call = any(
+            "call" in ty.__dict__ and ty.__dict__["call"] is not FunctionTool.call
+            for ty in type(tool).mro()
+        )
+        if not tool.handler and not hasattr(tool, "run") and not is_override_call:
+            raise ValueError("Tool must have a valid handler or override 'run' method.")
+        stream_override = getattr(tool, "iter_call", None)
+        if callable(stream_override):
+            return stream_override, "call"
+        if tool.handler:
+            return tool.handler, "decorator_handler"
+        if is_override_call:
+            return tool.call, "call"
+        if hasattr(tool, "run"):
+            return getattr(tool, "run"), "run"
+        raise ValueError("Tool must have a valid handler or override 'run' method.")
 
     @classmethod
     async def _execute_local(
@@ -883,39 +1158,14 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         run_context: ContextWrapper[AstrAgentContext],
         *,
         tool_call_timeout: int | None = None,
+        allow_tool_task: bool = True,
         **tool_args,
     ):
         event = run_context.context.event
         if not event:
             raise ValueError("Event must be provided for local function tools.")
 
-        is_override_call = False
-        for ty in type(tool).mro():
-            if "call" in ty.__dict__ and ty.__dict__["call"] is not FunctionTool.call:
-                is_override_call = True
-                break
-
-        # 检查 tool 下有没有 run 方法
-        if not tool.handler and not hasattr(tool, "run") and not is_override_call:
-            raise ValueError("Tool must have a valid handler or override 'run' method.")
-
-        awaitable = None
-        method_name = ""
-        stream_override = getattr(tool, "iter_call", None)
-        if callable(stream_override):
-            awaitable = stream_override
-            method_name = "call"
-        elif tool.handler:
-            awaitable = tool.handler
-            method_name = "decorator_handler"
-        elif is_override_call:
-            awaitable = tool.call
-            method_name = "call"
-        elif hasattr(tool, "run"):
-            awaitable = getattr(tool, "run")
-            method_name = "run"
-        if awaitable is None:
-            raise ValueError("Tool must have a valid handler or override 'run' method.")
+        awaitable, method_name = cls._resolve_local_callable(tool)
 
         effective_timeout = tool_call_timeout or run_context.tool_call_timeout
         if (
@@ -959,56 +1209,130 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 None,
             ),
         )
-        async with aclosing(wrapper):
+        started_at = time.time()
+        # The tool runs in its own task so that a timeout can hand it over
+        # instead of cancelling it: an agent that offers `astrbot_tool_task`
+        # keeps the work running and decides through that tool what to do.
+        outputs: list[CallToolResult | None] = []
+        wake = asyncio.Event()
+        request_next = asyncio.Event()
+        failure: list[BaseException] = []
+        handed_over = False
+        entry_holder: list[ToolTask | None] = [None]
+
+        async def _drive() -> None:
+            try:
+                with plugin_scope(plugin_id):
+                    async with aclosing(wrapper):
+                        while True:
+                            if not handed_over:
+                                await request_next.wait()
+                                request_next.clear()
+                            try:
+                                resp = await anext(wrapper)
+                            except StopAsyncIteration:
+                                break
+                            outputs.append(
+                                await cls._normalize_local_output(resp, run_context)
+                            )
+                            if handed_over and (entry := entry_holder[0]) is not None:
+                                trim_pending_outputs(entry)
+                            wake.set()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                failure.append(exc)
+                if handed_over:
+                    raise
+            finally:
+                wake.set()
+
+        runtime_context = getattr(run_context.context, "context", None)
+        background_tasks = getattr(runtime_context, "background_tasks", None)
+        if not isinstance(background_tasks, set):
+            background_tasks = set()
+        active_event_registry = getattr(runtime_context, "active_event_registry", None)
+        with plugin_scope(plugin_id):
+            driver = create_tracked_task(
+                background_tasks,
+                _drive(),
+                name=f"local_tool:{tool.name}",
+            )
+        # Register the driver from the start, so /stop can cancel a tool call
+        # even before it is handed over or while the caller is being cancelled.
+        if active_event_registry is not None and callable(
+            getattr(active_event_registry, "register_background_task", None)
+        ):
+            active_event_registry.register_background_task(event, driver)
+        delivered = 0
+        try:
             while True:
-                try:
-                    with plugin_scope(plugin_id):
-                        resp = await asyncio.wait_for(
-                            anext(wrapper),
-                            timeout=effective_timeout,
-                        )
-                    if resp is not None:
-                        if isinstance(resp, CallToolResult):
-                            yield resp
-                        else:
-                            text_content = TextContent(
-                                type="text",
-                                text=str(resp),
-                            )
-                            yield CallToolResult(content=[text_content])
-                    else:
-                        # Tools may send a direct message and return ``None``.  If
-                        # they did not produce a direct result either, still emit a
-                        # deterministic tool result so the model loop cannot stall
-                        # on an empty assistant turn.
-                        direct_result_sent = False
-                        if res := run_context.context.event.get_result():
-                            if res.chain:
-                                try:
-                                    await event.send(
-                                        MessageChain(
-                                            chain=res.chain,
-                                            type="tool_direct_result",
-                                        )
-                                    )
-                                    direct_result_sent = True
-                                except Exception as e:
-                                    logger.error(
-                                        "Tool direct send failed: %s",
-                                        safe_error("", e),
-                                    )
-                        if not direct_result_sent:
-                            yield CallToolResult(
-                                content=[
-                                    TextContent(type="text", text="工具没有返回内容")
-                                ]
-                            )
-                except TimeoutError:
-                    raise Exception(
-                        f"tool {tool.name} execution timeout after {effective_timeout} seconds.",
-                    )
-                except StopAsyncIteration:
+                if delivered < len(outputs):
+                    output = outputs[delivered]
+                    delivered += 1
+                    if output is not None:
+                        yield output
+                    continue
+                if delivered:
+                    # Release outputs the model already consumed.
+                    outputs.clear()
+                    delivered = 0
+                if driver.done():
+                    if failure:
+                        raise failure.pop(0)
+                    if driver.cancelled():
+                        raise asyncio.CancelledError
+                    driver_error = driver.exception()
+                    if driver_error is not None:
+                        raise driver_error
                     break
+                wake.clear()
+                request_next.set()
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=effective_timeout)
+                except TimeoutError:
+                    if (
+                        effective_timeout is None
+                        or delivered < len(outputs)
+                        or driver.done()
+                    ):
+                        continue
+                    reminder = None
+                    if allow_tool_task and getattr(run_context, "tool_tasks", False):
+                        reminder = cls._hand_over_local_tool_task(
+                            tool,
+                            run_context,
+                            timeout=float(effective_timeout),
+                            started_at=started_at,
+                            driver=driver,
+                            outputs=outputs,
+                            delivered=delivered,
+                            tool_args=dict(tool_args),
+                            entry_holder=entry_holder,
+                        )
+                    if reminder is None:
+                        raise Exception(
+                            f"tool {tool.name} execution timeout after "
+                            f"{effective_timeout} seconds."
+                        ) from None
+                    # Mark the handover and release the driver before yielding
+                    # the reminder, so the task continues after this call returns.
+                    handed_over = True
+                    request_next.set()
+                    wake.set()
+                    yield CallToolResult(
+                        content=[TextContent(type="text", text=reminder)]
+                    )
+                    return
+        finally:
+            # A driver that was not handed over as a task must not outlive the
+            # call, including when the caller is cancelled while it waits.
+            if not handed_over and not driver.done():
+                driver.cancel()
+                with suppress(asyncio.CancelledError):
+                    await driver
+            if not handed_over and failure:
+                raise failure.pop(0)
 
     @classmethod
     async def _execute_mcp(

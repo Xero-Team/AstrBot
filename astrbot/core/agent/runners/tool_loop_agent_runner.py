@@ -19,6 +19,7 @@ from tenacity import (
 )
 
 from astrbot import logger
+from astrbot.core.agent.hooks import LLMCallInfo
 from astrbot.core.agent.mcp_wire_types import (
     BlobResourceContents,
     CallToolResult,
@@ -35,7 +36,11 @@ from astrbot.core.agent.tool import (
     get_tool_id,
 )
 from astrbot.core.agent.tool_image_cache import ToolImageCache
-from astrbot.core.exceptions import EmptyModelOutputError, ProviderResponseError
+from astrbot.core.exceptions import (
+    EmptyModelOutputError,
+    LLMContentFilteredError,
+    ProviderResponseError,
+)
 from astrbot.core.i18n import translate
 from astrbot.core.message.components import Json
 from astrbot.core.message.message_event_result import (
@@ -44,8 +49,18 @@ from astrbot.core.message.message_event_result import (
 from astrbot.core.prompt_error_reply import (
     extract_prompt_custom_error_message_from_event,
 )
+from astrbot.core.tools.tool_search import (
+    DEFAULT_TOOL_SEARCH_MAX_RESULTS,
+    DEFAULT_TOOL_SEARCH_THRESHOLD,
+    DiscoveryState,
+    ToolSearchCatalog,
+    ToolSearchIndex,
+    ToolSearchTool,
+    assemble_discovery_tool_set,
+    partition_tool_set,
+)
 from astrbot.core.utils.async_generator import iterate_in_task
-from astrbot.core.utils.error_redaction import safe_error
+from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.string_utils import interpolate_placeholders
 
 from ..chat_model import ChatModel
@@ -70,6 +85,35 @@ from ..run_context import ContextWrapper, TContext
 from ..tool_executor import BaseFunctionToolExecutor
 from ..tool_history_compactor import compact_consumed_tool_history
 from .base import AgentResponse, AgentState, BaseAgentRunner
+
+_LLM_HOOK_USER_TEXT_MAX_CHARS = 200
+
+
+def _latest_user_text_for_hook(messages: list[T.Any]) -> str:
+    """Return the newest user text, redacted and bounded for hook logging."""
+    for message in reversed(messages):
+        if getattr(message, "role", None) != "user":
+            continue
+        content = getattr(message, "content", None)
+        text = ""
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            fragments = [
+                part_text
+                for part in content
+                if isinstance(part_text := getattr(part, "text", None), str)
+            ]
+            text = " ".join(fragment for fragment in fragments if fragment)
+        text = text.strip()
+        if not text:
+            continue
+        redacted = redact_sensitive_text(text)
+        if len(redacted) > _LLM_HOOK_USER_TEXT_MAX_CHARS:
+            return redacted[:_LLM_HOOK_USER_TEXT_MAX_CHARS] + "…"
+        return redacted
+    return ""
+
 
 _RESERVED_TOOL_ARG_NAMES = frozenset(
     {
@@ -145,6 +189,9 @@ class _LLMFallbackState:
 
     total_candidates: int
     primary_failure: tuple[str, LLMResponse | Exception] | None = None
+    # Set once any candidate is blocked by provider content policy, even when
+    # a later candidate fails differently and becomes the primary failure.
+    content_filtered: bool = False
     skipped_for_context: list[tuple[str, int, int]] = field(default_factory=list)
     context_tokens: int | None = None
     succeeded: bool = False
@@ -256,6 +303,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._inflight_operations: set[asyncio.Future[T.Any]] = set()
         self._stop_cleanup_tasks: set[asyncio.Future[T.Any]] = set()
         self._stream_to_general = False
+        self._tool_search_catalog: ToolSearchCatalog | None = None
+        self._tool_search_discovery_state: DiscoveryState | None = None
+        self._tool_search_tool: ToolSearchTool | None = None
 
     def _get_prompt_custom_error_message(self) -> str | None:
         """Read prompt-level custom error message from event extras when available."""
@@ -432,6 +482,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         llm_compress_keep_recent_ratio: float = 0.15,
         llm_compress_provider: ChatModel | None = None,
         tool_schema_mode: str | None = "full",
+        tool_search_threshold: int = DEFAULT_TOOL_SEARCH_THRESHOLD,
+        tool_search_max_results: int = DEFAULT_TOOL_SEARCH_MAX_RESULTS,
+        tool_search_auto_load_builtin: bool = True,
         fallback_providers: list[ChatModel] | None = None,
         fallback_context_limits: dict[str, int] | None = None,
         request_max_retries: int | None = None,
@@ -454,6 +507,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             llm_compress_instruction=self.llm_compress_instruction,
             llm_compress_keep_recent_ratio=self.llm_compress_keep_recent_ratio,
             llm_compress_provider=self.llm_compress_provider,
+            compress_old_turns=request.compress_old_turns,
+            compress_keep_recent_turns=request.compress_keep_recent_turns,
+            compress_batch_size=request.compress_batch_size,
         )
         self.request_context_manager = ContextManager(
             self.request_context_manager_config
@@ -494,6 +550,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._consecutive_tool_arg_error_rounds = 0
         self._step_budget_max: int | None = None
         self._step_budget_used = 0
+        self._context_compaction_steps = 0
         self._step_budget_notified: set[int] = set()
         self._stream_to_general = False
         self._inflight_operations: set[asyncio.Future[T.Any]] = set()
@@ -508,6 +565,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.tool_schema_mode = tool_schema_mode
         self._tool_schema_param_set = None
         self._light_tool_set = None
+        self.tool_search_threshold = tool_search_threshold
+        self.tool_search_max_results = tool_search_max_results
+        self.tool_search_auto_load_builtin = tool_search_auto_load_builtin
+        request.func_tool = self._configure_tool_search(request.func_tool)
+        self.run_context.tools = request.func_tool
+        self._reported_tool_tokens = self._current_tool_token_usage()
 
         # append existing messages in the run context
         contexts = request.contexts or []
@@ -833,6 +896,42 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             preview = preview[:next_len]
         return preview
 
+    def _llm_hook_call_info(self) -> LLMCallInfo:
+        """Build privacy-trimmed metadata for the active provider request."""
+        provider_id = str(self.provider.provider_config.get("id", "<unknown>"))
+        get_model = getattr(self.provider, "get_model", None)
+        model = self.req.model or (get_model() if callable(get_model) else "")
+        conversation = getattr(self.req, "conversation", None)
+        session_id = self.req.session_id or getattr(conversation, "cid", "") or ""
+        return LLMCallInfo(
+            session_id=str(session_id),
+            provider_id=provider_id,
+            model=str(model or ""),
+            latest_user_text=_latest_user_text_for_hook(
+                list(getattr(self.run_context, "messages", []) or [])
+            ),
+        )
+
+    async def _notify_llm_start(self, call: LLMCallInfo) -> None:
+        try:
+            await self.agent_hooks.on_llm_start(self.run_context, call)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - hook failures must not abort a run
+            logger.error(
+                "Error in on_llm_start hook: %s", safe_error("", exc), exc_info=True
+            )
+
+    async def _notify_llm_end(self, call: LLMCallInfo, response: LLMResponse) -> None:
+        try:
+            await self.agent_hooks.on_llm_end(self.run_context, response, call)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - hook failures must not abort a run
+            logger.error(
+                "Error in on_llm_end hook: %s", safe_error("", exc), exc_info=True
+            )
+
     async def _iter_llm_responses(
         self, *, include_model: bool = True
     ) -> T.AsyncGenerator[LLMResponse]:
@@ -874,6 +973,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             supports_streaming = callable(
                 getattr(self.provider, "text_chat_stream", None)
             )
+        call_info = self._llm_hook_call_info()
+        await self._notify_llm_start(call_info)
         if supports_streaming:
             received_any = False
             try:
@@ -907,15 +1008,19 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             supports_streaming = False
                             break
                         received_any = True
+                        if not response.is_chunk:
+                            await self._notify_llm_end(call_info, response)
                         if self.streaming or not response.is_chunk:
                             yield response
                 finally:
                     await self._close_async_generator(stream)
         if not supports_streaming:
-            yield await self._await_stop_interruptibly(
+            response = await self._await_stop_interruptibly(
                 self.provider.text_chat(**payload),
                 interrupt_for_steering=True,
             )
+            await self._notify_llm_end(call_info, response)
+            yield response
 
     async def _iter_llm_responses_with_fallback(
         self,
@@ -1061,12 +1166,28 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     raise
                 except _ModelInterruptedBySteering:
                     raise
+                except LLMContentFilteredError as exc:
+                    self._record_primary_failure(state, candidate_label, exc)
+                    logger.warning(
+                        "Chat Model %s blocked content under provider policy: %s",
+                        candidate_label,
+                        safe_error("", exc),
+                    )
+                    if state.stream_emitted or has_visible_stream_output:
+                        yield LLMResponse(
+                            role="err",
+                            completion_text=(
+                                "The model stream was interrupted after partial output."
+                            ),
+                        )
+                        return
+                    continue
                 except ProviderResponseError as exc:
                     self._record_primary_failure(state, candidate_label, exc)
                     logger.warning(
                         "Chat Model %s returned a terminal provider response: %s",
                         candidate_label,
-                        exc,
+                        safe_error("", exc),
                     )
                     break
                 except Exception as exc:  # noqa: BLE001
@@ -1167,6 +1288,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         failure: LLMResponse | Exception,
     ) -> None:
         """Keep the first failure that explains why the fallback chain ended."""
+        if isinstance(failure, LLMContentFilteredError):
+            state.content_filtered = True
         if state.primary_failure is None:
             state.primary_failure = (candidate_label, failure)
 
@@ -1178,6 +1301,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             if state.skipped_for_context
             else ""
         )
+        if state.content_filtered:
+            return LLMResponse(
+                role="err",
+                completion_text=(
+                    "The request was blocked by the model provider's content policy."
+                ),
+            )
         if state.primary_failure is not None:
             failed_label, failure = state.primary_failure
             if isinstance(failure, LLMResponse):
@@ -1193,7 +1323,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 role="err",
                 completion_text=(
                     "All chat models failed: "
-                    f"[{failed_label}] {type(failure).__name__}: {failure}{skip_note}"
+                    f"[{failed_label}] {type(failure).__name__}{skip_note}"
                 ),
             )
         if state.skipped_for_context:
@@ -1241,7 +1371,54 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             if self._light_tool_set is None:
                 self._light_tool_set = tool_set.get_light_tool_set()
             return self._light_tool_set or None
+        if self._tool_search_catalog is not None:
+            return assemble_discovery_tool_set(
+                self._tool_search_catalog,
+                self._tool_search_discovery_state,
+                self._tool_search_tool,
+            )
         return tool_set
+
+    def _configure_tool_search(self, tool_set: ToolSet | None) -> ToolSet | None:
+        """Partition a large tool set behind the deferred discovery tool.
+
+        Args:
+            tool_set: The request's tool set, which callers may reuse.
+
+        Returns:
+            A run-local tool set that also resolves ``tool_search``, or the
+            original tool set when discovery is not configured.
+        """
+        self._tool_search_catalog = None
+        self._tool_search_discovery_state = None
+        self._tool_search_tool = None
+        if tool_set is None or self.tool_schema_mode != "full":
+            return tool_set
+        catalog = partition_tool_set(
+            tool_set,
+            threshold=self.tool_search_threshold,
+            auto_load_builtin=self.tool_search_auto_load_builtin,
+        )
+        if catalog is None:
+            return tool_set
+        discovery_state = DiscoveryState()
+        search_tool = ToolSearchTool(
+            ToolSearchIndex(catalog.deferred_tools),
+            discovery_state,
+            max_results=self.tool_search_max_results,
+        )
+        # The discovery tool joins a copy of the request set so existing
+        # resolution and authorization handle it like any other tool without
+        # leaking this run's search tool into a reused caller ToolSet.
+        request_tool_set = ToolSet(
+            tools=list(tool_set.tools),
+            preserve_order=tool_set.preserve_order,
+        )
+        request_tool_set.add_tool(search_tool)
+        self._tool_search_catalog = catalog
+        self._tool_search_discovery_state = discovery_state
+        self._tool_search_tool = search_tool
+        return request_tool_set
 
     def _simple_print_message_role(self, tag: str, messages: list):
         roles = [m.role for m in messages]
@@ -1378,6 +1555,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             for tool_name in llm_resp.tools_call_name
         ]
 
+    def _current_tool_token_usage(self) -> int:
+        """Estimate the fixed tokens of the tool schemas for the next request."""
+        tool_set = self._func_tool_for_provider()
+        return tool_set.estimate_token_count() if tool_set is not None else 0
+
     def _trusted_token_usage(self) -> int:
         """Return the last reported usage plus tokens added since that report."""
         conversation = self.req.conversation if self.req else None
@@ -1390,6 +1572,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             token_usage += self.request_context_manager.token_counter.count_tokens(
                 self.run_context.messages[prefix:]
             )
+        # Deferred tool discovery changes the request's tool schemas after the
+        # last report, so the schema delta belongs to the same trusted estimate.
+        token_usage += max(
+            0,
+            self._current_tool_token_usage() - self._reported_tool_tokens,
+        )
         return token_usage
 
     async def _prepare_step_request(self) -> None:
@@ -1406,12 +1594,18 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         token_usage = self._trusted_token_usage()
         self._simple_print_message_role("[BefCompact]", self.run_context.messages)
         previous_snapshot = list(self.run_context.messages)
+        tool_set = self._func_tool_for_provider()
         processed_messages = await self._await_stop_interruptibly(
             self.request_context_manager.process(
                 self.run_context.messages,
                 trusted_token_usage=token_usage,
+                tool_token_usage=(
+                    tool_set.estimate_token_count() if tool_set is not None else 0
+                ),
+                hard_limit_only=self._context_compaction_steps > 0,
             )
         )
+        self._context_compaction_steps += 1
         self.run_context.messages = processed_messages
         if processed_messages != previous_snapshot:
             self._usage_prefix_length = None
@@ -1468,6 +1662,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if response.usage:
             # Usage includes the assistant response about to be appended.
             self._usage_prefix_length = len(self.run_context.messages) + 1
+            self._reported_tool_tokens = self._current_tool_token_usage()
             self.stats.token_usage += response.usage
             self.stats.current_context_tokens = response.usage.input
             if self.req.conversation:

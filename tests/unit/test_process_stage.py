@@ -178,6 +178,22 @@ async def test_process_stage_initializes_only_one_agent_with_opt_in_conversation
 
 
 @pytest.mark.asyncio
+async def test_process_stage_skips_waiter_dispatch_for_passthrough_notice():
+    stage = _stage(provider_enabled=False)
+    dispatch = AsyncMock(return_value=True)
+    stage.ctx.execution_context = SimpleNamespace(
+        session_waiter_registry=SimpleNamespace(dispatch=dispatch)
+    )
+    event = FakeEvent(extras={"platform_notice_event": True})
+
+    yielded = [item async for item in stage.process(event)]
+
+    assert yielded == []
+    dispatch.assert_not_awaited()
+    assert not event.is_stopped()
+
+
+@pytest.mark.asyncio
 async def test_process_stage_plugin_provider_request_routes_to_agent_and_sets_extra():
     stage = _stage(
         star_responses=[ProviderRequest(prompt="hello")],
@@ -296,6 +312,29 @@ async def test_process_stage_call_llm_flag_skips_wake_agent_request():
 
     assert yielded == []
     assert stage.agent_sub_stage.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_send_oper", [False, True])
+async def test_process_stage_falls_back_to_agent_only_without_delivered_output(
+    has_send_oper,
+):
+    stage = _stage(agent_responses=["agent-step"])
+    event = FakeEvent(
+        extras={"activated_handlers": []},
+        at_or_wake=True,
+        has_send_oper=has_send_oper,
+        result=None,
+    )
+
+    yielded = [item async for item in stage.process(event)]
+
+    if has_send_oper:
+        assert yielded == []
+        assert stage.agent_sub_stage.calls == []
+    else:
+        assert yielded == [None]
+        assert stage.agent_sub_stage.calls == [(event,)]
 
 
 @pytest.mark.asyncio

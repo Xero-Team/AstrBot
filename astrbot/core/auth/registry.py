@@ -129,6 +129,12 @@ ACTION_ROLE_GRANTS: dict[str, frozenset[Role]] = {
     # ``tool.schedule_write``.
     "tool.schedule_read": _SESSION_AND_ABOVE,
     "tool.schedule_write": _SESSION_OWNER_AND_ABOVE,
+    # Searching the request's already-authorized tool catalog reveals no new
+    # capability, so every session member may use it.
+    "tool.search": _SESSION_AND_ABOVE,
+    # Managing a timed-out tool task only acts on work the chat already
+    # started, so every session member may do it.
+    "tool.task_manage": _SESSION_AND_ABOVE,
     "skill.read": _SESSION_AND_ABOVE,
     "dashboard.account.manage": _ROOT_ONLY,
     "filesystem.read": frozenset({Role.OPERATOR, Role.ROOT}),
@@ -172,6 +178,7 @@ API_SCOPE_ACTIONS: dict[str, frozenset[str]] = {
     "file": frozenset({"data.manage", "tool.file_read", "tool.file_write"}),
     "im": frozenset({"session.manage"}),
     "bot": frozenset({"platform.read"}),
+    "stats": frozenset({"stats.read"}),
 }
 
 
@@ -339,6 +346,9 @@ PLUGIN_ACTION_POLICY = ActionPolicy(
 
 def api_key_scope_action(method: str, scope: str) -> str | None:
     safe = method.lower() in _SAFE_HTTP_METHODS
+    if scope == "stats":
+        # The stats scope is read-only; non-safe methods never grant an action.
+        return "stats.read" if safe else None
     if scope == "provider":
         return "provider.read" if safe else None
     if scope == "bot":

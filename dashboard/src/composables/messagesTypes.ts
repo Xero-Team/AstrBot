@@ -33,6 +33,10 @@ export interface ActiveConnection {
   deferredBeforeBot?: ChatRecord;
   followUpCaptured?: boolean;
   followUpTargetRunId?: string;
+  /** Persisted bot row replaced in place by a local regenerate placeholder. */
+  replacedRecordId?: string;
+  /** Identity of the replaced row, since a new row may reuse its SQLite id. */
+  replacedRecordFingerprint?: string;
 }
 
 export interface SendMessageStreamOptions {
@@ -49,6 +53,17 @@ export interface SendMessageStreamOptions {
   skipUserHistory?: boolean;
   llmCheckpointId?: string | null;
   branch?: BranchGroup;
+}
+
+export interface ResumeStreamOptions {
+  /** Abort controller of the stream connection being replaced. */
+  replacingAbort?: AbortController;
+  /** Connection key of the stream being replaced, when it differs from runId. */
+  replacingMessageId?: string;
+  userRecord?: ChatRecord;
+  deferredBeforeBot?: ChatRecord;
+  replacedRecordId?: string;
+  replacedRecordFingerprint?: string;
 }
 
 export interface ContinueEditedMessageOptions {

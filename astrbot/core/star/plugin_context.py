@@ -922,6 +922,45 @@ class ConversationCapability:
             page_size,
         )
 
+    async def compact(
+        self,
+        umo: str,
+        conversation_id: str | None = None,
+        *,
+        source: str = "manual",
+    ) -> Any:
+        """Summarize a conversation and retain its pre-compression snapshot."""
+        from astrbot.core.conversation_compact import (
+            ConversationCompactionError,
+            compact_conversation,
+        )
+
+        cid = conversation_id or await self._manager.get_curr_conversation_id(umo)
+        if not cid:
+            raise ConversationCompactionError("no_conversation")
+        return await compact_conversation(
+            self._execution_context,
+            umo=umo,
+            conversation_id=cid,
+            source=source,
+        )
+
+    async def snapshots(
+        self,
+        umo: str,
+        conversation_id: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> list[Any]:
+        """Return newest-first pre-compression snapshots for a conversation."""
+        return await self._statistics_store.get_conversation_compression_snapshots(
+            conversation_id=conversation_id,
+            user_id=umo,
+            offset=offset,
+            limit=limit,
+        )
+
     async def token_usage(self, conversation_id: str) -> ConversationTokenUsage:
         """Return aggregate model token usage for one conversation.
 

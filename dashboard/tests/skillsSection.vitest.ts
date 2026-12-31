@@ -4,6 +4,7 @@ import { flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SkillsSection from '@/components/extension/SkillsSection.vue';
 import SkillEditorDialog from '@/components/extension/SkillEditorDialog.vue';
+import SkillUploadDialog from '@/components/extension/SkillUploadDialog.vue';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const skillsSection = readFileSync(
@@ -14,6 +15,7 @@ const skillsSection = readFileSync(
 const api = vi.hoisted(() => ({
   list: vi.fn(),
   delete: vi.fn(),
+  uploadBatch: vi.fn(),
   getConfig: vi.fn(),
   listFiles: vi.fn(),
   getFile: vi.fn(),
@@ -24,6 +26,7 @@ vi.mock('@/api/v1', () => ({
   skillApi: {
     list: api.list,
     delete: api.delete,
+    uploadBatch: api.uploadBatch,
     listFiles: api.listFiles,
     getFile: api.getFile,
     updateFile: api.updateFile,
@@ -404,6 +407,119 @@ describe('SkillsSection batch delete behavior', () => {
       false,
     );
 
+    wrapper.unmount();
+  });
+});
+
+describe('SkillsSection upload batch chunking', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.list.mockImplementation(async () => ok([...localSkills]));
+    api.getConfig.mockResolvedValue(
+      ok({ config: { provider_settings: { computer_use_runtime: 'local' } } }),
+    );
+  });
+
+  it('splits selections over the server batch cap into sequential requests', async () => {
+    api.uploadBatch.mockImplementation(async (files: File[]) => ({
+      data: {
+        status: 'ok',
+        message: `All ${files.length} skill(s) uploaded successfully.`,
+        data: {
+          total: files.length,
+          succeeded: files.map((file) => ({
+            filename: file.name,
+            name: file.name.replace(/\.zip$/i, ''),
+          })),
+          failed: [],
+          skipped: [],
+        },
+      },
+    }));
+    const wrapper = mountWithVuetify(SkillsSection, {
+      global: {
+        stubs: { VueMonacoEditor: { template: '<div />' } },
+      },
+    });
+    await flushPromises();
+
+    const dialog = wrapper.findComponent(SkillUploadDialog);
+    const files = Array.from(
+      { length: 10 },
+      (_, index) =>
+        new File(['zip'], `skill-${index}.zip`, {
+          type: 'application/zip',
+        }),
+    );
+    dialog.vm.$emit('addFiles', files);
+    await flushPromises();
+    dialog.vm.$emit('confirm');
+    await flushPromises();
+
+    expect(api.uploadBatch).toHaveBeenCalledTimes(2);
+    expect(api.uploadBatch.mock.calls[0][0]).toHaveLength(8);
+    expect(api.uploadBatch.mock.calls[1][0]).toHaveLength(2);
+    expect(api.uploadBatch.mock.calls[0][0][0].name).toBe('skill-0.zip');
+    expect(api.uploadBatch.mock.calls[1][0][0].name).toBe('skill-8.zip');
+    wrapper.unmount();
+  });
+
+  it('summarizes every chunk instead of only the last chunk result', async () => {
+    api.uploadBatch
+      .mockImplementationOnce(async (files: File[]) => ({
+        data: {
+          status: 'ok',
+          message: 'Partial success: 0/8 skill(s) uploaded.',
+          data: {
+            total: files.length,
+            succeeded: [],
+            failed: files.map((file) => ({
+              filename: file.name,
+              error: 'invalid archive',
+            })),
+            skipped: [],
+          },
+        },
+      }))
+      .mockImplementationOnce(async (files: File[]) => ({
+        data: {
+          status: 'ok',
+          message: `All ${files.length} skill(s) uploaded successfully.`,
+          data: {
+            total: files.length,
+            succeeded: files.map((file) => ({
+              filename: file.name,
+              name: file.name.replace(/\.zip$/i, ''),
+            })),
+            failed: [],
+            skipped: [],
+          },
+        },
+      }));
+    const wrapper = mountWithVuetify(SkillsSection, {
+      global: {
+        stubs: { VueMonacoEditor: { template: '<div />' } },
+      },
+    });
+    await flushPromises();
+
+    const dialog = wrapper.findComponent(SkillUploadDialog);
+    const files = Array.from(
+      { length: 10 },
+      (_, index) =>
+        new File(['zip'], `skill-${index}.zip`, {
+          type: 'application/zip',
+        }),
+    );
+    dialog.vm.$emit('addFiles', files);
+    await flushPromises();
+    dialog.vm.$emit('confirm');
+    await flushPromises();
+
+    expect(api.uploadBatch).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain(
+      '2 of 10 file(s) uploaded, 8 failed, 0 skipped',
+    );
     wrapper.unmount();
   });
 });

@@ -1,5 +1,6 @@
+from collections.abc import Awaitable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field
@@ -11,8 +12,11 @@ from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.astr_agent_runtime.tools.registry import builtin_tool
 from astrbot.core.auth.models import Resource
-from astrbot.core.cron.manager import CronJobSchedulingError
+from astrbot.core.auth.rules import PermissionPolicy, policy_for_event
+from astrbot.core.cron.events import CronMessageEvent
+from astrbot.core.cron.manager import CronJobSchedulingError, shortest_cron_gap
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.utils.error_redaction import safe_error
 
 _CRON_TOOL_CONFIG = {
     "provider_settings.proactive_capability.add_cron_tools": True,
@@ -48,6 +52,15 @@ def _job_belongs_to_current_sender(
     return (
         _extract_job_session(job) == current_umo
         and _extract_job_sender(job) == current_sender_id
+    )
+
+
+def _is_cron_originated_run(event: Any) -> bool:
+    """Return whether this run descends from a scheduled cron job."""
+    if not isinstance(event, CronMessageEvent):
+        return False
+    return bool(
+        getattr(event, "cron_origin", False) or getattr(event, "source", "") == "cron"
     )
 
 
@@ -150,6 +163,49 @@ def _display_next_run_time(value: datetime | None, tzinfo) -> datetime | None:
     return value.astimezone(tzinfo) if tzinfo else value.astimezone()
 
 
+def _permission_policy(
+    context: ContextWrapper[AstrAgentContext], event: Any
+) -> PermissionPolicy:
+    """Resolve the event's permission-rule policy from its routed profile."""
+    ctx = context.context.context
+    config: object = getattr(ctx, "astrbot_config", None) or getattr(
+        ctx, "_config", None
+    )
+    get_config = getattr(ctx, "get_config", None)
+    if callable(get_config):
+        try:
+            routed = get_config(umo=event.unified_msg_origin)
+        except Exception as exc:  # noqa: BLE001 - never block a tool on rule lookup
+            logger.warning(
+                "Permission rule config lookup failed: %s", safe_error("", exc)
+            )
+        else:
+            if isinstance(routed, dict):
+                config = routed
+    return policy_for_event(event, config)
+
+
+def _event_group_id(event: Any) -> str:
+    getter = getattr(event, "get_group_id", None)
+    return str(getter() or "") if callable(getter) else ""
+
+
+def _min_interval_error(
+    expression: str | None, timezone_name: str | None, min_interval: int
+) -> str | None:
+    """Return the refusal for a schedule that runs more often than allowed."""
+    if not (min_interval and expression):
+        return None
+    gap = shortest_cron_gap(expression, timezone_name)
+    if gap is None or gap >= min_interval:
+        return None
+    return (
+        "error: your scheduled tasks may run at most every "
+        f"{min_interval / 3600:g} hours; '{expression}' runs every "
+        f"{gap / 3600:g} hours."
+    )
+
+
 @builtin_tool(config=_CRON_TOOL_CONFIG, required_actions=("tool.schedule_read",))
 @dataclass
 class FutureTaskTool(FunctionTool[AstrAgentContext]):
@@ -231,9 +287,39 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         payload = {
             "session": "" if is_targetless else event.unified_msg_origin,
             "sender_id": event.get_sender_id(),
+            "group_id": _event_group_id(event),
             "note": note,
             "origin": "tool",
         }
+        role = str(getattr(event, "platform_member_role", "") or "unknown")
+        max_tasks, min_interval = _permission_policy(context, event).cron_limits(role)
+        if max_tasks:
+            list_jobs = getattr(cron_mgr, "list_jobs", None)
+            if callable(list_jobs):
+                platform = event.unified_msg_origin.split(":", 1)[0]
+                sender_id = str(event.get_sender_id())
+                jobs = cast(Awaitable[list[Any]], list_jobs("active_agent"))
+                owned = [
+                    job
+                    for job in await jobs
+                    if _extract_job_sender(job) == sender_id
+                    and (_extract_job_session(job) or "").split(":", 1)[0] == platform
+                ]
+                if len(owned) >= max_tasks:
+                    return (
+                        f"error: you may keep at most {max_tasks} scheduled task(s) "
+                        f"and have {len(owned)} on this platform (a chat's "
+                        "action='list' shows the ones there); edit or delete "
+                        "one instead."
+                    )
+        if not run_once and (
+            problem := _min_interval_error(
+                str(cron_expression) if cron_expression else None,
+                timezone_name or None,
+                min_interval,
+            )
+        ):
+            return problem
         try:
             job = await cron_mgr.add_active_job(
                 name=name,
@@ -438,6 +524,20 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         if updates.get("run_once") or updates.get("cron_expression"):
             updates["interval_seconds"] = None
 
+        if updates.get("cron_expression") and not updates.get("run_once"):
+            event = context.context.event
+            role = str(getattr(event, "platform_member_role", "") or "unknown")
+            _max_tasks, min_interval = _permission_policy(context, event).cron_limits(
+                role
+            )
+            timezone_name = getattr(job, "timezone", None)
+            if not timezone_name:
+                timezone_name, _ = _get_configured_timezone(context)
+            if problem := _min_interval_error(
+                str(updates["cron_expression"]), timezone_name, min_interval
+            ):
+                return problem
+
         try:
             job = await cron_mgr.update_job(str(job_id), **updates)
         except CronJobSchedulingError:
@@ -454,6 +554,21 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
             return "error: cron manager is not available."
 
         action = str(kwargs.get("action") or "").strip().lower()
+        event = context.context.event
+        if _is_cron_originated_run(event):
+            if action in ("edit", "delete"):
+                return (
+                    "error: a scheduled run cannot edit or delete future tasks; "
+                    "tasks must be scheduled from a normal chat request."
+                )
+            # A targetless cron run is the one intentional internal scheduling
+            # caller: it carries no delivery target, so it may chain another
+            # targetless task. Editing and deleting stay blocked for it.
+            if action == "create" and getattr(event, "targetless", False) is not True:
+                return (
+                    "error: a scheduled run cannot create future tasks; "
+                    "tasks must be scheduled from a normal chat request."
+                )
         if action == "create":
             if not await _authorize_tool_action(
                 context, self.name, "tool.schedule_write"

@@ -428,7 +428,20 @@ class ChatFlags(BaseModel):
     enable_reasoning: bool = True
 
 
+CHAT_RUN_REQUEST_ID_PATTERN = r"^[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,127}$"
+
+
 class ChatMessageRegenerateRequest(OpenModel):
+    request_id: str | None = Field(
+        default=None,
+        max_length=128,
+        pattern=CHAT_RUN_REQUEST_ID_PATTERN,
+        description=(
+            "Client-chosen request identifier for the regenerated chat run so "
+            "an interrupted stream can resume by run id. Must be a URL-safe "
+            "token because it becomes the run id path segment."
+        ),
+    )
     locale: str | None = None
     selected_provider: str | None = None
     selected_model: str | None = None

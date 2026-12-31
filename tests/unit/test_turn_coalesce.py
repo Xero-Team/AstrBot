@@ -138,6 +138,62 @@ async def test_coalesce_stage_buffers_private_llm_when_enabled():
 
 
 @pytest.mark.asyncio
+async def test_lark_recall_notice_cancels_coalesced_fragment():
+    manager = TurnWindowManager(lambda event: True)
+    fragment = _event("hello", message_id="om_1")
+    manager.accept(fragment, wait_seconds=30, max_total_seconds=30)
+    stage = TurnCoalesceStage()
+    await stage.initialize(
+        SimpleNamespace(
+            astrbot_config={"inbound_coalesce": {"enable": True}},
+            execution_context=SimpleNamespace(turn_window_manager=manager),
+        )
+    )
+    notice = _event(
+        "[recalled]",
+        message_id="synthetic-id",
+        extras={
+            "platform_notice_event": True,
+            "lark_event_type": "im.message.recalled_v1",
+            "lark_recalled_message_id": "om_1",
+        },
+    )
+
+    await stage.process(notice)
+
+    assert manager.has_open_window(manager.window_key(fragment)) is False
+    await manager.terminate()
+
+
+@pytest.mark.asyncio
+async def test_lark_non_recall_notice_does_not_cancel_coalesced_fragment():
+    manager = TurnWindowManager(lambda event: True)
+    fragment = _event("hello", message_id="om_1")
+    manager.accept(fragment, wait_seconds=30, max_total_seconds=30)
+    stage = TurnCoalesceStage()
+    await stage.initialize(
+        SimpleNamespace(
+            astrbot_config={"inbound_coalesce": {"enable": True}},
+            execution_context=SimpleNamespace(turn_window_manager=manager),
+        )
+    )
+    notice = _event(
+        "[reaction created] THUMBSUP",
+        message_id="synthetic-id",
+        extras={
+            "platform_notice_event": True,
+            "lark_event_type": "im.message.reaction.created_v1",
+            "lark_message_id": "om_1",
+        },
+    )
+
+    await stage.process(notice)
+
+    assert manager.has_open_window(manager.window_key(fragment)) is True
+    await manager.terminate()
+
+
+@pytest.mark.asyncio
 async def test_flush_clones_webchat_event_without_reinvoking_constructor():
     queued: list[AstrMessageEvent] = []
     manager = TurnWindowManager(lambda event: queued.append(event) or True)

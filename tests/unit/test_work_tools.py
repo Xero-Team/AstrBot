@@ -124,6 +124,27 @@ def test_work_event_inherits_targetless_delivery_isolation():
     )
 
 
+def test_work_event_inherits_cron_origin_restriction():
+    """Detached work keeps the scheduled-run restriction of its parent."""
+    event = _requesting_event()
+    event.cron_origin = True
+
+    work_event = work_event_for(_work_loop_context(), event, "the task")
+
+    assert work_event.cron_origin is True
+    assert work_event.source == "btw"
+    assert (
+        work_event_for(_work_loop_context(), _requesting_event(), "x").cron_origin
+        is False
+    )
+
+    cron_event = _requesting_event()
+    cron_event.source = "cron"
+    assert (
+        work_event_for(_work_loop_context(), cron_event, "the task").cron_origin is True
+    )
+
+
 @pytest.mark.asyncio
 async def test_tool_work_keeps_locale_and_finishes_its_own_trace(monkeypatch):
     monkeypatch.setattr(trace, "_config", {"trace": {"enable": True}})

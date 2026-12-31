@@ -13,6 +13,7 @@ from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.message.message_event_result import MessageEventResult
 from astrbot.core.tools.function_tool_manager import PY_TO_JSON_TYPE, SUPPORTED_TYPES
 
+from ..filter.callback import CallbackFilter
 from ..filter.command import CommandFilter
 from ..filter.command_group import CommandGroupFilter
 from ..filter.custom_filter import CustomFilterAnd, CustomFilterOr
@@ -22,6 +23,7 @@ from ..filter.platform_adapter_type import (
     PlatformAdapterType,
     PlatformAdapterTypeFilter,
 )
+from ..filter.platform_notice import PlatformNoticeFilter
 from ..filter.regex import RegexFilter
 from ..filter.telegram_callback import TelegramCallbackFilter
 from ..star_handler import EventType, HandlerDeclaration
@@ -314,6 +316,41 @@ def register_regex(regex: str | re.Pattern, **kwargs):
     return decorator
 
 
+def register_callback(value: str | None = None, **kwargs):
+    """Register a handler for platform-native interaction callbacks."""
+
+    def decorator(awaitable):
+        handler_md = get_handler_declaration(
+            awaitable,
+            EventType.AdapterMessageEvent,
+            **kwargs,
+        )
+        handler_md.event_filters.append(CallbackFilter(value))
+        return awaitable
+
+    return decorator
+
+
+def register_platform_notice(event_type: str | None = None, **kwargs):
+    """Register a handler for a platform notification event.
+
+    Args:
+        event_type: Optional platform event type, such as
+            ``im.message.recalled_v1``. ``None`` matches every notification.
+    """
+
+    def decorator(awaitable):
+        handler_md = get_handler_declaration(
+            awaitable,
+            EventType.AdapterMessageEvent,
+            **kwargs,
+        )
+        handler_md.event_filters.append(PlatformNoticeFilter(event_type))
+        return awaitable
+
+    return decorator
+
+
 def register_telegram_callback(value: str | None = None, **kwargs):
     """Register a handler for a Telegram inline-button callback value."""
 
@@ -516,6 +553,69 @@ def register_on_agent_begin(**kwargs):
 
     def decorator(awaitable):
         _ = get_handler_declaration(awaitable, EventType.OnAgentBeginEvent, **kwargs)
+        return awaitable
+
+    return decorator
+
+
+def register_on_llm_start(**kwargs):
+    """当单次模型调用开始时的事件。
+
+    ``call`` 只包含会话、提供方、模型和裁剪后的最近用户文本，不包含完整
+    请求历史或凭证。
+
+    Examples:
+    ```py
+    from astrbot.core.agent.hooks import LLMCallInfo
+    from astrbot.core.agent.run_context import ContextWrapper
+    from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+
+    @on_llm_start()
+    async def test(
+        self,
+        event: AstrMessageEvent,
+        run_context: ContextWrapper[AstrAgentContext],
+        call: LLMCallInfo,
+    ) -> None:
+        ...
+    ```
+
+    请务必接收三个参数：event, run_context, call
+    """
+
+    def decorator(awaitable):
+        _ = get_handler_declaration(awaitable, EventType.OnLLMStartEvent, **kwargs)
+        return awaitable
+
+    return decorator
+
+
+def register_on_llm_end(**kwargs):
+    """当单次模型调用结束时的事件。
+
+    Examples:
+    ```py
+    from astrbot.core.agent.hooks import LLMCallInfo
+    from astrbot.core.agent.llm_types import LLMResponse
+    from astrbot.core.agent.run_context import ContextWrapper
+    from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+
+    @on_llm_end()
+    async def test(
+        self,
+        event: AstrMessageEvent,
+        run_context: ContextWrapper[AstrAgentContext],
+        response: LLMResponse,
+        call: LLMCallInfo,
+    ) -> None:
+        ...
+    ```
+
+    请务必接收四个参数：event, run_context, response, call
+    """
+
+    def decorator(awaitable):
+        _ = get_handler_declaration(awaitable, EventType.OnLLMEndEvent, **kwargs)
         return awaitable
 
     return decorator

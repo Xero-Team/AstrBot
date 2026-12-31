@@ -20,10 +20,15 @@ class FakeEvent:
         self,
         session_id: str = session_id,
         unified_msg_origin: str = unified_msg_origin,
+        extras: dict | None = None,
     ) -> None:
         self.session_id = session_id
         self.unified_msg_origin = unified_msg_origin
         self.stopped = False
+        self._extras = extras or {}
+
+    def get_extra(self, key: str, default=None):
+        return self._extras.get(key, default)
 
     def stop_event(self) -> None:
         """Stop event propagation for discard-strategy compatibility."""
@@ -60,6 +65,24 @@ async def test_different_platforms_do_not_share_rate_limit_state():
     first_lock = limiter._lock_for(first_event.unified_msg_origin)
     second_lock = limiter._lock_for(second_event.unified_msg_origin)
     assert first_lock is not second_lock
+
+
+@pytest.mark.asyncio
+async def test_passthrough_notice_events_bypass_rate_limit():
+    limiter = rate_limit_stage.RateLimitStage()
+    limiter.rate_limit_count = 1
+    limiter.rate_limit_time = timedelta(seconds=60)
+    limiter.rl_strategy = "discard"
+
+    for _ in range(3):
+        notice = FakeEvent(extras={"platform_notice_event": True})
+        await limiter.process(notice)
+        assert not notice.stopped
+
+    real_event = FakeEvent()
+    await limiter.process(real_event)
+    assert not real_event.stopped
+    assert set(limiter.event_timestamps) == {real_event.unified_msg_origin}
 
 
 @pytest.mark.asyncio
@@ -183,3 +206,153 @@ async def test_prune_keeps_state_for_a_session_holding_its_lock():
             active_session_id="other",
         )
         assert "busy" in limiter.event_timestamps
+
+
+class RuleEvent(FakeEvent):
+    """Event with the fields the permission-rule limiter reads."""
+
+    def __init__(
+        self,
+        *,
+        sender_id: str = "member-1",
+        platform_id: str = "telegram",
+        group_id: str = "group-1",
+    ) -> None:
+        super().__init__()
+        self.sender_id = sender_id
+        self.platform_id = platform_id
+        self.group_id = group_id
+        self.platform_member_role = "member"
+        self.auth_context = None
+        self.result = None
+        self.sent = []
+
+    def get_sender_id(self) -> str:
+        return self.sender_id
+
+    def get_platform_id(self) -> str:
+        return self.platform_id
+
+    def get_group_id(self) -> str:
+        return self.group_id
+
+    def set_result(self, result) -> None:
+        self.result = result
+
+    def clear_result(self) -> None:
+        self.result = None
+
+    async def send(self, result) -> None:
+        self.sent.append(result)
+
+
+@pytest.mark.asyncio
+async def test_permission_rule_limit_runs_before_session_window(tmp_path):
+    """Sender rules refuse and notify once even when fixed-window is disabled."""
+    from types import SimpleNamespace
+
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    db = SQLiteDatabase(str(tmp_path / "rules.db"))
+    await db.initialize()
+    try:
+        limiter = rate_limit_stage.RateLimitStage()
+        ctx = SimpleNamespace(
+            astrbot_config={
+                "platform_settings": {
+                    "rate_limit": {
+                        "count": 0,
+                        "time": 60,
+                        "strategy": "discard",
+                        "max_sessions": 10,
+                    }
+                },
+                "permission_rules": [
+                    {
+                        "id": "member-limit",
+                        "match": "group-1/member-1",
+                        "rate_limit": [{"window": 60, "count": 1}],
+                    }
+                ],
+            },
+            execution_context=SimpleNamespace(database=db),
+        )
+        await limiter.initialize(ctx)
+
+        first = RuleEvent()
+        await limiter.process(first)
+        assert first.stopped is False
+        assert first.sent == []
+
+        second = RuleEvent()
+        await limiter.process(second)
+        assert second.stopped is True
+        assert len(second.sent) == 1
+        assert second.result is None
+
+        third = RuleEvent()
+        await limiter.process(third)
+        assert third.stopped is True
+        assert third.sent == []
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_permission_rule_limit_fails_closed_without_database():
+    from types import SimpleNamespace
+
+    from astrbot.core.auth.permission_rate_limit import UNAVAILABLE_REPLY
+
+    limiter = rate_limit_stage.RateLimitStage()
+    ctx = SimpleNamespace(
+        astrbot_config={
+            "platform_settings": {
+                "rate_limit": {
+                    "count": 0,
+                    "time": 60,
+                    "strategy": "discard",
+                    "max_sessions": 10,
+                }
+            },
+            "permission_rules": [
+                {
+                    "id": "all",
+                    "match": "*",
+                    "rate_limit": [{"window": 60, "count": 1}],
+                }
+            ],
+        },
+        execution_context=SimpleNamespace(database=None),
+    )
+    await limiter.initialize(ctx)
+
+    event = RuleEvent()
+    await limiter.process(event)
+
+    assert event.stopped is True
+    assert len(event.sent) == 1
+    assert event.result is None
+    assert UNAVAILABLE_REPLY in event.sent[0].get_plain_text()
+
+
+@pytest.mark.asyncio
+async def test_permission_rule_limit_fails_closed_without_context_uses_snapshot():
+    from astrbot.core.auth.models import AuthContext, PermissionPolicy
+    from astrbot.core.auth.permission_rate_limit import UNAVAILABLE_REPLY
+
+    limiter = rate_limit_stage.RateLimitStage()
+    event = RuleEvent()
+    event.auth_context = AuthContext(
+        subject=None,  # type: ignore[arg-type]
+        source="im",
+        config_id="default",
+        authenticated=True,
+        permission_policy=PermissionPolicy(rate_limits=((60, 1),)),
+    )
+
+    await limiter.process(event)
+
+    assert event.stopped is True
+    assert len(event.sent) == 1
+    assert UNAVAILABLE_REPLY in event.sent[0].get_plain_text()

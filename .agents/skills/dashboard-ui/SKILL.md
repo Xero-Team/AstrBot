@@ -58,8 +58,10 @@ Vuetify 4 / Vue 3.5 / Pinia 4 / vue-router 5 API behavior or migration notes.
 2. **Plan boundaries for non-trivial work.** Give each component one
    responsibility. Keep route views and `App.vue` thin composition surfaces;
    move feature UI into `src/components/<feature>/` and state/side effects into
-   `src/composables/use<Feature>.ts`. Split when a component owns 3+ distinct
-   UI sections, mixes orchestration with large markup, or repeats a block.
+   `src/composables/use<Feature>.ts`. Extract a boundary when a substantial,
+   separable UI responsibility or stateful workflow would otherwise be hard to
+   understand; single-use components and composables are valid, and file length,
+   UI section count, and API size are review signals rather than thresholds.
 3. **Implement with the right Vuetify layer.** Theme for colours/dark mode,
    `defaults`/`v-defaults-provider` for repeated props, SASS
    (`src/styles/`) for compile-time CSS-level values, a named slot for one

@@ -14,6 +14,23 @@ class ProviderResponseError(AstrBotError):
     """Raised when an upstream provider returns a terminal error response."""
 
 
+class LLMContentFilteredError(ProviderResponseError):
+    """Raised when a provider blocks request or response content by policy.
+
+    Callers must treat this as terminal for the provider that raised it: the
+    request is never retried on the same provider, and the user-visible error
+    never repeats the provider's raw moderation text.
+    """
+
+
+class LLMTransientError(AstrBotError):
+    """Raised for provider failures that are safe to retry with backoff."""
+
+
+class UnsupportedStructuredOutputError(AstrBotError):
+    """Raised when a provider cannot map a native structured-output request."""
+
+
 class ToolCallArgumentError(AstrBotError):
     """Raised when tool call arguments are malformed or truncated."""
 

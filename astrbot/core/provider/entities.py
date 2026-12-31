@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,6 +41,21 @@ class ProviderMetaData(ProviderMeta):
     """the default configuration template of the provider adapter"""
     provider_display_name: str | None = None
     """the display name of the provider shown in the WebUI configuration page; if empty, the type is used"""
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredOutputSpec:
+    """Native structured-output request contract.
+
+    Attributes:
+        name: Stable schema name required by OpenAI-style JSON schema responses.
+        schema: JSON Schema object describing the expected JSON payload.
+        strict: Whether the provider must reject payloads that do not match the schema.
+    """
+
+    name: str
+    schema: Mapping[str, Any]
+    strict: bool = True
 
 
 @dataclass

@@ -221,6 +221,22 @@ class AuthAuditLog(SQLModel, table=True):
     )
 
 
+class PermissionUsage(SQLModel, table=True):
+    """One counted request for a sender-scoped permission-rule rate limit."""
+
+    __tablename__ = "permission_usage"  # type: ignore
+
+    id: int | None = Field(
+        default=None,
+        primary_key=True,
+        sa_column_kwargs={"autoincrement": True},
+    )
+    account: str = Field(nullable=False, max_length=512)
+    used_at: float = Field(nullable=False, index=True)
+
+    __table_args__ = (Index("ix_permission_usage_account_time", "account", "used_at"),)
+
+
 class AuthPolicyOverride(SQLModel, table=True):
     """A structured allow-list override for a fixed action and narrow scope."""
 

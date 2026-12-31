@@ -725,3 +725,20 @@ def test_revision_fourteen_skips_third_party_and_malformed_runners():
     missing_runner = {"schema_revision": 12}
     assert migrate_config_dict(missing_runner) is True
     assert "agent_runner" not in missing_runner
+
+
+def test_revision_fifteen_adds_empty_permission_rules_and_preserves_existing():
+    conf = {"schema_revision": 14, "timezone": "UTC"}
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert conf["permission_rules"] == []
+    assert conf["timezone"] == "UTC"
+
+    existing = {
+        "schema_revision": 14,
+        "permission_rules": [{"id": "kept", "match": "p_user-1", "tools_deny": ["x"]}],
+    }
+    assert migrate_config_dict(existing) is True
+    assert existing["permission_rules"] == [
+        {"id": "kept", "match": "p_user-1", "tools_deny": ["x"]}
+    ]

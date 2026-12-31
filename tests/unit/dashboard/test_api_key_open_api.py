@@ -676,6 +676,54 @@ async def test_api_key_scope_and_revoke(
 
 
 @pytest.mark.asyncio
+async def test_api_key_stats_scope_is_read_only(
+    test_client: DashboardTestClient,
+    authenticated_header: dict,
+    dashboard_password: str,
+):
+    raw_key, _ = await _create_api_key(
+        test_client,
+        authenticated_header,
+        dashboard_password,
+        scopes=["stats"],
+        name_prefix="stats-scope-key",
+    )
+
+    stats_res = await test_client.get(
+        "/api/v1/stats",
+        params={"sections": "daily_usage"},
+        headers={"Authorization": f"Bearer {raw_key}"},
+    )
+    assert stats_res.status_code == 200
+    assert (await stats_res.get_json())["status"] == "ok"
+
+    provider_tokens_res = await test_client.get(
+        "/api/v1/stats/provider-tokens",
+        headers={"X-API-Key": raw_key},
+    )
+    assert provider_tokens_res.status_code == 200
+
+    denied_version_res = await test_client.get(
+        "/api/v1/stats/version",
+        headers={"X-API-Key": raw_key},
+    )
+    assert denied_version_res.status_code == 403
+
+    denied_cleanup_res = await test_client.post(
+        "/api/v1/stats/storage/cleanup",
+        json={"target": "logs"},
+        headers={"X-API-Key": raw_key},
+    )
+    assert denied_cleanup_res.status_code == 403
+
+    denied_configs_res = await test_client.get(
+        "/api/v1/configs",
+        headers={"X-API-Key": raw_key},
+    )
+    assert denied_configs_res.status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_open_send_message_with_api_key(
     app: FastAPI,
     test_client: DashboardTestClient,

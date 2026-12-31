@@ -31,10 +31,12 @@ from astrbot.core.auth.models import (
     Subject,
     canonical_session_resource,
     parse_canonical_session_resource,
+    resource_name_of,
     restore_capability_config_id,
     utc_now,
 )
 from astrbot.core.auth.registry import ActionPolicy, policy_for
+from astrbot.core.auth.rules import MCP_SERVER_METADATA_KEY
 from astrbot.core.db.po import (
     AuthAuditLog,
     AuthCapability,
@@ -1287,6 +1289,30 @@ class AuthorizationService:
         return decision
 
     @staticmethod
+    def _permission_rule_denial(resource: Resource, context: AuthContext) -> str | None:
+        """Apply the sender's declarative permission rules as a restriction.
+
+        Rules never grant anything here: they only reject a tool or MCP server
+        that the matched rule denies, while the role policy and API-key
+        capability decisions stay the only grant paths.
+        """
+        policy = context.permission_policy
+        if policy is None or policy.is_default:
+            return None
+        if resource.type == "tool":
+            metadata = context.metadata if isinstance(context.metadata, Mapping) else {}
+            raw_server = metadata.get(MCP_SERVER_METADATA_KEY)
+            server_name = (
+                raw_server if isinstance(raw_server, str) and raw_server else None
+            )
+            if not policy.allows_tool(resource_name_of(resource), server_name):
+                return "permission_rule_denied"
+        elif resource.type == "mcp":
+            if not policy.allows_mcp_server(resource_name_of(resource)):
+                return "permission_rule_denied"
+        return None
+
+    @staticmethod
     def _resource_scoped_dashboard_context(
         context: AuthContext, resource: Resource
     ) -> AuthContext:
@@ -1463,6 +1489,17 @@ class AuthorizationService:
                 resource,
                 None,
                 "cross_session_resource",
+                audit_id=audit_id,
+            )
+        rule_denial = self._permission_rule_denial(resource, context)
+        if rule_denial is not None:
+            return Decision(
+                False,
+                subject,
+                action,
+                resource,
+                None,
+                rule_denial,
                 audit_id=audit_id,
             )
         if subject.kind == "api-key" or context.source == "api_key":

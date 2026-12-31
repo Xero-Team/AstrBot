@@ -7,8 +7,15 @@ from time import monotonic
 from weakref import WeakValueDictionary
 
 from astrbot import logger
+from astrbot.core.auth.permission_rate_limit import (
+    RateLimiter,
+    check_rate_limit,
+    get_limiter,
+)
 from astrbot.core.config.astrbot_config import RateLimitStrategy
+from astrbot.core.message.message_event_result import MessageEventResult
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.utils.error_redaction import safe_error
 
 from ..context import PipelineContext
 from ..stage import Stage
@@ -19,6 +26,9 @@ class RateLimitStage(Stage):
 
     使用 Fixed Window 算法。
     如果触发限流，将 stall 流水线，直到下一个时间窗口来临时自动唤醒。
+
+    权限规则（`permission_rules`）中的按账号滑动窗口限额在执行会话固定窗口
+    之前判断；被规则拒绝的请求不会计入。
     """
 
     def __init__(self) -> None:
@@ -32,9 +42,12 @@ class RateLimitStage(Stage):
         self.rate_limit_count: int = 0
         self.rate_limit_time: timedelta = timedelta(0)
         self.max_sessions: int = 10000
+        self.ctx: PipelineContext | None = None
+        self._rule_limiter: RateLimiter | None = None
 
     async def initialize(self, ctx: PipelineContext) -> None:
         """初始化限流器，根据配置设置限流参数。"""
+        self.ctx = ctx
         self.rate_limit_count = ctx.astrbot_config["platform_settings"]["rate_limit"][
             "count"
         ]
@@ -104,10 +117,11 @@ class RateLimitStage(Stage):
             MessageEventResult: 继续或停止事件处理的结果。
 
         """
+        umo = event.unified_msg_origin
+        if await self._check_permission_rule_limit(event, umo):
+            return
         if self.rate_limit_count <= 0:
             return
-
-        umo = event.unified_msg_origin
 
         async with self._session_window(umo) as timestamps:
             # 检查并处理限流，可能需要多次检查直到满足条件
@@ -141,6 +155,50 @@ class RateLimitStage(Stage):
                             self.rl_strategy,
                         )
                         break
+
+    async def _check_permission_rule_limit(
+        self, event: AstrMessageEvent, umo: str
+    ) -> bool:
+        """Apply sender-scoped rule rate limits; return True when refused.
+
+        A matched limit must never be bypassed when the runtime database or
+        configuration lookup is unavailable: the limiter is omitted so
+        ``check_rate_limit`` can fail closed.
+        """
+        ctx = getattr(self, "ctx", None)
+        config: object = getattr(ctx, "astrbot_config", None)
+        db = None
+        if ctx is not None:
+            execution_context = getattr(ctx, "execution_context", None)
+            db = getattr(execution_context, "database", None)
+            get_config = getattr(execution_context, "get_config", None)
+            if callable(get_config):
+                try:
+                    routed = get_config(umo=umo)
+                except Exception as exc:  # noqa: BLE001 - snapshot policy still applies
+                    logger.warning(
+                        "Permission rule config lookup failed: %s", safe_error("", exc)
+                    )
+                else:
+                    if isinstance(routed, dict):
+                        config = routed
+        limiter = None
+        if db is not None:
+            limiter = self._rule_limiter
+            if limiter is None or limiter.db is not db:
+                limiter = self._rule_limiter = get_limiter(db)
+        allowed, reply = await check_rate_limit(event, config, limiter)
+        if allowed:
+            return False
+        if reply:
+            result = MessageEventResult().message(reply)
+            event.set_result(result)
+            event.stop_event()
+            await event.send(result)
+            event.clear_result()
+        else:
+            event.stop_event()
+        return True
 
     def _lock_for(self, session_id: str) -> asyncio.Lock:
         lock = self.locks.get(session_id)

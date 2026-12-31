@@ -840,3 +840,107 @@ async def test_group_member_cannot_edit_another_members_task_through_executor(
 
     assert "created by another member of this group chat" in text
     cron_mgr.update_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_future_task_create_enforces_member_task_quota():
+    """A member may keep only one active task per platform by default."""
+    tool = FutureTaskTool()
+    owned = _job("existing", umo="test:group:other", sender_id="user-1")
+    cron_mgr = SimpleNamespace(
+        add_active_job=AsyncMock(),
+        list_jobs=AsyncMock(return_value=[owned]),
+    )
+
+    result = await tool.call(
+        _context(cron_mgr, authorization=_allowing_authorization()),
+        action="create",
+        cron_expression="0 8 * * *",
+        note="daily reminder",
+    )
+
+    assert "at most 1 scheduled task" in result
+    cron_mgr.add_active_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_future_task_create_admin_bypasses_member_quota():
+    tool = FutureTaskTool()
+    owned = _job("existing", umo="test:group:other", sender_id="user-1")
+    created_job = SimpleNamespace(job_id="job-2", name="admin task", next_run_time=None)
+    cron_mgr = SimpleNamespace(
+        add_active_job=AsyncMock(return_value=created_job),
+        list_jobs=AsyncMock(return_value=[owned]),
+        get_next_run_time=MagicMock(return_value=None),
+    )
+    ctx = _context(cron_mgr, authorization=_allowing_authorization())
+    ctx.context.event.platform_member_role = "admin"
+
+    result = await tool.call(
+        ctx,
+        action="create",
+        cron_expression="0 8 * * *",
+        note="admin reminder",
+    )
+
+    assert "Scheduled future task job-2" in result
+    cron_mgr.add_active_job.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_future_task_create_rejects_schedule_faster_than_member_interval():
+    tool = FutureTaskTool()
+    cron_mgr = SimpleNamespace(add_active_job=AsyncMock())
+
+    result = await tool.call(
+        _context(cron_mgr, authorization=_allowing_authorization()),
+        action="create",
+        cron_expression="0 * * * *",
+        note="hourly reminder",
+    )
+
+    assert "may run at most every 6 hours" in result
+    cron_mgr.add_active_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_future_task_create_records_group_id_in_payload():
+    tool = FutureTaskTool()
+    created_job = SimpleNamespace(job_id="job-3", name="group task", next_run_time=None)
+    cron_mgr = SimpleNamespace(
+        add_active_job=AsyncMock(return_value=created_job),
+        get_next_run_time=MagicMock(return_value=None),
+    )
+    ctx = _context(cron_mgr, authorization=_allowing_authorization())
+    ctx.context.event.platform_member_role = "admin"
+    ctx.context.event.get_group_id = lambda: "group-42"
+
+    await tool.call(
+        ctx,
+        action="create",
+        cron_expression="0 8 * * *",
+        note="group reminder",
+    )
+
+    _, call_kwargs = cron_mgr.add_active_job.call_args
+    assert call_kwargs["payload"]["group_id"] == "group-42"
+
+
+@pytest.mark.asyncio
+async def test_future_task_edit_rejects_too_frequent_reschedule():
+    tool = FutureTaskTool()
+    existing_job = _job("job-1")
+    cron_mgr = SimpleNamespace(
+        db=SimpleNamespace(get_cron_job=AsyncMock(return_value=existing_job)),
+        update_job=AsyncMock(),
+    )
+
+    result = await tool.call(
+        _context(cron_mgr),
+        action="edit",
+        job_id="job-1",
+        cron_expression="*/10 * * * *",
+    )
+
+    assert "may run at most every 6 hours" in result
+    cron_mgr.update_job.assert_not_awaited()

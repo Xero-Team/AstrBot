@@ -16,6 +16,7 @@ from astrbot.core.db.po.auth import (
     DashboardAccount,
     DashboardExternalIdentity,
     DashboardTrustedDevice,
+    PermissionUsage,
 )
 from astrbot.core.db.po.commands import CommandConfig, CommandConflict
 from astrbot.core.db.po.conversations import (
@@ -69,6 +70,7 @@ __all__ = [
     "MemoryProfile",
     "MemoryScopePolicyRecord",
     "MemoryTuningTask",
+    "PermissionUsage",
     "PlatformMessageHistory",
     "PlatformSession",
     "PlatformStat",

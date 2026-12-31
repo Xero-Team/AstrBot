@@ -44,6 +44,7 @@ At startup, AstrBot recursively inserts missing current defaults, fixes key orde
 | `command_prefixes`                                | Command framing prefixes; default `["/"]`.                                                                                                                                                                                                                      |
 | `llm_access`                                      | Per-profile LLM access policy for direct and group messages; defaults to `private=prefix`, `group=prefix`, `prefixes=["/"]`.                                                                                                                                    |
 | `admission`                                       | Unlisted session and sender policy; defaults `unlisted_sessions=allow` and `unlisted_senders=allow`.                                                                                                                                                            |
+| `permission_rules`                                | Sender-scoped tool/MCP, sliding-window rate-limit, and scheduled-task quota rules; defaults to `[]` and only narrows authority. See [Authorization](../use/authorization#per-sender-permission-rules).                                                          |
 | `inbound_coalesce`                                | Optional bounded merging of consecutive private-message LLM fragments; disabled by default.                                                                                                                                                                     |
 | Other top-level keys                              | Administrators, T2I, proxy, logging, timezone, plugins, knowledge base, Trace, and metrics.                                                                                                                                                                     |
 
@@ -133,7 +134,8 @@ Configuration schema revision 9 removes the retired `max_turns`, `trim_turns`, a
 `overflow_strategy` keys from saved `agent_runner.config.compression` objects while
 preserving the remaining compression settings. Revision 10 removes the retired
 Gemini 2.x `gm_thinking_config.budget` key from saved provider entries while
-preserving `gm_thinking_config.level`. Revision 11 materializes
+preserving `gm_thinking_config.level`. Revision 10 replaces a missing or invalid
+`dashboard.max_content_length_mb` with the default `512` MB. Revision 11 materializes
 `enable_prompt_cache_key` on saved OpenAI-compatible provider entries: `true`
 for the official OpenAI source and `false` for other compatible sources.
 Revision 12 materializes
@@ -145,6 +147,8 @@ saved documents to match the runtime defaults. Revision 13 materializes
 Revision 14 materializes `agent_runner.config.misc.tool_search_threshold`
 (default `25`), `tool_search_max_results` (default `5`), and
 `tool_search_auto_load_builtin` (default `true`) for saved local runners.
+Revision 15 adds an empty `permission_rules` list to saved configurations while
+preserving existing rules.
 
 See [Automatic Context Compression](../use/context-compress) for the full behavior.
 

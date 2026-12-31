@@ -19,6 +19,7 @@ from astrbot.core.provider.catalog import (
 from astrbot.core.provider.entities import (
     ProviderMeta,
     RerankResult,
+    StructuredOutputSpec,
 )
 from astrbot.core.provider.headers import build_provider_headers
 from astrbot.core.typed_decision import (
@@ -275,6 +276,10 @@ class Provider(AbstractProvider):
         """获得支持的模型列表"""
         raise NotImplementedError
 
+    def supports_native_structured_output(self) -> bool:
+        """Return whether the provider maps ``StructuredOutputSpec`` natively."""
+        return False
+
     @abc.abstractmethod
     async def text_chat(
         self,
@@ -288,6 +293,7 @@ class Provider(AbstractProvider):
         tool_calls_result: ToolCallsResult | list[ToolCallsResult] | None = None,
         model: str | None = None,
         extra_user_content_parts: list[ContentPart] | None = None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
@@ -300,6 +306,7 @@ class Provider(AbstractProvider):
             image_urls: 图片 URL 列表
             audio_urls: 音频 URL 列表，也支持本地路径
             tools: tool set
+            response_format: 原生结构化输出契约。仅当提供方声明支持时可映射；不支持时会抛出 `UnsupportedStructuredOutputError`。
             tool_choice: 工具调用策略，`auto` 表示由模型自行决定，`required` 表示要求模型必须调用工具
             contexts: 上下文，和 prompt 二选一使用
             tool_calls_result: 回传给 LLM 的工具调用结果。参考: https://platform.openai.com/docs/guides/function-calling
@@ -348,6 +355,7 @@ class Provider(AbstractProvider):
         tool_calls_result: ToolCallsResult | list[ToolCallsResult] | None = None,
         model: str | None = None,
         extra_user_content_parts: list[ContentPart] | None = None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
@@ -360,6 +368,7 @@ class Provider(AbstractProvider):
             image_urls: 图片 URL 列表
             audio_urls: 音频 URL 列表，也支持本地路径
             tools: tool set
+            response_format: 原生结构化输出契约，不支持时抛出 `UnsupportedStructuredOutputError`。
             tool_choice: 工具调用策略，`auto` 表示由模型自行决定，`required` 表示要求模型必须调用工具
             contexts: 上下文，和 prompt 二选一使用
             tool_calls_result: 回传给 LLM 的工具调用结果。参考: https://platform.openai.com/docs/guides/function-calling

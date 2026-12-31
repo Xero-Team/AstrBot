@@ -337,3 +337,25 @@ async def test_response_records_partial_receipt_when_stream_is_cancelled(cron_ev
     receipt = event.get_extra("delivery_receipt")
     assert receipt.status == "partial"
     assert receipt.history_text == "accepted"
+
+
+def test_cron_event_carries_group_id_for_rule_matching():
+    event = CronMessageEvent(
+        context=SimpleNamespace(send_message=AsyncMock()),
+        session=MessageSession.from_str("telegram:GroupMessage:group-1"),
+        message="scheduled task",
+        group_id="group-1",
+    )
+
+    assert event.get_group_id() == "group-1"
+    assert event.message_obj.group_id == "group-1"
+
+
+def test_cron_event_group_id_defaults_empty():
+    event = CronMessageEvent(
+        context=SimpleNamespace(send_message=AsyncMock()),
+        session=MessageSession.from_str("test:FriendMessage:session-1"),
+        message="scheduled task",
+    )
+
+    assert event.get_group_id() == ""

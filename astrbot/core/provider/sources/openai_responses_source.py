@@ -31,8 +31,17 @@ from astrbot.core.agent.llm_types import (
 )
 from astrbot.core.agent.message import ContentPart, Message, ProviderMessageState
 from astrbot.core.agent.tool import ToolSet
-from astrbot.core.exceptions import ProviderResponseError, ToolCallArgumentError
+from astrbot.core.exceptions import (
+    LLMContentFilteredError,
+    ProviderResponseError,
+    ToolCallArgumentError,
+)
+from astrbot.core.provider.entities import StructuredOutputSpec
 from astrbot.core.provider.provider import Provider
+from astrbot.core.provider.structured_output import (
+    ensure_native_structured_output,
+    openai_responses_text_format,
+)
 from astrbot.core.utils.media_utils import resolve_media_ref_to_base64_data
 from astrbot.core.utils.network_utils import create_proxy_client
 
@@ -911,7 +920,7 @@ class ProviderOpenAIResponses(Provider):
                 f"OpenAI Responses ended with status={status}: {error or 'unknown error'}"
             )
         if incomplete_reason == "content_filter":
-            raise ProviderResponseError(
+            raise LLMContentFilteredError(
                 "OpenAI Responses was blocked by content filtering."
             )
         finish_reason = (
@@ -1396,6 +1405,9 @@ class ProviderOpenAIResponses(Provider):
                     task.cancel()
             await asyncio.gather(event_task, abort_task, return_exceptions=True)
 
+    def supports_native_structured_output(self) -> bool:
+        return True
+
     async def text_chat(
         self,
         prompt: str | None = None,
@@ -1408,10 +1420,12 @@ class ProviderOpenAIResponses(Provider):
         tool_calls_result: ToolCallsResult | list[ToolCallsResult] | None = None,
         model: str | None = None,
         extra_user_content_parts: list[ContentPart] | None = None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> LLMResponse:
+        ensure_native_structured_output(self, response_format)
         _ = session_id
         conversation_id = kwargs.pop("conversation_id", None)
         if audio_urls:
@@ -1444,6 +1458,10 @@ class ProviderOpenAIResponses(Provider):
             tool_choice=tool_choice,
             extra=kwargs,
         )
+        if response_format is not None:
+            text_options = dict(options.get("text") or {})
+            text_options.update(openai_responses_text_format(response_format))
+            options["text"] = text_options
         key = random.choice(self.api_keys or [self.chosen_api_key])  # noqa: S311  # non-cryptographic jitter/identifier selection
         client = self._client_for(key)
         mode = self.provider_config.get("responses_state_mode", "stateless")
@@ -1584,6 +1602,8 @@ class ProviderOpenAIResponses(Provider):
     ) -> AsyncGenerator[LLMResponse]:
         kwargs["stream"] = True
         conversation_id = kwargs.pop("conversation_id", None)
+        response_format = kwargs.pop("response_format", None)
+        ensure_native_structured_output(self, response_format)
         # Build the request independently; a streamed response is not replayed after visible output.
         prompt = (
             kwargs.get("prompt") if "prompt" in kwargs else (args[0] if args else None)
@@ -1621,6 +1641,10 @@ class ProviderOpenAIResponses(Provider):
             tool_choice=kwargs.get("tool_choice", "auto"),
             extra=kwargs,
         )
+        if response_format is not None:
+            text_options = dict(options.get("text") or {})
+            text_options.update(openai_responses_text_format(response_format))
+            options["text"] = text_options
         options["stream"] = True
         client = self._client_for(random.choice(self.api_keys or [self.chosen_api_key]))  # noqa: S311  # non-cryptographic jitter/identifier selection
         mode = self.provider_config.get("responses_state_mode", "stateless")

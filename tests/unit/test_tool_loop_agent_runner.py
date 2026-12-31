@@ -1663,7 +1663,8 @@ async def test_fallback_skips_oversized_and_preserves_primary_error(
     final_resp = runner.get_final_llm_resp()
     assert final_resp is not None and final_resp.role == "err"
     assert "primary-1m (gpt-6.3-astra)" in final_resp.completion_text
-    assert "RuntimeError: primary provider failed" in final_resp.completion_text
+    assert "RuntimeError" in final_resp.completion_text
+    assert "primary provider failed" not in final_resp.completion_text
     assert "1 fallback(s) skipped due to context limit" in final_resp.completion_text
     assert fb_small.call_count == 0 and fb_err.call_count == 1
     assert runner.provider is primary
@@ -4700,3 +4701,219 @@ async def test_streaming_request_none_defaults_on_and_sync_not_implemented_falls
     assert runner.done()
     assistant = [m for m in runner.run_context.messages if m.role == "assistant"]
     assert assistant[-1].content == [TextPart(text="sync fallback answer")]
+
+
+class _RecordingLLMHooks(MockHooks):
+    def __init__(self, *, raise_errors: bool = False):
+        super().__init__()
+        self.raise_errors = raise_errors
+        self.started_calls = []
+        self.ended_calls = []
+
+    async def on_llm_start(self, run_context, call):
+        self.started_calls.append(call)
+        if self.raise_errors:
+            raise RuntimeError("hook failure should be tolerated")
+
+    async def on_llm_end(self, run_context, llm_response, call):
+        self.ended_calls.append((llm_response, call))
+        if self.raise_errors:
+            raise RuntimeError("hook failure should be tolerated")
+
+
+@pytest.mark.asyncio
+async def test_llm_hooks_run_for_intermediate_and_final_model_calls(
+    runner, mock_tool_executor, tool_set
+):
+    hooks = _RecordingLLMHooks()
+    provider = CapturingToolLoopProvider("test_tool")
+    provider.provider_config["id"] = "provider-x"
+    user_prompt = "token sk-secret-value-123 " + ("x" * 400)
+    request = ProviderRequest(
+        prompt=user_prompt,
+        session_id="session-1",
+        model="model-y",
+        func_tool=tool_set,
+        contexts=[],
+    )
+    await runner.reset(
+        provider=provider,
+        request=request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=hooks,
+        streaming=False,
+    )
+
+    await _drain_events(runner.step_until_done(3))
+
+    assert provider.call_count == 2
+    assert len(hooks.started_calls) == 2
+    assert len(hooks.ended_calls) == 2
+    first_call = hooks.started_calls[0]
+    assert first_call.session_id == "session-1"
+    assert first_call.provider_id == "provider-x"
+    assert first_call.model == "model-y"
+    assert "sk-secret-value-123" not in first_call.latest_user_text
+    assert len(first_call.latest_user_text) <= 201
+    assert hooks.ended_calls[-1][0].role == "assistant"
+
+
+@pytest.mark.asyncio
+async def test_llm_hook_errors_do_not_abort_run(runner, mock_tool_executor, tool_set):
+    hooks = _RecordingLLMHooks(raise_errors=True)
+    provider = CapturingToolLoopProvider("test_tool")
+    request = ProviderRequest(prompt="hello", func_tool=tool_set, contexts=[])
+    await runner.reset(
+        provider=provider,
+        request=request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=hooks,
+        streaming=False,
+    )
+
+    await _drain_events(runner.step_until_done(3))
+
+    final_response = runner.get_final_llm_resp()
+    assert final_response is not None
+    assert final_response.role == "assistant"
+    assert len(hooks.started_calls) == 2
+    assert len(hooks.ended_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_content_filtered_errors_are_rerouted_to_fallback_with_generic_error(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    class _FilteredProvider(MockProvider):
+        async def text_chat(self, **kwargs):
+            self.call_count += 1
+            raise LLMContentFilteredError("provider raw moderation detail")
+
+    primary = _FilteredProvider()
+    primary.provider_config["id"] = "primary"
+    fallback = MockProvider()
+    fallback.should_call_tools = False
+    fallback.provider_config["id"] = "fallback"
+
+    await runner.reset(
+        provider=primary,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        fallback_providers=[fallback],
+    )
+
+    await _drain_events(runner.step_until_done(3))
+
+    assert primary.call_count == 1
+    assert fallback.call_count == 1
+    final_response = runner.get_final_llm_resp()
+    assert final_response is not None
+    assert final_response.role == "assistant"
+
+
+@pytest.mark.asyncio
+async def test_content_filtered_only_candidate_returns_generic_user_message(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    class _FilteredProvider(MockProvider):
+        async def text_chat(self, **kwargs):
+            self.call_count += 1
+            raise LLMContentFilteredError("provider raw moderation detail")
+
+    await runner.reset(
+        provider=_FilteredProvider(),
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+
+    await _drain_events(runner.step_until_done(3))
+
+    final_response = runner.get_final_llm_resp()
+    assert final_response is not None
+    assert final_response.role == "err"
+    assert "content policy" in final_response.completion_text
+    assert "moderation detail" not in final_response.completion_text
+
+
+@pytest.mark.asyncio
+async def test_content_filter_after_other_failure_returns_generic_policy_message(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    class _FilteredProvider(MockProvider):
+        async def text_chat(self, **kwargs):
+            self.call_count += 1
+            raise LLMContentFilteredError("provider raw moderation detail")
+
+    primary = MockFailingProvider()
+    primary.provider_config["id"] = "primary"
+    fallback = _FilteredProvider()
+    fallback.provider_config["id"] = "fallback"
+
+    await runner.reset(
+        provider=primary,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        fallback_providers=[fallback],
+    )
+
+    await _drain_events(runner.step_until_done(3))
+
+    final_response = runner.get_final_llm_resp()
+    assert final_response is not None
+    assert final_response.role == "err"
+    assert "content policy" in final_response.completion_text
+    assert "moderation detail" not in final_response.completion_text
+    assert "primary provider failed" not in final_response.completion_text
+
+
+@pytest.mark.asyncio
+async def test_content_filter_first_keeps_generic_message_after_later_failure(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    class _FilteredProvider(MockProvider):
+        async def text_chat(self, **kwargs):
+            self.call_count += 1
+            raise LLMContentFilteredError("provider raw moderation detail")
+
+    primary = _FilteredProvider()
+    primary.provider_config["id"] = "primary"
+    fallback = MockFailingProvider()
+    fallback.provider_config["id"] = "fallback"
+
+    await runner.reset(
+        provider=primary,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        fallback_providers=[fallback],
+    )
+
+    await _drain_events(runner.step_until_done(3))
+
+    final_response = runner.get_final_llm_resp()
+    assert final_response is not None
+    assert final_response.role == "err"
+    assert "content policy" in final_response.completion_text
+    assert "moderation detail" not in final_response.completion_text
+    assert "primary provider failed" not in final_response.completion_text

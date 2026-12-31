@@ -284,6 +284,7 @@ export type CreateApiKeyRequest = {
     | 'plugin'
     | 'mcp'
     | 'skill'
+    | 'stats'
   >;
   expires_at?: string;
   expires_in_days?: number;

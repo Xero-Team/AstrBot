@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+from astrbot.core.auth.rules import PermissionPolicy
 from astrbot.core.platform.message_session import MessageSession
 
 # Subject/resource identifiers may contain URL-safe JWT characters.  In
@@ -439,6 +440,28 @@ class Resource:
         return cls(type=resource_type, id=canonical, config_id=config_id)
 
 
+def resource_name_of(resource: Resource) -> str:
+    """Return the decoded name of a canonical v1 resource.
+
+    Named resources store their name base64-encoded inside the canonical id;
+    callers that compare against external names (tool names, MCP server names)
+    need the original text.
+
+    Args:
+        resource: A canonical resource.
+
+    Returns:
+        The decoded resource name, or the raw id when it is not v1-encoded.
+    """
+    parts = resource.id.split(":", 3)
+    if len(parts) == 4 and parts[1] == "v1" and parts[0] == resource.type:
+        try:
+            return _decode_component(parts[3])
+        except AuthorizationValueError:
+            return resource.id
+    return resource.id
+
+
 @dataclass(frozen=True, slots=True)
 class AuthContext:
     """Trusted request facts. Caller-declared names are explicitly separate."""
@@ -461,6 +484,7 @@ class AuthContext:
     origin_session_resource_id: str | None = None
     caller_declared_username: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    permission_policy: PermissionPolicy | None = None
 
     def __post_init__(self) -> None:
         _validate_identifier(self.source, "authorization source")

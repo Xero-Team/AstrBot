@@ -1461,6 +1461,7 @@ class TestModelMappings:
             "memory_profiles",
             "memory_scope_policies",
             "memory_tuning_tasks",
+            "permission_usage",
             "session_bridge_deliveries",
             "session_bridge_rules",
         }

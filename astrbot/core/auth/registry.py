@@ -178,6 +178,7 @@ API_SCOPE_ACTIONS: dict[str, frozenset[str]] = {
     "file": frozenset({"data.manage", "tool.file_read", "tool.file_write"}),
     "im": frozenset({"session.manage"}),
     "bot": frozenset({"platform.read"}),
+    "stats": frozenset({"stats.read"}),
 }
 
 
@@ -345,6 +346,9 @@ PLUGIN_ACTION_POLICY = ActionPolicy(
 
 def api_key_scope_action(method: str, scope: str) -> str | None:
     safe = method.lower() in _SAFE_HTTP_METHODS
+    if scope == "stats":
+        # The stats scope is read-only; non-safe methods never grant an action.
+        return "stats.read" if safe else None
     if scope == "provider":
         return "provider.read" if safe else None
     if scope == "bot":

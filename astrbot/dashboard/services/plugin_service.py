@@ -113,6 +113,8 @@ class PluginService:
             EventType.OnLLMResponseEvent: "LLM 响应后",
             EventType.OnAgentBeginEvent: "Agent 开始运行时",
             EventType.OnAgentDoneEvent: "Agent 运行完成后",
+            EventType.OnLLMStartEvent: "单次模型调用开始时",
+            EventType.OnLLMEndEvent: "单次模型调用结束时",
             EventType.OnDecoratingResultEvent: "回复消息前",
             EventType.OnCallingFuncToolEvent: "函数工具",
             EventType.OnAfterMessageSentEvent: "发送消息后",

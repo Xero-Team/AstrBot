@@ -1,6 +1,6 @@
 {
   "default_config": {
-    "schema_revision": 15,
+    "schema_revision": 16,
     "platform_settings": {
       "locale": "zh-CN",
       "unique_session": false,
@@ -330,6 +330,7 @@
       "unlisted_sessions": "allow",
       "unlisted_senders": "allow"
     },
+    "permission_rules": [],
     "inbound_coalesce": {
       "enable": false,
       "private": true,

@@ -49,6 +49,25 @@ if client is not None:
 回调只能使用一次并会自动过期，同时校验所属机器人、聊天、原始消息以及可选
 的操作者策略。
 
+## 平台原生交互回调
+
+平台原生交互回调（按钮、组件、postback、卡片动作等）通过事件基类的统一接口声明身份，
+由 `@filter.callback` 过滤，不进入普通消息路由，也不触发 LLM 或 typing/loading 应答：
+
+- `event.is_callback_event()`：是否为原生交互回调。
+- `event.get_callback_data()`：规范化的回调载荷，非回调事件返回 `None`。
+
+```python
+@filter.callback("confirm")
+async def on_confirm(self, event: AstrMessageEvent):
+    ...
+```
+
+适配器负责 override 这两个方法；不传 `value` 时匹配任意回调载荷。回调事件在
+`WakingCheckStage` 中被路由为 `passthrough`，只激活带 `CallbackFilter` 的处理器，
+`wake_reasons` 包含 `callback`。Telegram 的 `@filter.telegram_callback` 等价于
+限定 `telegram` 平台的 `@filter.callback`。
+
 ## 调用 QQ 协议端 API
 
 插件侧不要再直接依赖 `event.bot`、`event.client` 或平台 SDK client。

@@ -2164,6 +2164,45 @@ def test_mcp_dashboard_collection_routes_are_valid_resources():
         assert "dashboard-api" in policy.resource_types
 
 
+def test_stats_scope_is_read_only_and_additive_to_selectable_scopes():
+    from astrbot.core.auth.registry import (
+        API_SCOPE_ACTIONS,
+        DEFAULT_API_KEY_SCOPES,
+        api_key_scope_action,
+        dashboard_api_capability_specs,
+    )
+    from astrbot.dashboard.services.api_key_scopes import (
+        DASHBOARD_API_KEY_SCOPES,
+        normalize_api_key_scopes,
+    )
+
+    assert "stats" in DASHBOARD_API_KEY_SCOPES
+    assert "stats" not in DEFAULT_API_KEY_SCOPES
+    assert API_SCOPE_ACTIONS["stats"] == frozenset({"stats.read"})
+    assert normalize_api_key_scopes(["stats"]) == ["stats"]
+    assert api_key_scope_action("get", "stats") == "stats.read"
+    assert api_key_scope_action("head", "stats") == "stats.read"
+    for method in ("post", "put", "patch", "delete"):
+        assert api_key_scope_action(method, "stats") is None
+
+    specs = dashboard_api_capability_specs(["stats"])
+    assert len(specs) == 2
+    assert all(action == "stats.read" for action, _, _ in specs)
+    assert all(resource_type == "dashboard-api" for _, resource_type, _ in specs)
+    assert specs == (
+        (
+            "stats.read",
+            "dashboard-api",
+            Resource.named("dashboard-api", "get-stats").id,
+        ),
+        (
+            "stats.read",
+            "dashboard-api",
+            Resource.named("dashboard-api", "head-stats").id,
+        ),
+    )
+
+
 def test_stats_read_grants_operator_without_system_manage():
     from astrbot.core.auth.models import HIGH_RISK_ACTIONS
     from astrbot.core.auth.registry import ACTION_ROLE_GRANTS, policy_for

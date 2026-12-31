@@ -35,11 +35,16 @@ from astrbot.core.agent.message import (
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.exceptions import (
     EmptyModelOutputError,
-    ProviderResponseError,
+    LLMContentFilteredError,
     ToolCallArgumentError,
 )
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.provider.entities import StructuredOutputSpec
 from astrbot.core.provider.provider import Provider
+from astrbot.core.provider.structured_output import (
+    ensure_native_structured_output,
+    openai_chat_response_format,
+)
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import (
     describe_media_ref,
@@ -1499,7 +1504,7 @@ class ProviderOpenAIChatCompletions(Provider):
 
         # Content filter takes precedence over tool-call argument validation.
         if choice.finish_reason == "content_filter":
-            raise ProviderResponseError(
+            raise LLMContentFilteredError(
                 "OpenAI completion was blocked by content filtering."
             )
 
@@ -1909,6 +1914,9 @@ class ProviderOpenAIChatCompletions(Provider):
 
         raise e
 
+    def supports_native_structured_output(self) -> bool:
+        return True
+
     async def text_chat(
         self,
         prompt=None,
@@ -1921,10 +1929,12 @@ class ProviderOpenAIChatCompletions(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> LLMResponse:
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
@@ -1939,6 +1949,8 @@ class ProviderOpenAIChatCompletions(Provider):
         )
         if func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
+        if response_format is not None:
+            payloads["response_format"] = openai_chat_response_format(response_format)
 
         llm_response = None
         max_retries = 3
@@ -2011,11 +2023,13 @@ class ProviderOpenAIChatCompletions(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> AsyncGenerator[LLMResponse]:
         """流式对话，与服务商交互并逐步返回结果"""
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
@@ -2030,6 +2044,8 @@ class ProviderOpenAIChatCompletions(Provider):
         )
         if func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
+        if response_format is not None:
+            payloads["response_format"] = openai_chat_response_format(response_format)
 
         max_retries = 3
         available_api_keys = self.api_keys.copy()

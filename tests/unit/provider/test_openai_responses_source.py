@@ -1970,3 +1970,31 @@ async def test_stored_state_mode_skips_generated_cache_key():
     provider.provider_config["prompt_cache_key"] = "configured"
     await provider.text_chat(prompt="hi", conversation_id="conv-1")
     assert client.create_calls[-1]["prompt_cache_key"] == "configured"
+
+
+@pytest.mark.asyncio
+async def test_responses_text_chat_maps_structured_output_format():
+    from astrbot.core.provider.entities import StructuredOutputSpec
+
+    client = _ResponsesClient(_completed_response())
+    provider = _configured_provider({}, client)
+    spec = StructuredOutputSpec(
+        name="answer",
+        schema={
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"],
+        },
+        strict=True,
+    )
+
+    await provider.text_chat(prompt="hello", response_format=spec)
+
+    assert client.create_calls[0]["text"] == {
+        "format": {
+            "type": "json_schema",
+            "name": "answer",
+            "schema": dict(spec.schema),
+            "strict": True,
+        }
+    }

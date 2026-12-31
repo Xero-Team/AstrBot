@@ -192,3 +192,41 @@ async def test_chat_request_uses_active_config_retry_limit(monkeypatch):
     finally:
         current_message_event.reset(token)
         await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_retry_provider_request_never_retries_content_filtered_error(monkeypatch):
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MIN_S", 0)
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MAX_S", 0)
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    calls = 0
+
+    async def request():
+        nonlocal calls
+        calls += 1
+        raise LLMContentFilteredError("provider moderation detail")
+
+    with pytest.raises(LLMContentFilteredError):
+        await retry_provider_request("Test", request, max_attempts=5)
+
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_provider_request_retries_transient_error(monkeypatch):
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MIN_S", 0)
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MAX_S", 0)
+    from astrbot.core.exceptions import LLMTransientError
+
+    calls = 0
+
+    async def request():
+        nonlocal calls
+        calls += 1
+        raise LLMTransientError("temporary upstream failure")
+
+    with pytest.raises(LLMTransientError):
+        await retry_provider_request("Test", request, max_attempts=3)
+
+    assert calls == 3

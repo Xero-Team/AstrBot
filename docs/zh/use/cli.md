@@ -18,6 +18,7 @@ uv run astrbot --help
 | `astrbot conf`            | 查看或修改常用配置项。                                            |
 | `astrbot password`        | 交互式修改 WebUI 登录密码。                                       |
 | `astrbot plug`            | 创建、安装、更新、删除或搜索插件。                                |
+| `astrbot client`          | 只读查询运行中的 AstrBot Dashboard API。                          |
 | `astrbot help`            | 查看 CLI 帮助。                                                   |
 | `astrbot --version`       | 查看 CLI 版本。                                                   |
 
@@ -72,6 +73,26 @@ uv run astrbot install-browser
 ```
 
 该命令调用当前 Python 环境中的 Playwright 安装 Chromium。它不会启动 AstrBot。
+
+## 只读查询运行中的实例
+
+`astrbot client` 只作为本机回环地址上现有 `/api/v1` HTTP API 的薄封装，不新增入口边界或独立鉴权。使用前先在 WebUI **设置** 中创建 API Key，并把 Key 放入环境变量 `ASTRBOT_API_KEY`（或显式传入 `--api-key`）；Key 不会写入日志，也不会回显在错误输出中。
+
+| 指令                             | 用途                                   | 所需 scope |
+| -------------------------------- | -------------------------------------- | ---------- |
+| `astrbot client stats`           | 查看用量与运行统计                     | `stats`    |
+| `astrbot client provider-tokens` | 查看 Provider Token 用量               | `stats`    |
+| `astrbot client bots`            | 列出可用机器人与平台                   | `im`       |
+| `astrbot client sessions`        | 分页列出会话                           | `chat`     |
+| `astrbot client status`          | 查看运行版本与启动时间（公开只读接口） | 无         |
+
+```bash
+export ASTRBOT_API_KEY="<your-api-key>"
+uv run astrbot client --port 6185 stats --sections daily_usage
+uv run astrbot client bots --json
+```
+
+`--host` 只接受回环地址（`127.0.0.1`、`::1` 或 `localhost`），默认连接 `127.0.0.1:6185`。`--json` 输出原始 JSON 响应便于管道处理；其他情况下输出便于阅读的键值。401、403、超时、非 JSON 响应和超过 4 MiB 的响应都会显示通用错误提示，不打印服务端原文、URL 或 Key。
 
 ## 配置
 

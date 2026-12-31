@@ -1,15 +1,15 @@
 {
   "source": "https://github.com/DietrichGebert/ponytail",
   "path": "skills/ponytail/SKILL.md",
-  "commit": "e3ba2aa6f1e6f0bc4d69eb09c9f0d0a93af56156",
+  "commit": "c01848810e995f356b91dfcf5d1d24fa8c5dda67",
   "license": "MIT",
-  "fetched_at_utc": "2026-09-15T19:12:19Z",
+  "fetched_at_utc": "2026-12-31T05:20:00Z",
   "purpose": "checkout-only overlay of the YAGNI ladder; not the upstream plugin",
   "local_patches": [
     "Skill name is simplifier, not ponytail",
     "SKILL.md is an AstrBot overlay, not the upstream prompt",
-    "No lite/full/ultra levels, hooks, or companion skills",
-    "No ponytail: comments; corners are reported in the reply",
+    "No lite/full/ultra/off levels, hooks, or companion skills",
+    "No ponytail:/shortcut: comments; corners and risk are reported in the reply",
     "Tests use existing pytest/vitest coverage, not demo() self-checks"
   ]
 }

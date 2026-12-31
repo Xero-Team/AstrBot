@@ -294,8 +294,9 @@ If a finding is `critical` or `high` **and** `kind=security`:
 Follow `.agents/skills/archify/SKILL.md`. Author `meta.locale: "zh-CN"` and
 write node copy in Simplified Chinese with verbatim code identifiers. Required
 maps are listed in `references/archify-maps.md`. Validate at `--quality
-showcase`. Skip `visual-check` when Playwright cannot run, and say that
-browser evidence was not collected.
+showcase`. Set `ARCHIFY_UPDATE_CHECK_DISABLED=1` on `deliver` so the renderer
+makes no update request or notice. Skip `visual-check` when Playwright cannot
+run, and say that browser evidence was not collected.
 
 Link diagrams from the report as relative paths. Do not commit HTML/PNG/SVG.
 

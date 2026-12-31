@@ -96,12 +96,13 @@ headers array in `<script>`, not inline in the template.
 
 ## Vue 3.5
 
-Upstream skill tracks the 3.6 beta; this repo is on `3.5.43`, so 3.6 Vapor Mode
-notes are informational only.
+This repo is on `3.5.48`; 3.6 Vapor Mode notes are informational only.
 
 - `<script setup lang="ts">`, Composition API, TypeScript by default.
 - Reactive props destructure and `defineModel` are available:
-  `const { count = 0 } = defineProps<{ count?: number }>()`.
+  `const { count = 0 } = defineProps<{ count?: number }>()`. Pass destructured
+  props to `watch` or composables through getters (`() => count`) to keep
+  reactivity.
 - `useTemplateRef('name')` (3.5+) is the current template-ref pattern.
 - `onWatcherCleanup` (3.5+) pairs with `watch` for aborting in-flight work.
 - Composable inputs accept value/ref/getter via `MaybeRefOrGetter<T>` +
@@ -149,9 +150,10 @@ Repo pins `vue-router@5.7.7` and uses classic routes with
 - Config: `dashboard/vitest.config.ts` — `jsdom`, setup
   `dashboard/tests/setup.vitest.ts`, include `dashboard/tests/**/*.{vitest.ts,test.mjs}`.
 - Coverage is v8 over `src/**/*.ts` (excluding generated OpenAPI, `*.d.ts`,
-  `main.ts`, `views/**`, `router/index.ts`, `plugins/**`, and a few utils) with
-  thresholds lines 93 / functions 95 / statements 92. SFC smoke tests live under
-  `dashboard/tests/` and are outside that denominator.
+  `main.ts`, `views/**`, `router/index.ts`, `plugins/**`, the eight listed chat
+  composables, and the Monaco/Shiki loaders) with thresholds lines 93 /
+  functions 95 / statements 92. SFC smoke tests live under `dashboard/tests/`
+  and are outside that denominator.
 - Mount components with `@vue/test-utils` `mount`. `restoreMocks` and
   `clearMocks` are on.
 - Run `pnpm test` (collection check + Vitest + node tests), `pnpm test:vitest`
@@ -220,12 +222,12 @@ args = ["-y", "@vuetify/mcp"]
 The skill fuses these MIT-licensed agent skills, reviewed at the commits below
 and rewritten as an AstrBot overlay; no upstream file is vendored verbatim.
 
-| Upstream                                                                                                | Reviewed commit                            | License | Absorbed                                         |
-| ------------------------------------------------------------------------------------------------------- | ------------------------------------------ | ------- | ------------------------------------------------ |
-| `skilld-dev/vue-ecosystem-skills` (`vuetify-skilld`, `vue-skilld`, `pinia-skilld`, `vue-router-skilld`) | `c60d4ccc466a8ca2694cbb089fdd3b3d97b78961` | MIT     | version-correct API facts, migration notes       |
-| `vuejs-ai/skills` (`vue-best-practices`)                                                                | `c9d355ff23f654309dd02006be671859df0a134c` | MIT     | workflow, boundaries, split triggers, self-check |
-| `agents-inc/skills` (`web-ui-vuetify`)                                                                  | `3a51ef571e996b18294bf776d53dbdad26de0617` | MIT     | three-layer model, table chooser, red flags      |
-| `antfu/skills` (`vue`, `pinia`, `vitest`)                                                               | `feb0f3aba6566426f12230e7fc7a10d97c1293bb` | MIT     | concise preferences, testing notes               |
+| Upstream                                                                                                | Reviewed commit                            | License | Absorbed                                        |
+| ------------------------------------------------------------------------------------------------------- | ------------------------------------------ | ------- | ----------------------------------------------- |
+| `skilld-dev/vue-ecosystem-skills` (`vuetify-skilld`, `vue-skilld`, `pinia-skilld`, `vue-router-skilld`) | `2fc33967c92f9e12ce347b5af8e3b6e82816d823` | MIT     | version-correct API facts, migration notes      |
+| `vuejs-ai/skills` (`vue-best-practices`)                                                                | `198f0cd8f7f9c0a3d9b566ccc16de6677519ee78` | MIT     | workflow, responsibility boundaries, self-check |
+| `agents-inc/skills` (`web-ui-vuetify`)                                                                  | `3a51ef571e996b18294bf776d53dbdad26de0617` | MIT     | three-layer model, table chooser, red flags     |
+| `antfu/skills` (`vue`, `pinia`, `vitest`)                                                               | `ede3e3c9619ba541bad4dd722d5d00cb492e8dff` | MIT     | concise preferences, testing notes              |
 
 `vuetifyjs/0` (vuetify0) and `vuetifyjs/mcp` were reviewed and not adopted:
 this repo uses standard Vuetify components, not the headless `vuetify0` engine,

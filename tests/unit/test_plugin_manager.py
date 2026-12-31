@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import functools
 import hashlib
 import importlib
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import traceback
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, cast
@@ -22,12 +24,13 @@ from pydantic import BaseModel, ConfigDict
 
 from astrbot.core.agent.handoff import FunctionTool
 from astrbot.core.command import CommandEngine, CommandResolutionKind
-from astrbot.core.db.po import CommandConfig
-from astrbot.core.log import _RecordEnricherFilter
+from astrbot.core.db.po import AuthCapability, AuthPolicyOverride, CommandConfig
+from astrbot.core.log import LogManager, _RecordEnricherFilter
 from astrbot.core.platform.catalog import PlatformAdapterDescriptor
 from astrbot.core.provider.catalog import ProviderAdapterDescriptor
 from astrbot.core.provider.entities import ProviderType
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
+from astrbot.core.star import plugin_lifecycle as plugin_lifecycle_module
 from astrbot.core.star import plugin_runtime_common as runtime_common_module
 from astrbot.core.star import plugin_runtime_loader as loader_module
 from astrbot.core.star import star_manager as star_manager_module
@@ -39,7 +42,7 @@ from astrbot.core.star.dashboard_extension import (
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.plugin_catalog import PluginCatalog
 from astrbot.core.star.plugin_extension_coordinator import PluginExtensionCoordinator
-from astrbot.core.star.plugin_lifecycle import PluginLifecycle
+from astrbot.core.star.plugin_lifecycle import PluginLifecycle, _undo_actions
 from astrbot.core.star.plugin_package_installer import PluginPackageInstaller
 from astrbot.core.star.plugin_runtime_common import (
     PluginDependencyInstallError,
@@ -72,6 +75,7 @@ class MockStar:
         self.reserved = False
         self.module_path = f"data.plugins.{TEST_PLUGIN_DIR}.main"
         self.activated = True
+        self.import_deferred = False
         self.star_cls = None
         self.star_cls_type = None
         self.info = {"repo": TEST_PLUGIN_REPO, "readme": ""}
@@ -1188,6 +1192,18 @@ def test_plugin_manager_atomically_replaces_owned_command_catalog(
         assert CommandEngine(store.snapshot).resolve(
             "renamed value"
         ).invocation.argv == ("value",)
+
+        plugin_manager_pm.catalog.refresh_command_catalog_scope(
+            "deferred",
+            ["catalog_demo"],
+        )
+        deferred_store = plugin_manager_pm.catalog.get_command_catalog(
+            "deferred",
+            ["catalog_demo"],
+        )
+        assert CommandEngine(deferred_store.snapshot).resolve(
+            "renamed value"
+        ).invocation.argv == ("value",)
     finally:
         _clear_plugin_runtime_state(plugin_manager_pm.catalog.runtime_catalogs)
 
@@ -1522,6 +1538,3317 @@ async def test_install_plugin_from_file_updates_existing_plugin(
     metadata = yaml.safe_load((local_updator / "metadata.yaml").read_text())
     assert metadata["version"] == "2.0.0"
     assert not zip_file_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_install_plugin_from_file_allows_case_only_rename(
+    plugin_manager_pm: PluginManager,
+    local_updator: Path,
+    monkeypatch,
+    tmp_path: Path,
+):
+    source_dir = tmp_path / "case_rename_source"
+    source_dir.mkdir()
+    (source_dir / "metadata.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "HelloWorld",
+                "repo": TEST_PLUGIN_REPO,
+                "version": "2.0.0",
+                "author": "AstrBot Team",
+                "desc": "Renamed plugin",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (source_dir / "main.py").write_text(
+        "from astrbot.api.star import Star\nclass Renamed(Star): pass\n",
+        encoding="utf-8",
+    )
+    zip_file_path = tmp_path / "case_rename.zip"
+    with zipfile.ZipFile(zip_file_path, "w") as archive:
+        for path in source_dir.iterdir():
+            archive.write(path, path.name)
+
+    plugin_manager_pm.catalog.runtime_catalogs.plugins.publish(
+        cast(StarMetadata, MockStar())
+    )
+    terminate_plugin = AsyncMock()
+
+    class RenamedStar(MockStar):
+        def __init__(self):
+            super().__init__()
+            self.name = "HelloWorld"
+            self.root_dir_name = "HelloWorld"
+            self.module_path = "data.plugins.HelloWorld.main"
+
+    async def load_plugin(**kwargs):
+        plugin_manager_pm.catalog.runtime_catalogs.plugins.publish(
+            cast(StarMetadata, RenamedStar())
+        )
+        return True, None
+
+    load_plugin_mock = AsyncMock(side_effect=load_plugin)
+    monkeypatch.setattr(
+        plugin_manager_pm.lifecycle, "terminate_plugin", terminate_plugin
+    )
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "_load_unlocked", load_plugin_mock)
+
+    result = await plugin_manager_pm.lifecycle.install_plugin_from_file(
+        str(zip_file_path)
+    )
+
+    store_path = Path(plugin_manager_pm.packages.store_path)
+    renamed_dir = store_path / "HelloWorld"
+    assert result is not None
+    assert result["name"] == "HelloWorld"
+    assert renamed_dir.is_dir()
+    assert sorted(entry.name for entry in store_path.iterdir()) == ["HelloWorld"]
+    assert yaml.safe_load((renamed_dir / "metadata.yaml").read_text())["version"] == (
+        "2.0.0"
+    )
+    terminate_plugin.assert_awaited_once()
+    load_plugin_mock.assert_awaited_once_with(
+        specified_dir_name="HelloWorld",
+        ignore_version_check=False,
+        live_import_deferred=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_case_only_rename_migrates_and_restores_plugin_state(
+    tmp_path: Path,
+) -> None:
+    class MemoryPreferences:
+        def __init__(self, values: dict[str, Any]):
+            self.values = values
+
+        async def global_get(self, key: str, default: Any = None) -> Any:
+            return self.values.get(key, default)
+
+        async def global_put(self, key: str, value: Any) -> None:
+            self.values[key] = value
+
+    class MemoryCommandStore:
+        def __init__(self) -> None:
+            self.configs: list[SimpleNamespace] = []
+            self.conflicts: list[SimpleNamespace] = []
+            self._next_id = 2
+
+        async def get_command_configs(self) -> list[SimpleNamespace]:
+            return list(self.configs)
+
+        async def upsert_command_config(
+            self,
+            handler_full_name: str,
+            plugin_name: str,
+            module_path: str,
+            original_command: str,
+            **kwargs: Any,
+        ) -> SimpleNamespace:
+            record = next(
+                (
+                    item
+                    for item in self.configs
+                    if item.handler_full_name == handler_full_name
+                ),
+                None,
+            )
+            previous_handler = kwargs.get("previous_handler_full_name")
+            if record is None and previous_handler:
+                record = next(
+                    (
+                        item
+                        for item in self.configs
+                        if item.handler_full_name == previous_handler
+                    ),
+                    None,
+                )
+            if record is None:
+                record = SimpleNamespace(handler_full_name=handler_full_name)
+                self.configs.append(record)
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.module_path = module_path
+            record.original_command = original_command
+            record.command_id = kwargs.get("command_id") or ""
+            for name in (
+                "resolved_command",
+                "enabled",
+                "conflict_key",
+                "resolution_strategy",
+                "note",
+                "extra_data",
+                "auto_managed",
+            ):
+                setattr(record, name, kwargs.get(name))
+            return record
+
+        async def delete_command_config(self, handler_full_name: str) -> None:
+            self.configs = [
+                item
+                for item in self.configs
+                if item.handler_full_name != handler_full_name
+            ]
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.conflicts]
+
+        async def upsert_command_conflict(
+            self,
+            conflict_key: str,
+            handler_full_name: str,
+            plugin_name: str,
+            **kwargs: Any,
+        ) -> SimpleNamespace:
+            config_id = kwargs.get("config_id") or ""
+            command_id = kwargs.get("command_id") or ""
+            record = next(
+                (
+                    item
+                    for item in self.conflicts
+                    if item.config_id == config_id
+                    and item.conflict_key == conflict_key
+                    and item.command_id == command_id
+                ),
+                None,
+            )
+            if record is None:
+                record = SimpleNamespace(id=self._next_id, conflict_key=conflict_key)
+                self._next_id += 1
+                self.conflicts.append(record)
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.config_id = config_id
+            record.command_id = command_id
+            for name in (
+                "status",
+                "resolution",
+                "resolved_command",
+                "note",
+                "extra_data",
+                "auto_generated",
+            ):
+                setattr(record, name, kwargs.get(name))
+            return record
+
+        async def update_command_conflict(
+            self,
+            conflict_id: int,
+            *,
+            handler_full_name: str,
+            plugin_name: str,
+            command_id: str,
+        ) -> SimpleNamespace | None:
+            record = next(
+                (item for item in self.conflicts if item.id == conflict_id),
+                None,
+            )
+            if record is None:
+                return None
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.command_id = command_id
+            return record
+
+        async def delete_command_conflicts(self, ids: list[int]) -> None:
+            self.conflicts = [item for item in self.conflicts if item.id not in ids]
+
+    data_root = tmp_path / "data"
+    store_path = data_root / "plugins"
+    config_path = data_root / "config"
+    store_path.mkdir(parents=True)
+    config_path.mkdir(parents=True)
+    (config_path / "OldName_config.json").write_text("{}", encoding="utf-8")
+    (data_root / "plugin_data" / "OldName").mkdir(parents=True)
+
+    preferences = MemoryPreferences(
+        {
+            "inactivated_plugins": ["data.plugins.OldName.main"],
+            "alter_cmd": {
+                "OldName": {
+                    "OldName:ping": {"permission_action": "plugin.ping"},
+                    "shared": {"enabled": False},
+                },
+            },
+            "tool_parallel_execution": {
+                "enabled": True,
+                "allowed_tool_ids": [
+                    "plugin:data.plugins.OldName.main:lookup",
+                    "plugin:data.plugins.OldName:direct",
+                    "plugin:data.plugins.Other.main:lookup",
+                    "builtin:tests.tools.Lookup:lookup",
+                ],
+                "max_calls": 4,
+            },
+        }
+    )
+    database = MemoryCommandStore()
+    database.configs.append(
+        SimpleNamespace(
+            handler_full_name="data.plugins.OldName.main_ping",
+            command_id="OldName:ping",
+            plugin_name="OldName",
+            module_path="data.plugins.OldName.main",
+            original_command="ping",
+            resolved_command="ping",
+            enabled=True,
+            conflict_key="ping",
+            resolution_strategy=None,
+            note=None,
+            extra_data=None,
+            auto_managed=False,
+        )
+    )
+    database.conflicts.append(
+        SimpleNamespace(
+            id=1,
+            config_id="",
+            conflict_key="ping",
+            handler_full_name="data.plugins.OldName.main_ping",
+            command_id="",
+            plugin_name="OldName",
+            status="pending",
+            resolution=None,
+            resolved_command=None,
+            note=None,
+            extra_data=None,
+            auto_generated=False,
+        )
+    )
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(database=database),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, preferences),
+        plugin_store_path=str(store_path),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._begin_rename(old, new)
+
+    assert preferences.values["inactivated_plugins"] == ["data.plugins.oldname.main"]
+    assert preferences.values["alter_cmd"] == {
+        "oldname": {
+            "oldname:ping": {"permission_action": "plugin.ping"},
+            "shared": {"enabled": False},
+        }
+    }
+    assert (config_path / "oldname_config.json").is_file()
+    assert not (config_path / "OldName_config.json").exists()
+    assert (data_root / "plugin_data" / "oldname").is_dir()
+    assert not (data_root / "plugin_data" / "OldName").exists()
+    assert [item.handler_full_name for item in database.configs] == [
+        "data.plugins.oldname.main_ping"
+    ]
+    assert database.configs[0].plugin_name == "oldname"
+    assert database.configs[0].command_id == "oldname:ping"
+    assert [item.handler_full_name for item in database.conflicts] == [
+        "data.plugins.oldname.main_ping"
+    ]
+    assert database.conflicts[0].plugin_name == "oldname"
+    assert preferences.values["tool_parallel_execution"] == {
+        "enabled": True,
+        "allowed_tool_ids": [
+            "plugin:data.plugins.oldname.main:lookup",
+            "plugin:data.plugins.oldname:direct",
+            "plugin:data.plugins.Other.main:lookup",
+            "builtin:tests.tools.Lookup:lookup",
+        ],
+        "max_calls": 4,
+    }
+
+    await undo()
+
+    assert preferences.values["inactivated_plugins"] == ["data.plugins.OldName.main"]
+    assert preferences.values["alter_cmd"] == {
+        "OldName": {
+            "OldName:ping": {"permission_action": "plugin.ping"},
+            "shared": {"enabled": False},
+        }
+    }
+    assert preferences.values["tool_parallel_execution"] == {
+        "enabled": True,
+        "allowed_tool_ids": [
+            "plugin:data.plugins.OldName.main:lookup",
+            "plugin:data.plugins.OldName:direct",
+            "plugin:data.plugins.Other.main:lookup",
+            "builtin:tests.tools.Lookup:lookup",
+        ],
+        "max_calls": 4,
+    }
+    assert (config_path / "OldName_config.json").is_file()
+    assert not (config_path / "oldname_config.json").exists()
+    assert (data_root / "plugin_data" / "OldName").is_dir()
+    assert [item.handler_full_name for item in database.configs] == [
+        "data.plugins.OldName.main_ping"
+    ]
+    assert database.configs[0].plugin_name == "OldName"
+    assert database.configs[0].command_id == "OldName:ping"
+    assert [item.handler_full_name for item in database.conflicts] == [
+        "data.plugins.OldName.main_ping"
+    ]
+    assert database.conflicts[0].plugin_name == "OldName"
+
+
+@pytest.mark.asyncio
+async def test_casefold_rename_migrates_plugin_identity_state(
+    tmp_path: Path,
+    temp_db,
+) -> None:
+    from sqlmodel import select
+
+    class MemoryPreferences:
+        def __init__(self) -> None:
+            self.values: dict[str, Any] = {
+                "tool_parallel_execution": {
+                    "enabled": True,
+                    "allowed_tool_ids": [
+                        "plugin:data.plugins.Straße.main:lookup",
+                        "plugin:data.plugins.Other.main:lookup",
+                    ],
+                },
+                "alter_cmd": {
+                    "Straße": {
+                        "Straße:ping": {
+                            "permission_action": "plugin:astrbot/straße:lookup",
+                            "enabled": True,
+                        }
+                    }
+                },
+            }
+            self.scoped: dict[tuple[str, str, str], Any] = {
+                ("plugin", "astrbot/straße", "counter"): {"val": 2},
+                ("plugin", "astrbot/straße", "nested"): {"val": {"ok": True}},
+                ("plugin", "astrbot/strasse", "keep"): {"val": "destination"},
+                ("global", "global", "ignored"): {"val": 1},
+            }
+
+        async def global_get(self, key: str, default: Any = None) -> Any:
+            return copy.deepcopy(self.values.get(key, default))
+
+        async def global_put(self, key: str, value: Any) -> None:
+            self.values[key] = copy.deepcopy(value)
+
+        async def range_get_async(
+            self,
+            scope: str,
+            scope_id: str | None = None,
+            key: str | None = None,
+        ) -> list[Any]:
+            return [
+                SimpleNamespace(
+                    scope=row_scope,
+                    scope_id=row_scope_id,
+                    key=row_key,
+                    value=copy.deepcopy(value),
+                )
+                for (row_scope, row_scope_id, row_key), value in self.scoped.items()
+                if row_scope == scope
+                and (scope_id is None or row_scope_id == scope_id)
+                and (key is None or row_key == key)
+            ]
+
+        async def put_async(
+            self,
+            scope: str,
+            scope_id: str,
+            key: str,
+            value: Any,
+        ) -> None:
+            self.scoped[(scope, scope_id, key)] = {"val": copy.deepcopy(value)}
+
+        async def clear_async(self, scope: str, scope_id: str) -> None:
+            for scoped_key in [
+                item for item in self.scoped if item[0] == scope and item[1] == scope_id
+            ]:
+                del self.scoped[scoped_key]
+
+    async with temp_db.write_transaction() as session:
+        session.add(
+            AuthPolicyOverride(
+                action="plugin:astrbot/straße:lookup",
+                resource_type="session",
+                allowed_roles=["member"],
+            )
+        )
+        session.add(
+            AuthPolicyOverride(
+                action="plugin:astrbot/strasse:other",
+                resource_type="session",
+                allowed_roles=["member"],
+            )
+        )
+        session.add(
+            AuthCapability(
+                subject_id="api-key:key-1",
+                action="plugin:astrbot/straße:lookup",
+                resource_type="session",
+                resource_id="session:v1",
+                config_id="default",
+            )
+        )
+    preferences = MemoryPreferences()
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    store_path = tmp_path / "plugins"
+    store_path.mkdir()
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(database=temp_db),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, preferences),
+        plugin_store_path=str(store_path),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="Straße",
+        author="AstrBot",
+        root_dir_name="Straße",
+        module_path="data.plugins.Straße.main",
+    )
+    new = StarMetadata(
+        name="STRASSE",
+        author="AstrBot",
+        root_dir_name="STRASSE",
+        module_path="data.plugins.STRASSE.main",
+    )
+
+    async def _actions() -> tuple[list[str], list[str]]:
+        async with temp_db.get_db() as session:
+            override_actions = sorted(
+                row.action
+                for row in (await session.execute(select(AuthPolicyOverride)))
+                .scalars()
+                .all()
+            )
+            capability_actions = sorted(
+                row.action
+                for row in (await session.execute(select(AuthCapability)))
+                .scalars()
+                .all()
+            )
+        return override_actions, capability_actions
+
+    undo = await lifecycle._begin_rename(old, new)
+
+    assert ("plugin", "astrbot/straße", "counter") not in preferences.scoped
+    assert preferences.scoped[("plugin", "astrbot/strasse", "counter")] == {"val": 2}
+    assert preferences.scoped[("plugin", "astrbot/strasse", "nested")] == {
+        "val": {"ok": True}
+    }
+    assert preferences.scoped[("plugin", "astrbot/strasse", "keep")] == {
+        "val": "destination"
+    }
+    assert preferences.values["tool_parallel_execution"]["allowed_tool_ids"] == [
+        "plugin:data.plugins.STRASSE.main:lookup",
+        "plugin:data.plugins.Other.main:lookup",
+    ]
+    assert preferences.values["alter_cmd"] == {
+        "STRASSE": {
+            "STRASSE:ping": {
+                "permission_action": "plugin:astrbot/strasse:lookup",
+                "enabled": True,
+            }
+        }
+    }
+    assert await _actions() == (
+        ["plugin:astrbot/strasse:lookup", "plugin:astrbot/strasse:other"],
+        ["plugin:astrbot/strasse:lookup"],
+    )
+
+    await undo()
+
+    assert preferences.scoped[("plugin", "astrbot/straße", "counter")] == {"val": 2}
+    assert ("plugin", "astrbot/strasse", "counter") not in preferences.scoped
+    assert preferences.scoped[("plugin", "astrbot/strasse", "keep")] == {
+        "val": "destination"
+    }
+    assert preferences.values["tool_parallel_execution"]["allowed_tool_ids"] == [
+        "plugin:data.plugins.Straße.main:lookup",
+        "plugin:data.plugins.Other.main:lookup",
+    ]
+    assert preferences.values["alter_cmd"] == {
+        "Straße": {
+            "Straße:ping": {
+                "permission_action": "plugin:astrbot/straße:lookup",
+                "enabled": True,
+            }
+        }
+    }
+    assert await _actions() == (
+        ["plugin:astrbot/strasse:other", "plugin:astrbot/straße:lookup"],
+        ["plugin:astrbot/straße:lookup"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_casefold_rename_merges_colliding_capability_actions(
+    tmp_path: Path,
+    temp_db,
+) -> None:
+    from sqlmodel import select
+
+    class MemoryPreferences:
+        async def global_get(self, key: str, default: Any = None) -> Any:
+            return copy.deepcopy(default)
+
+        async def global_put(self, key: str, value: Any) -> None:
+            return None
+
+        async def range_get_async(
+            self,
+            scope: str,
+            scope_id: str | None = None,
+            key: str | None = None,
+        ) -> list[Any]:
+            return []
+
+        async def put_async(
+            self,
+            scope: str,
+            scope_id: str,
+            key: str,
+            value: Any,
+        ) -> None:
+            return None
+
+        async def clear_async(self, scope: str, scope_id: str) -> None:
+            return None
+
+    async with temp_db.write_transaction() as session:
+        session.add(
+            AuthCapability(
+                subject_id="api-key:key-1",
+                action="plugin:astrbot/straße:lookup",
+                resource_type="session",
+                resource_id="session:v1",
+                config_id="default",
+            )
+        )
+        session.add(
+            AuthCapability(
+                subject_id="api-key:key-1",
+                action="plugin:astrbot/strasse:lookup",
+                resource_type="session",
+                resource_id="session:v1",
+                config_id="default",
+                revoked_at=datetime.now(UTC),
+            )
+        )
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    store_path = tmp_path / "plugins"
+    store_path.mkdir()
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(database=temp_db),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(store_path),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="Straße",
+        author="AstrBot",
+        root_dir_name="Straße",
+        module_path="data.plugins.Straße.main",
+    )
+    new = StarMetadata(
+        name="STRASSE",
+        author="AstrBot",
+        root_dir_name="STRASSE",
+        module_path="data.plugins.STRASSE.main",
+    )
+
+    async def _capabilities() -> list[tuple[str, bool]]:
+        async with temp_db.get_db() as session:
+            rows = (await session.execute(select(AuthCapability))).scalars().all()
+        return sorted((row.action, row.revoked_at is None) for row in rows)
+
+    undo = await lifecycle._begin_rename(old, new)
+
+    assert await _capabilities() == [("plugin:astrbot/strasse:lookup", True)]
+
+    await undo()
+
+    assert await _capabilities() == [
+        ("plugin:astrbot/strasse:lookup", False),
+        ("plugin:astrbot/straße:lookup", True),
+    ]
+
+
+def test_rename_state_entry_handles_samefile_case_variant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_path = tmp_path / "OldName_config.json"
+    old_path.write_text('{"old": true}', encoding="utf-8")
+    new_path = tmp_path / "oldname_config.json"
+    new_path.write_text('{"new": true}', encoding="utf-8")
+    original_samefile = os.path.samefile
+
+    def fake_samefile(first: object, second: object) -> bool:
+        # Simulate a case-insensitive filesystem where both spellings resolve
+        # to the same directory entry.
+        if {Path(first).name, Path(second).name} == {
+            "OldName_config.json",
+            "oldname_config.json",
+        }:
+            return True
+        return original_samefile(first, second)
+
+    monkeypatch.setattr(
+        "astrbot.core.star.plugin_lifecycle.os.path.samefile",
+        fake_samefile,
+    )
+
+    assert PluginLifecycle._rename_state_entry(old_path, new_path)
+    assert new_path.read_text(encoding="utf-8") == '{"old": true}'
+    assert not old_path.exists()
+    assert not (tmp_path / "OldName_config.json.case-rename").exists()
+
+    assert PluginLifecycle._restore_state_entry(old_path, new_path)
+    assert old_path.read_text(encoding="utf-8") == '{"old": true}'
+    assert not new_path.exists()
+    assert not (tmp_path / "oldname_config.json.case-rename").exists()
+
+
+def test_rename_state_entry_rejects_distinct_destination_collision(
+    tmp_path: Path,
+) -> None:
+    old_path = tmp_path / "OldName_config.json"
+    old_path.write_text('{"old": true}', encoding="utf-8")
+    new_path = tmp_path / "oldname_config.json"
+    new_path.write_text('{"new": true}', encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="目标已存在"):
+        PluginLifecycle._rename_state_entry(old_path, new_path)
+
+    assert old_path.read_text(encoding="utf-8") == '{"old": true}'
+    assert new_path.read_text(encoding="utf-8") == '{"new": true}'
+
+
+@pytest.mark.asyncio
+async def test_rename_state_entry_restores_source_when_second_step_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old_path = tmp_path / "OldName_config.json"
+    old_path.write_text('{"old": true}', encoding="utf-8")
+    new_path = tmp_path / "oldname_config.json"
+    new_path.write_text('{"new": true}', encoding="utf-8")
+    original_samefile = os.path.samefile
+
+    def fake_samefile(first: object, second: object) -> bool:
+        return (
+            original_samefile(first, second)
+            if {Path(first).name, Path(second).name}
+            != {"OldName_config.json", "oldname_config.json"}
+            else True
+        )
+
+    monkeypatch.setattr(
+        "astrbot.core.star.plugin_lifecycle.os.path.samefile",
+        fake_samefile,
+    )
+    original_rename = Path.rename
+    armed = {"value": True}
+
+    def failing_rename(self: Path, target: Path) -> Path:
+        if armed["value"] and self.name.endswith(".case-rename"):
+            armed["value"] = False
+            raise OSError("second step failed")
+        return original_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", failing_rename)
+
+    with pytest.raises(OSError, match="second step failed"):
+        PluginLifecycle._rename_state_entry(old_path, new_path)
+
+    assert old_path.read_text(encoding="utf-8") == '{"old": true}'
+    assert not (tmp_path / "OldName_config.json.case-rename").exists()
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_aborts_and_undoes_state_when_file_rename_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class MemoryPreferences:
+        def __init__(self, values: dict[str, Any]) -> None:
+            self.values = values
+
+        async def global_get(self, key: str, default: Any = None) -> Any:
+            return copy.deepcopy(self.values.get(key, default))
+
+        async def global_put(self, key: str, value: Any) -> None:
+            self.values[key] = copy.deepcopy(value)
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    (config_path / "OldName_config.json").write_text("{}", encoding="utf-8")
+    preferences = MemoryPreferences(
+        {
+            "inactivated_plugins": ["data.plugins.OldName.main"],
+            "alter_cmd": {"OldName": {"OldName:ping": {"enabled": False}}},
+        }
+    )
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, preferences),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+    monkeypatch.setattr(
+        PluginLifecycle,
+        "_rename_state_entry",
+        staticmethod(MagicMock(side_effect=OSError("rename failed"))),
+    )
+
+    with pytest.raises(OSError, match="rename failed"):
+        await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert preferences.values["inactivated_plugins"] == ["data.plugins.OldName.main"]
+    assert preferences.values["alter_cmd"] == {
+        "OldName": {"OldName:ping": {"enabled": False}}
+    }
+    assert (config_path / "OldName_config.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_aborts_when_preference_write_fails(
+    tmp_path: Path,
+) -> None:
+    class FailingPreferences:
+        def __init__(self, values: dict[str, Any]) -> None:
+            self.values = values
+            self.fail_key: str | None = None
+
+        async def global_get(self, key: str, default: Any = None) -> Any:
+            return copy.deepcopy(self.values.get(key, default))
+
+        async def global_put(self, key: str, value: Any) -> None:
+            if key == self.fail_key:
+                raise RuntimeError("storage unavailable")
+            self.values[key] = copy.deepcopy(value)
+
+    preferences = FailingPreferences(
+        {
+            "inactivated_plugins": ["data.plugins.OldName.main"],
+            "alter_cmd": {"OldName": {"OldName:ping": {"enabled": False}}},
+        }
+    )
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(tmp_path / "config"),
+                _execution_context=SimpleNamespace(),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, preferences),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+    preferences.fail_key = "alter_cmd"
+
+    with pytest.raises(RuntimeError, match="storage unavailable"):
+        await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert preferences.values["inactivated_plugins"] == ["data.plugins.OldName.main"]
+    assert preferences.values["alter_cmd"] == {
+        "OldName": {"OldName:ping": {"enabled": False}}
+    }
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_undo_restores_destination_preferences(
+    tmp_path: Path,
+) -> None:
+    class MemoryPreferences:
+        def __init__(self) -> None:
+            self.values: dict[str, Any] = {
+                "alter_cmd": {
+                    "OldName": {"OldName:ping": {"enabled": False}},
+                    "oldname": {"oldname:other": {"enabled": True}},
+                },
+                "plugin_install_sources": {
+                    "OldName": {
+                        "root_dir_name": "OldName",
+                        "name": "OldName",
+                        "repo": "https://github.com/example/oldname",
+                    },
+                    "oldname": {
+                        "root_dir_name": "oldname",
+                        "name": "oldname",
+                        "repo": "https://github.com/example/destination",
+                    },
+                },
+            }
+
+        async def global_get(self, key: str, default: Any = None) -> Any:
+            return copy.deepcopy(self.values.get(key, default))
+
+        async def global_put(self, key: str, value: Any) -> None:
+            self.values[key] = copy.deepcopy(value)
+
+    preferences = MemoryPreferences()
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(tmp_path / "config"),
+                _execution_context=SimpleNamespace(),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, preferences),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert preferences.values["alter_cmd"] == {
+        "oldname": {
+            "oldname:other": {"enabled": True},
+            "oldname:ping": {"enabled": False},
+        },
+    }
+    assert set(preferences.values["plugin_install_sources"]) == {"oldname"}
+
+    await undo()
+
+    assert preferences.values["alter_cmd"] == {
+        "OldName": {"OldName:ping": {"enabled": False}},
+        "oldname": {"oldname:other": {"enabled": True}},
+    }
+    assert preferences.values["plugin_install_sources"] == {
+        "OldName": {
+            "root_dir_name": "OldName",
+            "name": "OldName",
+            "repo": "https://github.com/example/oldname",
+        },
+        "oldname": {
+            "root_dir_name": "oldname",
+            "name": "oldname",
+            "repo": "https://github.com/example/destination",
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_restores_partially_renamed_files_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    (config_path / "OldName_config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "plugins" / "plugin_data" / "OldName").mkdir(parents=True)
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins" / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+    original = PluginLifecycle._rename_state_entry
+    calls: list[tuple[Path, Path]] = []
+
+    def fake_rename(old_path: Path, new_path: Path) -> bool:
+        calls.append((old_path, new_path))
+        if len(calls) == 2:
+            raise OSError("data dir locked")
+        return original(old_path, new_path)
+
+    monkeypatch.setattr(
+        PluginLifecycle, "_rename_state_entry", staticmethod(fake_rename)
+    )
+
+    with pytest.raises(OSError, match="data dir locked"):
+        await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert len(calls) == 2
+    assert (config_path / "OldName_config.json").is_file()
+    assert not (config_path / "oldname_config.json").exists()
+    assert (tmp_path / "plugins" / "plugin_data" / "OldName").is_dir()
+    assert not (tmp_path / "plugins" / "plugin_data" / "oldname").exists()
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_rollback_restores_mutated_state_contents(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    old_config = config_path / "OldName_config.json"
+    old_config.write_text('{"self_id": "old", "value": 1}', encoding="utf-8")
+    old_data = tmp_path / "plugins" / "plugin_data" / "OldName"
+    old_data.mkdir(parents=True)
+    (old_data / "state.txt").write_text("original", encoding="utf-8")
+    system_tmp = tmp_path / "system-tmp"
+    monkeypatch.setattr(
+        plugin_lifecycle_module,
+        "get_astrbot_system_tmp_path",
+        lambda: str(system_tmp),
+    )
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins" / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    (config_path / "oldname_config.json").write_text(
+        '{"self_id": "new"}', encoding="utf-8"
+    )
+    (tmp_path / "plugins" / "plugin_data" / "oldname" / "state.txt").write_text(
+        "mutated", encoding="utf-8"
+    )
+    (tmp_path / "plugins" / "plugin_data" / "oldname" / "extra.txt").write_text(
+        "replacement", encoding="utf-8"
+    )
+
+    await undo()
+
+    assert old_config.read_text(encoding="utf-8") == '{"self_id": "old", "value": 1}'
+    assert not (config_path / "oldname_config.json").exists()
+    assert (old_data / "state.txt").read_text(encoding="utf-8") == "original"
+    assert not (old_data / "extra.txt").exists()
+    assert not (tmp_path / "plugins" / "plugin_data" / "oldname").exists()
+    assert not list(system_tmp.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_commit_discards_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    (config_path / "OldName_config.json").write_text("{}", encoding="utf-8")
+    system_tmp = tmp_path / "system-tmp"
+    monkeypatch.setattr(
+        plugin_lifecycle_module,
+        "get_astrbot_system_tmp_path",
+        lambda: str(system_tmp),
+    )
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins" / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert list(system_tmp.iterdir())
+    await undo.commit()
+    assert not list(system_tmp.iterdir())
+    assert (config_path / "oldname_config.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_discard_replacement_deactivates_and_terminates(
+    tmp_path: Path,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    replacement = StarMetadata(
+        name="OldName",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+    catalog = SimpleNamespace(
+        refresh_command_catalogs=MagicMock(),
+        plugins=SimpleNamespace(
+            get_by_module=lambda path: (
+                replacement if path == replacement.module_path else None
+            ),
+            all=lambda: [replacement],
+        ),
+    )
+    extensions = SimpleNamespace(deactivate=AsyncMock())
+    loader = SimpleNamespace(
+        _plugin_config_path=str(tmp_path / "config"),
+        _execution_context=SimpleNamespace(),
+        unpublish_plugin=MagicMock(),
+    )
+    refresh_platform_commands = AsyncMock()
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=refresh_platform_commands,
+        catalog=cast(Any, catalog),
+        loader=cast(Any, loader),
+        packages=MagicMock(),
+        extensions=cast(Any, extensions),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    lifecycle.terminate_plugin = AsyncMock()
+    undo = await lifecycle._begin_rename(old, replacement)
+    assert extensions.deactivate.await_args_list[0].args[0] is old
+    extensions.deactivate.reset_mock()
+    loader.unpublish_plugin.reset_mock()
+    refresh_platform_commands.reset_mock()
+
+    await undo.discard_replacement()
+
+    extensions.deactivate.assert_awaited_once_with(
+        replacement,
+        reason="rename_rollback",
+        release=True,
+    )
+    lifecycle.terminate_plugin.assert_awaited_once_with(replacement)
+    loader.unpublish_plugin.assert_called_once_with(replacement.module_path)
+    refresh_platform_commands.assert_awaited_once()
+
+
+def test_plugin_state_path_component_rejects_traversal() -> None:
+    assert PluginLifecycle._state_path_component("OldName") == "OldName"
+    for invalid in ("", "..", "../plugins", "a/b", "a\\b", "C:", "a:b"):
+        with pytest.raises(ValueError):
+            PluginLifecycle._state_path_component(invalid)
+
+
+@pytest.mark.asyncio
+async def test_directory_case_rename_preserves_command_config_and_conflict(
+    tmp_path: Path,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class CommandStore:
+        def __init__(self) -> None:
+            self.configs = [
+                SimpleNamespace(
+                    handler_full_name="data.plugins.OldName.main_ping",
+                    command_id="OldName:ping",
+                    plugin_name="OldName",
+                    module_path="data.plugins.OldName.main",
+                    original_command="ping",
+                    resolved_command="ping",
+                    enabled=True,
+                    conflict_key="ping",
+                    resolution_strategy=None,
+                    note=None,
+                    extra_data=None,
+                    auto_managed=False,
+                ),
+                SimpleNamespace(
+                    handler_full_name="data.plugins.OldName.commands_subping",
+                    command_id="OldName:subping",
+                    plugin_name="OldName",
+                    module_path="data.plugins.OldName.commands",
+                    original_command="subping",
+                    resolved_command="subping",
+                    enabled=True,
+                    conflict_key="subping",
+                    resolution_strategy=None,
+                    note="submodule config",
+                    extra_data=None,
+                    auto_managed=False,
+                ),
+            ]
+            self.conflicts = [
+                SimpleNamespace(
+                    id=7,
+                    config_id="",
+                    conflict_key="ping",
+                    handler_full_name="data.plugins.OldName.main_ping",
+                    command_id="OldName:ping",
+                    plugin_name="OldName",
+                    status="resolved",
+                    resolution="renamed",
+                    resolved_command="ping",
+                    note="keep me",
+                    extra_data=None,
+                    auto_generated=False,
+                ),
+                SimpleNamespace(
+                    id=8,
+                    config_id="",
+                    conflict_key="subping",
+                    handler_full_name="data.plugins.OldName.commands_subping",
+                    command_id="OldName:subping",
+                    plugin_name="OldName",
+                    status="resolved",
+                    resolution="renamed",
+                    resolved_command="subping",
+                    note="submodule conflict",
+                    extra_data=None,
+                    auto_generated=False,
+                ),
+            ]
+            self._next_conflict_id = 9
+
+        async def get_command_configs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.configs]
+
+        async def upsert_command_config(
+            self,
+            handler_full_name: str,
+            plugin_name: str,
+            module_path: str,
+            original_command: str,
+            **kwargs: Any,
+        ) -> SimpleNamespace:
+            record = next(
+                (
+                    item
+                    for item in self.configs
+                    if item.handler_full_name == handler_full_name
+                ),
+                None,
+            )
+            previous_handler = kwargs.get("previous_handler_full_name")
+            if record is None and previous_handler:
+                record = next(
+                    (
+                        item
+                        for item in self.configs
+                        if item.handler_full_name == previous_handler
+                    ),
+                    None,
+                )
+            command_id = kwargs.get("command_id")
+            if record is None:
+                if any(item.command_id == command_id for item in self.configs):
+                    raise RuntimeError(
+                        "UNIQUE constraint failed: command_configs.command_id"
+                    )
+                record = SimpleNamespace(handler_full_name=handler_full_name)
+                self.configs.append(record)
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.module_path = module_path
+            record.original_command = original_command
+            record.command_id = command_id or ""
+            for name in (
+                "resolved_command",
+                "enabled",
+                "conflict_key",
+                "resolution_strategy",
+                "note",
+                "extra_data",
+                "auto_managed",
+            ):
+                setattr(record, name, kwargs.get(name))
+            return SimpleNamespace(**vars(record))
+
+        async def delete_command_config(self, handler_full_name: str) -> None:
+            self.configs = [
+                item
+                for item in self.configs
+                if item.handler_full_name != handler_full_name
+            ]
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.conflicts]
+
+        async def upsert_command_conflict(
+            self,
+            conflict_key: str,
+            handler_full_name: str,
+            plugin_name: str,
+            **kwargs: Any,
+        ) -> SimpleNamespace:
+            config_id = kwargs.get("config_id") or ""
+            command_id = kwargs.get("command_id") or ""
+            record = next(
+                (
+                    item
+                    for item in self.conflicts
+                    if item.config_id == config_id
+                    and item.conflict_key == conflict_key
+                    and item.command_id == command_id
+                ),
+                None,
+            )
+            if record is None:
+                record = SimpleNamespace(
+                    id=self._next_conflict_id,
+                    config_id=config_id,
+                    conflict_key=conflict_key,
+                    command_id=command_id,
+                )
+                self._next_conflict_id += 1
+                self.conflicts.append(record)
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            for name in (
+                "status",
+                "resolution",
+                "resolved_command",
+                "note",
+                "extra_data",
+                "auto_generated",
+            ):
+                setattr(record, name, kwargs.get(name))
+            return SimpleNamespace(**vars(record))
+
+        async def update_command_conflict(
+            self,
+            conflict_id: int,
+            *,
+            handler_full_name: str,
+            plugin_name: str,
+            command_id: str,
+        ) -> SimpleNamespace | None:
+            record = next(
+                (item for item in self.conflicts if item.id == conflict_id),
+                None,
+            )
+            if record is None:
+                return None
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.command_id = command_id
+            return SimpleNamespace(**vars(record))
+
+        async def delete_command_conflicts(self, ids: list[int]) -> None:
+            self.conflicts = [item for item in self.conflicts if item.id not in ids]
+
+    database = CommandStore()
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(tmp_path / "config"),
+                _execution_context=SimpleNamespace(database=database),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="OldName",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._begin_rename(old, new)
+
+    assert [item.handler_full_name for item in database.configs] == [
+        "data.plugins.oldname.main_ping",
+        "data.plugins.oldname.commands_subping",
+    ]
+    assert [item.module_path for item in database.configs] == [
+        "data.plugins.oldname.main",
+        "data.plugins.oldname.commands",
+    ]
+    configs_by_handler = {item.handler_full_name: item for item in database.configs}
+    assert configs_by_handler["data.plugins.oldname.main_ping"].command_id == (
+        "OldName:ping"
+    )
+    assert configs_by_handler["data.plugins.oldname.main_ping"].plugin_name == (
+        "OldName"
+    )
+    assert configs_by_handler["data.plugins.oldname.commands_subping"].command_id == (
+        "OldName:subping"
+    )
+    assert configs_by_handler["data.plugins.oldname.commands_subping"].plugin_name == (
+        "OldName"
+    )
+    conflicts_by_id = {item.id: item for item in database.conflicts}
+    assert sorted(conflicts_by_id) == [7, 8]
+    assert conflicts_by_id[7].handler_full_name == ("data.plugins.oldname.main_ping")
+    assert conflicts_by_id[8].handler_full_name == (
+        "data.plugins.oldname.commands_subping"
+    )
+    assert conflicts_by_id[7].command_id == "OldName:ping"
+    assert conflicts_by_id[7].resolution == "renamed"
+    assert conflicts_by_id[7].note == "keep me"
+
+    await undo()
+
+    assert sorted(item.handler_full_name for item in database.configs) == [
+        "data.plugins.OldName.commands_subping",
+        "data.plugins.OldName.main_ping",
+    ]
+    assert sorted(item.module_path for item in database.configs) == [
+        "data.plugins.OldName.commands",
+        "data.plugins.OldName.main",
+    ]
+    restored_configs = {item.handler_full_name: item for item in database.configs}
+    assert restored_configs["data.plugins.OldName.commands_subping"].command_id == (
+        "OldName:subping"
+    )
+    assert sorted(item.handler_full_name for item in database.conflicts) == [
+        "data.plugins.OldName.commands_subping",
+        "data.plugins.OldName.main_ping",
+    ]
+    restored_conflicts = {item.id: item for item in database.conflicts}
+    assert restored_conflicts[7].resolution == "renamed"
+    assert restored_conflicts[7].note == "keep me"
+
+
+@pytest.mark.asyncio
+async def test_rename_conflict_migration_updates_profile_rows_in_place() -> None:
+    class MemoryConflictStore:
+        def __init__(self) -> None:
+            self.conflicts = [
+                SimpleNamespace(
+                    id=1,
+                    config_id="profile-a",
+                    conflict_key="ping",
+                    handler_full_name="data.plugins.OldName.main_ping",
+                    command_id="OldName:ping",
+                    plugin_name="OldName",
+                    status="resolved",
+                    resolution="renamed",
+                    resolved_command="ping",
+                    note="profile a",
+                    extra_data=None,
+                    auto_generated=False,
+                ),
+                SimpleNamespace(
+                    id=2,
+                    config_id="profile-b",
+                    conflict_key="ping",
+                    handler_full_name="data.plugins.OldName.main_ping",
+                    command_id="OldName:ping",
+                    plugin_name="OldName",
+                    status="resolved",
+                    resolution="renamed",
+                    resolved_command="ping",
+                    note="profile b",
+                    extra_data=None,
+                    auto_generated=False,
+                ),
+                SimpleNamespace(
+                    id=3,
+                    config_id="",
+                    conflict_key="ping",
+                    handler_full_name="data.plugins.OldName_extra.main_ping",
+                    command_id="OldName_extra:ping",
+                    plugin_name="OldName_extra",
+                    status="resolved",
+                    resolution="renamed",
+                    resolved_command="ping",
+                    note="sibling plugin",
+                    extra_data=None,
+                    auto_generated=False,
+                ),
+            ]
+            self.update_calls: list[int] = []
+            self.deleted: list[int] = []
+
+        async def get_command_configs(self) -> list[SimpleNamespace]:
+            return []
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.conflicts]
+
+        async def update_command_conflict(
+            self,
+            conflict_id: int,
+            *,
+            handler_full_name: str,
+            plugin_name: str,
+            command_id: str,
+        ) -> SimpleNamespace | None:
+            self.update_calls.append(conflict_id)
+            record = next(
+                (item for item in self.conflicts if item.id == conflict_id),
+                None,
+            )
+            if record is None:
+                return None
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.command_id = command_id
+            return SimpleNamespace(**vars(record))
+
+        async def delete_command_conflicts(self, ids: list[int]) -> None:
+            self.deleted.extend(ids)
+
+    store = MemoryConflictStore()
+    lifecycle = PluginLifecycle.__new__(PluginLifecycle)
+    undo_actions: list[Any] = []
+
+    await lifecycle._migrate_renamed_command_state(
+        store,
+        old_module_prefix="data.plugins.OldName",
+        new_module_prefix="data.plugins.oldname",
+        old_name="OldName",
+        new_name="oldname",
+        undo_actions=undo_actions,
+    )
+
+    assert store.deleted == []
+    assert store.update_calls == [1, 2]
+    assert [item.id for item in store.conflicts] == [1, 2, 3]
+    assert [item.config_id for item in store.conflicts] == [
+        "profile-a",
+        "profile-b",
+        "",
+    ]
+    assert [item.handler_full_name for item in store.conflicts] == [
+        "data.plugins.oldname.main_ping",
+        "data.plugins.oldname.main_ping",
+        "data.plugins.OldName_extra.main_ping",
+    ]
+    assert [item.plugin_name for item in store.conflicts] == [
+        "oldname",
+        "oldname",
+        "OldName_extra",
+    ]
+    assert [item.command_id for item in store.conflicts] == [
+        "oldname:ping",
+        "oldname:ping",
+        "OldName_extra:ping",
+    ]
+
+    for undo in reversed(undo_actions):
+        await undo()
+
+    assert store.deleted == []
+    assert [item.id for item in store.conflicts] == [1, 2, 3]
+    assert [item.config_id for item in store.conflicts] == [
+        "profile-a",
+        "profile-b",
+        "",
+    ]
+    assert [item.handler_full_name for item in store.conflicts] == [
+        "data.plugins.OldName.main_ping",
+        "data.plugins.OldName.main_ping",
+        "data.plugins.OldName_extra.main_ping",
+    ]
+    assert [item.plugin_name for item in store.conflicts] == [
+        "OldName",
+        "OldName",
+        "OldName_extra",
+    ]
+    assert [item.command_id for item in store.conflicts] == [
+        "OldName:ping",
+        "OldName:ping",
+        "OldName_extra:ping",
+    ]
+    assert [item.note for item in store.conflicts] == [
+        "profile a",
+        "profile b",
+        "sibling plugin",
+    ]
+    assert store.update_calls == [1, 2, 2, 1]
+
+
+def _memory_command_config(
+    handler_full_name: str,
+    command_id: str,
+    plugin_name: str,
+    module_path: str,
+    *,
+    note: str | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        handler_full_name=handler_full_name,
+        command_id=command_id,
+        plugin_name=plugin_name,
+        module_path=module_path,
+        original_command="ping",
+        resolved_command="ping",
+        enabled=True,
+        conflict_key="ping",
+        resolution_strategy=None,
+        note=note,
+        extra_data=None,
+        auto_managed=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_rename_command_migration_skips_undo_when_upsert_fails() -> None:
+    class FailingStore:
+        def __init__(self) -> None:
+            self.configs = [
+                _memory_command_config(
+                    "data.plugins.OldName.main_ping",
+                    "OldName:ping",
+                    "OldName",
+                    "data.plugins.OldName.main",
+                    note="old row",
+                ),
+                _memory_command_config(
+                    "data.plugins.oldname.main_ping",
+                    "other:ping",
+                    "other",
+                    "data.plugins.other.main",
+                    note="destination row",
+                ),
+            ]
+
+        async def get_command_configs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.configs]
+
+        async def upsert_command_config(self, *_args: Any, **_kwargs: Any):
+            raise RuntimeError("UNIQUE constraint failed: command_configs.command_id")
+
+        async def delete_command_config(self, _handler_full_name: str) -> None:
+            raise AssertionError("failed migration must not delete the old row")
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return []
+
+    store = FailingStore()
+    lifecycle = PluginLifecycle.__new__(PluginLifecycle)
+    undo_actions: list[Any] = []
+
+    await lifecycle._migrate_renamed_command_state(
+        store,
+        old_module_prefix="data.plugins.OldName",
+        new_module_prefix="data.plugins.oldname",
+        old_name="OldName",
+        new_name="oldname",
+        undo_actions=undo_actions,
+    )
+
+    assert undo_actions == []
+    assert [item.handler_full_name for item in store.configs] == [
+        "data.plugins.OldName.main_ping",
+        "data.plugins.oldname.main_ping",
+    ]
+    assert [item.plugin_name for item in store.configs] == ["OldName", "other"]
+    assert [item.note for item in store.configs] == ["old row", "destination row"]
+
+
+@pytest.mark.asyncio
+async def test_rename_command_migration_clears_destination_nullable_fields() -> None:
+    class CommandStore:
+        def __init__(self) -> None:
+            self.configs = [
+                SimpleNamespace(
+                    handler_full_name="data.plugins.OldName.main_ping",
+                    command_id="OldName:ping",
+                    plugin_name="OldName",
+                    module_path="data.plugins.OldName.main",
+                    original_command="ping",
+                    resolved_command=None,
+                    enabled=True,
+                    conflict_key=None,
+                    resolution_strategy=None,
+                    note=None,
+                    extra_data=None,
+                    auto_managed=False,
+                ),
+                SimpleNamespace(
+                    handler_full_name="data.plugins.oldname.main_ping",
+                    command_id="other:ping",
+                    plugin_name="other",
+                    module_path="data.plugins.other.main",
+                    original_command="ping",
+                    resolved_command="stale",
+                    enabled=True,
+                    conflict_key="stale",
+                    resolution_strategy="manual_rename",
+                    note="stale note",
+                    extra_data={"stale": True},
+                    auto_managed=True,
+                ),
+            ]
+
+        async def get_command_configs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.configs]
+
+        async def upsert_command_config(
+            self,
+            handler_full_name: str,
+            plugin_name: str,
+            module_path: str,
+            original_command: str,
+            **kwargs: Any,
+        ) -> SimpleNamespace:
+            record = next(
+                (
+                    item
+                    for item in self.configs
+                    if item.handler_full_name == handler_full_name
+                ),
+                None,
+            )
+            previous_handler = kwargs.get("previous_handler_full_name")
+            if record is None and previous_handler:
+                record = next(
+                    (
+                        item
+                        for item in self.configs
+                        if item.handler_full_name == previous_handler
+                    ),
+                    None,
+                )
+                if record is not None:
+                    record.handler_full_name = handler_full_name
+            new_record = record is None
+            if record is None:
+                record = SimpleNamespace(handler_full_name=handler_full_name)
+                self.configs.append(record)
+            record.plugin_name = plugin_name
+            record.module_path = module_path
+            record.original_command = original_command
+            record.command_id = kwargs.get("command_id") or ""
+            for name in (
+                "resolved_command",
+                "enabled",
+                "conflict_key",
+                "resolution_strategy",
+                "note",
+                "extra_data",
+                "auto_managed",
+            ):
+                value = kwargs.get(name)
+                if new_record or value is not None:
+                    setattr(record, name, value)
+            return SimpleNamespace(**vars(record))
+
+        async def delete_command_config(self, handler_full_name: str) -> None:
+            self.configs = [
+                item
+                for item in self.configs
+                if item.handler_full_name != handler_full_name
+            ]
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return []
+
+    store = CommandStore()
+    lifecycle = PluginLifecycle.__new__(PluginLifecycle)
+    undo_actions: list[Any] = []
+
+    await lifecycle._migrate_renamed_command_state(
+        store,
+        old_module_prefix="data.plugins.OldName",
+        new_module_prefix="data.plugins.oldname",
+        old_name="OldName",
+        new_name="oldname",
+        undo_actions=undo_actions,
+    )
+
+    assert len(store.configs) == 1
+    migrated = store.configs[0]
+    assert migrated.handler_full_name == "data.plugins.oldname.main_ping"
+    assert migrated.plugin_name == "oldname"
+    assert migrated.command_id == "oldname:ping"
+    assert migrated.resolved_command is None
+    assert migrated.conflict_key is None
+    assert migrated.resolution_strategy is None
+    assert migrated.note is None
+    assert migrated.extra_data is None
+
+    for undo in reversed(undo_actions):
+        await undo()
+
+    restored = {item.handler_full_name: item for item in store.configs}
+    assert sorted(restored) == [
+        "data.plugins.OldName.main_ping",
+        "data.plugins.oldname.main_ping",
+    ]
+    assert restored["data.plugins.OldName.main_ping"].note is None
+    assert restored["data.plugins.oldname.main_ping"].note == "stale note"
+    assert restored["data.plugins.oldname.main_ping"].resolution_strategy == (
+        "manual_rename"
+    )
+    assert restored["data.plugins.oldname.main_ping"].extra_data == {"stale": True}
+
+
+@pytest.mark.asyncio
+async def test_rename_command_migration_restores_overwritten_destination_on_undo() -> (
+    None
+):
+    class CommandStore:
+        def __init__(self) -> None:
+            self.configs = [
+                _memory_command_config(
+                    "data.plugins.OldName.main_ping",
+                    "OldName:ping",
+                    "OldName",
+                    "data.plugins.OldName.main",
+                    note="old row",
+                ),
+                _memory_command_config(
+                    "data.plugins.oldname.main_ping",
+                    "other:ping",
+                    "other",
+                    "data.plugins.other.main",
+                    note="destination row",
+                ),
+            ]
+
+        async def get_command_configs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.configs]
+
+        async def upsert_command_config(
+            self,
+            handler_full_name: str,
+            plugin_name: str,
+            module_path: str,
+            original_command: str,
+            **kwargs: Any,
+        ) -> SimpleNamespace:
+            record = next(
+                (
+                    item
+                    for item in self.configs
+                    if item.handler_full_name == handler_full_name
+                ),
+                None,
+            )
+            if record is None:
+                record = SimpleNamespace(handler_full_name=handler_full_name)
+                self.configs.append(record)
+            record.plugin_name = plugin_name
+            record.module_path = module_path
+            record.original_command = original_command
+            record.command_id = kwargs.get("command_id") or ""
+            for name in (
+                "resolved_command",
+                "enabled",
+                "conflict_key",
+                "resolution_strategy",
+                "note",
+                "extra_data",
+                "auto_managed",
+            ):
+                setattr(record, name, kwargs.get(name))
+            return SimpleNamespace(**vars(record))
+
+        async def delete_command_config(self, handler_full_name: str) -> None:
+            self.configs = [
+                item
+                for item in self.configs
+                if item.handler_full_name != handler_full_name
+            ]
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return []
+
+    store = CommandStore()
+    lifecycle = PluginLifecycle.__new__(PluginLifecycle)
+    undo_actions: list[Any] = []
+
+    await lifecycle._migrate_renamed_command_state(
+        store,
+        old_module_prefix="data.plugins.OldName",
+        new_module_prefix="data.plugins.oldname",
+        old_name="OldName",
+        new_name="oldname",
+        undo_actions=undo_actions,
+    )
+
+    assert [item.handler_full_name for item in store.configs] == [
+        "data.plugins.oldname.main_ping"
+    ]
+    assert store.configs[0].plugin_name == "oldname"
+    assert store.configs[0].command_id == "oldname:ping"
+    assert store.configs[0].note == "old row"
+
+    for undo in reversed(undo_actions):
+        await undo()
+
+    restored = {item.handler_full_name: item for item in store.configs}
+    assert sorted(restored) == [
+        "data.plugins.OldName.main_ping",
+        "data.plugins.oldname.main_ping",
+    ]
+    assert restored["data.plugins.OldName.main_ping"].plugin_name == "OldName"
+    assert restored["data.plugins.OldName.main_ping"].command_id == "OldName:ping"
+    assert restored["data.plugins.OldName.main_ping"].module_path == (
+        "data.plugins.OldName.main"
+    )
+    assert restored["data.plugins.OldName.main_ping"].note == "old row"
+    assert restored["data.plugins.oldname.main_ping"].plugin_name == "other"
+    assert restored["data.plugins.oldname.main_ping"].command_id == "other:ping"
+    assert restored["data.plugins.oldname.main_ping"].module_path == (
+        "data.plugins.other.main"
+    )
+    assert restored["data.plugins.oldname.main_ping"].note == "destination row"
+
+
+def test_prepare_renamed_metadata_anchors_plugin_root_named_plugins() -> None:
+    metadata = PluginPackageInstaller._prepare_renamed_metadata(
+        None,
+        SimpleNamespace(
+            module_path="data.plugins.plugins.main",
+            root_dir_name="plugins",
+            reserved=False,
+        ),
+        "Plugins",
+    )
+
+    assert metadata.module_path == "data.plugins.Plugins.main"
+
+
+@pytest.mark.asyncio
+async def test_undo_actions_continues_after_one_restore_fails() -> None:
+    calls: list[str] = []
+
+    async def failing_restore() -> None:
+        calls.append("failing")
+        raise RuntimeError("locked")
+
+    async def remaining_restore() -> None:
+        calls.append("remaining")
+
+    undo = _undo_actions([remaining_restore, failing_restore], "demo")
+    await undo()
+    assert calls == ["failing", "remaining"]
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_migrates_profile_plugin_sets_and_log_levels(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class MemoryConfig(dict):
+        def __init__(self, path: Path, plugin_set: list[Any]) -> None:
+            super().__init__(plugin_set=plugin_set)
+            self.config_path = str(path)
+            self.saves = 0
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            if replace_config:
+                self.update(replace_config)
+            return True
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    default_conf = MemoryConfig(config_path / "default.json", ["*"])
+    profile_conf = MemoryConfig(config_path / "profile.json", ["OldName", "other"])
+    config_manager = SimpleNamespace(
+        confs={"default": default_conf, "profile": profile_conf}
+    )
+    log_levels_path = tmp_path / "plugin_log_levels.json"
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=log_levels_path),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {"OldName": "DEBUG"})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+
+    refreshed_scopes: list[tuple[str, list[str] | None]] = []
+
+    def refresh_command_catalog_scope(
+        config_id: str,
+        plugin_names: list[str] | None,
+    ) -> None:
+        refreshed_scopes.append((config_id, plugin_names))
+
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=refresh_command_catalog_scope,
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert profile_conf["plugin_set"] == ["oldname", "other"]
+    assert profile_conf.saves == 1
+    assert default_conf["plugin_set"] == ["*"]
+    assert default_conf.saves == 0
+    assert refreshed_scopes == [("profile", ["oldname", "other"])]
+    assert LogManager.get_plugin_log_level("oldname") == "DEBUG"
+    assert LogManager.get_plugin_log_level("OldName") is None
+    assert json.loads(log_levels_path.read_text(encoding="utf-8")) == {
+        "oldname": "DEBUG"
+    }
+
+    await undo()
+
+    assert profile_conf["plugin_set"] == ["OldName", "other"]
+    assert profile_conf.saves == 2
+    assert LogManager.get_plugin_log_level("OldName") == "DEBUG"
+    assert LogManager.get_plugin_log_level("oldname") is None
+    assert json.loads(log_levels_path.read_text(encoding="utf-8")) == {
+        "OldName": "DEBUG"
+    }
+    assert refreshed_scopes == [
+        ("profile", ["oldname", "other"]),
+        ("profile", ["OldName", "other"]),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_profile_undo_preserves_concurrent_edits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class MemoryConfig(dict):
+        def __init__(
+            self,
+            path: Path,
+            *,
+            plugin_set: list[Any],
+            btw: dict[str, Any],
+        ) -> None:
+            super().__init__(plugin_set=plugin_set, btw=btw)
+            self.config_path = str(path)
+            self.saves = 0
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            if replace_config:
+                self.update(replace_config)
+            return True
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    default_conf = MemoryConfig(
+        config_path / "default.json",
+        plugin_set=["*"],
+        btw={"plugin_routes": []},
+    )
+    profile_conf = MemoryConfig(
+        config_path / "profile.json",
+        plugin_set=["OldName", "other"],
+        btw={
+            "plugin_routes": [{"plugin_id": "OldName", "loop": "work"}],
+            "mcp_routes": [{"server_name": "OldName", "loop": "work"}],
+        },
+    )
+    config_manager = SimpleNamespace(
+        confs={"default": default_conf, "profile": profile_conf}
+    )
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    refreshed_scopes: list[tuple[str, list[str] | None]] = []
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda config_id, plugin_names: (
+                    refreshed_scopes.append((config_id, plugin_names))
+                ),
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert profile_conf["plugin_set"] == ["oldname", "other"]
+    assert profile_conf["btw"]["plugin_routes"] == [
+        {"plugin_id": "oldname", "loop": "work"}
+    ]
+
+    profile_conf["plugin_set"].append("later")
+    profile_conf["btw"]["plugin_routes"][0]["loop"] = "chat"
+    profile_conf["btw"]["plugin_routes"].append({"plugin_id": "later", "loop": "both"})
+    profile_conf["btw"]["mcp_routes"] = [{"server_name": "later", "loop": "work"}]
+
+    await undo()
+
+    assert profile_conf["plugin_set"] == ["OldName", "other", "later"]
+    assert profile_conf["btw"]["plugin_routes"] == [
+        {"plugin_id": "OldName", "loop": "chat"},
+        {"plugin_id": "later", "loop": "both"},
+    ]
+    assert profile_conf["btw"]["mcp_routes"] == [
+        {"server_name": "later", "loop": "work"}
+    ]
+    # One save each for the plugin_set and route migrations, then one restore
+    # save for each undo.
+    assert profile_conf.saves == 4
+    assert default_conf.saves == 0
+    assert refreshed_scopes[-1] == ("profile", ["OldName", "other", "later"])
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_route_undo_preserves_new_destination_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class MemoryConfig(dict):
+        def __init__(self, path: Path, *, btw: dict[str, Any]) -> None:
+            super().__init__(btw=btw)
+            self.config_path = str(path)
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            if replace_config:
+                self.update(replace_config)
+            return True
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    profile_conf = MemoryConfig(
+        config_path / "profile.json",
+        btw={
+            "plugin_routes": [
+                {"plugin_id": "OldName", "loop": "work"},
+                {"plugin_id": "oldname", "loop": "chat"},
+                {"plugin_id": "other", "loop": "both"},
+            ],
+        },
+    )
+    config_manager = SimpleNamespace(confs={"profile": profile_conf})
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda _config_id, _names: None,
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert profile_conf["btw"]["plugin_routes"] == [
+        {"plugin_id": "oldname", "loop": "work"},
+        {"plugin_id": "other", "loop": "both"},
+    ]
+    profile_conf["btw"]["plugin_routes"].append(
+        {"plugin_id": "oldname", "loop": "fresh"}
+    )
+
+    await undo()
+
+    assert profile_conf["btw"]["plugin_routes"] == [
+        {"plugin_id": "OldName", "loop": "work"},
+        {"plugin_id": "other", "loop": "both"},
+        {"plugin_id": "oldname", "loop": "fresh"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_migrates_profile_plugin_routes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class MemoryConfig(dict):
+        def __init__(self, path: Path, btw: dict[str, Any]) -> None:
+            super().__init__(plugin_set=["*"], btw=btw)
+            self.config_path = str(path)
+            self.saves = 0
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            if replace_config:
+                self.update(replace_config)
+            return True
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    default_conf = MemoryConfig(config_path / "default.json", {"plugin_routes": []})
+    profile_conf = MemoryConfig(
+        config_path / "profile.json",
+        {
+            "plugin_routes": [
+                {"plugin_id": "OldName", "loop": "work"},
+                {"plugin_id": "other", "loop": "both"},
+            ],
+            "mcp_routes": [{"server_name": "OldName", "loop": "work"}],
+        },
+    )
+    config_manager = SimpleNamespace(
+        confs={"default": default_conf, "profile": profile_conf}
+    )
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda config_id, plugin_names: None,
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="OldName",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert profile_conf["btw"]["plugin_routes"] == [
+        {"plugin_id": "oldname", "loop": "work"},
+        {"plugin_id": "other", "loop": "both"},
+    ]
+    assert profile_conf["btw"]["mcp_routes"] == [
+        {"server_name": "OldName", "loop": "work"}
+    ]
+    assert profile_conf.saves == 1
+    assert default_conf["btw"]["plugin_routes"] == []
+
+    await undo()
+
+    assert profile_conf["btw"]["plugin_routes"] == [
+        {"plugin_id": "OldName", "loop": "work"},
+        {"plugin_id": "other", "loop": "both"},
+    ]
+    assert profile_conf.saves == 2
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_refreshes_catalog_with_live_profile_allowlist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class ConcurrentEditConfig(dict):
+        def __init__(self, path: Path, plugin_set: list[Any]) -> None:
+            super().__init__(plugin_set=plugin_set)
+            self.config_path = str(path)
+            self.saves = 0
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            if replace_config:
+                self.update(replace_config)
+            if self.saves == 1:
+                # Simulate another writer committing a newer profile snapshot
+                # after this migration save but before the catalog refresh.
+                self["plugin_set"] = [*self["plugin_set"], "concurrent"]
+            return True
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    profile_conf = ConcurrentEditConfig(
+        config_path / "profile.json",
+        ["OldName", "other"],
+    )
+    config_manager = SimpleNamespace(confs={"profile": profile_conf})
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    refreshed_scopes: list[tuple[str, list[str] | None]] = []
+
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda config_id, plugin_names: (
+                    refreshed_scopes.append((config_id, plugin_names))
+                ),
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert profile_conf["plugin_set"] == ["oldname", "other", "concurrent"]
+    assert refreshed_scopes == [("profile", ["oldname", "other", "concurrent"])]
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_aborts_when_profile_save_is_superseded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class SupersededConfig(dict):
+        def __init__(self, path: Path, plugin_set: list[Any]) -> None:
+            super().__init__(plugin_set=plugin_set)
+            self.config_path = str(path)
+            self.saves = 0
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            return False
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    default_conf = SupersededConfig(config_path / "default.json", ["*"])
+    profile_conf = SupersededConfig(config_path / "profile.json", ["OldName", "other"])
+    config_manager = SimpleNamespace(
+        confs={"default": default_conf, "profile": profile_conf}
+    )
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    refreshed_scopes: list[tuple[str, list[str] | None]] = []
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda config_id, plugin_names: (
+                    refreshed_scopes.append((config_id, plugin_names))
+                ),
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    with pytest.raises(RuntimeError, match="profile"):
+        await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert profile_conf["plugin_set"] == ["OldName", "other"]
+    assert default_conf["plugin_set"] == ["*"]
+    # A superseded save never committed the rename, so undo must neither write
+    # the stale snapshot again nor refresh the catalog for a fabricated state.
+    assert profile_conf.saves == 1
+    assert default_conf.saves == 0
+    assert refreshed_scopes == []
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_rolls_back_profiles_when_save_raises(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class MemoryConfig(dict):
+        def __init__(
+            self,
+            path: Path,
+            plugin_set: list[Any],
+            *,
+            failing: bool = False,
+        ) -> None:
+            super().__init__(plugin_set=plugin_set)
+            self.config_path = str(path)
+            self.failing = failing
+            self.saves = 0
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            if self.failing:
+                raise OSError("disk full")
+            if replace_config:
+                self.update(replace_config)
+            return True
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    first_conf = MemoryConfig(config_path / "profile-a.json", ["OldName", "a"])
+    second_conf = MemoryConfig(
+        config_path / "profile-b.json",
+        ["OldName", "b"],
+        failing=True,
+    )
+    config_manager = SimpleNamespace(
+        confs={"profile-a": first_conf, "profile-b": second_conf}
+    )
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    refreshed_scopes: list[tuple[str, list[str] | None]] = []
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda config_id, plugin_names: (
+                    refreshed_scopes.append((config_id, plugin_names))
+                ),
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    with pytest.raises(RuntimeError, match="profile-b"):
+        await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert first_conf["plugin_set"] == ["OldName", "a"]
+    assert first_conf.saves == 2
+    assert second_conf["plugin_set"] == ["OldName", "b"]
+    # The failed save never committed, so only the already-committed profile is
+    # rolled back and refreshed.
+    assert second_conf.saves == 1
+    assert refreshed_scopes == [("profile-a", ["OldName", "a"])]
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_profile_save_cancellation_keeps_old_allowlist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class CancellingConfig(dict):
+        def __init__(self, path: Path, plugin_set: list[Any]) -> None:
+            super().__init__(plugin_set=plugin_set)
+            self.config_path = str(path)
+            self.saves = 0
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            raise asyncio.CancelledError
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    default_conf = CancellingConfig(config_path / "default.json", ["*"])
+    profile_conf = CancellingConfig(config_path / "profile.json", ["OldName", "other"])
+    config_manager = SimpleNamespace(
+        confs={"default": default_conf, "profile": profile_conf}
+    )
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda config_id, plugin_names: None,
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert profile_conf["plugin_set"] == ["OldName", "other"]
+    assert default_conf["plugin_set"] == ["*"]
+    assert profile_conf.saves == 1
+    assert default_conf.saves == 0
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_restores_profile_after_cancelled_committed_save(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class DelayedConfig(dict):
+        def __init__(self, path: Path, plugin_set: list[Any]) -> None:
+            super().__init__(plugin_set=plugin_set)
+            self.config_path = str(path)
+            self.saves = 0
+            self.started = asyncio.Event()
+            self.release_save: asyncio.Event | None = None
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            if self.release_save is not None:
+                self.started.set()
+                await self.release_save.wait()
+                self.release_save = None
+            if replace_config:
+                self.update(replace_config)
+            return True
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    default_conf = DelayedConfig(config_path / "default.json", ["*"])
+    profile_conf = DelayedConfig(config_path / "profile.json", ["OldName", "other"])
+    release_save = asyncio.Event()
+    profile_conf.release_save = release_save
+    config_manager = SimpleNamespace(
+        confs={"default": default_conf, "profile": profile_conf}
+    )
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    refreshed_scopes: list[tuple[str, list[str] | None]] = []
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda config_id, plugin_names: (
+                    refreshed_scopes.append((config_id, plugin_names))
+                ),
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    task = asyncio.create_task(lifecycle._migrate_renamed_plugin_state(old, new))
+    await profile_conf.started.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    release_save.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert profile_conf["plugin_set"] == ["OldName", "other"]
+    assert default_conf["plugin_set"] == ["*"]
+    assert profile_conf.saves == 2
+    assert default_conf.saves == 0
+    assert refreshed_scopes == [("profile", ["OldName", "other"])]
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_migrates_session_rules_and_install_sources(
+    tmp_path: Path,
+) -> None:
+    class MemoryPreferences:
+        def __init__(self) -> None:
+            self.global_values: dict[str, Any] = {
+                "plugin_install_sources": {
+                    "OldName": {
+                        "root_dir_name": "OldName",
+                        "name": "OldName",
+                        "marketplace_name": "OldName",
+                        "repo": "https://github.com/example/oldname",
+                    },
+                },
+            }
+            self.session_values: dict[tuple[str, str], Any] = {}
+
+        async def global_get(self, key: str, default: Any = None) -> Any:
+            return copy.deepcopy(self.global_values.get(key, default))
+
+        async def global_put(self, key: str, value: Any) -> None:
+            self.global_values[key] = copy.deepcopy(value)
+
+        async def range_get_async(
+            self,
+            scope: str,
+            scope_id: str | None = None,
+            key: str | None = None,
+        ) -> list[Any]:
+            return [
+                SimpleNamespace(
+                    scope=row_scope,
+                    scope_id=row_scope_id,
+                    key=row_key,
+                    value=copy.deepcopy(value),
+                )
+                for (row_scope, row_scope_id, row_key), value in (
+                    self.session_values.items()
+                )
+                if (scope_id is None or row_scope_id == scope_id)
+                and (key is None or row_key == key)
+                and row_scope == scope
+            ]
+
+        async def session_put(self, umo: str, key: str, value: Any) -> None:
+            self.session_values[("umo", umo, key)] = {"val": copy.deepcopy(value)}
+
+    umo = "aiocqhttp:FriendMessage:1"
+    preferences = MemoryPreferences()
+    preferences.session_values[("umo", umo, "session_plugin_config")] = {
+        "val": {
+            umo: {
+                "enabled_plugins": ["OldName", "other"],
+                "disabled_plugins": ["OldName"],
+            }
+        }
+    }
+    loader = cast(
+        Any,
+        SimpleNamespace(
+            _plugin_config_path=str(tmp_path / "config"),
+            _execution_context=SimpleNamespace(),
+            unpublish_plugin=MagicMock(),
+        ),
+    )
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=loader,
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, preferences),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert preferences.global_values["plugin_install_sources"] == {
+        "oldname": {
+            "root_dir_name": "oldname",
+            "name": "oldname",
+            "marketplace_name": "oldname",
+            "repo": "https://github.com/example/oldname",
+        },
+    }
+    migrated = preferences.session_values[("umo", umo, "session_plugin_config")]
+    assert migrated["val"][umo] == {
+        "enabled_plugins": ["oldname", "other"],
+        "disabled_plugins": ["oldname"],
+    }
+
+    await undo()
+
+    assert preferences.global_values["plugin_install_sources"] == {
+        "OldName": {
+            "root_dir_name": "OldName",
+            "name": "OldName",
+            "marketplace_name": "OldName",
+            "repo": "https://github.com/example/oldname",
+        },
+    }
+    restored = preferences.session_values[("umo", umo, "session_plugin_config")]
+    assert restored["val"][umo] == {
+        "enabled_plugins": ["OldName", "other"],
+        "disabled_plugins": ["OldName"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_directory_case_rename_migrates_conflict_whose_metadata_case_differs(
+    tmp_path: Path,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class ConflictStore:
+        def __init__(self) -> None:
+            self.conflicts = [
+                SimpleNamespace(
+                    id=5,
+                    config_id="",
+                    conflict_key="ping",
+                    handler_full_name="data.plugins.myplugin.main_ping",
+                    command_id="MyPlugin:ping",
+                    plugin_name="MyPlugin",
+                    status="resolved",
+                    resolution="renamed",
+                    resolved_command="ping",
+                    note="keep",
+                    extra_data=None,
+                    auto_generated=False,
+                )
+            ]
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.conflicts]
+
+        async def update_command_conflict(
+            self,
+            conflict_id: int,
+            *,
+            handler_full_name: str,
+            plugin_name: str,
+            command_id: str,
+        ) -> SimpleNamespace | None:
+            record = next(
+                (item for item in self.conflicts if item.id == conflict_id), None
+            )
+            if record is None:
+                return None
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.command_id = command_id
+            return SimpleNamespace(**vars(record))
+
+    database = ConflictStore()
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(tmp_path / "config"),
+                _execution_context=SimpleNamespace(database=database),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="MyPlugin",
+        root_dir_name="myplugin",
+        module_path="data.plugins.myplugin.main",
+    )
+    new = StarMetadata(
+        name="MyPlugin",
+        root_dir_name="MyPlugin",
+        module_path="data.plugins.MyPlugin.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert [item.handler_full_name for item in database.conflicts] == [
+        "data.plugins.MyPlugin.main_ping"
+    ]
+    assert [item.plugin_name for item in database.conflicts] == ["MyPlugin"]
+    assert [item.command_id for item in database.conflicts] == ["MyPlugin:ping"]
+
+    await undo()
+
+    assert [item.handler_full_name for item in database.conflicts] == [
+        "data.plugins.myplugin.main_ping"
+    ]
+    assert [item.command_id for item in database.conflicts] == ["MyPlugin:ping"]
+
+
+@pytest.mark.asyncio
+async def test_plugin_rename_rollback_preserves_existing_destination_entries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class MemoryPreferences:
+        async def global_get(self, _key: str, default: Any = None) -> Any:
+            return default
+
+        async def global_put(self, _key: str, _value: Any) -> None:
+            return None
+
+    class MemoryConfig(dict):
+        def __init__(self, path: Path, payload: dict[str, Any]) -> None:
+            super().__init__(payload)
+            self.config_path = str(path)
+            self.saves = 0
+
+        async def save_config_async(self, replace_config: dict | None = None) -> bool:
+            self.saves += 1
+            if replace_config:
+                self.update(replace_config)
+            return True
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    profile_conf = MemoryConfig(
+        config_path / "profile.json",
+        {
+            "plugin_set": ["OldName", "oldname", "other"],
+            "btw": {
+                "plugin_routes": [
+                    {"plugin_id": "OldName", "loop": "work"},
+                    {"plugin_id": "oldname", "loop": "chat"},
+                    {"plugin_id": "other", "loop": "both"},
+                ],
+            },
+        },
+    )
+    config_manager = SimpleNamespace(confs={"profile": profile_conf})
+    monkeypatch.setattr(
+        LogManager,
+        "_plugin_log_levels_path",
+        MagicMock(return_value=tmp_path / "plugin_log_levels.json"),
+    )
+    monkeypatch.setattr(LogManager, "_plugin_level_overrides", {})
+    monkeypatch.setattr(LogManager, "_plugin_logger_names", set())
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(
+            Any,
+            SimpleNamespace(
+                refresh_command_catalogs=lambda: None,
+                refresh_command_catalog_scope=lambda config_id, plugin_names: None,
+            ),
+        ),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(config_path),
+                _execution_context=SimpleNamespace(astrbot_config_mgr=config_manager),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, MemoryPreferences()),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="OldName",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    undo = await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert profile_conf["plugin_set"] == ["oldname", "other"]
+    assert profile_conf["btw"]["plugin_routes"] == [
+        {"plugin_id": "oldname", "loop": "work"},
+        {"plugin_id": "other", "loop": "both"},
+    ]
+
+    await undo()
+
+    assert profile_conf["plugin_set"] == ["OldName", "oldname", "other"]
+    assert profile_conf["btw"]["plugin_routes"] == [
+        {"plugin_id": "OldName", "loop": "work"},
+        {"plugin_id": "other", "loop": "both"},
+        {"plugin_id": "oldname", "loop": "chat"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_install_plugin_from_file_replaces_failed_residue_with_stale_metadata(
+    plugin_manager_pm: PluginManager,
+    local_updator: Path,
+    monkeypatch,
+    tmp_path: Path,
+):
+    zip_file_path = tmp_path / "helloworld_residue.zip"
+    _write_plugin_archive(zip_file_path, version="2.0.0")
+    metadata_path = local_updator / "metadata.yaml"
+    metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+    metadata["name"] = "stale_plugin_name"
+    metadata_path.write_text(yaml.safe_dump(metadata), encoding="utf-8")
+    plugin_manager_pm.loader._failed_plugins[TEST_PLUGIN_DIR] = {
+        "name": "stale_plugin_name",
+        "root_dir_name": TEST_PLUGIN_DIR,
+        "error": "previous install failed",
+    }
+    monkeypatch.setattr(plugin_manager_pm.lifecycle, "terminate_plugin", AsyncMock())
+    begin_rename = AsyncMock()
+    monkeypatch.setattr(
+        plugin_manager_pm.lifecycle,
+        "_begin_rename",
+        begin_rename,
+    )
+
+    async def load_plugin(**kwargs):
+        plugin_manager_pm.catalog.runtime_catalogs.plugins.publish(
+            cast(StarMetadata, MockStar())
+        )
+        return True, None
+
+    monkeypatch.setattr(
+        plugin_manager_pm.lifecycle,
+        "_load_unlocked",
+        AsyncMock(side_effect=load_plugin),
+    )
+
+    result = await plugin_manager_pm.lifecycle.install_plugin_from_file(
+        str(zip_file_path)
+    )
+
+    assert result is not None
+    assert result["name"] == TEST_PLUGIN_NAME
+    assert yaml.safe_load(metadata_path.read_text())["version"] == "2.0.0"
+    begin_rename.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -4777,3 +8104,307 @@ async def test_uninstall_only_deletes_requested_command_configs(
     finally:
         _clear_module_cache()
         _clear_plugin_runtime_state(pm.catalog.runtime_catalogs)
+
+
+@pytest.mark.asyncio
+async def test_rename_command_migration_replaces_stale_destination_conflict() -> None:
+    class ConflictStore:
+        def __init__(self) -> None:
+            self.conflicts = [
+                SimpleNamespace(
+                    id=1,
+                    config_id="profile-a",
+                    conflict_key="ping",
+                    handler_full_name="data.plugins.OldName.main_ping",
+                    command_id="OldName:ping",
+                    plugin_name="OldName",
+                    status="resolved",
+                    resolution="renamed",
+                    resolved_command="ping",
+                    note="old row",
+                    extra_data=None,
+                    auto_generated=False,
+                ),
+                SimpleNamespace(
+                    id=2,
+                    config_id="profile-a",
+                    conflict_key="ping",
+                    handler_full_name="data.plugins.oldname.main_ping",
+                    command_id="oldname:ping",
+                    plugin_name="oldname",
+                    status="pending",
+                    resolution=None,
+                    resolved_command=None,
+                    note="stale takeover",
+                    extra_data={"stale": True},
+                    auto_generated=True,
+                ),
+                SimpleNamespace(
+                    id=3,
+                    config_id="profile-b",
+                    conflict_key="ping",
+                    handler_full_name="data.plugins.OldName.main_ping",
+                    command_id="OldName:ping",
+                    plugin_name="OldName",
+                    status="resolved",
+                    resolution="renamed",
+                    resolved_command="ping",
+                    note="profile b",
+                    extra_data=None,
+                    auto_generated=False,
+                ),
+            ]
+            self.deleted: list[int] = []
+            self._next_id = 4
+
+        async def get_command_configs(self) -> list[SimpleNamespace]:
+            return []
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.conflicts]
+
+        def _assert_unique(self, record: SimpleNamespace, ignore_id) -> None:
+            key = (record.config_id, record.conflict_key, record.command_id)
+            for item in self.conflicts:
+                if item.id == ignore_id:
+                    continue
+                if (item.config_id, item.conflict_key, item.command_id) == key:
+                    raise RuntimeError("UNIQUE constraint failed: command_conflicts")
+
+        async def update_command_conflict(
+            self,
+            conflict_id: int,
+            *,
+            handler_full_name: str,
+            plugin_name: str,
+            command_id: str,
+        ) -> SimpleNamespace | None:
+            record = next(
+                (item for item in self.conflicts if item.id == conflict_id),
+                None,
+            )
+            if record is None:
+                return None
+            previous_command_id = record.command_id
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.command_id = command_id
+            try:
+                self._assert_unique(record, conflict_id)
+            except RuntimeError:
+                record.command_id = previous_command_id
+                raise
+            return SimpleNamespace(**vars(record))
+
+        async def delete_command_conflicts(self, ids: list[int]) -> None:
+            self.deleted.extend(ids)
+            self.conflicts = [item for item in self.conflicts if item.id not in ids]
+
+        async def upsert_command_conflict(
+            self,
+            conflict_key: str,
+            handler_full_name: str,
+            plugin_name: str,
+            **kwargs: Any,
+        ) -> SimpleNamespace:
+            config_id = kwargs.get("config_id") or ""
+            command_id = kwargs.get("command_id") or ""
+            record = next(
+                (
+                    item
+                    for item in self.conflicts
+                    if item.config_id == config_id
+                    and item.conflict_key == conflict_key
+                    and item.command_id == command_id
+                ),
+                None,
+            )
+            if record is None:
+                record = SimpleNamespace(
+                    id=self._next_id,
+                    config_id=config_id,
+                    conflict_key=conflict_key,
+                    command_id=command_id,
+                )
+                self._next_id += 1
+                self.conflicts.append(record)
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            for name in (
+                "status",
+                "resolution",
+                "resolved_command",
+                "note",
+                "extra_data",
+                "auto_generated",
+            ):
+                setattr(record, name, kwargs.get(name))
+            return SimpleNamespace(**vars(record))
+
+    store = ConflictStore()
+    lifecycle = PluginLifecycle.__new__(PluginLifecycle)
+    undo_actions: list[Any] = []
+
+    await lifecycle._migrate_renamed_command_state(
+        store,
+        old_module_prefix="data.plugins.OldName",
+        new_module_prefix="data.plugins.oldname",
+        old_name="OldName",
+        new_name="oldname",
+        undo_actions=undo_actions,
+    )
+
+    assert store.deleted == [2]
+    migrated = {item.id: item for item in store.conflicts}
+    assert migrated[1].command_id == "oldname:ping"
+    assert migrated[1].plugin_name == "oldname"
+    assert migrated[1].note == "old row"
+    assert migrated[3].command_id == "oldname:ping"
+    assert migrated[3].config_id == "profile-b"
+
+    for undo in reversed(undo_actions):
+        await undo()
+
+    restored = {item.config_id: item for item in store.conflicts if item.id in (1, 3)}
+    assert restored["profile-a"].command_id == "OldName:ping"
+    assert restored["profile-a"].handler_full_name == ("data.plugins.OldName.main_ping")
+    assert restored["profile-b"].command_id == "OldName:ping"
+    stale_rows = [
+        item
+        for item in store.conflicts
+        if item.config_id == "profile-a" and item.id != 1
+    ]
+    assert len(stale_rows) == 1
+    assert stale_rows[0].command_id == "oldname:ping"
+    assert stale_rows[0].plugin_name == "oldname"
+    assert stale_rows[0].status == "pending"
+    assert stale_rows[0].note == "stale takeover"
+    assert stale_rows[0].extra_data == {"stale": True}
+
+
+@pytest.mark.asyncio
+async def test_rename_state_migration_ignores_stale_failed_residue_name(
+    tmp_path: Path,
+) -> None:
+    class MemoryPreferences:
+        def __init__(self) -> None:
+            self.values: dict[str, Any] = {
+                "alter_cmd": {
+                    "stale_plugin_name": {
+                        "stale_plugin_name:ping": {"enabled": False},
+                    }
+                }
+            }
+            self.put_keys: list[str] = []
+
+        async def global_get(self, key: str, default: Any = None) -> Any:
+            value = self.values.get(key, default)
+            return copy.deepcopy(value)
+
+        async def global_put(self, key: str, value: Any) -> None:
+            self.put_keys.append(key)
+            self.values[key] = value
+
+    class CommandStore:
+        def __init__(self) -> None:
+            self.configs = [
+                SimpleNamespace(
+                    handler_full_name="data.plugins.OldName.main_ping",
+                    command_id="stale_plugin_name:ping",
+                    plugin_name="stale_plugin_name",
+                    module_path="data.plugins.OldName.main",
+                    original_command="ping",
+                    resolved_command="ping",
+                    enabled=True,
+                    conflict_key="ping",
+                    resolution_strategy=None,
+                    note=None,
+                    extra_data=None,
+                    auto_managed=False,
+                )
+            ]
+
+        async def get_command_configs(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(**vars(item)) for item in self.configs]
+
+        async def upsert_command_config(
+            self,
+            handler_full_name: str,
+            plugin_name: str,
+            module_path: str,
+            original_command: str,
+            **kwargs: Any,
+        ) -> SimpleNamespace:
+            previous = kwargs.get("previous_handler_full_name")
+            record = next(
+                (
+                    item
+                    for item in self.configs
+                    if item.handler_full_name in (handler_full_name, previous)
+                ),
+                None,
+            )
+            assert record is not None
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.module_path = module_path
+            record.original_command = original_command
+            if kwargs.get("command_id") is not None:
+                record.command_id = kwargs["command_id"]
+            return SimpleNamespace(**vars(record))
+
+        async def delete_command_config(self, handler_full_name: str) -> None:
+            self.configs = [
+                item
+                for item in self.configs
+                if item.handler_full_name != handler_full_name
+            ]
+
+        async def list_command_conflicts(self) -> list[SimpleNamespace]:
+            return []
+
+    preferences = MemoryPreferences()
+    database = CommandStore()
+    lifecycle = PluginLifecycle(
+        refresh_platform_commands=AsyncMock(),
+        catalog=cast(Any, SimpleNamespace(refresh_command_catalogs=lambda: None)),
+        loader=cast(
+            Any,
+            SimpleNamespace(
+                _plugin_config_path=str(tmp_path / "config"),
+                _execution_context=SimpleNamespace(database=database),
+                unpublish_plugin=MagicMock(),
+            ),
+        ),
+        packages=MagicMock(),
+        extensions=cast(Any, SimpleNamespace(deactivate=AsyncMock())),
+        preferences=cast(Any, preferences),
+        plugin_store_path=str(tmp_path / "plugins"),
+        reserved_plugin_path=str(tmp_path / "builtin_stars"),
+        background_tasks=set(),
+    )
+    old = StarMetadata(
+        name="stale_plugin_name",
+        root_dir_name="OldName",
+        module_path="data.plugins.OldName.main",
+    )
+    new = StarMetadata(
+        name="oldname",
+        root_dir_name="oldname",
+        module_path="data.plugins.oldname.main",
+    )
+
+    await lifecycle._migrate_renamed_plugin_state(old, new)
+
+    assert "alter_cmd" not in preferences.put_keys
+    assert preferences.values["alter_cmd"] == {
+        "stale_plugin_name": {
+            "stale_plugin_name:ping": {"enabled": False},
+        }
+    }
+    assert len(database.configs) == 1
+    migrated = database.configs[0]
+    assert migrated.handler_full_name == "data.plugins.oldname.main_ping"
+    assert migrated.module_path == "data.plugins.oldname.main"
+    assert migrated.plugin_name == "oldname"
+    assert migrated.command_id == "stale_plugin_name:ping"

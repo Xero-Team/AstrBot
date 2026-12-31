@@ -466,6 +466,242 @@ async def test_plugin_updator_install_rejects_escaping_target_dir(
         )
 
 
+def _write_case_variant_metadata(plugin_dir: Path, name: str) -> None:
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "metadata.yaml").write_text(
+        "name: " + name + "\ndesc: demo\nversion: 1.0.0\nauthor: test\n",
+        encoding="utf-8",
+    )
+
+
+def _write_case_variant_archive(target_path: str, name: str) -> None:
+    with zipfile.ZipFile(target_path, "w") as archive:
+        archive.writestr(
+            "plugin/metadata.yaml",
+            "name: " + name + "\ndesc: demo\nversion: 2.0.0\nauthor: test\n",
+        )
+
+
+def _simulate_case_variant_store(
+    monkeypatch: pytest.MonkeyPatch,
+    store: Path,
+) -> None:
+    original_listdir = os.listdir
+    original_samefile = os.path.samefile
+
+    def fake_listdir(path="."):
+        entries = original_listdir(path)
+        if os.path.normpath(str(path)) == str(store):
+            return [
+                "Plugin_Name" if entry == "plugin_name" else entry for entry in entries
+            ]
+        return entries
+
+    def fake_samefile(first: str, second: str) -> bool:
+        if {Path(first).name, Path(second).name} == {"Plugin_Name", "plugin_name"}:
+            return True
+        return original_samefile(first, second)
+
+    monkeypatch.setattr(os, "listdir", fake_listdir)
+    monkeypatch.setattr(os.path, "samefile", fake_samefile)
+
+
+@pytest.mark.asyncio
+async def test_plugin_updator_install_atomically_replaces_case_variant(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "plugins"
+    plugin_dir = store / "plugin_name"
+    _write_case_variant_metadata(plugin_dir, "plugin_name")
+    (plugin_dir / "old.txt").write_text("old", encoding="utf-8")
+    _simulate_case_variant_store(monkeypatch, store)
+    updator = PluginUpdator()
+    updator.plugin_store_path = str(store)
+
+    async def fake_download(target_path: str, *_args, **_kwargs) -> None:
+        _write_case_variant_archive(target_path + ".zip", "Plugin_Name")
+
+    def fake_unzip(zip_path: str, target_dir: str) -> None:
+        target = Path(target_dir)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "new.txt").write_text("new", encoding="utf-8")
+        Path(zip_path).unlink(missing_ok=True)
+
+    monkeypatch.setattr(updator, "download_from_repo_url", fake_download)
+    monkeypatch.setattr(updator, "unzip_file", fake_unzip)
+
+    plugin_path = await updator.install("https://github.com/Owner/plugin-name")
+
+    assert plugin_path == str(plugin_dir)
+    assert (plugin_dir / "new.txt").read_text(encoding="utf-8") == "new"
+    assert not (plugin_dir / "old.txt").exists()
+    assert not list(store.glob(".plugin-install-*"))
+
+
+@pytest.mark.asyncio
+async def test_plugin_updator_install_keeps_case_variant_on_extraction_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "plugins"
+    plugin_dir = store / "plugin_name"
+    _write_case_variant_metadata(plugin_dir, "plugin_name")
+    (plugin_dir / "old.txt").write_text("old", encoding="utf-8")
+    _simulate_case_variant_store(monkeypatch, store)
+    updator = PluginUpdator()
+    updator.plugin_store_path = str(store)
+
+    async def fake_download(target_path: str, *_args, **_kwargs) -> None:
+        _write_case_variant_archive(target_path + ".zip", "Plugin_Name")
+
+    def fail_unzip(_zip_path: str, _target_dir: str) -> None:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(updator, "download_from_repo_url", fake_download)
+    monkeypatch.setattr(updator, "unzip_file", fail_unzip)
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        await updator.install("https://github.com/Owner/plugin-name")
+
+    assert (plugin_dir / "old.txt").read_text(encoding="utf-8") == "old"
+    assert not (plugin_dir / "new.txt").exists()
+    assert not list(store.glob(".plugin-install-*"))
+
+
+@pytest.mark.asyncio
+async def test_plugin_updator_install_replaces_case_variant_on_case_sensitive_store(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "plugins"
+    variant_dir = store / "Plugin_Name"
+    _write_case_variant_metadata(variant_dir, "Plugin_Name")
+    (variant_dir / "old.txt").write_text("old", encoding="utf-8")
+    updator = PluginUpdator()
+    updator.plugin_store_path = str(store)
+
+    async def fake_download(target_path: str, *_args, **_kwargs) -> None:
+        _write_case_variant_archive(target_path + ".zip", "plugin_name")
+
+    def fake_unzip(zip_path: str, target_dir: str) -> None:
+        target = Path(target_dir)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "new.txt").write_text("new", encoding="utf-8")
+        Path(zip_path).unlink(missing_ok=True)
+
+    monkeypatch.setattr(updator, "download_from_repo_url", fake_download)
+    monkeypatch.setattr(updator, "unzip_file", fake_unzip)
+
+    plugin_path = await updator.install("https://github.com/Owner/plugin-name")
+
+    assert plugin_path == str(variant_dir)
+    assert (variant_dir / "new.txt").read_text(encoding="utf-8") == "new"
+    assert not (variant_dir / "old.txt").exists()
+    assert sorted(entry.name for entry in store.iterdir()) == ["Plugin_Name"]
+    assert not list(store.glob(".plugin-install-*"))
+
+
+@pytest.mark.asyncio
+async def test_plugin_updator_install_rejects_ambiguous_case_variant_directories(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "plugins"
+    _write_case_variant_metadata(store / "Plugin_Name", "Plugin_Name")
+    _write_case_variant_metadata(store / "PLUGIN_NAME", "PLUGIN_NAME")
+    updator = PluginUpdator()
+    updator.plugin_store_path = str(store)
+
+    async def fake_download(_target_path: str, *_args, **_kwargs) -> None:
+        raise AssertionError("ambiguous store must be rejected before download")
+
+    monkeypatch.setattr(updator, "download_from_repo_url", fake_download)
+
+    with pytest.raises(Exception, match="多个大小写变体目录"):
+        await updator.install("https://github.com/Owner/plugin-name")
+
+    assert sorted(entry.name for entry in store.iterdir()) == [
+        "PLUGIN_NAME",
+        "Plugin_Name",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_plugin_updator_install_rejects_case_variant_symlink(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "plugins"
+    store.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    _write_case_variant_metadata(outside, "plugin_name")
+    (store / "Plugin_Name").symlink_to(outside, target_is_directory=True)
+    updator = PluginUpdator()
+    updator.plugin_store_path = str(store)
+
+    async def fake_download(target_path: str, *_args, **_kwargs) -> None:
+        _write_case_variant_archive(target_path + ".zip", "plugin_name")
+
+    monkeypatch.setattr(updator, "download_from_repo_url", fake_download)
+
+    with pytest.raises(Exception, match="已存在"):
+        await updator.install("https://github.com/Owner/plugin-name")
+
+    assert (outside / "metadata.yaml").is_file()
+    assert (store / "Plugin_Name").is_symlink()
+
+
+@pytest.mark.asyncio
+async def test_plugin_updator_install_rejects_unrelated_case_variant_plugin(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "plugins"
+    variant_dir = store / "Plugin_Name"
+    _write_case_variant_metadata(variant_dir, "unrelated_plugin")
+    (variant_dir / "old.txt").write_text("old", encoding="utf-8")
+    updator = PluginUpdator()
+    updator.plugin_store_path = str(store)
+
+    async def fake_download(target_path: str, *_args, **_kwargs) -> None:
+        _write_case_variant_archive(target_path + ".zip", "plugin_name")
+
+    monkeypatch.setattr(updator, "download_from_repo_url", fake_download)
+
+    with pytest.raises(Exception, match="已存在"):
+        await updator.install("https://github.com/Owner/plugin-name")
+
+    assert (variant_dir / "old.txt").read_text(encoding="utf-8") == "old"
+    assert (
+        not (variant_dir / "metadata.yaml")
+        .read_text(encoding="utf-8")
+        .startswith("name: plugin_name")
+    )
+
+
+@pytest.mark.asyncio
+async def test_plugin_updator_install_rejects_regular_file_case_variant(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "plugins"
+    store.mkdir(parents=True)
+    (store / "Plugin_Name").write_text("archive", encoding="utf-8")
+    updator = PluginUpdator()
+    updator.plugin_store_path = str(store)
+
+    async def fake_download(target_path: str, *_args, **_kwargs) -> None:
+        _write_case_variant_archive(target_path + ".zip", "plugin_name")
+
+    monkeypatch.setattr(updator, "download_from_repo_url", fake_download)
+
+    with pytest.raises(Exception, match="已存在"):
+        await updator.install("https://github.com/Owner/plugin-name")
+
+    assert (store / "Plugin_Name").read_text(encoding="utf-8") == "archive"
+
+
 def _plugin_updator_for_update(tmp_path: Path) -> PluginUpdator:
     updater = PluginUpdator.__new__(PluginUpdator)
     updater.plugin_store_path = str(tmp_path)

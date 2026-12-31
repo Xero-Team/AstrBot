@@ -1,6 +1,35 @@
+import subprocess
+
 from pytest import MonkeyPatch
 
-from scripts.prepare_release import ReleaseError, is_version_tag, latest_tag
+from scripts.prepare_release import (
+    ReleaseError,
+    is_version_tag,
+    latest_tag,
+    run_command,
+)
+
+
+def test_run_command_decodes_git_output_as_utf8(monkeypatch: MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        captured.update(kwargs)
+        captured["args"] = args
+        return subprocess.CompletedProcess(
+            args=args,
+            returncode=0,
+            stdout=" 修复中文提交标题\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = run_command(["git", "log"], capture_output=True)
+    assert result == "修复中文提交标题"
+    assert captured["encoding"] == "utf-8"
+    assert captured["errors"] == "replace"
+    assert captured["text"] is True
+    assert captured["capture_output"] is True
 
 
 def test_is_version_tag_accepts_semver_and_v_prefix() -> None:

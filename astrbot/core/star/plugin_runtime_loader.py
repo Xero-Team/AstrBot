@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import importlib
+import importlib.util
 import json
 import keyword
 import logging
@@ -56,6 +58,80 @@ from .star import (
 from .star_handler import EventType
 
 import_module = __import__
+
+
+def clear_plugin_bytecode(plugin_root: Path) -> None:
+    """Remove cached bytecode for python sources owned by one plugin root."""
+    root = Path(os.path.abspath(plugin_root))
+    try:
+        if root.is_symlink() or root.is_junction():
+            # A linked plugin entry would make its target the containment
+            # boundary, letting cleanup walk bytecode outside the plugin store.
+            logger.warning("跳过符号链接插件目录的字节码清理: %s", root)
+            return
+        if not root.is_dir():
+            return
+        resolved_root = root.resolve()
+    except OSError:
+        return
+    prefix = sys.pycache_prefix
+    try:
+        resolved_prefix = Path(prefix).resolve() if prefix else None
+    except OSError, RuntimeError:
+        resolved_prefix = None
+    # Follow directory symlinks that stay inside the plugin root so modules
+    # imported through an internal alias also lose stale bytecode. The
+    # ancestry inode set stops symlink loops without hiding a second lexical
+    # path to the same directory, while the resolved-target check keeps a
+    # link to the store parent or filesystem root from traversing outside.
+    pending: list[tuple[Path, frozenset[tuple[int, int]]]] = [(root, frozenset())]
+    while pending:
+        directory, ancestors = pending.pop()
+        try:
+            stat = directory.stat()
+        except OSError:
+            continue
+        identity = (stat.st_dev, stat.st_ino)
+        if identity in ancestors:
+            continue
+        child_ancestors = ancestors | {identity}
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.suffix == ".py":
+                if not entry.is_relative_to(root):
+                    continue
+                cached = Path(importlib.util.cache_from_source(str(entry)))
+                # A plugin-controlled ``__pycache__`` symlink must not make
+                # cleanup unlink bytecode in an unrelated directory.
+                try:
+                    cache_parent = cached.parent.resolve()
+                except OSError, RuntimeError:
+                    continue
+                if not cache_parent.is_relative_to(resolved_root) and not (
+                    resolved_prefix is not None
+                    and cache_parent.is_relative_to(resolved_prefix)
+                ):
+                    continue
+                try:
+                    cached.unlink(missing_ok=True)
+                except OSError:
+                    logger.debug(
+                        "删除插件字节码缓存失败: %s",
+                        cached,
+                        exc_info=True,
+                    )
+                continue
+            try:
+                if not entry.is_dir():
+                    continue
+                if not entry.resolve().is_relative_to(resolved_root):
+                    continue
+            except OSError, RuntimeError:
+                continue
+            pending.append((entry, child_ancestors))
 
 
 class PluginModuleEntry(TypedDict, total=False):
@@ -592,6 +668,21 @@ class PluginRuntimeLoader:
         if root_dir_name:
             for module_name in self.related_modules(root_dir_name, reserved=reserved):
                 sys.modules.pop(module_name, None)
+            self.clear_plugin_bytecode(root_dir_name, reserved=reserved)
+        importlib.invalidate_caches()
+
+    def clear_plugin_bytecode(
+        self,
+        root_dir_name: str,
+        *,
+        reserved: bool = False,
+    ) -> None:
+        """Remove cached bytecode for python sources owned by one plugin root."""
+        root = (
+            Path(self._reserved_plugin_path if reserved else self._plugin_store_path)
+            / root_dir_name
+        )
+        clear_plugin_bytecode(root)
 
     def cleanup_failed_package(self, dir_name: str, *, reserved: bool = False) -> None:
         """Roll back all published state left by a failed plugin import/load."""

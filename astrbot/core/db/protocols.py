@@ -747,6 +747,15 @@ class CommandStore(Protocol):
         auto_generated: bool | None = None,
     ) -> CommandConflict: ...
 
+    async def update_command_conflict(
+        self,
+        conflict_id: int,
+        *,
+        handler_full_name: str,
+        plugin_name: str,
+        command_id: str,
+    ) -> CommandConflict | None: ...
+
     async def delete_command_conflicts(self, ids: list[int]) -> None: ...
 
 

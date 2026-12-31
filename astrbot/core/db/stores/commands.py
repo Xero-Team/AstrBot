@@ -251,6 +251,7 @@ class CommandStoreMixin(DatabaseStoreMixin):
             if record is None:
                 result = await session.execute(
                     select(CommandConflict).where(
+                        CommandConflict.config_id == scope_id,
                         CommandConflict.conflict_key == conflict_key,
                         CommandConflict.handler_full_name == handler_full_name,
                     ),
@@ -285,6 +286,27 @@ class CommandStoreMixin(DatabaseStoreMixin):
                     extra_data=extra_data,
                     auto_generated=auto_generated,
                 )
+            await session.flush()
+            await session.refresh(record)
+            return record
+
+        return await run_in_tx(self, _op)
+
+    async def update_command_conflict(
+        self,
+        conflict_id: int,
+        *,
+        handler_full_name: str,
+        plugin_name: str,
+        command_id: str,
+    ) -> CommandConflict | None:
+        async def _op(session: AsyncSession) -> CommandConflict | None:
+            record = await session.get(CommandConflict, conflict_id)
+            if record is None:
+                return None
+            record.handler_full_name = handler_full_name
+            record.plugin_name = plugin_name
+            record.command_id = command_id
             await session.flush()
             await session.refresh(record)
             return record

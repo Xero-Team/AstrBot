@@ -1,5 +1,6 @@
 import os
 import re
+import stat
 import zipfile
 from pathlib import Path
 
@@ -92,20 +93,102 @@ class PluginUpdator(RepoZipUpdator):
                 store_root + os.sep
             ):
                 raise Exception("安装失败：目标目录不合法。")
-        if os.path.exists(plugin_path):
-            raise Exception(f"安装失败：目录 {Path(plugin_path).name} 已存在。")
+        replace_existing = False
+        requested_name = Path(plugin_path).name
+        if target_dir is not None:
+            if os.path.exists(plugin_path):
+                raise Exception(f"安装失败：目录 {requested_name} 已存在。")
+        else:
+            parent_dir = os.path.dirname(plugin_path)
+            try:
+                entries = os.listdir(parent_dir)
+            except OSError:
+                entries = []
+            if requested_name in entries:
+                raise Exception(f"安装失败：目录 {requested_name} 已存在。")
+            case_variants = [
+                entry
+                for entry in entries
+                if entry != requested_name
+                and entry.casefold() == requested_name.casefold()
+            ]
+            if len(case_variants) > 1:
+                raise Exception(f"安装失败：存在多个大小写变体目录 {requested_name}。")
+            case_variant = case_variants[0] if case_variants else None
+            if case_variant is not None:
+                variant_path = os.path.join(parent_dir, case_variant)
+                existing_path = (
+                    plugin_path if os.path.exists(plugin_path) else variant_path
+                )
+                existing_entry = Path(existing_path)
+                try:
+                    variant_is_directory = stat.S_ISDIR(os.lstat(existing_path).st_mode)
+                except OSError:
+                    variant_is_directory = False
+                if (
+                    not variant_is_directory
+                    or existing_entry.is_junction()
+                    or existing_entry.is_mount()
+                ):
+                    raise Exception(f"安装失败：目录 {requested_name} 已存在。")
+                if os.path.exists(plugin_path):
+                    # Case-insensitive filesystem alias of the same entry.
+                    if not os.path.samefile(variant_path, plugin_path):
+                        raise Exception(f"安装失败：目录 {requested_name} 已存在。")
+                else:
+                    # Case-sensitive filesystem: replace the existing variant
+                    # entry instead of creating a duplicate generation.
+                    plugin_path = os.path.normpath(variant_path)
+                    repo_name = Path(plugin_path).name
+                replace_existing = True
+            elif os.path.exists(plugin_path):
+                raise Exception(f"安装失败：目录 {requested_name} 已存在。")
+        archive_path = plugin_path + ".zip"
         if download_url:
             logger.info("Downloading plugin archive for %s", repo_name)
             await self._download_file(
                 download_url,
-                plugin_path + ".zip",
+                archive_path,
                 policy=PLUGIN_DOWNLOAD_URL,
             )
         else:
             await self.download_from_repo_url(plugin_path, repo_url, proxy)
-        self.unzip_file(plugin_path + ".zip", plugin_path)
+        try:
+            if not replace_existing:
+                self.unzip_file(archive_path, plugin_path)
+                return plugin_path
 
-        return plugin_path
+            archive_name = self._plugin_archive_name(archive_path)
+            existing_name = self._installed_plugin_name(plugin_path)
+            if (
+                not archive_name
+                or not existing_name
+                or archive_name.casefold() != existing_name.casefold()
+            ):
+                raise Exception(f"安装失败：目录 {requested_name} 已存在。")
+
+            ensure_dir(store_root)
+            with staging_dir(
+                Path(store_root),
+                ".plugin-install-",
+                backup_name="previous-plugin",
+            ) as (staging_root, backup_plugin):
+                staged_path = str(staging_root / repo_name)
+                self.unzip_file(archive_path, staged_path)
+                with replace_dir_with_rollback(
+                    Path(staged_path),
+                    Path(plugin_path),
+                    backup_dir=backup_plugin,
+                    label=f"Plugin '{repo_name}'",
+                ):
+                    pass
+            return plugin_path
+        finally:
+            try:
+                os.remove(archive_path)
+            except OSError:
+                # Best-effort cleanup of the downloaded plugin archive.
+                pass
 
     async def update(
         self,
@@ -211,6 +294,36 @@ class PluginUpdator(RepoZipUpdator):
             except OSError:
                 # Best-effort cleanup of the downloaded plugin archive.
                 pass
+
+    @classmethod
+    def _plugin_archive_name(cls, zip_path: str) -> str | None:
+        """Return the metadata plugin name declared by an archive."""
+        try:
+            inspection = cls.inspect_plugin_archive(zip_path)
+        except ValueError:
+            return None
+        metadata = inspection.get("metadata")
+        if not isinstance(metadata, dict):
+            return None
+        name = metadata.get("name")
+        return name.strip() if isinstance(name, str) and name.strip() else None
+
+    @staticmethod
+    def _installed_plugin_name(plugin_path: str) -> str | None:
+        """Return the metadata plugin name of an installed plugin directory."""
+        metadata_path = Path(plugin_path) / PLUGIN_METADATA_FILENAME
+        try:
+            if metadata_path.is_symlink() or not metadata_path.is_file():
+                return None
+            if metadata_path.stat().st_size > PLUGIN_METADATA_MAX_BYTES:
+                return None
+            metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, yaml.YAMLError:
+            return None
+        if not isinstance(metadata, dict):
+            return None
+        name = metadata.get("name")
+        return name.strip() if isinstance(name, str) and name.strip() else None
 
     @classmethod
     def find_plugin_metadata_entry(cls, entries: list[str]) -> str | None:

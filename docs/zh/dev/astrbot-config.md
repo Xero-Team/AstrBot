@@ -44,6 +44,7 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 | `command_prefixes`                                | 指令头前缀，默认 ["/"]。                                                                                                                                           |
 | `llm_access`                                      | 当前配置档的私聊和群聊 LLM 访问策略；默认 `private=prefix`、`group=prefix`、`prefixes=["/"]`。                                                                     |
 | `admission`                                       | 未列入会话和发送者策略；默认 `unlisted_sessions=allow`、`unlisted_senders=allow`。                                                                                 |
+| `permission_rules`                                | 按发送人收紧工具/MCP、滑动窗口限流与定时任务配额的规则列表；默认 `[]`，规则只收紧不授权。规则语法见[授权管理](../use/authorization#按发送人权限规则)。             |
 | `inbound_coalesce`                                | 可选的连续私聊 LLM 消息有界合并，默认关闭。                                                                                                                        |
 | 其他顶层键                                        | 管理员、T2I、代理、日志、时区、插件、知识库、Trace 和指标等。                                                                                                      |
 
@@ -134,7 +135,8 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 配置 schema revision 9 会从已保存的 `agent_runner.config.compression` 对象中移除
 已废弃的 `max_turns`、`trim_turns` 和 `overflow_strategy`，其余压缩设置保持不变。
 配置 schema revision 10 会从已保存的 Provider 条目中移除已废弃的 Gemini 2.x
-`gm_thinking_config.budget`，同时保留 `gm_thinking_config.level`。
+`gm_thinking_config.budget`，同时保留 `gm_thinking_config.level`。配置 schema
+revision 11 会为已保存配置补上空的 `permission_rules` 列表，已有规则保持不变。
 
 完整行为见 [自动上下文压缩](../use/context-compress)。
 

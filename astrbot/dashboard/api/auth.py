@@ -87,12 +87,15 @@ _SCOPE_ACTIONS = {
     "skill": "extension.manage",
     "tool": "extension.manage",
     "system": "system.manage",
+    "stats": "stats.read",
 }
 
 
 def _scope_action(request: Request, auth: AuthContext, scope: str) -> str | None:
     """Resolve an endpoint scope to the narrowest core capability."""
 
+    if scope == "stats":
+        return "stats.read" if request.method.upper() in _SAFE_HTTP_METHODS else None
     if scope == "provider":
         if auth.via == "api_key":
             return (

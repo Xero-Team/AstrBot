@@ -99,6 +99,15 @@ class FakeEvent:
             return self._extras
         return self._extras.get(key, default)
 
+    def is_callback_event(self):
+        return isinstance(self._extras.get("telegram_callback"), TelegramCallbackEvent)
+
+    def get_callback_data(self):
+        callback = self._extras.get("telegram_callback")
+        if isinstance(callback, TelegramCallbackEvent):
+            return callback.data
+        return None
+
     def set_extra(self, key, value):
         self._extras[key] = value
 
@@ -643,7 +652,7 @@ async def test_telegram_callback_only_activates_callback_handlers(monkeypatch):
     assert event.get_extra("should_run_llm") is False
     assert event.get_extra("activated_handlers") == [callback_handler]
     assert event.get_extra("wake_reasons") == {
-        "telegram_callback",
+        "callback",
         "plugin_handler",
     }
 

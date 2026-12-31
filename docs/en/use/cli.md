@@ -18,6 +18,7 @@ uv run astrbot --help
 | `astrbot conf`            | Read or update common config values.                                               |
 | `astrbot password`        | Change the WebUI login password interactively.                                     |
 | `astrbot plug`            | Create, install, update, remove, or search plugins.                                |
+| `astrbot client`          | Query the running AstrBot Dashboard API read-only.                                 |
 | `astrbot help`            | Show CLI help.                                                                     |
 | `astrbot --version`       | Show the CLI version.                                                              |
 
@@ -72,6 +73,26 @@ uv run astrbot install-browser
 ```
 
 The command asks Playwright in the current Python environment to install Chromium. It does not start AstrBot.
+
+## Query the Running Instance Read-Only
+
+`astrbot client` is a thin wrapper over the existing loopback `/api/v1` HTTP API. It adds no new entry boundary or separate authentication. Create an API Key in WebUI **Settings** and place it in `ASTRBOT_API_KEY` (or pass `--api-key`); the key is never logged or echoed in error output.
+
+| Command                          | Purpose                                 | Required scope |
+| -------------------------------- | --------------------------------------- | -------------- |
+| `astrbot client stats`           | Show usage and runtime statistics       | `stats`        |
+| `astrbot client provider-tokens` | Show provider token usage               | `stats`        |
+| `astrbot client bots`            | List available bots and platforms       | `im`           |
+| `astrbot client sessions`        | List chat sessions with pagination      | `chat`         |
+| `astrbot client status`          | Show the running version and start time | none           |
+
+```bash
+export ASTRBOT_API_KEY="<your-api-key>"
+uv run astrbot client --port 6185 stats --sections daily_usage
+uv run astrbot client bots --json
+```
+
+`--host` accepts loopback addresses only (`127.0.0.1`, `::1`, or `localhost`) and defaults to `127.0.0.1:6185`. `--json` prints the raw JSON response for piping; otherwise output is readable key/value lines. 401, 403, timeouts, non-JSON responses, and responses above 4 MiB produce generic errors without printing server text, URLs, or the key.
 
 ## Configuration
 

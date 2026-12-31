@@ -19,6 +19,7 @@ from tenacity import (
 )
 
 from astrbot import logger
+from astrbot.core.agent.hooks import LLMCallInfo
 from astrbot.core.agent.mcp_wire_types import (
     BlobResourceContents,
     CallToolResult,
@@ -35,7 +36,11 @@ from astrbot.core.agent.tool import (
     get_tool_id,
 )
 from astrbot.core.agent.tool_image_cache import ToolImageCache
-from astrbot.core.exceptions import EmptyModelOutputError, ProviderResponseError
+from astrbot.core.exceptions import (
+    EmptyModelOutputError,
+    LLMContentFilteredError,
+    ProviderResponseError,
+)
 from astrbot.core.i18n import translate
 from astrbot.core.message.components import Json
 from astrbot.core.message.message_event_result import (
@@ -45,7 +50,7 @@ from astrbot.core.prompt_error_reply import (
     extract_prompt_custom_error_message_from_event,
 )
 from astrbot.core.utils.async_generator import iterate_in_task
-from astrbot.core.utils.error_redaction import safe_error
+from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.string_utils import interpolate_placeholders
 
 from ..chat_model import ChatModel
@@ -70,6 +75,35 @@ from ..run_context import ContextWrapper, TContext
 from ..tool_executor import BaseFunctionToolExecutor
 from ..tool_history_compactor import compact_consumed_tool_history
 from .base import AgentResponse, AgentState, BaseAgentRunner
+
+_LLM_HOOK_USER_TEXT_MAX_CHARS = 200
+
+
+def _latest_user_text_for_hook(messages: list[T.Any]) -> str:
+    """Return the newest user text, redacted and bounded for hook logging."""
+    for message in reversed(messages):
+        if getattr(message, "role", None) != "user":
+            continue
+        content = getattr(message, "content", None)
+        text = ""
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            fragments = [
+                part_text
+                for part in content
+                if isinstance(part_text := getattr(part, "text", None), str)
+            ]
+            text = " ".join(fragment for fragment in fragments if fragment)
+        text = text.strip()
+        if not text:
+            continue
+        redacted = redact_sensitive_text(text)
+        if len(redacted) > _LLM_HOOK_USER_TEXT_MAX_CHARS:
+            return redacted[:_LLM_HOOK_USER_TEXT_MAX_CHARS] + "…"
+        return redacted
+    return ""
+
 
 _RESERVED_TOOL_ARG_NAMES = frozenset(
     {
@@ -833,6 +867,42 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             preview = preview[:next_len]
         return preview
 
+    def _llm_hook_call_info(self) -> LLMCallInfo:
+        """Build privacy-trimmed metadata for the active provider request."""
+        provider_id = str(self.provider.provider_config.get("id", "<unknown>"))
+        get_model = getattr(self.provider, "get_model", None)
+        model = self.req.model or (get_model() if callable(get_model) else "")
+        conversation = getattr(self.req, "conversation", None)
+        session_id = self.req.session_id or getattr(conversation, "cid", "") or ""
+        return LLMCallInfo(
+            session_id=str(session_id),
+            provider_id=provider_id,
+            model=str(model or ""),
+            latest_user_text=_latest_user_text_for_hook(
+                list(getattr(self.run_context, "messages", []) or [])
+            ),
+        )
+
+    async def _notify_llm_start(self, call: LLMCallInfo) -> None:
+        try:
+            await self.agent_hooks.on_llm_start(self.run_context, call)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - hook failures must not abort a run
+            logger.error(
+                "Error in on_llm_start hook: %s", safe_error("", exc), exc_info=True
+            )
+
+    async def _notify_llm_end(self, call: LLMCallInfo, response: LLMResponse) -> None:
+        try:
+            await self.agent_hooks.on_llm_end(self.run_context, response, call)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - hook failures must not abort a run
+            logger.error(
+                "Error in on_llm_end hook: %s", safe_error("", exc), exc_info=True
+            )
+
     async def _iter_llm_responses(
         self, *, include_model: bool = True
     ) -> T.AsyncGenerator[LLMResponse]:
@@ -874,6 +944,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             supports_streaming = callable(
                 getattr(self.provider, "text_chat_stream", None)
             )
+        call_info = self._llm_hook_call_info()
+        await self._notify_llm_start(call_info)
         if supports_streaming:
             received_any = False
             try:
@@ -907,15 +979,19 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             supports_streaming = False
                             break
                         received_any = True
+                        if not response.is_chunk:
+                            await self._notify_llm_end(call_info, response)
                         if self.streaming or not response.is_chunk:
                             yield response
                 finally:
                     await self._close_async_generator(stream)
         if not supports_streaming:
-            yield await self._await_stop_interruptibly(
+            response = await self._await_stop_interruptibly(
                 self.provider.text_chat(**payload),
                 interrupt_for_steering=True,
             )
+            await self._notify_llm_end(call_info, response)
+            yield response
 
     async def _iter_llm_responses_with_fallback(
         self,
@@ -1061,12 +1137,28 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     raise
                 except _ModelInterruptedBySteering:
                     raise
+                except LLMContentFilteredError as exc:
+                    self._record_primary_failure(state, candidate_label, exc)
+                    logger.warning(
+                        "Chat Model %s blocked content under provider policy: %s",
+                        candidate_label,
+                        safe_error("", exc),
+                    )
+                    if state.stream_emitted or has_visible_stream_output:
+                        yield LLMResponse(
+                            role="err",
+                            completion_text=(
+                                "The model stream was interrupted after partial output."
+                            ),
+                        )
+                        return
+                    continue
                 except ProviderResponseError as exc:
                     self._record_primary_failure(state, candidate_label, exc)
                     logger.warning(
                         "Chat Model %s returned a terminal provider response: %s",
                         candidate_label,
-                        exc,
+                        safe_error("", exc),
                     )
                     break
                 except Exception as exc:  # noqa: BLE001
@@ -1180,6 +1272,14 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         )
         if state.primary_failure is not None:
             failed_label, failure = state.primary_failure
+            if isinstance(failure, LLMContentFilteredError):
+                return LLMResponse(
+                    role="err",
+                    completion_text=(
+                        "The request was blocked by the model provider's content "
+                        "policy."
+                    ),
+                )
             if isinstance(failure, LLMResponse):
                 if not skip_note and state.total_candidates == 1:
                     return failure

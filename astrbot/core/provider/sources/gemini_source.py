@@ -18,16 +18,25 @@ from astrbot import logger
 from astrbot.core.agent.llm_types import LLMResponse, TokenUsage
 from astrbot.core.agent.message import AudioURLPart, ContentPart, ImageURLPart, TextPart
 from astrbot.core.agent.tool import ToolSet
-from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.exceptions import (
+    EmptyModelOutputError,
+    LLMContentFilteredError,
+    LLMTransientError,
+)
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.current_event import current_message_event
+from astrbot.core.provider.entities import StructuredOutputSpec
 from astrbot.core.provider.headers import (
     DEFAULT_USER_AGENT,
     build_conversation_headers,
     drop_sdk_user_agent,
 )
 from astrbot.core.provider.provider import Provider
+from astrbot.core.provider.structured_output import (
+    ensure_native_structured_output,
+    gemini_response_schema_fields,
+)
 from astrbot.core.utils.media_utils import (
     describe_media_ref,
     is_recoverable_image_error,
@@ -376,6 +385,9 @@ logging.getLogger("google_genai.types").addFilter(SuppressNonTextPartsWarning())
     "Google Gemini Chat Completion 提供商适配器",
 )
 class ProviderGoogleGenAI(Provider):
+    def supports_native_structured_output(self) -> bool:
+        return True
+
     CATEGORY_MAPPING = {
         "harassment": types.HarmCategory.HARM_CATEGORY_HARASSMENT,
         "hate_speech": types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
@@ -522,7 +534,9 @@ class ProviderGoogleGenAI(Provider):
                 await asyncio.sleep(1)
                 return True
             logger.error("No valid API keys remaining.")
-            raise Exception("Gemini API rate limit reached or API key issue detected.")
+            raise LLMTransientError(
+                "Gemini API rate limit reached or API key issue detected."
+            )
 
         # 连接错误处理
         if is_connection_error(e):
@@ -711,6 +725,10 @@ class ProviderGoogleGenAI(Provider):
                     continue
                 break
 
+        structured_fields = payloads.get("structured_output")
+        if isinstance(structured_fields, dict):
+            generation_config.update(structured_fields)
+
         conversation_headers = build_conversation_headers(conversation_id)
         http_options = (
             types.HttpOptions(headers=conversation_headers)
@@ -893,19 +911,25 @@ class ProviderGoogleGenAI(Provider):
         result_parts: list[types.Part] | None = candidate.content.parts
 
         if finish_reason == types.FinishReason.SAFETY:
-            raise Exception("The model output failed Gemini platform safety checks.")
+            raise LLMContentFilteredError(
+                "The model output failed Gemini platform safety checks."
+            )
 
         if finish_reason in {
             types.FinishReason.PROHIBITED_CONTENT,
             types.FinishReason.SPII,
             types.FinishReason.BLOCKLIST,
         }:
-            raise Exception("The model output violates Gemini platform policy.")
+            raise LLMContentFilteredError(
+                "The model output violates Gemini platform policy."
+            )
 
         # 防止旧版本SDK不存在IMAGE_SAFETY
         if hasattr(types.FinishReason, "IMAGE_SAFETY"):
             if finish_reason == types.FinishReason.IMAGE_SAFETY:
-                raise Exception("The model output violates Gemini platform policy.")
+                raise LLMContentFilteredError(
+                    "The model output violates Gemini platform policy."
+                )
 
         if not result_parts:
             logger.warning(f"Gemini candidate.content.parts is empty: {candidate}")
@@ -1069,7 +1093,15 @@ class ProviderGoogleGenAI(Provider):
                     logger.error(
                         f"Gemini request failed: candidates is empty: {result}"
                     )
-                    raise Exception("Gemini request failed: candidates is empty.")
+                    prompt_feedback = getattr(result, "prompt_feedback", None)
+                    block_reason = getattr(prompt_feedback, "block_reason", None)
+                    if block_reason:
+                        raise LLMContentFilteredError(
+                            "Gemini blocked the prompt under its safety policy."
+                        )
+                    raise LLMTransientError(
+                        "Gemini request failed: candidates is empty."
+                    )
 
                 if result.candidates[0].finish_reason == types.FinishReason.RECITATION:
                     if recitation_retries >= 2:
@@ -1347,10 +1379,12 @@ class ProviderGoogleGenAI(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> LLMResponse:
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         if contexts is None:
             contexts = []
@@ -1385,6 +1419,10 @@ class ProviderGoogleGenAI(Provider):
         payloads = {"messages": context_query, "model": model}
         if func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
+        if response_format is not None:
+            payloads["structured_output"] = gemini_response_schema_fields(
+                response_format
+            )
 
         retry = 10
         keys = self.api_keys.copy()
@@ -1427,10 +1465,12 @@ class ProviderGoogleGenAI(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> AsyncGenerator[LLMResponse]:
+        ensure_native_structured_output(self, response_format)
         if self.provider_config.get("gm_resp_image_modal", False):
             raise NotImplementedError(
                 "Gemini image response modality (gm_resp_image_modal) does not "
@@ -1470,6 +1510,10 @@ class ProviderGoogleGenAI(Provider):
         payloads = {"messages": context_query, "model": model}
         if func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
+        if response_format is not None:
+            payloads["structured_output"] = gemini_response_schema_fields(
+                response_format
+            )
 
         retry = 10
         keys = self.api_keys.copy()

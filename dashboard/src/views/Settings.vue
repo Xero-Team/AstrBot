@@ -667,7 +667,8 @@ type ApiKeyScope =
   | 'file'
   | 'plugin'
   | 'mcp'
-  | 'skill';
+  | 'skill'
+  | 'stats';
 
 type ApiKeyExpiry = number | 'permanent';
 
@@ -878,6 +879,7 @@ const availableScopes: { value: ApiKeyScope; label: string }[] = [
   { value: 'plugin', label: 'plugin' },
   { value: 'mcp', label: 'mcp' },
   { value: 'skill', label: 'skill' },
+  { value: 'stats', label: 'stats' },
 ];
 
 const settingsNavItems = computed(() => [

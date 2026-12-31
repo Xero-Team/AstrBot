@@ -7,7 +7,8 @@ from typing import Any
 
 from astrbot.core.auth.registry import DEFAULT_API_KEY_SCOPES
 
-DASHBOARD_API_KEY_SCOPES = (*DEFAULT_API_KEY_SCOPES,)
+# ``stats`` is a read-only scope added after the frozen NULL-scope expansion.
+DASHBOARD_API_KEY_SCOPES = (*DEFAULT_API_KEY_SCOPES, "stats")
 
 SCOPE_INCLUDES: dict[str, tuple[str, ...]] = {
     "config": ("bot", "provider"),

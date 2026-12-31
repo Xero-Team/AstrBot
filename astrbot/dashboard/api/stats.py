@@ -22,9 +22,11 @@ async def require_system_scope(request: Request) -> AuthContext:
 
 
 async def require_stats_read(request: Request) -> AuthContext:
-    """Allow the read-only overview for operators while keeping system writes root-only."""
+    """Authorize read-only statistics for operators and the read-only stats scope."""
 
-    auth = await require_scope(request, "system", authorize_action=False)
+    auth = await require_scope(request, "stats")
+    if auth.via == "api_key":
+        return auth
     await require_resource_action(
         request,
         auth,
@@ -76,7 +78,7 @@ async def get_stats(
 @router.get("/stats/provider-tokens")
 async def get_provider_token_stats(
     days: int = Query(default=1),
-    _auth: AuthContext = Depends(require_system_scope),
+    _auth: AuthContext = Depends(require_stats_read),
     service: StatService = Depends(get_service),
 ):
     return await _run(service.get_provider_token_stats(days))

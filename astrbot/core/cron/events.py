@@ -41,6 +41,7 @@ class CronMessageEvent(AstrMessageEvent):
         message_type: MessageType = MessageType.FRIEND_MESSAGE,
         targetless: bool = False,
         source: str = "cron",
+        group_id: str = "",
     ) -> None:
         platform_meta = PlatformMetadata(
             name="cron",
@@ -54,6 +55,7 @@ class CronMessageEvent(AstrMessageEvent):
         msg_obj.session_id = session.session_id
         msg_obj.message_id = uuid.uuid4().hex
         msg_obj.sender = MessageMember(user_id=sender_id, nickname=sender_name)
+        msg_obj.group_id = group_id
         msg_obj.message = [Plain(message)]
         msg_obj.message_str = message
         msg_obj.raw_message = message

@@ -183,3 +183,93 @@ async def test_prune_keeps_state_for_a_session_holding_its_lock():
             active_session_id="other",
         )
         assert "busy" in limiter.event_timestamps
+
+
+class RuleEvent(FakeEvent):
+    """Event with the fields the permission-rule limiter reads."""
+
+    def __init__(
+        self,
+        *,
+        sender_id: str = "member-1",
+        platform_id: str = "telegram",
+        group_id: str = "group-1",
+    ) -> None:
+        super().__init__()
+        self.sender_id = sender_id
+        self.platform_id = platform_id
+        self.group_id = group_id
+        self.platform_member_role = "member"
+        self.auth_context = None
+        self.result = None
+        self.sent = []
+
+    def get_sender_id(self) -> str:
+        return self.sender_id
+
+    def get_platform_id(self) -> str:
+        return self.platform_id
+
+    def get_group_id(self) -> str:
+        return self.group_id
+
+    def set_result(self, result) -> None:
+        self.result = result
+
+    def clear_result(self) -> None:
+        self.result = None
+
+    async def send(self, result) -> None:
+        self.sent.append(result)
+
+
+@pytest.mark.asyncio
+async def test_permission_rule_limit_runs_before_session_window(tmp_path):
+    """Sender rules refuse and notify once even when fixed-window is disabled."""
+    from types import SimpleNamespace
+
+    from astrbot.core.db.sqlite import SQLiteDatabase
+
+    db = SQLiteDatabase(str(tmp_path / "rules.db"))
+    await db.initialize()
+    try:
+        limiter = rate_limit_stage.RateLimitStage()
+        ctx = SimpleNamespace(
+            astrbot_config={
+                "platform_settings": {
+                    "rate_limit": {
+                        "count": 0,
+                        "time": 60,
+                        "strategy": "discard",
+                        "max_sessions": 10,
+                    }
+                },
+                "permission_rules": [
+                    {
+                        "id": "member-limit",
+                        "match": "group-1/member-1",
+                        "rate_limit": [{"window": 60, "count": 1}],
+                    }
+                ],
+            },
+            execution_context=SimpleNamespace(database=db),
+        )
+        await limiter.initialize(ctx)
+
+        first = RuleEvent()
+        await limiter.process(first)
+        assert first.stopped is False
+        assert first.sent == []
+
+        second = RuleEvent()
+        await limiter.process(second)
+        assert second.stopped is True
+        assert len(second.sent) == 1
+        assert second.result is None
+
+        third = RuleEvent()
+        await limiter.process(third)
+        assert third.stopped is True
+        assert third.sent == []
+    finally:
+        await db.close()

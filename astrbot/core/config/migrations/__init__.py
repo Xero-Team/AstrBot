@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
-CONFIG_SCHEMA_REVISION = 10
+CONFIG_SCHEMA_REVISION = 11
 
 
 class ConfigMigrationError(RuntimeError):
@@ -276,6 +276,14 @@ def _migrate_removed_gemini_thinking_budget(conf: dict) -> bool:
     return changed
 
 
+def _migrate_add_permission_rules(conf: dict) -> bool:
+    """Ensure the sender-scoped permission-rule list exists in saved configs."""
+    if "permission_rules" in conf:
+        return False
+    conf["permission_rules"] = []
+    return True
+
+
 def migrate_config_dict(conf: dict) -> bool:
     """Bring a raw configuration document to the current revision.
 
@@ -328,6 +336,8 @@ def migrate_config_dict(conf: dict) -> bool:
             changed |= _migrate_removed_runner_compression_options(conf)
         elif revision == 9:
             changed |= _migrate_removed_gemini_thinking_budget(conf)
+        elif revision == 10:
+            changed |= _migrate_add_permission_rules(conf)
         revision += 1
         changed = True
 

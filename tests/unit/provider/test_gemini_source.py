@@ -3516,3 +3516,100 @@ async def test_gemini_image_modal_ignores_downstream_streaming_response():
             modalities=["TEXT", "IMAGE"],
             streaming=True,
         )
+
+
+@pytest.mark.asyncio
+async def test_gemini_content_filter_error_is_terminal_and_not_retried():
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.api_keys = ["key-a"]
+    provider.chosen_api_key = provider.api_keys[0]
+    provider.client = SimpleNamespace()
+    provider.get_model = lambda: "gemini-test"
+    provider.assemble_context = AsyncMock(
+        return_value={"role": "user", "content": "prompt"}
+    )
+    provider._ensure_message_to_dicts = lambda contexts: list(contexts)
+    provider._handle_api_error = AsyncMock(return_value=True)
+    query_calls = 0
+
+    async def fake_query(
+        payloads,
+        func_tool,
+        *,
+        request_max_retries=None,
+        conversation_id=None,
+        client=None,
+    ):
+        nonlocal query_calls
+        query_calls += 1
+        raise LLMContentFilteredError("Gemini blocked the prompt under policy.")
+
+    provider._query = fake_query
+
+    with pytest.raises(LLMContentFilteredError):
+        await provider.text_chat(prompt="hello", contexts=[])
+
+    assert query_calls == 1
+    provider._handle_api_error.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gemini_empty_candidates_without_block_reason_is_transient():
+    from astrbot.core.exceptions import LLMTransientError
+
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.model_name = "gemini-test"
+    provider.provider_config = {}
+    provider.provider_settings = {}
+    provider._prepare_query_config = AsyncMock(return_value="config")
+    provider._prepare_conversation = AsyncMock(return_value=[])
+
+    class _EmptyModels:
+        async def generate_content(self, **kwargs):
+            return SimpleNamespace(
+                candidates=[], prompt_feedback=None, usage_metadata=None
+            )
+
+    client = SimpleNamespace(models=_EmptyModels())
+    provider.get_replay_origin = lambda **_kwargs: None
+
+    with pytest.raises(LLMTransientError):
+        await provider._query(
+            {"model": "gemini-test", "messages": []},
+            None,
+            client=client,
+            request_max_retries=1,
+        )
+
+
+@pytest.mark.asyncio
+async def test_gemini_candidates_with_prompt_feedback_block_is_content_filtered():
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    provider = ProviderGoogleGenAI.__new__(ProviderGoogleGenAI)
+    provider.model_name = "gemini-test"
+    provider.provider_config = {}
+    provider.provider_settings = {}
+    provider._prepare_query_config = AsyncMock(return_value="config")
+    provider._prepare_conversation = AsyncMock(return_value=[])
+    provider.get_replay_origin = lambda **_kwargs: None
+
+    class _BlockedModels:
+        async def generate_content(self, **kwargs):
+            return SimpleNamespace(
+                candidates=[],
+                prompt_feedback=SimpleNamespace(block_reason="PROHIBITED_CONTENT"),
+                usage_metadata=None,
+            )
+
+    client = SimpleNamespace(models=_BlockedModels())
+
+    with pytest.raises(LLMContentFilteredError):
+        await provider._query(
+            {"model": "gemini-test", "messages": []},
+            None,
+            client=client,
+            request_max_retries=1,
+        )

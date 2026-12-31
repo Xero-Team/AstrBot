@@ -20,7 +20,9 @@ from astrbot.core.agent.llm_types import (
 from astrbot.core.agent.message import AudioURLPart, ContentPart, ImageURLPart, TextPart
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.exceptions import EmptyModelOutputError, ToolCallArgumentError
+from astrbot.core.provider.entities import StructuredOutputSpec
 from astrbot.core.provider.provider import Provider
+from astrbot.core.provider.structured_output import ensure_native_structured_output
 from astrbot.core.utils.media_utils import (
     describe_media_ref,
     resolve_media_ref_to_base64_data,
@@ -1028,12 +1030,14 @@ class ProviderAnthropic(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: (
             Literal["auto", "required", "any", "tool", "none"] | dict[str, str]
         ) = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ) -> LLMResponse:
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         if contexts is None:
             contexts = []
@@ -1107,12 +1111,14 @@ class ProviderAnthropic(Provider):
         tool_calls_result=None,
         model=None,
         extra_user_content_parts=None,
+        response_format: StructuredOutputSpec | None = None,
         tool_choice: (
             Literal["auto", "required", "any", "tool", "none"] | dict[str, str]
         ) = "auto",
         request_max_retries: int | None = None,
         **kwargs,
     ):
+        ensure_native_structured_output(self, response_format)
         conversation_id = kwargs.pop("conversation_id", None)
         if contexts is None:
             contexts = []

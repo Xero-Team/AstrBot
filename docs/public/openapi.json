@@ -3,7 +3,7 @@
   "info": {
     "title": "AstrBot OpenAPI v1",
     "version": "0.1.0",
-    "description": "Target REST contract for migrating AstrBot HTTP APIs to /api/v1. Dynamic AstrBot configuration payloads are intentionally modeled as open JSON objects because their schemas are provided at runtime by template endpoints. Developer API keys currently support these scopes only: bot, provider, prompt, im, config, chat, kb, memory, data, file, plugin, mcp, and skill. The config scope also grants bot and provider access.\n"
+    "description": "Target REST contract for migrating AstrBot HTTP APIs to /api/v1. Dynamic AstrBot configuration payloads are intentionally modeled as open JSON objects because their schemas are provided at runtime by template endpoints. Developer API keys currently support these scopes only: bot, provider, prompt, im, config, chat, kb, memory, data, file, plugin, mcp, skill, and the read-only stats scope. The config scope also grants bot and provider access.\n"
   },
   "x-astrbot-scope-definitions": {
     "bot": {
@@ -58,6 +58,10 @@
     "skill": {
       "description": "Manage skills.",
       "description_zh": "管理技能。"
+    },
+    "stats": {
+      "description": "Read usage, runtime, and provider token statistics.",
+      "description_zh": "读取用量、运行状态与提供商 Token 统计。"
     }
   },
   "servers": [

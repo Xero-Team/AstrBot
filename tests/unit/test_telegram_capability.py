@@ -23,6 +23,10 @@ def _event(*, platform: str = "telegram", callback=None):
     event.get_sender_id.return_value = "42"
     event.route_identity = SimpleNamespace(target_id="-100#7")
     event.get_extra.return_value = callback
+    event.is_callback_event.return_value = isinstance(callback, TelegramCallbackEvent)
+    event.get_callback_data.return_value = (
+        callback.data if isinstance(callback, TelegramCallbackEvent) else None
+    )
     return event
 
 

@@ -463,6 +463,19 @@ class AstrMessageEvent:
             return default
         return self._resolve_extra_value(key, self._extras[key])
 
+    def is_callback_event(self) -> bool:
+        """Return whether this event is a platform-native interaction callback.
+
+        Adapters override this for component interactions, postbacks, card
+        actions, and other callback payloads that are plugin surfaces rather
+        than user messages.
+        """
+        return False
+
+    def get_callback_data(self) -> str | None:
+        """Return the normalized callback payload for a callback event."""
+        return None
+
     def clear_extra(self) -> None:
         """清除额外的信息。"""
         logger.info(f"清除 {self.get_platform_name()} 的额外信息: {self._extras}")

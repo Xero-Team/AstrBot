@@ -265,6 +265,7 @@ DEFAULT_CONFIG = {
         "unlisted_sessions": "allow",
         "unlisted_senders": "allow",
     },
+    "permission_rules": [],
     "inbound_coalesce": {
         "enable": False,
         "private": True,

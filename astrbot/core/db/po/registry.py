@@ -12,6 +12,7 @@ from astrbot.core.db.po.auth import (
     DashboardAccount,
     DashboardExternalIdentity,
     DashboardTrustedDevice,
+    PermissionUsage,
 )
 from astrbot.core.db.po.commands import CommandConfig, CommandConflict
 from astrbot.core.db.po.conversations import ConversationV2
@@ -64,6 +65,7 @@ TABLE_MODELS: tuple[type, ...] = (
     MemoryProfile,
     MemoryScopePolicyRecord,
     MemoryTuningTask,
+    PermissionUsage,
     Prompt,
     PromptFolder,
     PlatformMessageHistory,

@@ -95,6 +95,16 @@ async def _add_knowledge_base_task_files(conn: AsyncConnection) -> None:
         )
 
 
+async def _add_permission_usage(conn: AsyncConnection) -> None:
+    """Create the permission-rule rate-limit usage table on an upgraded store.
+
+    ``create_all`` is idempotent, so it adds only the missing table. Fresh
+    stores already create it in revision 1.
+    """
+    import_all_models()
+    await conn.run_sync(SQLModel.metadata.create_all)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create current schema", _initial_schema),
     Migration(2, "add conversation shares", _add_conversation_shares),
@@ -103,4 +113,5 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(5, "add chat request statistics", _add_chat_request_stats),
     Migration(6, "add cron interval scheduling columns", _add_cron_interval_columns),
     Migration(7, "add knowledge base task file lists", _add_knowledge_base_task_files),
+    Migration(8, "add permission usage", _add_permission_usage),
 )

@@ -43,6 +43,11 @@ from astrbot.core.astr_main_agent_resources import (
     BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
 )
 from astrbot.core.auth.models import Resource
+from astrbot.core.auth.rules import MCP_SERVER_METADATA_KEY
+from astrbot.core.content_moderation import (
+    TOOL_RESULT_REMOVED_NOTICE,
+    get_content_moderator,
+)
 from astrbot.core.conversation_mgr import load_sanitized_history
 from astrbot.core.cron.events import CronMessageEvent
 from astrbot.core.message.components import Image
@@ -142,9 +147,18 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         required_actions = cls._required_actions(tool)
         if not required_actions:
             return "error: Permission denied. Tool action is not declared."
+        context = event.auth_context
+        server_name = getattr(tool, "mcp_server_name", None)
+        if isinstance(server_name, str) and server_name:
+            # Trusted server identity from the tool object, so permission
+            # rules can decide MCP tools by server name instead of guessing
+            # it from the allocated LLM-facing tool name.
+            metadata = dict(getattr(context, "metadata", {}) or {})
+            metadata[MCP_SERVER_METADATA_KEY] = server_name
+            context = replace(context, metadata=metadata)
         for action in required_actions:
             decision = await authorization.authorize(
-                event.subject, action, resource, event.auth_context
+                event.subject, action, resource, context
             )
             if not decision.allowed:
                 return "error: Permission denied. Tool action is not authorized."
@@ -224,6 +238,75 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         return sanitized
 
     @classmethod
+    def _moderation_config(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+    ) -> dict | None:
+        event = getattr(run_context.context, "event", None)
+        runtime = getattr(run_context.context, "context", None)
+        get_config = getattr(runtime, "get_config", None)
+        if event is None or not callable(get_config):
+            return None
+        try:
+            profile = get_config(umo=getattr(event, "unified_msg_origin", None))
+        except TypeError:
+            return None
+        return profile if isinstance(profile, dict) else None
+
+    @classmethod
+    async def _moderate_result(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+        result: T.Any,
+    ) -> T.Any:
+        """Drop unsafe text parts from a tool result before the model sees it."""
+        if not isinstance(result, CallToolResult):
+            return result
+        moderator = get_content_moderator(cls._moderation_config(run_context))
+        if moderator is None or not moderator.enabled:
+            return result
+        content = getattr(result, "content", None)
+        if not isinstance(content, list):
+            return result
+        kept: list[T.Any] = []
+        removed = 0
+        for part in content:
+            if isinstance(part, TextContent):
+                verdict = await moderator.check_text(
+                    str(getattr(part, "text", "")),
+                    truncate=True,
+                )
+                if verdict.blocked:
+                    removed += 1
+                    logger.info(
+                        "Content safety removed a tool result part: %s",
+                        verdict.reason,
+                    )
+                    continue
+            kept.append(part)
+        if removed == 0:
+            return result
+        kept.append(
+            TextContent(
+                type="text",
+                text=TOOL_RESULT_REMOVED_NOTICE.format(count=removed),
+            )
+        )
+        model_copy = getattr(result, "model_copy", None)
+        if callable(model_copy):
+            return model_copy(update={"content": kept})
+        return replace(result, content=kept)
+
+    @classmethod
+    async def _moderated_results(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+        results,
+    ):
+        async for r in results:
+            yield await cls._moderate_result(run_context, r)
+
+    @classmethod
     async def execute(cls, tool, run_context, **tool_args):
         """执行函数调用。
 
@@ -251,13 +334,13 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 async with aclosing(
                     cls._execute_handoff_background(tool, run_context, **tool_args)
                 ) as results:
-                    async for r in results:
+                    async for r in cls._moderated_results(run_context, results):
                         yield r
                 return
             async with aclosing(
                 cls._execute_handoff(tool, run_context, **tool_args)
             ) as results:
-                async for r in results:
+                async for r in cls._moderated_results(run_context, results):
                     yield r
             return
 
@@ -265,7 +348,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             async with aclosing(
                 cls._execute_mcp(tool, run_context, **tool_args)
             ) as results:
-                async for r in results:
+                async for r in cls._moderated_results(run_context, results):
                     yield r
             return
 
@@ -309,7 +392,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             async with aclosing(
                 cls._execute_local(tool, run_context, **tool_args)
             ) as results:
-                async for r in results:
+                async for r in cls._moderated_results(run_context, results):
                     yield r
             return
 
@@ -757,6 +840,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         }
 
         session = MessageSession.from_str(event.unified_msg_origin)
+        get_group_id = getattr(event, "get_group_id", None)
         cron_event = CronMessageEvent(
             context=ctx,
             session=session,
@@ -765,6 +849,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             message_type=session.message_type,
             targetless=getattr(event, "targetless", False) is True,
             source="background_task",
+            group_id=str(get_group_id() or "") if callable(get_group_id) else "",
         )
         cron_event.platform_member_role = getattr(
             event, "platform_member_role", "unknown"

@@ -81,3 +81,38 @@ Reading a Skill manual uses the low-risk `skill.read` action. Current-session me
 3. Granting in group A and expecting the same binding in group B or another profile.
 4. Treating anonymous WebChat or an API key as Dashboard `root`.
 5. Binding `instance_operator` with a UID instead of the Subject ID from `/session info`.
+
+## Per-sender permission rules
+
+The top-level `permission_rules` key narrows capabilities and quotas per sender. Rules are only a policy input to `authorize()` and never grant authority beyond the roles a subject already holds. There is no Dashboard editor yet; edit the profile JSON directly. Each turn snapshots its resolved rule so an in-flight turn cannot drift after a concurrent configuration change.
+
+The first enabled rule whose match condition selects the actor wins:
+
+- `<group_id>/<sender_id>`: that sender in that group
+- `p_<sender_id>`: that sender in any session
+- `g_<group_id>`: everyone in that group
+- `role:<member role>`: by trusted platform membership fact (`member` / `admin` / `owner`)
+- `*`: everyone
+
+Rules may declare `tools_allow` / `tools_deny`, `mcp_allow` / `mcp_deny`, `rate_limit` (`window` seconds and `count` requests; multiple windows all apply), `rate_limit_reply`, `cron_max_tasks`, and `cron_min_interval_hours`. Deny always beats allow. Denied tools are removed from the model-visible tool set while call-time `authorize()` stays the enforcement boundary. `inherits` copies unset fields from the named rule (bounded at 16 levels with cycle detection); match conditions and `enabled` are never inherited. Invalid or unparseable configuration falls back to the default role policy (fail-closed), and rule and window counts are bounded.
+
+Rate limits share one `<platform_id>:<sender_id>` account across sessions, use sliding windows persisted in the SQLite `permission_usage` table so restarts keep the quota, do not count refused requests, notify at most once per refusal period, and skip synthetic events such as scheduled tasks and background wake-ups. With `cron_max_tasks` / `cron_min_interval_hours` unset, ordinary members keep at most one scheduled task running at least 6 hours apart, while `admin` / `owner` are unlimited by default. Scheduled task runs carry the creating group's `group_id`, so `g_` and `<group>/<sender>` rules still match during the run.
+
+```json
+{
+  "permission_rules": [
+    {
+      "id": "quiet-group",
+      "match": ["g_123456"],
+      "tools_deny": ["shell", "python", "browser*"],
+      "rate_limit": [{ "window": 60, "count": 5 }]
+    },
+    {
+      "id": "limited-member",
+      "match": ["role:member"],
+      "cron_max_tasks": 2,
+      "cron_min_interval_hours": 12
+    }
+  ]
+}
+```

@@ -547,3 +547,20 @@ def test_config_load_persists_removed_gemini_thinking_budget(tmp_path):
     assert stored["schema_revision"] == CONFIG_SCHEMA_REVISION
     assert stored["provider"][0]["gm_thinking_config"] == {"level": "HIGH"}
     assert stored["provider_sources"][0]["gm_thinking_config"] == {"level": "AUTO"}
+
+
+def test_revision_eleven_adds_empty_permission_rules_and_preserves_existing():
+    conf = {"schema_revision": 10, "timezone": "UTC"}
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert conf["permission_rules"] == []
+    assert conf["timezone"] == "UTC"
+
+    existing = {
+        "schema_revision": 10,
+        "permission_rules": [{"id": "kept", "match": "p_user-1", "tools_deny": ["x"]}],
+    }
+    assert migrate_config_dict(existing) is True
+    assert existing["permission_rules"] == [
+        {"id": "kept", "match": "p_user-1", "tools_deny": ["x"]}
+    ]

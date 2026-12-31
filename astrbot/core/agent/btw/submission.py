@@ -94,6 +94,7 @@ def work_event_for(
     from astrbot.core.cron.events import CronMessageEvent
 
     session = MessageSession.from_str(event.unified_msg_origin)
+    get_group_id = getattr(event, "get_group_id", None)
     work_event = CronMessageEvent(
         context=execution_context,
         session=session,
@@ -108,6 +109,7 @@ def work_event_for(
         message_type=session.message_type,
         targetless=getattr(event, "targetless", False) is True,
         source="btw",
+        group_id=str(get_group_id() or "") if callable(get_group_id) else "",
     )
     work_event.platform_member_role = getattr(event, "platform_member_role", "unknown")
     work_event.platform_role_source = getattr(event, "platform_role_source", "none")

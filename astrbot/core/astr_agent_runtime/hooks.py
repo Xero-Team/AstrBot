@@ -1,6 +1,6 @@
 from typing import Any
 
-from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.hooks import BaseAgentRunHooks, LLMCallInfo
 from astrbot.core.agent.mcp_wire_types import CallToolResult
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool
@@ -50,6 +50,38 @@ class MainAgentHooks(BaseAgentRunHooks[AstrAgentContext]):
             EventType.OnAgentDoneEvent,
             run_context,
             llm_response,
+            handler_registry=handlers,
+            plugin_registry=plugins,
+        )
+
+    async def on_llm_start(
+        self,
+        run_context: ContextWrapper[AstrAgentContext],
+        call: LLMCallInfo,
+    ) -> None:
+        handlers, plugins = _runtime_hook_catalogs(run_context)
+        await call_event_hook(
+            run_context.context.event,
+            EventType.OnLLMStartEvent,
+            run_context,
+            call,
+            handler_registry=handlers,
+            plugin_registry=plugins,
+        )
+
+    async def on_llm_end(
+        self,
+        run_context: ContextWrapper[AstrAgentContext],
+        llm_response,
+        call: LLMCallInfo,
+    ) -> None:
+        handlers, plugins = _runtime_hook_catalogs(run_context)
+        await call_event_hook(
+            run_context.context.event,
+            EventType.OnLLMEndEvent,
+            run_context,
+            llm_response,
+            call,
             handler_registry=handlers,
             plugin_registry=plugins,
         )

@@ -305,6 +305,21 @@ class TelegramPlatformEvent(AstrMessageEvent):
         Plain: ChatAction.TYPING,
     }
 
+    def is_callback_event(self) -> bool:
+        """Return whether this event carries a normalized Telegram callback."""
+        from astrbot.core.platform.contracts.telegram import TelegramCallbackEvent
+
+        return isinstance(self.get_extra("telegram_callback"), TelegramCallbackEvent)
+
+    def get_callback_data(self) -> str | None:
+        """Return the Telegram callback value, or None for other events."""
+        from astrbot.core.platform.contracts.telegram import TelegramCallbackEvent
+
+        callback = self.get_extra("telegram_callback")
+        if isinstance(callback, TelegramCallbackEvent):
+            return callback.data
+        return None
+
     def __init__(
         self,
         message_str: str,

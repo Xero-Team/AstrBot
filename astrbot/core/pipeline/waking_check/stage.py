@@ -10,6 +10,11 @@ from astrbot.core.auth.models import (
     Subject,
 )
 from astrbot.core.auth.registry import policy_for
+from astrbot.core.auth.rules import (
+    PermissionPolicy,
+    resolve_config_policy,
+    rule_facts_from_event,
+)
 from astrbot.core.command import (
     CommandEngine,
     CommandError,
@@ -22,10 +27,10 @@ from astrbot.core.message.components import Reply
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.star.filter.callback import CallbackFilter
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import ActionPermissionFilter
-from astrbot.core.star.filter.telegram_callback import TelegramCallbackFilter
 from astrbot.core.star.session_llm_manager import SessionServiceManager
 from astrbot.core.star.session_plugin_manager import SessionPluginManager
 from astrbot.core.star.star_handler import (
@@ -166,21 +171,22 @@ class WakingCheckStage(Stage):
         if not manager_flush:
             strip_inbound_flush_flags(extras)
         await self._resolve_reply_senders(event)
-        if event.get_extra("telegram_callback") is not None:
-            # Callback updates are already authenticated by the Telegram
-            # adapter. They are plugin surfaces, never implicit LLM turns.
+        if event.is_callback_event():
+            # Native interaction callbacks are already authenticated by the
+            # adapter that produced them. They are plugin surfaces, never
+            # implicit LLM turns.
             event.message_str = ""
             event.set_extra("should_run_command", False)
             event.set_extra("should_run_llm", False)
             event.set_extra("route_kind", "passthrough")
-            event.set_extra("wake_reasons", {"telegram_callback"})
+            event.set_extra("wake_reasons", {"callback"})
             (
                 activated_handlers,
                 handlers_parsed_params,
                 permission_denied,
             ) = await self._collect_activated_handlers(
                 event,
-                required_filter_type=TelegramCallbackFilter,
+                required_filter_type=CallbackFilter,
             )
             if permission_denied:
                 return
@@ -295,6 +301,29 @@ class WakingCheckStage(Stage):
         return self.ignore_bot_self_message and (
             event.get_self_id() == event.get_sender_id()
         )
+
+    def _resolve_permission_policy(
+        self, event: AstrMessageEvent, umo: str
+    ) -> PermissionPolicy:
+        """Snapshot the sender's permission-rule policy for this turn.
+
+        The resolved policy travels on the request's ``AuthContext`` so a
+        concurrent configuration change cannot shift an in-flight turn.
+        """
+        config: object = self.ctx.astrbot_config
+        execution_context = getattr(self.ctx, "execution_context", None)
+        get_config = getattr(execution_context, "get_config", None)
+        if callable(get_config):
+            try:
+                routed = get_config(umo=umo)
+            except Exception as exc:  # noqa: BLE001 - never block a message on rule lookup
+                logger.warning(
+                    "Permission rule config lookup failed: %s", safe_error("", exc)
+                )
+            else:
+                if isinstance(routed, dict):
+                    config = routed
+        return resolve_config_policy(config, rule_facts_from_event(event))
 
     async def _attach_authorization(self, event: AstrMessageEvent) -> None:
         """Normalize the inbound actor and explicit config-scoped resource."""
@@ -444,6 +473,7 @@ class WakingCheckStage(Stage):
                 if dashboard_session_id is not None
                 else {}
             ),
+            permission_policy=self._resolve_permission_policy(event, umo),
         )
         authorization = getattr(self.ctx, "authorization", None)
         if source == "im" and authorization is not None:

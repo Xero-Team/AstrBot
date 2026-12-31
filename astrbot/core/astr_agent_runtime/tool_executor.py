@@ -10,6 +10,7 @@ from collections.abc import Set as AbstractSet
 from contextlib import aclosing, suppress
 from copy import copy
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 from astrbot import logger
 from astrbot.core.agent.handoff import HandoffTool
@@ -77,7 +78,11 @@ from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.history_saver import persist_agent_history
-from astrbot.core.utils.image_ref_utils import is_supported_image_ref
+from astrbot.core.utils.image_ref_utils import (
+    is_supported_image_ref,
+    normalize_external_image_url,
+)
+from astrbot.core.utils.media_utils import file_uri_to_path, is_file_uri
 from astrbot.core.utils.plugin_scope import plugin_id_for_callback, plugin_scope
 from astrbot.core.utils.string_utils import (
     interpolate_placeholders,
@@ -230,28 +235,91 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         run_context: ContextWrapper[AstrAgentContext],
         image_urls_raw: T.Any,
     ) -> list[str]:
-        candidates: list[str] = []
-        candidates.extend(cls._collect_image_urls_from_args(image_urls_raw))
-        candidates.extend(await cls._collect_image_urls_from_message(run_context))
-
-        normalized = normalize_and_dedupe_strings(candidates)
         extensionless_local_roots = (get_astrbot_temp_path(),)
-        sanitized = [
-            item
-            for item in normalized
+        raw_args = normalize_and_dedupe_strings(
+            cls._collect_image_urls_from_args(image_urls_raw)
+        )
+        resolver = SendMessageToUserTool()
+        sanitized: list[str] = []
+        dropped_count = 0
+
+        for item in raw_args:
+            external_url = normalize_external_image_url(item, allow_data=False)
+            if external_url is not None:
+                sanitized.append(external_url)
+                continue
+            if (
+                item[:9]
+                .lower()
+                .startswith(("http://", "https://", "data:", "base64://"))
+            ):
+                dropped_count += 1
+                continue
+
+            candidate_path = item
+            try:
+                if is_file_uri(item):
+                    parsed = urlsplit(item)
+                    netloc = parsed.netloc
+                    is_windows_drive = (
+                        len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha()
+                    )
+                    if (
+                        netloc
+                        and netloc.lower() != "localhost"
+                        and not is_windows_drive
+                    ):
+                        logger.warning("Blocked remote file URI in handoff image_urls.")
+                        dropped_count += 1
+                        continue
+                    candidate_path = file_uri_to_path(item)
+
+                if candidate_path.startswith(("\\\\", "//")):
+                    logger.warning("Blocked UNC network path in handoff image_urls.")
+                    dropped_count += 1
+                    continue
+
+                if not is_supported_image_ref(
+                    candidate_path,
+                    allow_extensionless_existing_local_file=True,
+                    extensionless_local_roots=extensionless_local_roots,
+                ):
+                    dropped_count += 1
+                    continue
+
+                resolved_path, _ = await resolver._resolve_component_path(
+                    run_context,
+                    candidate_path,
+                    component_type="image",
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                logger.warning(
+                    "Blocked or unresolved local path in handoff image_urls (%s).",
+                    type(exc).__name__,
+                )
+                dropped_count += 1
+                continue
+            sanitized.append(resolved_path)
+
+        event_candidates = normalize_and_dedupe_strings(
+            await cls._collect_image_urls_from_message(run_context)
+        )
+        for item in event_candidates:
             if is_supported_image_ref(
                 item,
                 allow_extensionless_existing_local_file=True,
                 extensionless_local_roots=extensionless_local_roots,
-            )
-        ]
-        dropped_count = len(normalized) - len(sanitized)
+            ):
+                sanitized.append(item)
+            else:
+                dropped_count += 1
+
         if dropped_count > 0:
             logger.debug(
                 "Dropped %d invalid image_urls entries in handoff image inputs.",
                 dropped_count,
             )
-        return sanitized
+        return normalize_and_dedupe_strings(sanitized)
 
     @classmethod
     def _moderation_config(
@@ -345,6 +413,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
 
         if isinstance(tool, HandoffTool):
             is_bg = tool_args.pop("background_task", False)
+            tool_args.pop("image_urls_prepared", None)
             if is_bg:
                 async with aclosing(
                     cls._execute_handoff_background(tool, run_context, **tool_args)
@@ -724,11 +793,14 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         result_text = ""
         is_error = False
         tool_args = dict(tool_args)
-        tool_args["image_urls"] = await cls._collect_handoff_image_urls(
-            run_context,
-            tool_args.get("image_urls"),
-        )
+        tool_args.pop("image_urls_prepared", None)
+        raw_image_urls = tool_args.get("image_urls")
+        tool_args["image_urls"] = []
         try:
+            tool_args["image_urls"] = await cls._collect_handoff_image_urls(
+                run_context,
+                raw_image_urls,
+            )
             async for r in cls._execute_handoff(
                 tool,
                 run_context,

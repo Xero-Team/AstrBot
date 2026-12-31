@@ -633,6 +633,46 @@ async def test_send_message_missing_image_path_stops_before_send(tmp_path, monke
 
 
 @pytest.mark.asyncio
+async def test_send_message_none_runtime_enforces_local_permissions(
+    tmp_path, monkeypatch
+):
+    """Default runtime='none' denies host files outside allowed roots."""
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_temp_path",
+        lambda: str(temp_root),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_system_tmp_path",
+        lambda: str(tmp_path / "system-tmp"),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_workspaces_path",
+        lambda: str(tmp_path / "workspaces"),
+    )
+
+    tool = SendMessageToUserTool()
+    ctx = _make_context(role="admin", runtime="none")
+    allowed_dir = session_temp_roots(ctx.context.event.unified_msg_origin)[1]
+    allowed_dir.mkdir(parents=True)
+    allowed = allowed_dir / "allowed.png"
+    allowed.write_bytes(b"ok")
+    secret = tmp_path / "host-secret.png"
+    secret.write_bytes(b"secret")
+
+    resolved, downloaded = await tool._resolve_component_path(ctx, str(allowed))
+    assert resolved == str(allowed.resolve())
+    assert downloaded is False
+
+    with pytest.raises(PermissionError):
+        await tool._resolve_component_path(ctx, str(secret))
+
+    with pytest.raises(FileNotFoundError):
+        await tool._resolve_component_path(ctx, str(tmp_path / "missing.png"))
+
+
+@pytest.mark.asyncio
 async def test_non_admin_cannot_send_arbitrary_local_absolute_file(tmp_path):
     """Non-admin users cannot send host files outside the allowed local roots."""
     tool = SendMessageToUserTool()

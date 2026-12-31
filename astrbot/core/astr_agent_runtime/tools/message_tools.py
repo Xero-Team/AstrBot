@@ -17,7 +17,6 @@ from astrbot.core.astr_agent_runtime.computer.local_file_security import (
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.astr_agent_runtime.tools.computer_tools.fs import _remote_basename
 from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
-    is_local_runtime,
     resolve_local_permission_role,
     session_temp_roots,
     tool_image_cache_root,
@@ -201,18 +200,20 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                 reject_secret_path(local_candidate)
                 if _can_send_local_file(context, local_candidate):
                     return str(local_candidate), False
-                if is_local_runtime(context):
-                    allowed = ", ".join(
-                        str(root)
-                        for root in _file_send_allowed_roots(
-                            context.context.event.unified_msg_origin
-                        )
+                # This fork has no remote sandbox runtime, so every host path
+                # outside the allowed roots is denied here instead of falling
+                # through to a sandbox probe.
+                allowed = ", ".join(
+                    str(root)
+                    for root in _file_send_allowed_roots(
+                        context.context.event.unified_msg_origin
                     )
-                    raise PermissionError(
-                        "Local file send is restricted for this user. "
-                        f"Allowed directories: {allowed}. "
-                        f"Blocked path: {local_candidate}."
-                    )
+                )
+                raise PermissionError(
+                    "Local file send is restricted for this user. "
+                    f"Allowed directories: {allowed}. "
+                    f"Blocked path: {local_candidate}."
+                )
 
         raise FileNotFoundError(f"{component_type} path does not exist: {path}")
 

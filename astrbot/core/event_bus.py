@@ -21,6 +21,7 @@ from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.config import AstrBotConfig
 from astrbot.core.observability import get_observability
 from astrbot.core.pipeline.scheduler import PipelineScheduler, send_closing_frame
+from astrbot.core.pipeline.turn_router import is_passthrough_notice_event
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.error_redaction import redact_sensitive_text
 
@@ -196,7 +197,7 @@ class EventBus:
             return
         if event.message_obj.type != MessageType.GROUP_MESSAGE:
             return
-        if event.get_extra("onebot_post_type") in {"notice", "request"}:
+        if is_passthrough_notice_event(event):
             return
         sid = build_unique_session_id(event)
         if sid:

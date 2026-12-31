@@ -120,6 +120,24 @@ async def test_waking_stage_records_only_awakened_events():
 
 
 @pytest.mark.asyncio
+async def test_waking_stage_does_not_record_platform_notice_names():
+    """Notification events have no conversation display name to persist."""
+    store = MagicMock()
+    store.upsert_umo_sender = AsyncMock()
+    store.upsert_umo_auto_name = AsyncMock()
+    stage, _background_tasks = await make_stage(store)
+
+    event = make_group_event("group-1", "Engineering", "hello")
+    event._extras["platform_notice_event"] = True
+    await stage.process(event)
+
+    assert event.is_wake is True
+    assert stage._umo_auto_name_recorder._writer_task is None
+    store.upsert_umo_auto_name.assert_not_awaited()
+    store.upsert_umo_sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_waking_stage_records_plugin_handler_wake():
     """Record a name when a plugin handler wakes an otherwise ambient message."""
     store = MagicMock()

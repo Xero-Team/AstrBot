@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import inspect
 import json
 import re
 import time
@@ -14,13 +15,32 @@ from lark_oapi.api.im.v1 import (
     GetMessageRequest,
     GetMessageResourceRequest,
 )
-from lark_oapi.api.im.v1.processor import P2ImMessageReceiveV1Processor
+from lark_oapi.api.im.v1.processor import (
+    P2ImChatAccessEventBotP2pChatEnteredV1Processor,
+    P2ImChatDisbandedV1Processor,
+    P2ImChatMemberBotAddedV1Processor,
+    P2ImChatMemberBotDeletedV1Processor,
+    P2ImChatMemberUserAddedV1Processor,
+    P2ImChatMemberUserDeletedV1Processor,
+    P2ImChatMemberUserWithdrawnV1Processor,
+    P2ImChatUpdatedV1Processor,
+    P2ImMessageMessageReadV1Processor,
+    P2ImMessageReactionCreatedV1Processor,
+    P2ImMessageReactionDeletedV1Processor,
+    P2ImMessageRecalledV1Processor,
+    P2ImMessageReceiveV1Processor,
+)
+from lark_oapi.event.callback.model.p2_card_action_trigger import (
+    P2CardActionTriggerResponse,
+)
+from lark_oapi.event.callback.processor import P2CardActionTriggerProcessor
 
 import astrbot.core.message.components as Comp
 from astrbot import logger
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import (
     AstrBotMessage,
+    Group,
     MessageMember,
     MessageType,
     Platform,
@@ -38,7 +58,11 @@ from astrbot.core.utils.webhook_utils import log_webhook_info
 from ...register import register_platform_adapter
 from .bot_info import request_lark_bot_info
 from .lark_event import LarkMessageEvent
-from .lark_group_info import get_lark_group
+from .lark_group_info import (
+    get_lark_chat_data,
+    get_lark_group,
+    invalidate_lark_group_cache,
+)
 from .provisioning import provision_lark_registration
 from .server import LarkWebhookServer
 
@@ -48,10 +72,89 @@ USER_NAME_CACHE_TTL_SECONDS = 1800
 USER_NAME_FAILURE_CACHE_TTL_SECONDS = 60
 USER_NAME_CACHE_MAX_SIZE = 1000
 USER_NAME_LOOKUP_TIMEOUT_SECONDS = 5
+LARK_EVENT_CHAT_LOOKUP_TIMEOUT_SECONDS = 3
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _MAX_TEMP_STEM_LENGTH = 80
 _MAX_TEMP_SUFFIX_LENGTH = 16
+
+_UNSUPPORTED_MESSAGE_PLACEHOLDERS: dict[str, str] = {
+    "sticker": "[sticker]",
+    "interactive": "[interactive card]",
+    "share_chat": "[shared chat]",
+    "share_user": "[shared user]",
+    "system": "[system message]",
+    "merge_forward": "[merged forward]",
+}
+
+_P2P_CHAT_ENTERED_EVENT_TYPE = "im.chat.access_event.bot_p2p_chat_entered_v1"
+
+_GROUP_CACHE_INVALIDATING_EVENT_TYPES = frozenset(
+    {
+        "im.chat.member.user.added_v1",
+        "im.chat.member.user.deleted_v1",
+        "im.chat.member.user.withdrawn_v1",
+        "im.chat.member.bot.added_v1",
+        "im.chat.member.bot.deleted_v1",
+        "im.chat.updated_v1",
+        "im.chat.disbanded_v1",
+    }
+)
+
+_WEBHOOK_EVENT_PROCESSORS: dict[str, tuple[type[Any], str]] = {
+    "im.message.recalled_v1": (
+        P2ImMessageRecalledV1Processor,
+        "handle_recalled_event",
+    ),
+    "im.message.reaction.created_v1": (
+        P2ImMessageReactionCreatedV1Processor,
+        "handle_reaction_created_event",
+    ),
+    "im.message.reaction.deleted_v1": (
+        P2ImMessageReactionDeletedV1Processor,
+        "handle_reaction_deleted_event",
+    ),
+    "im.message.message_read_v1": (
+        P2ImMessageMessageReadV1Processor,
+        "handle_message_read_event",
+    ),
+    "im.chat.member.user.added_v1": (
+        P2ImChatMemberUserAddedV1Processor,
+        "handle_chat_member_user_added_event",
+    ),
+    "im.chat.member.user.deleted_v1": (
+        P2ImChatMemberUserDeletedV1Processor,
+        "handle_chat_member_user_deleted_event",
+    ),
+    "im.chat.member.user.withdrawn_v1": (
+        P2ImChatMemberUserWithdrawnV1Processor,
+        "handle_chat_member_user_withdrawn_event",
+    ),
+    "im.chat.member.bot.added_v1": (
+        P2ImChatMemberBotAddedV1Processor,
+        "handle_chat_member_bot_added_event",
+    ),
+    "im.chat.member.bot.deleted_v1": (
+        P2ImChatMemberBotDeletedV1Processor,
+        "handle_chat_member_bot_deleted_event",
+    ),
+    "im.chat.updated_v1": (
+        P2ImChatUpdatedV1Processor,
+        "handle_chat_updated_event",
+    ),
+    "im.chat.disbanded_v1": (
+        P2ImChatDisbandedV1Processor,
+        "handle_chat_disbanded_event",
+    ),
+    "im.chat.access_event.bot_p2p_chat_entered_v1": (
+        P2ImChatAccessEventBotP2pChatEnteredV1Processor,
+        "handle_p2p_chat_entered_event",
+    ),
+    "card.action.trigger": (
+        P2CardActionTriggerProcessor,
+        "handle_card_action_event",
+    ),
+}
 
 
 def _build_temp_file_name(
@@ -106,13 +209,8 @@ class LarkPlatformAdapter(Platform):
                 name="lark:message-event",
             )
 
-        self.event_handler = (
-            lark.EventDispatcherHandler.builder("", "")
-            .register_p2_im_message_receive_v1(do_v2_msg_event)
-            .build()
-        )
-
         self.do_v2_msg_event = do_v2_msg_event
+        self.event_handler = self._build_event_handler(do_v2_msg_event)
 
         self.client = lark.ws.Client(
             app_id=self.appid,
@@ -146,6 +244,491 @@ class LarkPlatformAdapter(Platform):
 
         self.event_id_timestamps: dict[str, float] = {}
         self._user_name_cache: dict[str, tuple[str, float]] = {}
+
+    def _build_event_handler(self, do_v2_msg_event) -> lark.EventDispatcherHandler:
+        """Build the socket-mode handler with every supported event subscription."""
+        builder = (
+            lark.EventDispatcherHandler.builder("", "")
+            .register_p2_im_message_receive_v1(do_v2_msg_event)
+            .register_p2_im_message_recalled_v1(
+                self._schedule_extended_handler(self.handle_recalled_event)
+            )
+            .register_p2_im_message_reaction_created_v1(
+                self._schedule_extended_handler(self.handle_reaction_created_event)
+            )
+            .register_p2_im_message_reaction_deleted_v1(
+                self._schedule_extended_handler(self.handle_reaction_deleted_event)
+            )
+            .register_p2_im_message_message_read_v1(
+                self._schedule_extended_handler(self.handle_message_read_event)
+            )
+            .register_p2_im_chat_member_user_added_v1(
+                self._schedule_extended_handler(
+                    self.handle_chat_member_user_added_event
+                )
+            )
+            .register_p2_im_chat_member_user_deleted_v1(
+                self._schedule_extended_handler(
+                    self.handle_chat_member_user_deleted_event
+                )
+            )
+            .register_p2_im_chat_member_user_withdrawn_v1(
+                self._schedule_extended_handler(
+                    self.handle_chat_member_user_withdrawn_event
+                )
+            )
+            .register_p2_im_chat_member_bot_added_v1(
+                self._schedule_extended_handler(self.handle_chat_member_bot_added_event)
+            )
+            .register_p2_im_chat_member_bot_deleted_v1(
+                self._schedule_extended_handler(
+                    self.handle_chat_member_bot_deleted_event
+                )
+            )
+            .register_p2_im_chat_updated_v1(
+                self._schedule_extended_handler(self.handle_chat_updated_event)
+            )
+            .register_p2_im_chat_disbanded_v1(
+                self._schedule_extended_handler(self.handle_chat_disbanded_event)
+            )
+            .register_p2_im_chat_access_event_bot_p2p_chat_entered_v1(
+                self._schedule_extended_handler(self.handle_p2p_chat_entered_event)
+            )
+            .register_p2_card_action_trigger(self.handle_card_action_event)
+        )
+        return builder.build()
+
+    def _schedule_extended_handler(self, handler):
+        """Adapt an async extended-event handler to the SDK's sync callback."""
+
+        def _callback(event: object) -> None:
+            create_tracked_task(
+                self._background_tasks,
+                handler(event),
+                name=f"lark:{handler.__name__}",
+            )
+
+        return _callback
+
+    @staticmethod
+    def _open_id_of(user_id: object | None) -> str:
+        if user_id is None:
+            return ""
+        return str(
+            getattr(user_id, "open_id", "") or getattr(user_id, "user_id", "") or ""
+        )
+
+    @staticmethod
+    def _event_chat_id(data: object) -> str:
+        return str(
+            getattr(data, "chat_id", "")
+            or getattr(getattr(data, "context", None), "open_chat_id", "")
+            or ""
+        )
+
+    async def _lookup_message_context(self, message_id: str) -> tuple[str, str]:
+        """Resolve a message's chat ID and open-id sender for an event payload."""
+        if not message_id or self.lark_api.im is None:
+            return "", ""
+        try:
+            request = (
+                GetMessageRequest.builder()
+                .message_id(message_id)
+                .user_id_type("open_id")
+                .build()
+            )
+            response = await asyncio.wait_for(
+                self.lark_api.im.v1.message.aget(request),
+                timeout=LARK_EVENT_CHAT_LOOKUP_TIMEOUT_SECONDS,
+            )
+            if response.success() and response.data and response.data.items:
+                message = response.data.items[0]
+                sender = getattr(message, "sender", None)
+                sender_open_id = ""
+                if str(getattr(sender, "id_type", "") or "") == "open_id":
+                    sender_open_id = str(getattr(sender, "id", "") or "")
+                return str(message.chat_id or ""), sender_open_id
+            logger.warning(
+                "[Lark] Failed to resolve message chat id=%s (%s): %s",
+                message_id,
+                getattr(response, "code", None),
+                getattr(response, "msg", None),
+            )
+        except Exception as exc:
+            logger.warning(
+                "[Lark] Failed to resolve message chat id=%s: %s",
+                message_id,
+                safe_error("", exc),
+            )
+        return "", ""
+
+    async def _lookup_message_chat_id(self, message_id: str) -> str:
+        """Resolve the chat ID for a message referenced by an event payload."""
+        chat_id, _ = await self._lookup_message_context(message_id)
+        return chat_id
+
+    async def _resolve_extended_chat(
+        self,
+        event_type: str,
+        *,
+        chat_id: str = "",
+        message_id: str = "",
+    ) -> tuple[str, MessageType | None]:
+        """Resolve the real chat mode and ID for a non-message event."""
+        resolved_chat_id = chat_id
+        if not resolved_chat_id and message_id:
+            resolved_chat_id = await self._lookup_message_chat_id(message_id)
+        if not resolved_chat_id:
+            logger.warning(
+                "[Lark] 无法解析事件会话，跳过入队 type=%s message=%s",
+                event_type,
+                message_id,
+            )
+            return "", None
+        if event_type == _P2P_CHAT_ENTERED_EVENT_TYPE:
+            return resolved_chat_id, MessageType.FRIEND_MESSAGE
+        chat_data = await get_lark_chat_data(self.lark_api, resolved_chat_id)
+        chat_mode = str(getattr(chat_data, "chat_mode", "") or "")
+        if not chat_mode:
+            chat_type = str(getattr(chat_data, "chat_type", "") or "")
+            if chat_type in {"private", "public"}:
+                chat_mode = "group"
+        if chat_mode == "p2p":
+            return resolved_chat_id, MessageType.FRIEND_MESSAGE
+        # Unknown chat modes are treated as groups rather than misrouting
+        # group events into the operator's direct chat.
+        return resolved_chat_id, MessageType.GROUP_MESSAGE
+
+    async def _commit_platform_event(
+        self,
+        event_type: str,
+        *,
+        chat_id: str = "",
+        message_id: str = "",
+        operator_id: str = "",
+        message_str: str,
+        raw_event: object = None,
+        extras: dict[str, Any] | None = None,
+        message_type: MessageType = MessageType.GROUP_MESSAGE,
+    ) -> None:
+        abm = AstrBotMessage()
+        abm.timestamp = int(time.time())
+        abm.self_id = self.bot_open_id or self.bot_name
+        # Keep the synthetic event identity separate from any native Lark
+        # message ID, which is only metadata for a notification event.
+        abm.message_id = uuid4().hex
+        abm.raw_message = raw_event
+        abm.sender = MessageMember(user_id=operator_id, nickname=operator_id or None)
+        abm.message = []
+        abm.message_str = message_str
+        if message_type == MessageType.GROUP_MESSAGE and chat_id:
+            abm.type = MessageType.GROUP_MESSAGE
+            abm.group_id = chat_id
+            abm.group = Group(group_id=chat_id)
+            abm.session_id = chat_id
+        else:
+            abm.type = MessageType.FRIEND_MESSAGE
+            abm.session_id = operator_id or chat_id
+            if operator_id and chat_id:
+                await self._remember_private_chat_route(operator_id, chat_id)
+
+        event = self.create_event(abm)
+        # Non-message subscriptions are delivered through the normal event
+        # pipeline, but must stay passthrough notifications: they wake plugin
+        # handlers without ever starting a command or LLM turn.
+        event.set_extra("platform_notice_event", True)
+        event.set_extra("lark_event_type", event_type)
+        event.set_extra("lark_proactive_reply", True)
+        if chat_id:
+            event.set_extra("lark_chat_id", chat_id)
+        if message_id:
+            event.set_extra("lark_message_id", message_id)
+        if operator_id:
+            event.set_extra("lark_operator_id", operator_id)
+        for key, value in (extras or {}).items():
+            event.set_extra(key, value)
+        self.commit_event(event)
+
+    @staticmethod
+    def _event_payload(event: object) -> object:
+        return getattr(event, "event", None)
+
+    def _invalidate_chat_cache(self, event_type: str, chat_id: str) -> None:
+        if event_type in _GROUP_CACHE_INVALIDATING_EVENT_TYPES and chat_id:
+            invalidate_lark_group_cache(self.lark_api, chat_id)
+
+    async def handle_recalled_event(self, event: object) -> None:
+        data = self._event_payload(event)
+        if data is None:
+            return
+        chat_id = self._event_chat_id(data)
+        message_id = str(getattr(data, "message_id", "") or "")
+        resolved_chat_id, message_type = await self._resolve_extended_chat(
+            "im.message.recalled_v1",
+            chat_id=chat_id,
+            message_id=message_id,
+        )
+        if message_type is None:
+            return
+        operator_id = ""
+        if message_type == MessageType.FRIEND_MESSAGE:
+            _, operator_id = await self._lookup_message_context(message_id)
+        logger.info(
+            "[Lark] 消息撤回 id=%s chat=%s",
+            message_id,
+            resolved_chat_id,
+        )
+        await self._commit_platform_event(
+            "im.message.recalled_v1",
+            chat_id=resolved_chat_id,
+            message_id=message_id,
+            operator_id=operator_id,
+            message_str="[recalled]",
+            raw_event=event,
+            message_type=message_type,
+            extras={
+                "lark_recalled_message_id": message_id,
+                "lark_recall_time": getattr(data, "recall_time", None),
+                "lark_recall_type": getattr(data, "recall_type", None),
+            },
+        )
+
+    async def _handle_reaction_event(
+        self, event_type: str, event: object, verb: str
+    ) -> None:
+        data = self._event_payload(event)
+        if data is None:
+            return
+        reaction = getattr(data, "reaction_type", None)
+        emoji_type = str(getattr(reaction, "emoji_type", "") or "")
+        operator_id = self._open_id_of(getattr(data, "user_id", None))
+        message_id = str(getattr(data, "message_id", "") or "")
+        resolved_chat_id, message_type = await self._resolve_extended_chat(
+            event_type,
+            chat_id=self._event_chat_id(data),
+            message_id=message_id,
+        )
+        if message_type is None:
+            return
+        await self._commit_platform_event(
+            event_type,
+            chat_id=resolved_chat_id,
+            message_id=message_id,
+            operator_id=operator_id,
+            message_str=f"[reaction {verb}] {emoji_type}".strip(),
+            raw_event=event,
+            message_type=message_type,
+            extras={
+                "lark_reaction_type": emoji_type,
+                "lark_reaction_operator_type": getattr(data, "operator_type", None),
+                "lark_reaction_message_id": message_id,
+            },
+        )
+
+    async def handle_reaction_created_event(self, event: object) -> None:
+        await self._handle_reaction_event(
+            "im.message.reaction.created_v1", event, "created"
+        )
+
+    async def handle_reaction_deleted_event(self, event: object) -> None:
+        await self._handle_reaction_event(
+            "im.message.reaction.deleted_v1", event, "deleted"
+        )
+
+    async def handle_message_read_event(self, event: object) -> None:
+        data = self._event_payload(event)
+        if data is None:
+            return
+        reader = getattr(data, "reader", None)
+        operator_id = self._open_id_of(getattr(reader, "reader_id", None)) or str(
+            getattr(reader, "user_id", "") or ""
+        )
+        message_id_list = list(getattr(data, "message_id_list", None) or [])
+        message_id = message_id_list[0] if message_id_list else ""
+        resolved_chat_id, message_type = await self._resolve_extended_chat(
+            "im.message.message_read_v1",
+            chat_id=self._event_chat_id(data),
+            message_id=message_id,
+        )
+        if message_type is None:
+            return
+        await self._commit_platform_event(
+            "im.message.message_read_v1",
+            chat_id=resolved_chat_id,
+            message_id=message_id,
+            operator_id=operator_id,
+            message_str="[message read]",
+            raw_event=event,
+            message_type=message_type,
+            extras={"lark_read_message_ids": message_id_list},
+        )
+
+    async def _handle_chat_member_event(
+        self, event_type: str, event: object, label: str
+    ) -> None:
+        data = self._event_payload(event)
+        if data is None:
+            return
+        chat_id = self._event_chat_id(data)
+        operator_id = self._open_id_of(getattr(data, "operator_id", None))
+        self._invalidate_chat_cache(event_type, chat_id)
+        resolved_chat_id, message_type = await self._resolve_extended_chat(
+            event_type,
+            chat_id=chat_id,
+        )
+        if message_type is None:
+            return
+        await self._commit_platform_event(
+            event_type,
+            chat_id=resolved_chat_id,
+            operator_id=operator_id,
+            message_str=f"[{label}]",
+            raw_event=event,
+            message_type=message_type,
+        )
+
+    async def handle_chat_member_user_added_event(self, event: object) -> None:
+        await self._handle_chat_member_event(
+            "im.chat.member.user.added_v1", event, "chat member added"
+        )
+
+    async def handle_chat_member_user_deleted_event(self, event: object) -> None:
+        await self._handle_chat_member_event(
+            "im.chat.member.user.deleted_v1", event, "chat member deleted"
+        )
+
+    async def handle_chat_member_user_withdrawn_event(self, event: object) -> None:
+        await self._handle_chat_member_event(
+            "im.chat.member.user.withdrawn_v1", event, "chat member withdrawn"
+        )
+
+    async def handle_chat_member_bot_added_event(self, event: object) -> None:
+        await self._handle_chat_member_event(
+            "im.chat.member.bot.added_v1", event, "chat bot added"
+        )
+
+    async def handle_chat_member_bot_deleted_event(self, event: object) -> None:
+        await self._handle_chat_member_event(
+            "im.chat.member.bot.deleted_v1", event, "chat bot deleted"
+        )
+
+    async def handle_chat_updated_event(self, event: object) -> None:
+        data = self._event_payload(event)
+        if data is None:
+            return
+        chat_id = self._event_chat_id(data)
+        operator_id = self._open_id_of(getattr(data, "operator_id", None))
+        self._invalidate_chat_cache("im.chat.updated_v1", chat_id)
+        resolved_chat_id, message_type = await self._resolve_extended_chat(
+            "im.chat.updated_v1",
+            chat_id=chat_id,
+        )
+        if message_type is None:
+            return
+        await self._commit_platform_event(
+            "im.chat.updated_v1",
+            chat_id=resolved_chat_id,
+            operator_id=operator_id,
+            message_str="[chat updated]",
+            raw_event=event,
+            message_type=message_type,
+        )
+
+    async def handle_chat_disbanded_event(self, event: object) -> None:
+        data = self._event_payload(event)
+        if data is None:
+            return
+        chat_id = self._event_chat_id(data)
+        operator_id = self._open_id_of(getattr(data, "operator_id", None))
+        self._invalidate_chat_cache("im.chat.disbanded_v1", chat_id)
+        resolved_chat_id, message_type = await self._resolve_extended_chat(
+            "im.chat.disbanded_v1",
+            chat_id=chat_id,
+        )
+        if message_type is None:
+            return
+        await self._commit_platform_event(
+            "im.chat.disbanded_v1",
+            chat_id=resolved_chat_id,
+            operator_id=operator_id,
+            message_str="[chat disbanded]",
+            raw_event=event,
+            message_type=message_type,
+        )
+
+    async def handle_p2p_chat_entered_event(self, event: object) -> None:
+        data = self._event_payload(event)
+        if data is None:
+            return
+        chat_id = self._event_chat_id(data)
+        operator_id = self._open_id_of(getattr(data, "operator_id", None))
+        resolved_chat_id, message_type = await self._resolve_extended_chat(
+            _P2P_CHAT_ENTERED_EVENT_TYPE,
+            chat_id=chat_id,
+            message_id=str(getattr(data, "last_message_id", "") or ""),
+        )
+        if message_type is None:
+            return
+        await self._commit_platform_event(
+            _P2P_CHAT_ENTERED_EVENT_TYPE,
+            chat_id=resolved_chat_id,
+            message_id=str(getattr(data, "last_message_id", "") or ""),
+            operator_id=operator_id,
+            message_str="[p2p chat entered]",
+            raw_event=event,
+            message_type=message_type,
+        )
+
+    async def _commit_card_action_event(self, event: object, data: object) -> None:
+        action = getattr(data, "action", None)
+        operator = getattr(data, "operator", None)
+        context = getattr(data, "context", None)
+        operator_id = str(getattr(operator, "open_id", "") or "")
+        chat_id = str(getattr(context, "open_chat_id", "") or "")
+        message_id = str(getattr(context, "open_message_id", "") or "")
+        resolved_chat_id, message_type = await self._resolve_extended_chat(
+            "card.action.trigger",
+            chat_id=chat_id,
+            message_id=message_id,
+        )
+        if message_type is None:
+            return
+        action_payload = {
+            "value": getattr(action, "value", None),
+            "tag": getattr(action, "tag", None),
+            "name": getattr(action, "name", None),
+            "option": getattr(action, "option", None),
+            "form_value": getattr(action, "form_value", None),
+            "input_value": getattr(action, "input_value", None),
+            "options": getattr(action, "options", None),
+            "checked": getattr(action, "checked", None),
+        }
+        await self._commit_platform_event(
+            "card.action.trigger",
+            chat_id=resolved_chat_id,
+            message_id=message_id,
+            operator_id=operator_id,
+            message_str="[card action]",
+            raw_event=event,
+            message_type=message_type,
+            extras={
+                "lark_card_action": action_payload,
+                "lark_card_action_token": getattr(data, "token", None),
+                "lark_card_action_host": getattr(data, "host", None),
+                "lark_card_action_delivery_type": getattr(data, "delivery_type", None),
+            },
+        )
+
+    def handle_card_action_event(self, event: object) -> P2CardActionTriggerResponse:
+        data = self._event_payload(event)
+        if data is None:
+            return P2CardActionTriggerResponse()
+        create_tracked_task(
+            self._background_tasks,
+            self._commit_card_action_event(event, data),
+            name="lark:card-action",
+        )
+        return P2CardActionTriggerResponse()
 
     async def _download_message_resource(
         self,
@@ -261,7 +844,10 @@ class LarkPlatformAdapter(Platform):
         title = content.get("title", "")
         if title:
             result.append({"tag": "text", "text": title})
-        for index, item in enumerate(content.get("content", [])):
+        paragraphs = content.get("content_v2")
+        if not isinstance(paragraphs, list) or not paragraphs:
+            paragraphs = content.get("content", [])
+        for index, item in enumerate(paragraphs):
             # Empty paragraphs still contribute a line break.
             if index > 0 or title:
                 result.append({"tag": "text", "text": "\n"})
@@ -354,6 +940,26 @@ class LarkPlatformAdapter(Platform):
                 href = str(comp.get("href", "")).strip()
                 if text:
                     components.append(Comp.Plain(f"{text}({href})" if href else text))
+                continue
+            if tag == "code_block":
+                code_text = str(comp.get("text", ""))
+                if code_text:
+                    language = str(comp.get("language", "")).strip()
+                    components.append(Comp.Plain(f"```{language}\n{code_text}\n```"))
+                continue
+            if tag == "emotion":
+                emoji_type = str(comp.get("emoji_type", "")).strip()
+                components.append(
+                    Comp.Plain(f"[{emoji_type}]" if emoji_type else "[emotion]")
+                )
+                continue
+            if tag == "hr":
+                components.append(Comp.Plain("---"))
+                continue
+            if tag == "md":
+                markdown_text = str(comp.get("text", ""))
+                if markdown_text:
+                    components.append(Comp.Plain(markdown_text))
                 continue
             if tag == "img":
                 image_key = str(comp.get("image_key", "")).strip()
@@ -560,6 +1166,20 @@ class LarkPlatformAdapter(Platform):
                 tracked_paths=tracked_paths,
             )
 
+        placeholder = _UNSUPPORTED_MESSAGE_PLACEHOLDERS.get(message_type)
+        if placeholder:
+            logger.warning(
+                "[Lark] 消息类型 %s 暂不支持完整解析，降级为占位 id=%s",
+                message_type,
+                message_id,
+            )
+            return [Comp.Plain(placeholder)]
+
+        logger.warning(
+            "[Lark] 未知消息类型，已跳过 id=%s type=%s",
+            message_id,
+            message_type,
+        )
         return []
 
     async def _build_reply_from_parent_id(
@@ -748,7 +1368,9 @@ class LarkPlatformAdapter(Platform):
             if "%" in receive_id:
                 receive_id = receive_id.split("%")[1]
         else:
-            id_type = "open_id"
+            # P2P notification sessions can fall back to a chat ID when the
+            # original sender cannot be resolved; route those by chat ID.
+            id_type = "chat_id" if receive_id.startswith("oc_") else "open_id"
 
         async with self._send_locks.acquire_lock(f"{id_type}:{receive_id}"):
             fallback_chat_id = None
@@ -812,6 +1434,9 @@ class LarkPlatformAdapter(Platform):
 
         at_list = {}
         quoted_post_id = None
+        thread_id = getattr(message, "thread_id", None) or None
+        root_id = getattr(message, "root_id", None) or None
+        parent_id = getattr(message, "parent_id", None) or None
         if message.parent_id:
             quoted_reply = await self._build_reply_from_parent_id(
                 message.parent_id,
@@ -886,6 +1511,14 @@ class LarkPlatformAdapter(Platform):
             logger.error("[Lark] 消息缺少 message_id")
             return
 
+        if not parsed_components:
+            logger.warning(
+                "[Lark] 消息内容为空或无法解析，跳过入队 id=%s type=%s",
+                message.message_id,
+                message.message_type,
+            )
+            return
+
         if (
             event.event.sender is None
             or event.event.sender.sender_id is None
@@ -894,9 +1527,26 @@ class LarkPlatformAdapter(Platform):
             logger.error("[Lark] 消息发送者信息不完整")
             return
 
+        sender_open_id = event.event.sender.sender_id.open_id
+        sender_type = getattr(event.event.sender, "sender_type", "user") or "user"
+        if sender_type != "user":
+            logger.warning(
+                "[Lark] 跳过非用户发送者消息 id=%s sender_type=%s sender=%s",
+                message.message_id,
+                sender_type,
+                sender_open_id,
+            )
+            return
+        if self.bot_open_id and sender_open_id == self.bot_open_id:
+            logger.warning(
+                "[Lark] 跳过机器人自身发送的消息 id=%s sender=%s",
+                message.message_id,
+                sender_open_id,
+            )
+            return
+
         abm.message_id = message.message_id
         abm.raw_message = message
-        sender_open_id = event.event.sender.sender_id.open_id
         sender_name = await self._resolve_sender_name(
             event.event.sender, sender_open_id
         )
@@ -909,6 +1559,9 @@ class LarkPlatformAdapter(Platform):
             if message.chat_type == "p2p" and message.chat_id:
                 await self._remember_private_chat_route(sender_open_id, message.chat_id)
 
+        setattr(abm, "lark_thread_id", thread_id)
+        setattr(abm, "lark_root_id", root_id)
+        setattr(abm, "lark_parent_id", parent_id)
         await self.handle_msg(abm, quoted_post_id=quoted_post_id)
 
     async def _resolve_sender_name(self, sender: object, sender_open_id: str) -> str:
@@ -1011,6 +1664,16 @@ class LarkPlatformAdapter(Platform):
         event = self.create_event(abm)
         if quoted_post_id is not None:
             event.set_extra("lark_quoted_post_id", quoted_post_id)
+        thread_id = getattr(abm, "lark_thread_id", None)
+        root_id = getattr(abm, "lark_root_id", None)
+        parent_id = getattr(abm, "lark_parent_id", None)
+        if thread_id:
+            event.set_extra("lark_thread_id", thread_id)
+            event.set_extra("lark_is_topic_reply", True)
+        if root_id:
+            event.set_extra("lark_root_id", root_id)
+        if parent_id:
+            event.set_extra("lark_parent_id", parent_id)
         self.commit_event(event)
 
     async def handle_webhook_event(self, event_data: dict) -> None:
@@ -1030,8 +1693,18 @@ class LarkPlatformAdapter(Platform):
                 processor = P2ImMessageReceiveV1Processor(self.do_v2_msg_event)
                 data = (processor.type())(event_data)
                 processor.do(data)
-            else:
+                return
+            webhook_processor = _WEBHOOK_EVENT_PROCESSORS.get(event_type)
+            if webhook_processor is None:
                 logger.debug(f"[Lark Webhook] 未处理的事件类型: {event_type}")
+                return
+            processor_cls, handler_name = webhook_processor
+            handler = getattr(self, handler_name)
+            processor = processor_cls(None)
+            data = (processor.type())(event_data)
+            result = handler(data)
+            if inspect.isawaitable(result):
+                await result
         except Exception as e:
             logger.error(f"[Lark Webhook] 处理事件失败: {e}", exc_info=True)
 
@@ -1054,7 +1727,10 @@ class LarkPlatformAdapter(Platform):
             else:
                 logger.warning("[Lark] Webhook 模式已启用，但未配置 webhook_uuid")
         else:
-            # 长连接模式
+            # 长连接模式。lark-oapi 1.10.0 的公开入口只有阻塞式 start()，
+            # 它内部通过模块级事件循环调用 _connect()/_disconnect()，无法与
+            # AstrBot 的事件循环和可取消关闭流程共存；这里直接调用私有方法
+            # 并用 tests/unit/platform/test_lark_adapter.py 的契约测试锁定。
             await self.client._connect()
 
     async def webhook_callback(self, request: Any) -> Any:
@@ -1080,6 +1756,7 @@ class LarkPlatformAdapter(Platform):
         if shutdown_event is not None:
             shutdown_event.set()
         if self.connection_mode == "socket":
+            # 私有生命周期接口的约束与原因见 run() 中长连接分支的注释。
             await self.client._disconnect()
         elif self.webhook_server is not None:
             callback_tasks = list(self.webhook_server._callback_tasks)

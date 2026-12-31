@@ -25,6 +25,7 @@ from .star_handler import (
     register_on_waiting_llm_request,
     register_permission,
     register_platform_adapter_type,
+    register_platform_notice,
     register_regex,
     register_telegram_callback,
 )
@@ -53,6 +54,7 @@ __all__ = [
     "register_on_waiting_llm_request",
     "register_permission",
     "register_platform_adapter_type",
+    "register_platform_notice",
     "register_regex",
     "register_callback",
     "register_telegram_callback",

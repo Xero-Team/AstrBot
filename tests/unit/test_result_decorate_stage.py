@@ -302,6 +302,26 @@ async def test_result_decorate_adds_mention_then_quote():
 
 
 @pytest.mark.asyncio
+async def test_result_decorate_skips_mention_and_quote_for_platform_notice_event():
+    stage = _make_stage(use_file_service=False, callback_api_base="")
+    stage.ctx.astrbot_config["t2i"] = {"enable": False}
+    stage.reply_with_mention = True
+    stage.reply_with_quote = True
+    result = MessageEventResult(chain=[Plain("hello")])
+    event = _make_event(
+        result,
+        get_extra=lambda key, default=None: (
+            True if key == "platform_notice_event" else default
+        ),
+    )
+
+    await _consume(stage, event)
+
+    assert [type(component) for component in result.chain] == [Plain]
+    assert result.chain[0].text == "hello"
+
+
+@pytest.mark.asyncio
 async def test_result_decorate_regex_with_capture_groups_uses_string_parts():
     stage = _make_stage(use_file_service=False, callback_api_base="")
     stage.enable_segmented_reply = True

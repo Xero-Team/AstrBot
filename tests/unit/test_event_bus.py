@@ -443,6 +443,20 @@ class TestSessionIsolation:
 
         assert event.session_id == "group"
 
+    def test_platform_notice_event_keeps_group_session(self):
+        event = _FakeSessionEvent(
+            "lark",
+            MessageType.GROUP_MESSAGE,
+            group_id="group",
+            extras={"platform_notice_event": True},
+        )
+
+        EventBus._apply_session_isolation(
+            event, {"platform_settings": {"unique_session": True}}
+        )
+
+        assert event.session_id == "group"
+
     def test_build_unique_session_id_unknown_platform(self):
         event = _FakeSessionEvent("telegram", MessageType.GROUP_MESSAGE)
         assert build_unique_session_id(event) is None

@@ -20,10 +20,15 @@ class FakeEvent:
         self,
         session_id: str = session_id,
         unified_msg_origin: str = unified_msg_origin,
+        extras: dict | None = None,
     ) -> None:
         self.session_id = session_id
         self.unified_msg_origin = unified_msg_origin
         self.stopped = False
+        self._extras = extras or {}
+
+    def get_extra(self, key: str, default=None):
+        return self._extras.get(key, default)
 
     def stop_event(self) -> None:
         """Stop event propagation for discard-strategy compatibility."""
@@ -60,6 +65,24 @@ async def test_different_platforms_do_not_share_rate_limit_state():
     first_lock = limiter._lock_for(first_event.unified_msg_origin)
     second_lock = limiter._lock_for(second_event.unified_msg_origin)
     assert first_lock is not second_lock
+
+
+@pytest.mark.asyncio
+async def test_passthrough_notice_events_bypass_rate_limit():
+    limiter = rate_limit_stage.RateLimitStage()
+    limiter.rate_limit_count = 1
+    limiter.rate_limit_time = timedelta(seconds=60)
+    limiter.rl_strategy = "discard"
+
+    for _ in range(3):
+        notice = FakeEvent(extras={"platform_notice_event": True})
+        await limiter.process(notice)
+        assert not notice.stopped
+
+    real_event = FakeEvent()
+    await limiter.process(real_event)
+    assert not real_event.stopped
+    assert set(limiter.event_timestamps) == {real_event.unified_msg_origin}
 
 
 @pytest.mark.asyncio

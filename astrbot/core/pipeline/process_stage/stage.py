@@ -8,6 +8,7 @@ from astrbot.core.utils.active_event_registry import ActiveEventControl
 
 from ..context import PipelineContext
 from ..stage import Stage
+from ..turn_router import is_passthrough_notice_event
 from .method.agent_request import AgentRequestSubStage
 from .method.star_request import StarRequestSubStage
 
@@ -85,7 +86,11 @@ class ProcessStage(Stage):
         # Dispatch after access/safety checks and preprocessing, before plugins.
         execution_context = getattr(self.ctx, "execution_context", None)
         registry = getattr(execution_context, "session_waiter_registry", None)
-        if registry is not None and await registry.dispatch(event):
+        if (
+            registry is not None
+            and not is_passthrough_notice_event(event)
+            and await registry.dispatch(event)
+        ):
             event.stop_event()
             return
 

@@ -23,6 +23,7 @@ from ..filter.platform_adapter_type import (
     PlatformAdapterType,
     PlatformAdapterTypeFilter,
 )
+from ..filter.platform_notice import PlatformNoticeFilter
 from ..filter.regex import RegexFilter
 from ..filter.telegram_callback import TelegramCallbackFilter
 from ..star_handler import EventType, HandlerDeclaration
@@ -325,6 +326,26 @@ def register_callback(value: str | None = None, **kwargs):
             **kwargs,
         )
         handler_md.event_filters.append(CallbackFilter(value))
+        return awaitable
+
+    return decorator
+
+
+def register_platform_notice(event_type: str | None = None, **kwargs):
+    """Register a handler for a platform notification event.
+
+    Args:
+        event_type: Optional platform event type, such as
+            ``im.message.recalled_v1``. ``None`` matches every notification.
+    """
+
+    def decorator(awaitable):
+        handler_md = get_handler_declaration(
+            awaitable,
+            EventType.AdapterMessageEvent,
+            **kwargs,
+        )
+        handler_md.event_filters.append(PlatformNoticeFilter(event_type))
         return awaitable
 
     return decorator

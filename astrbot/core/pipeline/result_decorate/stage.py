@@ -529,8 +529,10 @@ class ResultDecorateStage(Stage):
     def _apply_mention_and_quote(self, event, result) -> None:
         if not all(isinstance(item, (Plain, Image)) for item in result.chain):
             return
+        is_notice = bool(event.get_extra("platform_notice_event"))
         if (
             self.reply_with_mention
+            and not is_notice
             and event.get_message_type() != MessageType.FRIEND_MESSAGE
         ):
             result.chain.insert(
@@ -538,5 +540,5 @@ class ResultDecorateStage(Stage):
             )
             if len(result.chain) > 1 and isinstance(result.chain[1], Plain):
                 result.chain[1].text = "\n" + result.chain[1].text
-        if self.reply_with_quote:
+        if self.reply_with_quote and not is_notice:
             result.chain.insert(0, Reply(id=event.message_obj.message_id))

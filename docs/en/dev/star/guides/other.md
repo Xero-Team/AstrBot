@@ -72,6 +72,23 @@ only handlers carrying `CallbackFilter`, and sets `wake_reasons` to include
 `callback`. Telegram's `@filter.telegram_callback` is equivalent to
 `@filter.callback` restricted to the `telegram` platform.
 
+## Platform notification events
+
+Platform notification events (for example Lark message recall, reactions,
+read receipts, chat membership changes, and card callbacks) are passthrough
+events: they never run commands or LLM turns and are not persisted to group
+message history. Ordinary message handlers do not receive them; plugins must
+opt in explicitly:
+
+```python
+@filter.platform_notice("im.message.recalled_v1")
+async def on_recalled(self, event: AstrMessageEvent):
+    ...
+```
+
+Omitting the argument matches every platform notification event. Read the
+platform event type with `event.get_extra("lark_event_type")`.
+
 ## Call QQ protocol APIs
 
 Do not depend on `event.bot`, `event.client`, or a platform SDK client from plugin code.

@@ -10,7 +10,20 @@
 | 视频     | 是           | 是           | 发送前转换为 MP4。                    |
 | 文件     | 是           | 是           |                                       |
 
-引用消息会解析其中的文本、图片、视频和文件。
+富文本（`post`）消息会解析文本、链接、@ 提及、图片、媒体，以及 `code_block`
+（转为围栏代码）、`emotion`（转为 `[emoji_type]`）、`hr`（转为 `---`）和 `md`
+标签。暂不完整支持的消息类型（`sticker`、`interactive`、`share_chat`、
+`share_user`、`system`、`merge_forward`）会降级为 `[sticker]`、`[merged forward]`
+等可读占位。完全未知的消息类型会记录 warning 并跳过，不会作为空事件进入
+pipeline。
+
+引用消息会解析其中的文本、图片、视频和文件。出站引用同时支持
+`platform_settings.reply_with_quote` 以及携带 `Reply` 消息段的跨会话/主动消息；
+主动消息的引用目标会先校验是否属于目标会话，不属于时忽略引用并照常发送到目标会话。
+入站消息属于飞书话题（thread）时，回复会留在该话题内并指向话题根消息。
+
+飞书限制图片不超过 10 MB，文件、音频和视频不超过 30 MB。适配器会在上传前检查
+大小，超限时发送 `[image too large (max 10 MB)]` 等可见提示，而不是静默丢弃附件。
 
 飞书权限决定哪些群消息会送达 AstrBot；内置 AI 是否回复仍由当前配置档的
 `llm_access.group`、`llm_access.reply_to_bot` 和前缀设置控制。@ 提及不是独立的
@@ -19,6 +32,15 @@
 主动消息推送：支持。
 
 流式输出：支持。需要在飞书开发者后台为应用开通 `创建与更新卡片(cardkit:card:write)` 权限。
+流式最终刷新失败时，AstrBot 会把未上屏文本作为普通消息补发，卡片关闭重试也有上限。
+
+事件订阅：除 `im.message.receive_v1` 外，适配器还会处理消息撤回、表情回应新增/删除、
+消息已读、群成员（用户/机器人）加入/退出/移除、群信息变更/群解散、机器人进入私聊，
+以及 `card.action.trigger` 卡片回调。这些通知事件会带上 `lark_event_type` 等 extra
+作为 passthrough 事件进入 AstrBot pipeline，但不会触发指令或 LLM，也不会写入群消息
+历史；群与成员事件还会使缓存的群信息失效。插件必须使用
+`@filter.platform_notice()` 或 `@filter.platform_notice("im.message.recalled_v1")`
+显式订阅通知事件，普通消息处理器（包括 `EventMessageType.ALL`）不会收到这些事件。
 
 飞书客户端版本需 >= 7.20。低版本客户端将只显示标题和升级提示。
 
@@ -105,7 +127,9 @@
 
 ### 设置事件
 
-上一步事件配置完成后，点击添加事件，消息与群组，下拉找到 `接收消息`，添加。
+上一步事件配置完成后，点击添加事件，消息与群组，下拉找到 `接收消息`（`im.message.receive_v1`），添加。
+
+如果要接收消息撤回、表情回应、已读回执、群成员或群信息变更等通知，还需要在事件列表中添加 `im.message.recalled_v1`、`im.message.reaction.created_v1`、`im.message.reaction.deleted_v1`、`im.message.message_read_v1`、`im.chat.member.user.added_v1`、`im.chat.member.user.deleted_v1`、`im.chat.member.user.withdrawn_v1`、`im.chat.member.bot.added_v1`、`im.chat.member.bot.deleted_v1`、`im.chat.updated_v1`、`im.chat.disbanded_v1` 和 `im.chat.access_event.bot_p2p_chat_entered_v1`。卡片回调 `card.action.trigger` 在回调配置中启用。使用这些事件时，请确认已开通 `im:message:readonly`、`im:message.reactions:read` 和 `im:chat:readonly` 权限；插件需通过 `@filter.platform_notice(...)` 显式订阅，普通消息处理器不会收到通知事件。
 
 ![添加事件](https://files.astrbot.app/docs/source/images/lark/image-7.png)
 

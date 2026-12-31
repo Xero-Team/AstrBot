@@ -4,6 +4,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
 from ..context import PipelineContext
 from ..stage import Stage
+from ..turn_router import is_passthrough_notice_event
 
 
 class TurnCoalesceStage(Stage):
@@ -27,14 +28,19 @@ class TurnCoalesceStage(Stage):
         if manager is None:
             return
 
-        if event.get_extra("onebot_post_type") in {"notice", "request"}:
+        if is_passthrough_notice_event(event):
             if hasattr(manager, "set_max_typing_wait"):
                 manager.set_max_typing_wait(self.max_typing_wait)
-            message_id = (
-                event.get_extra("napcat_message_id")
-                or getattr(event.message_obj, "message_id", "")
-                or ""
-            )
+            if event.get_extra("lark_event_type") == "im.message.recalled_v1":
+                message_id = event.get_extra("lark_recalled_message_id") or ""
+            elif event.get_extra("onebot_post_type") in {"notice", "request"}:
+                message_id = (
+                    event.get_extra("napcat_message_id")
+                    or getattr(event.message_obj, "message_id", "")
+                    or ""
+                )
+            else:
+                message_id = ""
             if message_id:
                 manager.recall(str(message_id))
             return

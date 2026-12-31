@@ -2370,6 +2370,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     if not inline_result:
                         empty_result_error = empty_result_error or is_error
                     else:
+                        # Text from a later chunk wins over an earlier empty one.
+                        empty_result_error = None
                         if is_error:
                             inline_result = f"error: {inline_result}"
                         result_parts.append(inline_result)

@@ -107,8 +107,10 @@ This stage has no Dashboard management surface. Create, list, and stop watches, 
 - `/conversation rename <new-title>`: Rename the current conversation; spaces are accepted.
 - `/conversation delete`: Delete the current conversation.
 - `/conversation create-for <session-id>`: Create a conversation for another group session; requires `session.assign` and `session.manage`.
+- `/conversation compact`: Summarize the current conversation with the compression model and retain the pre-compression history as a viewable snapshot. Only available under the local Agent Runner; a failed summary or a concurrent history change keeps the original history. Requires `session.manage`.
+- `/conversation snapshot [--index N|-i N] [--page N|-p N]`: Show a retained pre-compression snapshot for the current conversation, defaulting to the newest one and six entries per page; up to the five newest snapshots are kept per conversation. Requires `session.read`.
 
-`reset`, `delete`, `create`, `switch`, and `rename` always declare `session.manage`. A private-chat peer is the current-session owner, so `/conversation reset` and other `session.manage` builtins work in that DM. Groups still need `session_admin` or above. Dashboard command permissions take precedence over defaults.
+`reset`, `delete`, `create`, `switch`, `rename`, and `compact` always declare `session.manage`. A private-chat peer is the current-session owner, so `/conversation reset` and other `session.manage` builtins work in that DM. Groups still need `session_admin` or above. Dashboard command permissions take precedence over defaults.
 
 ### Running Tasks
 

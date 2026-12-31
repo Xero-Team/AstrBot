@@ -744,6 +744,9 @@ class CronJobManager:
                 event=cron_event,
                 req=req,
                 summary_note=summary_note,
+                assistant_history_committer=getattr(
+                    self.ctx, "assistant_history_committer", None
+                ),
             )
             if not llm_resp:
                 logger.warning("Cron job agent got no response")

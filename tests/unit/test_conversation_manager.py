@@ -323,3 +323,45 @@ async def test_conversation_history_keeps_unicode_unencoded(temp_db, tmp_path):
         assert legacy.history == json.dumps(content, ensure_ascii=False)
     finally:
         await preferences.terminate()
+
+
+@pytest.mark.asyncio
+async def test_history_lock_serializes_history_writes_and_releases_idle_entries(
+    temp_db, tmp_path
+):
+    import asyncio
+
+    await temp_db.initialize()
+    preferences = SharedPreferences(temp_db, tmp_path / "preferences.json")
+    await preferences.initialize()
+    manager = ConversationManager(temp_db, preferences)
+    try:
+        umo = "webchat:FriendMessage:alice"
+        cid = await manager.new_conversation(umo, title="Alice")
+        await manager.update_conversation(
+            umo, cid, history=[{"role": "user", "content": "first"}]
+        )
+        lock = manager.history_lock(cid)
+        started = asyncio.Event()
+
+        async def write_second() -> None:
+            started.set()
+            await manager.update_conversation(
+                umo, cid, history=[{"role": "user", "content": "second"}]
+            )
+
+        async with lock:
+            task = asyncio.create_task(write_second())
+            await started.wait()
+            await asyncio.sleep(0.01)
+            assert not task.done()
+        await task
+        updated = await manager.get_conversation(umo, cid)
+        assert updated is not None
+        assert load_sanitized_history(updated.history)[0]["content"] == "second"
+
+        del lock
+        await asyncio.sleep(0)
+        assert cid not in manager._conversation_locks
+    finally:
+        await preferences.terminate()

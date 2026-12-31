@@ -41,6 +41,7 @@ interface ProviderSourceItem extends GenericObject {
   templateKey?: string;
   isPlaceholder?: boolean;
   ollama_disable_thinking?: boolean;
+  enable_prompt_cache_key?: boolean;
   responses_state_mode?: 'stateless' | 'previous_response_id' | 'conversation';
   responses_background?: boolean;
   store?: boolean;
@@ -554,6 +555,13 @@ export function useProviderSources(options: UseProviderSourcesOptions) {
 
     if (source.streaming_request === undefined) {
       source.streaming_request = true;
+    }
+
+    if (
+      source.type === 'openai_chat_completions' &&
+      source.enable_prompt_cache_key === undefined
+    ) {
+      source.enable_prompt_cache_key = source.provider === 'openai';
     }
 
     return source;

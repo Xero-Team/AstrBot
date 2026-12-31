@@ -113,7 +113,12 @@ class LLMSummaryCompressor:
         )
 
     def should_compress(
-        self, messages: list[Message], current_tokens: int, max_tokens: int
+        self,
+        messages: list[Message],
+        current_tokens: int,
+        max_tokens: int,
+        *,
+        hard_limit_only: bool = False,
     ) -> bool:
         """Check if compression is needed.
 
@@ -121,12 +126,15 @@ class LLMSummaryCompressor:
             messages: The message list to evaluate.
             current_tokens: The current token count.
             max_tokens: The maximum allowed tokens.
+            hard_limit_only: Only trigger when the hard token window is exceeded.
 
         Returns:
             True if compression is needed, False otherwise.
         """
         if max_tokens <= 0 or current_tokens <= 0:
             return False
+        if hard_limit_only:
+            return current_tokens > max_tokens
         usage_rate = current_tokens / max_tokens
         return usage_rate > self.compression_threshold
 

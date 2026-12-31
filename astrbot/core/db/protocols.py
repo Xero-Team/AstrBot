@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         ChatUIProject,
         CommandConfig,
         CommandConflict,
+        ConversationCompressionSnapshot,
         ConversationShare,
         ConversationV2,
         CronJob,
@@ -381,6 +382,25 @@ class ConversationStore(Protocol):
     async def delete_conversation(self, cid: str) -> None: ...
 
     async def delete_conversations_by_user_id(self, user_id: str) -> None: ...
+
+    async def save_conversation_compression_snapshot(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        history: list[dict],
+        source: str = "manual",
+        retain: int = 5,
+    ) -> ConversationCompressionSnapshot: ...
+
+    async def get_conversation_compression_snapshots(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> list[ConversationCompressionSnapshot]: ...
 
     async def get_session_conversations(
         self,

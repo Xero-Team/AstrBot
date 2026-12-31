@@ -1,5 +1,6 @@
 import base64
 import copy
+import hashlib
 import logging
 from contextlib import aclosing
 from io import BytesIO
@@ -4047,5 +4048,248 @@ async def test_openai_handle_api_error_reraises_parser_errors(err):
             await provider._handle_api_error(
                 err, {"tools": [{}]}, [], tools, "k1", ["k1", "k2"], 0, 3
             )
+    finally:
+        await provider.terminate()
+
+
+def _chat_cache_key(seed: str) -> str:
+    return hashlib.sha256(f"astrbot-chat:{seed}".encode()).hexdigest()[:32]
+
+
+def _chat_payload(
+    prompt: str = "hello",
+    *,
+    model: str = "gpt-4o-mini",
+    system_prompt: str | None = None,
+) -> dict:
+    messages: list[dict] = []
+    if system_prompt is not None:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+    return {"model": model, "messages": messages}
+
+
+def _capture_chat_requests(monkeypatch, provider) -> list[dict]:
+    calls: list[dict] = []
+
+    async def fake_create(**kwargs):
+        calls.append(copy.deepcopy(kwargs))
+        return _completion_ok(str(kwargs.get("model", "gpt-4o-mini")))
+
+    monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+    monkeypatch.setattr(provider, "_request_client", lambda: provider.client)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_query_sends_stable_prompt_cache_key_routed_by_conversation_and_prefix(
+    monkeypatch,
+):
+    provider = _make_provider({"provider": "openai"})
+    try:
+        calls = _capture_chat_requests(monkeypatch, provider)
+
+        async def options_for(conversation_id, prompt="hello", system_prompt=None):
+            await provider._query(
+                payloads=_chat_payload(prompt, system_prompt=system_prompt),
+                tools=None,
+                conversation_id=conversation_id,
+            )
+            return calls[-1]
+
+        first = await options_for(" first ", system_prompt="shared prefix")
+        first_key = first["prompt_cache_key"]
+        assert first_key == _chat_cache_key("conv:first")
+        assert "first" not in first_key
+        assert "prompt_cache_key" not in first["extra_body"]
+        same = await options_for("first", "another", system_prompt="shared prefix")
+        assert same["prompt_cache_key"] == first_key
+        other = await options_for("second", system_prompt="shared prefix")
+        assert other["prompt_cache_key"] != first_key
+
+        prefix = await options_for(None, system_prompt="shared prefix")
+        prefix_key = prefix["prompt_cache_key"]
+        assert prefix_key == _chat_cache_key("provider:test-openai:shared prefix")
+        assert (await options_for(None, "another", system_prompt="shared prefix"))[
+            "prompt_cache_key"
+        ] == prefix_key
+        assert (await options_for(None, system_prompt="other prefix"))[
+            "prompt_cache_key"
+        ] != prefix_key
+
+        from astrbot.core.platform.current_event import current_message_event
+
+        token = current_message_event.set(
+            SimpleNamespace(agent_session=SimpleNamespace(session_id="event-session"))
+        )
+        try:
+            session = await options_for("   ", system_prompt="shared prefix")
+            assert session["prompt_cache_key"] == _chat_cache_key("conv:event-session")
+        finally:
+            current_message_event.reset(token)
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_prompt_cache_key_explicit_configuration_and_opt_out(monkeypatch):
+    provider = _make_provider({"provider": "openai"})
+    try:
+        calls = _capture_chat_requests(monkeypatch, provider)
+        provider.provider_config["custom_extra_body"] = {
+            "prompt_cache_key": "configured"
+        }
+
+        await provider._query(
+            payloads=_chat_payload(), tools=None, conversation_id="conv-1"
+        )
+        configured = calls[-1]
+        assert "prompt_cache_key" not in configured
+        assert configured["extra_body"]["prompt_cache_key"] == "configured"
+
+        provider.provider_config["custom_extra_body"] = {"prompt_cache_key": None}
+        await provider._query(
+            payloads=_chat_payload(), tools=None, conversation_id="conv-1"
+        )
+        opt_out = calls[-1]
+        assert "prompt_cache_key" not in opt_out
+        assert "prompt_cache_key" not in opt_out.get("extra_body", {})
+
+        provider.provider_config["custom_extra_body"] = {}
+        provider.provider_config["enable_prompt_cache_key"] = False
+        await provider._query(
+            payloads=_chat_payload(), tools=None, conversation_id="conv-1"
+        )
+        assert "prompt_cache_key" not in calls[-1]
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_prompt_cache_key_enabled_only_when_configured_for_non_openai(
+    monkeypatch,
+):
+    provider = _make_provider({"provider": "deepseek"})
+    try:
+        calls = _capture_chat_requests(monkeypatch, provider)
+
+        await provider._query(payloads=_chat_payload(), tools=None)
+        assert "prompt_cache_key" not in calls[-1]
+
+        provider.provider_config["enable_prompt_cache_key"] = False
+        await provider._query(payloads=_chat_payload(), tools=None)
+        assert "prompt_cache_key" not in calls[-1]
+
+        provider.provider_config["enable_prompt_cache_key"] = True
+        await provider._query(
+            payloads=_chat_payload(), tools=None, conversation_id="conv-2"
+        )
+        assert calls[-1]["prompt_cache_key"] == _chat_cache_key("conv:conv-2")
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_prompt_cache_key_rejection_falls_back_and_is_remembered(
+    monkeypatch, caplog
+):
+    provider = _make_provider({"provider": "openai"})
+    try:
+        calls: list[dict] = []
+
+        async def fake_create(**kwargs):
+            calls.append(copy.deepcopy(kwargs))
+            if "prompt_cache_key" in kwargs:
+                raise _LegacyEmptyParametersError(
+                    "Unsupported parameter: prompt_cache_key"
+                )
+            return _completion_ok("gpt-4o-mini")
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        response = await provider._query(
+            payloads=_chat_payload(), tools=None, conversation_id="conv-1"
+        )
+
+        assert response.completion_text == "ok"
+        assert len(calls) == 2
+        assert calls[0]["prompt_cache_key"] == _chat_cache_key("conv:conv-1")
+        assert "prompt_cache_key" not in calls[1]
+        assert provider._unsupported_cache_key_models == {"gpt-4o-mini"}
+        assert "rejected prompt_cache_key" in caplog.text
+
+        await provider._query(
+            payloads=_chat_payload(), tools=None, conversation_id="conv-1"
+        )
+        assert len(calls) == 3
+        assert "prompt_cache_key" not in calls[2]
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_unrelated_400_keeps_prompt_cache_key(monkeypatch):
+    provider = _make_provider({"provider": "openai"})
+    try:
+        calls: list[dict] = []
+
+        async def fake_create(**kwargs):
+            calls.append(copy.deepcopy(kwargs))
+            raise _LegacyEmptyParametersError("model not found")
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        with pytest.raises(_LegacyEmptyParametersError, match="model not found"):
+            await provider._query(
+                payloads=_chat_payload(), tools=None, conversation_id="conv-1"
+            )
+
+        assert len(calls) == 1
+        assert "prompt_cache_key" in calls[0]
+        assert provider._unsupported_cache_key_models == set()
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
+async def test_query_stream_sends_prompt_cache_key(monkeypatch):
+    provider = _make_provider({"provider": "openai"})
+    try:
+        calls: list[dict] = []
+
+        async def fake_create(**kwargs):
+            calls.append(copy.deepcopy(kwargs))
+
+            async def fake_stream():
+                yield ChatCompletionChunk.model_validate(
+                    {
+                        "id": "chatcmpl-stream",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "gpt-4o-mini",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "content": "ok"},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                    }
+                )
+
+            return fake_stream()
+
+        monkeypatch.setattr(provider.client.chat.completions, "create", fake_create)
+
+        responses = [
+            response
+            async for response in provider._query_stream(
+                payloads=_chat_payload(), tools=None, conversation_id="conv-1"
+            )
+        ]
+
+        assert responses[-1].completion_text == "ok"
+        assert calls[0]["stream"] is True
+        assert calls[0]["prompt_cache_key"] == _chat_cache_key("conv:conv-1")
     finally:
         await provider.terminate()

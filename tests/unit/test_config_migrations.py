@@ -503,12 +503,18 @@ def test_revision_ten_drops_retired_gemini_thinking_budget():
     assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
     assert conf["provider"][0]["gm_thinking_config"] == {"level": "HIGH"}
     assert conf["provider"][1]["gm_thinking_config"] == {"level": "AUTO"}
-    assert conf["provider"][2] == {"id": "openai", "type": "openai_chat_completions"}
+    # Revision 11 later materializes the prompt-cache switch on chat sources.
+    assert conf["provider"][2] == {
+        "id": "openai",
+        "type": "openai_chat_completions",
+        "enable_prompt_cache_key": False,
+    }
     assert conf["provider"][3] == "not-a-provider"
     assert conf["provider_sources"][0]["gm_thinking_config"] == {"level": "AUTO"}
     assert conf["provider_sources"][1] == {
         "id": "openai",
         "type": "openai_chat_completions",
+        "enable_prompt_cache_key": False,
     }
     assert conf["provider_sources"][2] == "not-a-source"
     snapshot = json.dumps(conf, sort_keys=True)
@@ -547,3 +553,175 @@ def test_config_load_persists_removed_gemini_thinking_budget(tmp_path):
     assert stored["schema_revision"] == CONFIG_SCHEMA_REVISION
     assert stored["provider"][0]["gm_thinking_config"] == {"level": "HIGH"}
     assert stored["provider_sources"][0]["gm_thinking_config"] == {"level": "AUTO"}
+
+
+def test_revision_eleven_materializes_prompt_cache_key_opt_in():
+    conf = {
+        "schema_revision": 10,
+        "provider": [
+            {
+                "id": "openai",
+                "type": "openai_chat_completions",
+                "provider": "openai",
+            },
+            {
+                "id": "compatible",
+                "type": "openai_chat_completions",
+                "provider": "custom",
+            },
+            {"id": "unset", "type": "openai_chat_completions"},
+            {
+                "id": "explicit-off",
+                "type": "openai_chat_completions",
+                "provider": "openai",
+                "enable_prompt_cache_key": False,
+            },
+            {
+                "id": "explicit-on",
+                "type": "openai_chat_completions",
+                "provider": "custom",
+                "enable_prompt_cache_key": True,
+            },
+            {"id": "responses", "type": "openai_responses", "provider": "openai"},
+            "not-a-provider",
+        ],
+        "provider_sources": [
+            {
+                "id": "openai-source",
+                "type": "openai_chat_completions",
+                "provider": "openai",
+            },
+            {
+                "id": "azure-source",
+                "type": "openai_chat_completions",
+                "provider": "azure",
+            },
+            "not-a-source",
+        ],
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert conf["provider"][0]["enable_prompt_cache_key"] is True
+    assert conf["provider"][1]["enable_prompt_cache_key"] is False
+    assert conf["provider"][2]["enable_prompt_cache_key"] is False
+    assert conf["provider"][3]["enable_prompt_cache_key"] is False
+    assert conf["provider"][4]["enable_prompt_cache_key"] is True
+    assert "enable_prompt_cache_key" not in conf["provider"][5]
+    assert conf["provider"][6] == "not-a-provider"
+    assert conf["provider_sources"][0]["enable_prompt_cache_key"] is True
+    assert conf["provider_sources"][1]["enable_prompt_cache_key"] is False
+    assert conf["provider_sources"][2] == "not-a-source"
+    snapshot = json.dumps(conf, sort_keys=True)
+    assert migrate_config_dict(conf) is False
+    assert json.dumps(conf, sort_keys=True) == snapshot
+
+
+def test_config_load_persists_prompt_cache_key_opt_in(tmp_path):
+    config_path = tmp_path / "cmd_config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "schema_revision": 10,
+                "provider": [
+                    {
+                        "id": "openai",
+                        "type": "openai_chat_completions",
+                        "provider": "openai",
+                    }
+                ],
+                "provider_sources": [
+                    {
+                        "id": "compatible",
+                        "type": "openai_chat_completions",
+                        "provider": "custom",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    AstrBotConfig(config_path=str(config_path))
+
+    stored = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    assert stored["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert stored["provider"][0]["enable_prompt_cache_key"] is True
+    assert stored["provider_sources"][0]["enable_prompt_cache_key"] is False
+
+
+def test_revision_twelve_materializes_tool_history_compress_defaults():
+    conf = {
+        "schema_revision": 11,
+        "provider_settings": {
+            "tool_history_policy": {
+                "mode": "compact_consumed",
+                "placeholder": "[stale]",
+                "keep_recent_turns": 4,
+            }
+        },
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    policy = conf["provider_settings"]["tool_history_policy"]
+    assert policy == {
+        "mode": "compact_consumed",
+        "placeholder": "[stale]",
+        "keep_recent_turns": 4,
+        "compress_old_turns": False,
+        "compress_batch_size": 5,
+    }
+    snapshot = json.dumps(conf, sort_keys=True)
+    assert migrate_config_dict(conf) is False
+    assert json.dumps(conf, sort_keys=True) == snapshot
+
+
+def test_revision_twelve_skips_missing_or_malformed_tool_history_policy():
+    conf = {"schema_revision": 11, "provider_settings": {}}
+    assert migrate_config_dict(conf) is True
+    assert "tool_history_policy" not in conf["provider_settings"]
+
+
+def test_revision_thirteen_materializes_night_compact_defaults():
+    conf = {
+        "schema_revision": 12,
+        "agent_runner": {
+            "runner_type": "local",
+            "config": {
+                "compression": {"keep_recent_ratio": 0.15},
+                "upkeep": {"night_compact": {"enable": True, "hour": 4}},
+            },
+        },
+    }
+
+    assert migrate_config_dict(conf) is True
+    assert conf["schema_revision"] == CONFIG_SCHEMA_REVISION
+    assert conf["agent_runner"]["config"]["upkeep"]["night_compact"] == {
+        "enable": True,
+        "hour": 4,
+        "threshold_ratio": 0.8,
+    }
+    snapshot = json.dumps(conf, sort_keys=True)
+    assert migrate_config_dict(conf) is False
+    assert json.dumps(conf, sort_keys=True) == snapshot
+
+
+def test_revision_thirteen_skips_third_party_and_malformed_runners():
+    third_party = {
+        "schema_revision": 12,
+        "agent_runner": {"runner_type": "dify", "config": {}},
+    }
+    assert migrate_config_dict(third_party) is True
+    assert "upkeep" not in third_party["agent_runner"]["config"]
+
+    missing_config = {
+        "schema_revision": 12,
+        "agent_runner": {"runner_type": "local"},
+    }
+    assert migrate_config_dict(missing_config) is True
+    assert "config" not in missing_config["agent_runner"]
+
+    missing_runner = {"schema_revision": 12}
+    assert migrate_config_dict(missing_runner) is True
+    assert "agent_runner" not in missing_runner

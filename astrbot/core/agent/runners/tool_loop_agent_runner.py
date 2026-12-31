@@ -44,6 +44,16 @@ from astrbot.core.message.message_event_result import (
 from astrbot.core.prompt_error_reply import (
     extract_prompt_custom_error_message_from_event,
 )
+from astrbot.core.tools.tool_search import (
+    DEFAULT_TOOL_SEARCH_MAX_RESULTS,
+    DEFAULT_TOOL_SEARCH_THRESHOLD,
+    DiscoveryState,
+    ToolSearchCatalog,
+    ToolSearchIndex,
+    ToolSearchTool,
+    assemble_discovery_tool_set,
+    partition_tool_set,
+)
 from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.string_utils import interpolate_placeholders
@@ -256,6 +266,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._inflight_operations: set[asyncio.Future[T.Any]] = set()
         self._stop_cleanup_tasks: set[asyncio.Future[T.Any]] = set()
         self._stream_to_general = False
+        self._tool_search_catalog: ToolSearchCatalog | None = None
+        self._tool_search_discovery_state: DiscoveryState | None = None
+        self._tool_search_tool: ToolSearchTool | None = None
 
     def _get_prompt_custom_error_message(self) -> str | None:
         """Read prompt-level custom error message from event extras when available."""
@@ -432,6 +445,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         llm_compress_keep_recent_ratio: float = 0.15,
         llm_compress_provider: ChatModel | None = None,
         tool_schema_mode: str | None = "full",
+        tool_search_threshold: int = DEFAULT_TOOL_SEARCH_THRESHOLD,
+        tool_search_max_results: int = DEFAULT_TOOL_SEARCH_MAX_RESULTS,
+        tool_search_auto_load_builtin: bool = True,
         fallback_providers: list[ChatModel] | None = None,
         fallback_context_limits: dict[str, int] | None = None,
         request_max_retries: int | None = None,
@@ -454,6 +470,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             llm_compress_instruction=self.llm_compress_instruction,
             llm_compress_keep_recent_ratio=self.llm_compress_keep_recent_ratio,
             llm_compress_provider=self.llm_compress_provider,
+            compress_old_turns=request.compress_old_turns,
+            compress_keep_recent_turns=request.compress_keep_recent_turns,
+            compress_batch_size=request.compress_batch_size,
         )
         self.request_context_manager = ContextManager(
             self.request_context_manager_config
@@ -494,6 +513,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self._consecutive_tool_arg_error_rounds = 0
         self._step_budget_max: int | None = None
         self._step_budget_used = 0
+        self._context_compaction_steps = 0
         self._step_budget_notified: set[int] = set()
         self._stream_to_general = False
         self._inflight_operations: set[asyncio.Future[T.Any]] = set()
@@ -508,6 +528,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.tool_schema_mode = tool_schema_mode
         self._tool_schema_param_set = None
         self._light_tool_set = None
+        self.tool_search_threshold = tool_search_threshold
+        self.tool_search_max_results = tool_search_max_results
+        self.tool_search_auto_load_builtin = tool_search_auto_load_builtin
+        request.func_tool = self._configure_tool_search(request.func_tool)
+        self.run_context.tools = request.func_tool
+        self._reported_tool_tokens = self._current_tool_token_usage()
 
         # append existing messages in the run context
         contexts = request.contexts or []
@@ -1241,7 +1267,54 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             if self._light_tool_set is None:
                 self._light_tool_set = tool_set.get_light_tool_set()
             return self._light_tool_set or None
+        if self._tool_search_catalog is not None:
+            return assemble_discovery_tool_set(
+                self._tool_search_catalog,
+                self._tool_search_discovery_state,
+                self._tool_search_tool,
+            )
         return tool_set
+
+    def _configure_tool_search(self, tool_set: ToolSet | None) -> ToolSet | None:
+        """Partition a large tool set behind the deferred discovery tool.
+
+        Args:
+            tool_set: The request's tool set, which callers may reuse.
+
+        Returns:
+            A run-local tool set that also resolves ``tool_search``, or the
+            original tool set when discovery is not configured.
+        """
+        self._tool_search_catalog = None
+        self._tool_search_discovery_state = None
+        self._tool_search_tool = None
+        if tool_set is None or self.tool_schema_mode != "full":
+            return tool_set
+        catalog = partition_tool_set(
+            tool_set,
+            threshold=self.tool_search_threshold,
+            auto_load_builtin=self.tool_search_auto_load_builtin,
+        )
+        if catalog is None:
+            return tool_set
+        discovery_state = DiscoveryState()
+        search_tool = ToolSearchTool(
+            ToolSearchIndex(catalog.deferred_tools),
+            discovery_state,
+            max_results=self.tool_search_max_results,
+        )
+        # The discovery tool joins a copy of the request set so existing
+        # resolution and authorization handle it like any other tool without
+        # leaking this run's search tool into a reused caller ToolSet.
+        request_tool_set = ToolSet(
+            tools=list(tool_set.tools),
+            preserve_order=tool_set.preserve_order,
+        )
+        request_tool_set.add_tool(search_tool)
+        self._tool_search_catalog = catalog
+        self._tool_search_discovery_state = discovery_state
+        self._tool_search_tool = search_tool
+        return request_tool_set
 
     def _simple_print_message_role(self, tag: str, messages: list):
         roles = [m.role for m in messages]
@@ -1378,6 +1451,11 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             for tool_name in llm_resp.tools_call_name
         ]
 
+    def _current_tool_token_usage(self) -> int:
+        """Estimate the fixed tokens of the tool schemas for the next request."""
+        tool_set = self._func_tool_for_provider()
+        return tool_set.estimate_token_count() if tool_set is not None else 0
+
     def _trusted_token_usage(self) -> int:
         """Return the last reported usage plus tokens added since that report."""
         conversation = self.req.conversation if self.req else None
@@ -1390,6 +1468,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             token_usage += self.request_context_manager.token_counter.count_tokens(
                 self.run_context.messages[prefix:]
             )
+        # Deferred tool discovery changes the request's tool schemas after the
+        # last report, so the schema delta belongs to the same trusted estimate.
+        token_usage += max(
+            0,
+            self._current_tool_token_usage() - self._reported_tool_tokens,
+        )
         return token_usage
 
     async def _prepare_step_request(self) -> None:
@@ -1406,12 +1490,18 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         token_usage = self._trusted_token_usage()
         self._simple_print_message_role("[BefCompact]", self.run_context.messages)
         previous_snapshot = list(self.run_context.messages)
+        tool_set = self._func_tool_for_provider()
         processed_messages = await self._await_stop_interruptibly(
             self.request_context_manager.process(
                 self.run_context.messages,
                 trusted_token_usage=token_usage,
+                tool_token_usage=(
+                    tool_set.estimate_token_count() if tool_set is not None else 0
+                ),
+                hard_limit_only=self._context_compaction_steps > 0,
             )
         )
+        self._context_compaction_steps += 1
         self.run_context.messages = processed_messages
         if processed_messages != previous_snapshot:
             self._usage_prefix_length = None
@@ -1468,6 +1558,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         if response.usage:
             # Usage includes the assistant response about to be appended.
             self._usage_prefix_length = len(self.run_context.messages) + 1
+            self._reported_tool_tokens = self._current_tool_token_usage()
             self.stats.token_usage += response.usage
             self.stats.current_context_tokens = response.usage.input
             if self.req.conversation:

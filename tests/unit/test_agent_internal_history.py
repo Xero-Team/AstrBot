@@ -606,7 +606,7 @@ async def test_usage_less_response_does_not_suppress_next_turn_compression():
         def __init__(self) -> None:
             self.calls = 0
 
-        def should_compress(self, messages, current_tokens, max_tokens):
+        def should_compress(self, messages, current_tokens, max_tokens, **_kwargs):
             del messages
             return current_tokens > max_tokens * 0.82
 

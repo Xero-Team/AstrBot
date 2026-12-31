@@ -96,6 +96,23 @@ def local_agent_runtime_from_profile(
             warn=False,
         ),
         "tool_schema_mode": tool_schema_mode,
+        "tool_search_threshold": coerce_int_config(
+            misc_config.get("tool_search_threshold", 25),
+            default=25,
+            min_value=0,
+            field_name="agent_runner.config.misc.tool_search_threshold",
+            warn=False,
+        ),
+        "tool_search_max_results": coerce_int_config(
+            misc_config.get("tool_search_max_results", 5),
+            default=5,
+            min_value=1,
+            field_name="agent_runner.config.misc.tool_search_max_results",
+            warn=False,
+        ),
+        "tool_search_auto_load_builtin": bool(
+            misc_config.get("tool_search_auto_load_builtin", True)
+        ),
         "sanitize_context_by_modalities": bool(
             misc_config.get("sanitize_context_by_modalities", False)
         ),
@@ -243,6 +260,7 @@ def _create_main_runner_reset(
         run_context=AgentContextWrapper(
             context=agent_context.AstrAgentContext(context=plugin_context, event=event),
             tool_call_timeout=config.tool_call_timeout,
+            tool_tasks=True,
         ),
         tool_executor=FunctionToolExecutor(),
         agent_hooks=MainAgentHooks(),
@@ -251,6 +269,9 @@ def _create_main_runner_reset(
         llm_compress_keep_recent_ratio=config.llm_compress_keep_recent_ratio,
         llm_compress_provider=compression_provider,
         tool_schema_mode=config.tool_schema_mode,
+        tool_search_threshold=config.tool_search_threshold,
+        tool_search_max_results=config.tool_search_max_results,
+        tool_search_auto_load_builtin=config.tool_search_auto_load_builtin,
         fallback_providers=fallback_providers,
         fallback_context_limits=fallback_context_limits,
         request_max_retries=config.request_max_retries,

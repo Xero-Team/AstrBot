@@ -1,10 +1,43 @@
 import datetime
+import json
 
-from astrbot.api import star
+from astrbot.api import ConversationCompactionError, star
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.platform import MessageSession, MessageType
 
 from .reply import reply_i18n
+
+
+def _readable_snapshot_lines(history: list[dict]) -> list[str]:
+    """Render persisted snapshot messages as readable conversation lines."""
+    lines: list[str] = []
+    for record in history:
+        if not isinstance(record, dict):
+            continue
+        role = record.get("role")
+        content = record.get("content")
+        if role == "user":
+            lines.append(f"User: {content}")
+        elif role == "assistant":
+            if content:
+                lines.append(f"Assistant: {content}")
+            elif record.get("tool_calls"):
+                tool_calls_str = json.dumps(
+                    record["tool_calls"],
+                    ensure_ascii=False,
+                )
+                lines.append(f"Assistant: [函数调用] {tool_calls_str}")
+            else:
+                lines.append("Assistant: [未知的内容]")
+    return lines
+
+
+def _format_snapshot_time(created_at) -> str:
+    if isinstance(created_at, datetime.datetime):
+        if created_at.tzinfo is None or created_at.tzinfo.utcoffset(created_at) is None:
+            created_at = created_at.replace(tzinfo=datetime.UTC)
+        return created_at.astimezone().strftime("%Y-%m-%d %H:%M")
+    return str(created_at)
 
 
 class ConversationCommands:
@@ -125,6 +158,112 @@ class ConversationCommands:
             input_cached=f"{stats.input_cached:,}",
             input_other=f"{stats.input_other:,}",
             output=f"{stats.output:,}",
+        )
+
+    async def compact(self, message: AstrMessageEvent) -> None:
+        """Summarize the current conversation and keep its pre-compression snapshot."""
+        umo = message.unified_msg_origin
+        if self.context.conversations.third_party_agent_runner(umo):
+            await reply_i18n(
+                self.context,
+                message,
+                "conversation.compact.unsupported",
+                runners=self.context.conversations.third_party_agent_runner_names(),
+            )
+            return
+
+        try:
+            result = await self.context.conversations.compact(umo, source="manual")
+        except ConversationCompactionError as exc:
+            key = {
+                "no_conversation": "conversation.compact.no_conversation",
+                "no_provider": "conversation.compact.no_provider",
+                "empty_history": "conversation.compact.empty",
+                "unsupported_runner": "conversation.compact.unsupported",
+                "conflict": "conversation.compact.conflict",
+            }.get(exc.reason, "conversation.compact.failed")
+            kwargs = (
+                {"runners": self.context.conversations.third_party_agent_runner_names()}
+                if key == "conversation.compact.unsupported"
+                else {}
+            )
+            await reply_i18n(self.context, message, key, **kwargs)
+            return
+
+        if result.status == "unchanged":
+            await reply_i18n(self.context, message, "conversation.compact.unchanged")
+            return
+        await reply_i18n(
+            self.context,
+            message,
+            "conversation.compact.ok",
+            before=result.before_messages,
+            after=result.after_messages,
+        )
+
+    async def snapshot(
+        self,
+        message: AstrMessageEvent,
+        index: int = 1,
+        page: int = 1,
+    ) -> None:
+        """Show one retained pre-compression snapshot of the current conversation."""
+        umo = message.unified_msg_origin
+        if self.context.conversations.third_party_agent_runner(umo):
+            await reply_i18n(
+                self.context,
+                message,
+                "conversation.snapshot.unsupported",
+                runners=self.context.conversations.third_party_agent_runner_names(),
+            )
+            return
+
+        cid = await self.context.conversations.current_id(umo)
+        if not cid:
+            await reply_i18n(
+                self.context, message, "conversation.snapshot.no_conversation"
+            )
+            return
+
+        snapshots = await self.context.conversations.snapshots(umo, cid)
+        if not snapshots:
+            await reply_i18n(self.context, message, "conversation.snapshot.none")
+            return
+        if index < 1 or index > len(snapshots):
+            await reply_i18n(
+                self.context,
+                message,
+                "conversation.snapshot.invalid",
+                index=index,
+                total=len(snapshots),
+            )
+            return
+
+        snapshot = snapshots[index - 1]
+        size_per_page = 6
+        lines = _readable_snapshot_lines(snapshot.history)
+        total_pages = max(1, (len(lines) + size_per_page - 1) // size_per_page)
+        page = max(1, min(page, total_pages))
+        start_idx = (page - 1) * size_per_page
+        parts: list[str] = []
+        for line in lines[start_idx : start_idx + size_per_page]:
+            if len(line) > 150:
+                line = line[:150] + "..."
+            parts.append(f"{line}\n")
+        history = "".join(parts) or await self.context.i18n.t(
+            message, "conversation.history.empty"
+        )
+        await reply_i18n(
+            self.context,
+            message,
+            "conversation.snapshot.body",
+            index=index,
+            total=len(snapshots),
+            source=snapshot.source,
+            created=_format_snapshot_time(snapshot.created_at),
+            history=history,
+            page=page,
+            total_pages=total_pages,
         )
 
     async def history(self, message: AstrMessageEvent, page: int = 1) -> None:

@@ -38,9 +38,19 @@ AGENT_RUNNER_CONFIG_DEFAULTS: dict[str, dict[str, Any]] = {
         "misc": {
             "max_steps": 128,
             "tool_schema_mode": "full",
+            "tool_search_threshold": 25,
+            "tool_search_max_results": 5,
+            "tool_search_auto_load_builtin": True,
             "tool_call_timeout": 120,
             "sanitize_context_by_modalities": False,
             "follow_up_mode": "steer",
+        },
+        "upkeep": {
+            "night_compact": {
+                "enable": False,
+                "hour": 3,
+                "threshold_ratio": 0.8,
+            },
         },
     },
     "dify": {
@@ -218,6 +228,8 @@ def normalize_agent_runner(agent_runner: object) -> dict[str, Any]:
             normalized["model"]["request_max_retries"] = 1
         if normalized["misc"]["max_steps"] < 1:
             normalized["misc"]["max_steps"] = 1
+        if normalized["misc"]["tool_search_max_results"] < 1:
+            normalized["misc"]["tool_search_max_results"] = 1
         if normalized["misc"]["follow_up_mode"] not in ("steer", "queue"):
             normalized["misc"]["follow_up_mode"] = "steer"
         normalized["model"]["provider_id"] = coerce_provider_id(
@@ -228,6 +240,12 @@ def normalize_agent_runner(agent_runner: object) -> dict[str, Any]:
         )
         normalized["compression"]["provider_id"] = coerce_provider_id(
             normalized["compression"]["provider_id"]
+        )
+        night_compact = normalized["upkeep"]["night_compact"]
+        night_compact["hour"] = min(23, max(0, night_compact["hour"]))
+        night_compact["threshold_ratio"] = min(
+            1.0,
+            max(0.0, night_compact["threshold_ratio"]),
         )
     else:
         if normalized["max_steps"] < 1:

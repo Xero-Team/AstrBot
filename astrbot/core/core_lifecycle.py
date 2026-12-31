@@ -21,6 +21,7 @@ from astrbot import logger
 from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
 from astrbot.core.auth.service import AuthorizationService
 from astrbot.core.config.default import VERSION
+from astrbot.core.conversation_compact import night_compact_loop
 from astrbot.core.conversation_mgr import ConversationManager
 from astrbot.core.core_runtime import CoreRuntime
 from astrbot.core.cron import CronJobManager
@@ -721,6 +722,11 @@ class AstrBotCoreLifecycle:
                 temp_dir_cleaner.run(),
                 name="temp_dir_cleaner",
             )
+        create_tracked_task(
+            self._background_tasks,
+            night_compact_loop(execution_context),
+            name="night_compact",
+        )
         for extra in execution_context._register_tasks:
             create_tracked_task(
                 self._background_tasks,

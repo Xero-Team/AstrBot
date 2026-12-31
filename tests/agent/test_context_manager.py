@@ -570,6 +570,72 @@ class TestContextManager:
         assert await manager.process(messages) is messages
         assert provider.last_text_chat_kwargs is None
 
+    @pytest.mark.asyncio
+    async def test_hard_limit_only_skips_soft_threshold_until_window_exceeded(self):
+        provider = MockProvider()
+        manager = ContextManager(
+            ContextConfig(max_context_tokens=1000, llm_compress_provider=provider)
+        )
+        messages = self._rounds_with_tool_chain("latest request")
+
+        assert (
+            await manager.process(
+                messages, trusted_token_usage=900, hard_limit_only=True
+            )
+            is messages
+        )
+        assert provider.last_text_chat_kwargs is None
+
+        compressed = await manager.process(
+            messages, trusted_token_usage=1001, hard_limit_only=True
+        )
+        assert compressed is not messages
+        assert provider.last_text_chat_kwargs is not None
+
+    @pytest.mark.asyncio
+    async def test_tool_token_usage_counts_only_without_reported_usage(self):
+        provider = MockProvider()
+        manager = ContextManager(
+            ContextConfig(max_context_tokens=100, llm_compress_provider=provider)
+        )
+        messages = [
+            self.create_message("system", "system"),
+            self.create_message("user", "earlier question"),
+            self.create_message("assistant", "earlier answer"),
+            self.create_message("user", "short"),
+        ]
+
+        assert await manager.process(messages, tool_token_usage=90) is not messages
+        assert provider.last_text_chat_kwargs is not None
+
+        provider.last_text_chat_kwargs = None
+        assert (
+            await manager.process(
+                messages, trusted_token_usage=50, tool_token_usage=1000
+            )
+            is messages
+        )
+        assert provider.last_text_chat_kwargs is None
+
+    @pytest.mark.asyncio
+    async def test_old_turn_projection_invalidates_trusted_usage(self):
+        provider = MockProvider()
+        manager = ContextManager(
+            ContextConfig(
+                max_context_tokens=1000,
+                llm_compress_provider=provider,
+                compress_old_turns=True,
+                compress_keep_recent_turns=1,
+                compress_batch_size=1,
+            )
+        )
+        messages = self._rounds_with_tool_chain("latest request")
+
+        result = await manager.process(messages, trusted_token_usage=900)
+
+        assert provider.last_text_chat_kwargs is None
+        assert len(result) < len(messages)
+
     def _rounds_with_tool_chain(self, latest_request: str) -> list[Message]:
         """System prompt, a long first round, a round with a tool chain, and
         the latest request."""
@@ -929,7 +995,7 @@ async def test_failed_compressor_cannot_pop_original_messages():
             msgs.pop()
             raise RuntimeError("boom")
 
-        def should_compress(self, msgs, tokens, max_tokens):
+        def should_compress(self, msgs, tokens, max_tokens, **_kwargs):
             return tokens > max_tokens
 
     comp = MutatingFailingCompressor()

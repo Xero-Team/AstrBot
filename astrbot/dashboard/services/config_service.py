@@ -1106,6 +1106,31 @@ def _managed_profile_fields(config_id: str) -> frozenset[str]:
     return frozenset()
 
 
+_RESTART_SETTINGS = (
+    "http_proxy",
+    "no_proxy",
+    "pip_install_arg",
+    "pypi_index_url",
+    "dashboard.ssl",
+    "dashboard.trust_proxy_headers",
+    "dashboard.max_content_length_mb",
+    "log.level",
+    "log.file_enable",
+    "log.file_path",
+    "log.file_max_mb",
+    "trace.enable",
+    "trace.db_path",
+    "trace.db_max_mb",
+    "trace.retention_days",
+)
+
+
+def _restart_settings(config: dict) -> list:
+    return [
+        _get_nested_value(config, tuple(key.split("."))) for key in _RESTART_SETTINGS
+    ]
+
+
 class ConfigProfileService:
     def __init__(
         self,
@@ -1124,6 +1149,9 @@ class ConfigProfileService:
         self.totp_runtime_state = totp_runtime_state
         self.plugin_catalog = plugin_catalog
         self.computer_runtime = computer_runtime
+        self._startup_settings = copy.deepcopy(
+            _restart_settings(self.acm.confs["default"])
+        )
 
     def get_profile_schema(self) -> dict:
         return {
@@ -1144,9 +1172,16 @@ class ConfigProfileService:
         }
 
     def get_system_config(self) -> dict:
+        """Return the system schema snapshot with server clock and restart hint."""
         data = self.get_system_schema()
+        data.update(self.get_system_status())
+        return data
+
+    def get_system_status(self) -> dict:
+        """Return the restart hint and current server clock for settings feedback."""
+        config = self.acm.confs["default"]
         server_utc_time = datetime.now(UTC)
-        timezone_name = str(data["config"].get("timezone") or "").strip()
+        timezone_name = str(config.get("timezone") or "").strip()
         effective_timezone_name: str | None = None
         if timezone_name:
             try:
@@ -1158,12 +1193,14 @@ class ConfigProfileService:
             configured_time = server_utc_time.astimezone()
 
         utc_offset = configured_time.utcoffset()
-        data["server_utc_time"] = server_utc_time.isoformat()
-        data["server_utc_offset_minutes"] = (
-            int(utc_offset.total_seconds() / 60) if utc_offset else 0
-        )
-        data["server_timezone"] = effective_timezone_name
-        return data
+        return {
+            "restart_required": _restart_settings(config) != self._startup_settings,
+            "server_utc_time": server_utc_time.isoformat(),
+            "server_utc_offset_minutes": (
+                int(utc_offset.total_seconds() / 60) if utc_offset else 0
+            ),
+            "server_timezone": effective_timezone_name,
+        }
 
     def list_profiles(self) -> dict:
         return {"info_list": self.acm.get_conf_list()}

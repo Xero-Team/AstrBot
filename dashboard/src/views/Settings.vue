@@ -26,592 +26,688 @@
         </button>
       </nav>
 
-      <main class="settings-main">
-        <ConfigRevisionConflict
-          v-if="systemRevisionConflict"
-          @reload="loadSystemConfig"
-        />
-        <v-slide-y-reverse-transition>
-          <div
-            v-if="systemConfigRestartRequired"
-            class="system-config-restart-bar"
-            role="status"
+      <main class="settings-main" :class="{ 'has-feedback': showSettingsBar }">
+        <v-form ref="systemConfigForm" @submit.prevent>
+          <ConfigRevisionConflict
+            v-if="systemRevisionConflict"
+            @reload="loadSystemConfig"
+          />
+
+          <v-progress-linear
+            v-if="systemConfigLoading"
+            indeterminate
+            color="primary"
+            class="mb-4"
+          />
+
+          <section
+            v-show="activeSettingsSection === 'general'"
+            id="system-config"
+            class="settings-section"
           >
-            <div class="system-config-restart-bar__inner">
-              <div class="system-config-restart-bar__message">
-                <v-icon size="18">mdi-alert-circle</v-icon>
-                <span>{{ tm('systemConfig.restartRequired') }}</span>
+            <div class="settings-section__heading">
+              <div class="settings-section__title">
+                {{ tm('sections.general.title') }}
               </div>
-              <v-btn
-                size="small"
-                variant="tonal"
-                class="system-config-restart-bar__button"
-                @click="restartAstrBot"
-              >
-                <v-icon class="mr-1" size="17">mdi-restart</v-icon>
-                {{ tm('system.restart.button') }}
-              </v-btn>
             </div>
-          </div>
-        </v-slide-y-reverse-transition>
-
-        <v-progress-linear
-          v-if="systemConfigLoading || systemConfigSaving"
-          indeterminate
-          color="primary"
-          class="mb-4"
-        />
-
-        <section
-          v-show="activeSettingsSection === 'general'"
-          id="system-config"
-          class="settings-section"
-        >
-          <div class="settings-section__heading">
-            <div class="settings-section__title">
-              {{ tm('sections.general.title') }}
+            <div class="settings-section__content">
+              <template v-if="!systemConfigLoading">
+                <div
+                  v-for="group in generalSystemConfigGroups"
+                  :key="group.key"
+                  class="system-config-group"
+                  :class="{
+                    'system-config-group--with-cleanup':
+                      group.key === 'tempStorage',
+                  }"
+                >
+                  <div class="system-config-group__heading">
+                    <div class="system-config-group__title">
+                      {{ group.title }}
+                    </div>
+                    <div
+                      v-if="group.key === 'runtime' && timezoneTimePreview"
+                      class="timezone-time-preview"
+                    >
+                      <span class="timezone-time-preview__item">
+                        {{ tm('systemConfig.timePreview.label') }} ·
+                        {{ timezoneTimePreview.offsetLabel }}
+                        {{ timezoneTimePreview.localTime }}
+                      </span>
+                    </div>
+                  </div>
+                  <AstrBotConfigV4
+                    :metadata="group.metadata"
+                    :iterable="systemConfigData"
+                    :metadata-key="group.key"
+                    :modified-keys="modifiedKeys"
+                  />
+                  <StorageCleanupPanel
+                    v-if="group.key === 'tempStorage'"
+                    class="storage-cleanup-panel--attached"
+                  />
+                </div>
+              </template>
             </div>
-          </div>
-          <div class="settings-section__content">
-            <template v-if="!systemConfigLoading">
-              <div
-                v-for="group in generalSystemConfigGroups"
-                :key="group.key"
-                class="system-config-group"
-                :class="{
-                  'system-config-group--with-cleanup':
-                    group.key === 'tempStorage',
-                }"
-                @focusout.capture="scheduleSystemConfigAutoSave"
-              >
-                <div class="system-config-group__heading">
+          </section>
+
+          <section
+            v-show="activeSettingsSection === 'appearance'"
+            id="settings-appearance"
+            class="settings-section"
+          >
+            <div class="settings-section__heading">
+              <div class="settings-section__title">
+                {{ tm('sections.appearance.title') }}
+              </div>
+            </div>
+            <div class="settings-section__content">
+              <div class="settings-list-card">
+                <div class="settings-item">
+                  <div class="settings-item__label">
+                    <div class="settings-item__title">
+                      {{ tm('chatNavigation.title') }}
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('chatNavigation.subtitle') }}
+                    </div>
+                  </div>
+                  <div class="settings-item__control">
+                    <v-switch
+                      :model-value="customizer.chatNavigationInSidebar"
+                      @update:model-value="
+                        customizer.SET_CHAT_NAVIGATION_IN_SIDEBAR(
+                          Boolean($event),
+                        )
+                      "
+                      :aria-label="tm('chatNavigation.title')"
+                      color="primary"
+                      inset
+                      hide-details
+                      density="compact"
+                    />
+                  </div>
+                </div>
+
+                <div class="settings-item">
+                  <div class="settings-item__label">
+                    <div class="settings-item__title">
+                      {{ tm('sidebar.customize.title') }}
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('sidebar.customize.subtitle') }}
+                    </div>
+                  </div>
+                  <div class="settings-item__control">
+                    <SidebarCustomizer />
+                  </div>
+                </div>
+
+                <div class="settings-item settings-item--color">
+                  <div class="settings-item__label">
+                    <div class="settings-item__title">
+                      {{ tm('theme.customize.title') }}
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('theme.subtitle') }}
+                    </div>
+                  </div>
+                  <div
+                    class="settings-item__control settings-item__control--wide"
+                  >
+                    <div class="color-controls">
+                      <v-text-field
+                        v-model="primaryColor"
+                        type="color"
+                        :label="tm('theme.customize.primary')"
+                        hide-details
+                        variant="outlined"
+                        density="compact"
+                      />
+                      <v-text-field
+                        v-model="secondaryColor"
+                        type="color"
+                        :label="tm('theme.customize.secondary')"
+                        hide-details
+                        variant="outlined"
+                        density="compact"
+                      />
+                      <v-btn
+                        size="small"
+                        variant="tonal"
+                        color="primary"
+                        @click="resetThemeColors"
+                      >
+                        <v-icon class="mr-2">mdi-restore</v-icon>
+                        {{ tm('theme.customize.reset') }}
+                      </v-btn>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <DashboardAppearanceSettings />
+
+              <template v-if="!systemConfigLoading">
+                <div
+                  v-for="group in appearanceSystemConfigGroups"
+                  :key="group.key"
+                  class="system-config-group"
+                >
                   <div class="system-config-group__title">
                     {{ group.title }}
                   </div>
-                  <div
-                    v-if="group.key === 'runtime' && timezoneTimePreview"
-                    class="timezone-time-preview"
-                  >
-                    <span class="timezone-time-preview__item">
-                      {{ tm('systemConfig.timePreview.label') }} ·
-                      {{ timezoneTimePreview.offsetLabel }}
-                      {{ timezoneTimePreview.localTime }}
-                    </span>
-                  </div>
-                </div>
-                <AstrBotConfigV4
-                  :metadata="group.metadata"
-                  :iterable="systemConfigData"
-                  :metadata-key="group.key"
-                />
-                <StorageCleanupPanel
-                  v-if="group.key === 'tempStorage'"
-                  class="storage-cleanup-panel--attached"
-                />
-              </div>
-            </template>
-          </div>
-        </section>
-
-        <section
-          v-show="activeSettingsSection === 'appearance'"
-          id="settings-appearance"
-          class="settings-section"
-        >
-          <div class="settings-section__heading">
-            <div class="settings-section__title">
-              {{ tm('sections.appearance.title') }}
-            </div>
-          </div>
-          <div class="settings-section__content">
-            <div class="settings-list-card">
-              <div class="settings-item">
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    {{ tm('chatNavigation.title') }}
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('chatNavigation.subtitle') }}
-                  </div>
-                </div>
-                <div class="settings-item__control">
-                  <v-switch
-                    :model-value="customizer.chatNavigationInSidebar"
-                    @update:model-value="
-                      customizer.SET_CHAT_NAVIGATION_IN_SIDEBAR(Boolean($event))
-                    "
-                    :aria-label="tm('chatNavigation.title')"
-                    color="primary"
-                    inset
-                    hide-details
-                    density="compact"
+                  <AstrBotConfigV4
+                    :metadata="group.metadata"
+                    :iterable="systemConfigData"
+                    :metadata-key="group.key"
+                    :modified-keys="modifiedKeys"
                   />
                 </div>
-              </div>
+              </template>
+            </div>
+          </section>
 
-              <div class="settings-item">
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    {{ tm('sidebar.customize.title') }}
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('sidebar.customize.subtitle') }}
-                  </div>
-                </div>
-                <div class="settings-item__control">
-                  <SidebarCustomizer />
-                </div>
-              </div>
-
-              <div class="settings-item settings-item--color">
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    {{ tm('theme.customize.title') }}
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('theme.subtitle') }}
-                  </div>
-                </div>
-                <div
-                  class="settings-item__control settings-item__control--wide"
-                >
-                  <div class="color-controls">
-                    <v-text-field
-                      v-model="primaryColor"
-                      type="color"
-                      :label="tm('theme.customize.primary')"
-                      hide-details
-                      variant="outlined"
-                      density="compact"
-                    />
-                    <v-text-field
-                      v-model="secondaryColor"
-                      type="color"
-                      :label="tm('theme.customize.secondary')"
-                      hide-details
-                      variant="outlined"
-                      density="compact"
-                    />
-                    <v-btn
-                      size="small"
-                      variant="tonal"
-                      color="primary"
-                      @click="resetThemeColors"
-                    >
-                      <v-icon class="mr-2">mdi-restore</v-icon>
-                      {{ tm('theme.customize.reset') }}
-                    </v-btn>
-                  </div>
-                </div>
+          <section
+            v-show="activeSettingsSection === 'network'"
+            id="settings-network"
+            class="settings-section"
+          >
+            <div class="settings-section__heading">
+              <div class="settings-section__title">
+                {{ tm('sections.network.title') }}
               </div>
             </div>
-
-            <DashboardAppearanceSettings />
-
-            <template v-if="!systemConfigLoading">
-              <div
-                v-for="group in appearanceSystemConfigGroups"
-                :key="group.key"
-                class="system-config-group"
-                @focusout.capture="scheduleSystemConfigAutoSave"
-              >
-                <div class="system-config-group__title">{{ group.title }}</div>
-                <AstrBotConfigV4
-                  :metadata="group.metadata"
-                  :iterable="systemConfigData"
-                  :metadata-key="group.key"
-                />
-              </div>
-            </template>
-          </div>
-        </section>
-
-        <section
-          v-show="activeSettingsSection === 'network'"
-          id="settings-network"
-          class="settings-section"
-        >
-          <div class="settings-section__heading">
-            <div class="settings-section__title">
-              {{ tm('sections.network.title') }}
-            </div>
-          </div>
-          <div class="settings-section__content">
-            <template v-if="!systemConfigLoading">
-              <div
-                v-for="group in networkSystemConfigGroups"
-                :key="group.key"
-                class="system-config-group"
-                @focusout.capture="scheduleSystemConfigAutoSave"
-              >
-                <div class="system-config-group__title">{{ group.title }}</div>
-                <AstrBotConfigV4
-                  :metadata="group.metadata"
-                  :iterable="systemConfigData"
-                  :metadata-key="group.key"
-                />
-              </div>
-            </template>
-
-            <div class="settings-list-card">
-              <div
-                class="settings-item settings-item--stack settings-item--proxy"
-              >
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    {{ tm('network.pypiMirror.title') }}
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('network.pypiMirror.subtitle') }}
-                  </div>
-                </div>
+            <div class="settings-section__content">
+              <template v-if="!systemConfigLoading">
                 <div
-                  class="settings-item__control settings-item__control--proxy"
+                  v-for="group in networkSystemConfigGroups"
+                  :key="group.key"
+                  class="system-config-group"
                 >
-                  <PypiMirrorSelector
-                    :model-value="String(systemConfigData.pypi_index_url ?? '')"
-                    @update:model-value="
-                      systemConfigData.pypi_index_url = $event
-                    "
+                  <div class="system-config-group__title">
+                    {{ group.title }}
+                  </div>
+                  <AstrBotConfigV4
+                    :metadata="group.metadata"
+                    :iterable="systemConfigData"
+                    :metadata-key="group.key"
+                    :modified-keys="modifiedKeys"
                   />
                 </div>
-              </div>
-            </div>
+              </template>
 
-            <div class="settings-list-card">
-              <div
-                class="settings-item settings-item--stack settings-item--proxy"
-              >
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    {{ tm('network.githubProxy.title') }}
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('network.githubProxy.subtitle') }}
-                  </div>
-                </div>
+              <div class="settings-list-card">
                 <div
-                  class="settings-item__control settings-item__control--proxy"
+                  class="settings-item settings-item--stack settings-item--proxy"
                 >
-                  <ProxySelector />
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section
-          v-show="activeSettingsSection === 'security'"
-          id="settings-security"
-          class="settings-section"
-        >
-          <div class="settings-section__heading">
-            <div class="settings-section__title">
-              {{ tm('sections.security.title') }}
-              <ConfigDocsLink docs="use/webui.html" />
-            </div>
-          </div>
-          <div class="settings-section__content">
-            <template v-if="!systemConfigLoading">
-              <div
-                v-for="group in securitySystemConfigGroups"
-                :key="group.key"
-                class="system-config-group"
-                @focusout.capture="scheduleSystemConfigAutoSave"
-              >
-                <div class="system-config-group__title">{{ group.title }}</div>
-                <AstrBotConfigV4
-                  :metadata="group.metadata"
-                  :iterable="systemConfigData"
-                  :metadata-key="group.key"
-                />
-              </div>
-            </template>
-          </div>
-        </section>
-
-        <section
-          v-show="activeSettingsSection === 'maintenance'"
-          id="settings-maintenance"
-          class="settings-section"
-        >
-          <div class="settings-section__heading">
-            <div class="settings-section__title">
-              {{ tm('sections.maintenance.title') }}
-            </div>
-          </div>
-          <div class="settings-section__content">
-            <div class="settings-list-card">
-              <div class="settings-item">
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    {{ tm('system.backup.title') }}
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('system.backup.subtitle') }}
-                  </div>
-                </div>
-                <div class="settings-item__control">
-                  <v-btn
-                    color="primary"
-                    variant="tonal"
-                    @click="openBackupDialog"
-                  >
-                    <v-icon class="mr-2">mdi-backup-restore</v-icon>
-                    {{ tm('system.backup.button') }}
-                  </v-btn>
-                </div>
-              </div>
-
-              <div class="settings-item">
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    {{ tm('system.diagnostics.title') }}
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('system.diagnostics.subtitle') }}
-                  </div>
-                </div>
-                <div class="settings-item__control">
-                  <LogExportButton />
-                </div>
-              </div>
-
-              <div class="settings-item">
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    {{ tm('system.restart.title') }}
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('system.restart.subtitle') }}
-                  </div>
-                </div>
-                <div class="settings-item__control">
-                  <v-btn color="error" variant="tonal" @click="restartAstrBot">
-                    <v-icon class="mr-2">mdi-restart</v-icon>
-                    {{ tm('system.restart.button') }}
-                  </v-btn>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section
-          v-show="activeSettingsSection === 'openapi'"
-          id="settings-openapi"
-          class="settings-section"
-        >
-          <div class="settings-section__heading">
-            <div class="settings-section__title">
-              {{ tm('sections.openapi.title') }}
-            </div>
-          </div>
-          <div class="settings-section__content">
-            <div class="settings-list-card">
-              <div class="settings-item settings-item--stack">
-                <div class="settings-item__label">
-                  <div class="settings-item__title">
-                    <span>{{ tm('apiKey.manageTitle') }}</span>
-                    <v-tooltip location="top">
-                      <template #activator="{ props }">
-                        <v-btn
-                          v-bind="props"
-                          icon
-                          size="x-small"
-                          variant="text"
-                          class="ml-2"
-                          :aria-label="tm('apiKey.docsLink')"
-                          :href="docsHref('dev/openapi.html')"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <v-icon size="18">mdi-help-circle-outline</v-icon>
-                        </v-btn>
-                      </template>
-                      <span>{{ tm('apiKey.docsLink') }}</span>
-                    </v-tooltip>
-                  </div>
-                  <div class="settings-item__subtitle">
-                    {{ tm('apiKey.subtitle') }}
-                  </div>
-                </div>
-
-                <div class="api-key-panel">
-                  <div class="api-key-create-row">
-                    <v-text-field
-                      v-model="newApiKeyName"
-                      :label="tm('apiKey.name')"
-                      variant="outlined"
-                      density="compact"
-                      hide-details
-                    />
-                    <v-select
-                      v-model="newApiKeyExpiresInDays"
-                      :items="apiKeyExpiryOptions"
-                      :label="tm('apiKey.expiresInDays')"
-                      variant="outlined"
-                      density="compact"
-                      hide-details
-                    />
-                    <v-btn
-                      color="primary"
-                      variant="tonal"
-                      :loading="apiKeyCreating"
-                      @click="createApiKey"
-                    >
-                      <v-icon class="mr-2">mdi-key-plus</v-icon>
-                      {{ tm('apiKey.create') }}
-                    </v-btn>
-                  </div>
-
-                  <v-alert
-                    v-if="newApiKeyExpiresInDays === 'permanent'"
-                    type="warning"
-                    variant="tonal"
-                    density="comfortable"
-                    class="my-3"
-                  >
-                    {{ tm('apiKey.permanentWarning') }}
-                  </v-alert>
-
-                  <div class="text-caption text-medium-emphasis mb-1">
-                    {{ tm('apiKey.scopes') }}
-                  </div>
-                  <v-chip-group v-model="newApiKeyScopes" multiple class="mb-3">
-                    <v-chip
-                      v-for="scope in availableScopes"
-                      :key="scope.value"
-                      :value="scope.value"
-                      :color="
-                        newApiKeyScopes.includes(scope.value)
-                          ? 'primary'
-                          : undefined
-                      "
-                      :variant="
-                        newApiKeyScopes.includes(scope.value) ? 'flat' : 'tonal'
-                      "
-                    >
-                      {{ scope.label }}
-                    </v-chip>
-                  </v-chip-group>
-
-                  <v-alert
-                    v-if="createdApiKeyPlaintext"
-                    type="warning"
-                    variant="tonal"
-                    class="mb-4"
-                  >
+                  <div class="settings-item__label">
                     <div
-                      class="d-flex align-center justify-space-between flex-wrap"
+                      class="settings-item__title"
+                      :class="{ modified: modifiedKeys.has('pypi_index_url') }"
                     >
-                      <span>{{ tm('apiKey.plaintextHint') }}</span>
+                      {{ tm('network.pypiMirror.title') }}
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('network.pypiMirror.subtitle') }}
+                    </div>
+                  </div>
+                  <div
+                    class="settings-item__control settings-item__control--proxy"
+                  >
+                    <PypiMirrorSelector
+                      :model-value="
+                        String(systemConfigData.pypi_index_url ?? '')
+                      "
+                      @update:model-value="
+                        systemConfigData.pypi_index_url = $event
+                      "
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-list-card">
+                <div
+                  class="settings-item settings-item--stack settings-item--proxy"
+                >
+                  <div class="settings-item__label">
+                    <div class="settings-item__title">
+                      {{ tm('network.githubProxy.title') }}
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('network.githubProxy.subtitle') }}
+                    </div>
+                  </div>
+                  <div
+                    class="settings-item__control settings-item__control--proxy"
+                  >
+                    <ProxySelector />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section
+            v-show="activeSettingsSection === 'security'"
+            id="settings-security"
+            class="settings-section"
+          >
+            <div class="settings-section__heading">
+              <div class="settings-section__title">
+                {{ tm('sections.security.title') }}
+                <ConfigDocsLink docs="use/webui.html" />
+              </div>
+            </div>
+            <div class="settings-section__content">
+              <template v-if="!systemConfigLoading">
+                <div
+                  v-for="group in securitySystemConfigGroups"
+                  :key="group.key"
+                  class="system-config-group"
+                >
+                  <div class="system-config-group__title">
+                    {{ group.title }}
+                  </div>
+                  <AstrBotConfigV4
+                    :metadata="group.metadata"
+                    :iterable="systemConfigData"
+                    :metadata-key="group.key"
+                    :modified-keys="modifiedKeys"
+                  />
+                </div>
+              </template>
+            </div>
+          </section>
+
+          <section
+            v-show="activeSettingsSection === 'maintenance'"
+            id="settings-maintenance"
+            class="settings-section"
+          >
+            <div class="settings-section__heading">
+              <div class="settings-section__title">
+                {{ tm('sections.maintenance.title') }}
+              </div>
+            </div>
+            <div class="settings-section__content">
+              <div class="settings-list-card">
+                <div class="settings-item">
+                  <div class="settings-item__label">
+                    <div class="settings-item__title">
+                      {{ tm('system.backup.title') }}
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('system.backup.subtitle') }}
+                    </div>
+                  </div>
+                  <div class="settings-item__control">
+                    <v-btn
+                      color="primary"
+                      variant="tonal"
+                      @click="openBackupDialog"
+                    >
+                      <v-icon class="mr-2">mdi-backup-restore</v-icon>
+                      {{ tm('system.backup.button') }}
+                    </v-btn>
+                  </div>
+                </div>
+
+                <div class="settings-item">
+                  <div class="settings-item__label">
+                    <div class="settings-item__title">
+                      {{ tm('system.diagnostics.title') }}
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('system.diagnostics.subtitle') }}
+                    </div>
+                  </div>
+                  <div class="settings-item__control">
+                    <LogExportButton />
+                  </div>
+                </div>
+
+                <div class="settings-item">
+                  <div class="settings-item__label">
+                    <div class="settings-item__title">
+                      {{ tm('system.restart.title') }}
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('system.restart.subtitle') }}
+                    </div>
+                  </div>
+                  <div class="settings-item__control">
+                    <v-btn
+                      color="error"
+                      variant="tonal"
+                      :disabled="systemConfigHasChanges || systemConfigSaving"
+                      @click="restartAstrBot"
+                    >
+                      <v-icon class="mr-2">mdi-restart</v-icon>
+                      {{ tm('system.restart.button') }}
+                    </v-btn>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section
+            v-show="activeSettingsSection === 'openapi'"
+            id="settings-openapi"
+            class="settings-section"
+          >
+            <div class="settings-section__heading">
+              <div class="settings-section__title">
+                {{ tm('sections.openapi.title') }}
+              </div>
+            </div>
+            <div class="settings-section__content">
+              <div class="settings-list-card">
+                <div class="settings-item settings-item--stack">
+                  <div class="settings-item__label">
+                    <div class="settings-item__title">
+                      <span>{{ tm('apiKey.manageTitle') }}</span>
+                      <v-tooltip location="top">
+                        <template #activator="{ props }">
+                          <v-btn
+                            v-bind="props"
+                            icon
+                            size="x-small"
+                            variant="text"
+                            class="ml-2"
+                            :aria-label="tm('apiKey.docsLink')"
+                            :href="docsHref('dev/openapi.html')"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <v-icon size="18">mdi-help-circle-outline</v-icon>
+                          </v-btn>
+                        </template>
+                        <span>{{ tm('apiKey.docsLink') }}</span>
+                      </v-tooltip>
+                    </div>
+                    <div class="settings-item__subtitle">
+                      {{ tm('apiKey.subtitle') }}
+                    </div>
+                  </div>
+
+                  <div class="api-key-panel">
+                    <div class="api-key-create-row">
+                      <v-text-field
+                        v-model="newApiKeyName"
+                        :label="tm('apiKey.name')"
+                        variant="outlined"
+                        density="compact"
+                        hide-details
+                      />
+                      <v-select
+                        v-model="newApiKeyExpiresInDays"
+                        :items="apiKeyExpiryOptions"
+                        :label="tm('apiKey.expiresInDays')"
+                        variant="outlined"
+                        density="compact"
+                        hide-details
+                      />
                       <v-btn
-                        size="small"
-                        variant="text"
                         color="primary"
-                        @click="copyCreatedApiKey"
+                        variant="tonal"
+                        :loading="apiKeyCreating"
+                        @click="createApiKey"
                       >
-                        <v-icon class="mr-1">mdi-content-copy</v-icon
-                        >{{ tm('apiKey.copy') }}
+                        <v-icon class="mr-2">mdi-key-plus</v-icon>
+                        {{ tm('apiKey.create') }}
                       </v-btn>
                     </div>
-                    <code class="api-key-plain">{{
-                      createdApiKeyPlaintext
-                    }}</code>
-                  </v-alert>
 
-                  <div class="settings-table-wrap">
-                    <v-table density="compact">
-                      <thead>
-                        <tr>
-                          <th>{{ tm('apiKey.table.name') }}</th>
-                          <th>{{ tm('apiKey.table.scopes') }}</th>
-                          <th>{{ tm('apiKey.table.status') }}</th>
-                          <th>{{ tm('apiKey.table.lastUsed') }}</th>
-                          <th>{{ tm('apiKey.table.createdAt') }}</th>
-                          <th>{{ tm('apiKey.table.actions') }}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="item in apiKeys" :key="item.key_id">
-                          <td>
-                            <div class="api-key-name-cell">
-                              <div>{{ item.name }}</div>
-                              <code>{{ item.key_prefix }}</code>
-                            </div>
-                          </td>
-                          <td>{{ (item.scopes || []).join(', ') }}</td>
-                          <td>
-                            <v-chip
-                              size="small"
-                              :color="
-                                item.is_revoked || item.is_expired
-                                  ? 'error'
-                                  : 'success'
-                              "
-                              variant="tonal"
+                    <v-alert
+                      v-if="newApiKeyExpiresInDays === 'permanent'"
+                      type="warning"
+                      variant="tonal"
+                      density="comfortable"
+                      class="my-3"
+                    >
+                      {{ tm('apiKey.permanentWarning') }}
+                    </v-alert>
+
+                    <div class="text-caption text-medium-emphasis mb-1">
+                      {{ tm('apiKey.scopes') }}
+                    </div>
+                    <v-chip-group
+                      v-model="newApiKeyScopes"
+                      multiple
+                      class="mb-3"
+                    >
+                      <v-chip
+                        v-for="scope in availableScopes"
+                        :key="scope.value"
+                        :value="scope.value"
+                        :color="
+                          newApiKeyScopes.includes(scope.value)
+                            ? 'primary'
+                            : undefined
+                        "
+                        :variant="
+                          newApiKeyScopes.includes(scope.value)
+                            ? 'flat'
+                            : 'tonal'
+                        "
+                      >
+                        {{ scope.label }}
+                      </v-chip>
+                    </v-chip-group>
+
+                    <v-alert
+                      v-if="createdApiKeyPlaintext"
+                      type="warning"
+                      variant="tonal"
+                      class="mb-4"
+                    >
+                      <div
+                        class="d-flex align-center justify-space-between flex-wrap"
+                      >
+                        <span>{{ tm('apiKey.plaintextHint') }}</span>
+                        <v-btn
+                          size="small"
+                          variant="text"
+                          color="primary"
+                          @click="copyCreatedApiKey"
+                        >
+                          <v-icon class="mr-1">mdi-content-copy</v-icon
+                          >{{ tm('apiKey.copy') }}
+                        </v-btn>
+                      </div>
+                      <code class="api-key-plain">{{
+                        createdApiKeyPlaintext
+                      }}</code>
+                    </v-alert>
+
+                    <div class="settings-table-wrap">
+                      <v-table density="compact">
+                        <thead>
+                          <tr>
+                            <th>{{ tm('apiKey.table.name') }}</th>
+                            <th>{{ tm('apiKey.table.scopes') }}</th>
+                            <th>{{ tm('apiKey.table.status') }}</th>
+                            <th>{{ tm('apiKey.table.lastUsed') }}</th>
+                            <th>{{ tm('apiKey.table.createdAt') }}</th>
+                            <th>{{ tm('apiKey.table.actions') }}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr v-for="item in apiKeys" :key="item.key_id">
+                            <td>
+                              <div class="api-key-name-cell">
+                                <div>{{ item.name }}</div>
+                                <code>{{ item.key_prefix }}</code>
+                              </div>
+                            </td>
+                            <td>{{ (item.scopes || []).join(', ') }}</td>
+                            <td>
+                              <v-chip
+                                size="small"
+                                :color="
+                                  item.is_revoked || item.is_expired
+                                    ? 'error'
+                                    : 'success'
+                                "
+                                variant="tonal"
+                              >
+                                {{
+                                  item.is_revoked || item.is_expired
+                                    ? tm('apiKey.status.inactive')
+                                    : tm('apiKey.status.active')
+                                }}
+                              </v-chip>
+                            </td>
+                            <td>{{ formatDate(item.last_used_at) }}</td>
+                            <td>{{ formatDate(item.created_at) }}</td>
+                            <td>
+                              <div class="api-key-actions">
+                                <v-btn
+                                  v-if="!item.is_revoked"
+                                  size="x-small"
+                                  color="warning"
+                                  variant="tonal"
+                                  @click="revokeApiKey(item.key_id)"
+                                >
+                                  {{ tm('apiKey.revoke') }}
+                                </v-btn>
+                                <v-btn
+                                  size="x-small"
+                                  color="error"
+                                  variant="tonal"
+                                  @click="deleteApiKey(item.key_id)"
+                                >
+                                  {{ tm('apiKey.delete') }}
+                                </v-btn>
+                              </div>
+                            </td>
+                          </tr>
+                          <tr v-if="apiKeys.length === 0">
+                            <td
+                              colspan="6"
+                              class="text-center text-medium-emphasis"
                             >
-                              {{
-                                item.is_revoked || item.is_expired
-                                  ? tm('apiKey.status.inactive')
-                                  : tm('apiKey.status.active')
-                              }}
-                            </v-chip>
-                          </td>
-                          <td>{{ formatDate(item.last_used_at) }}</td>
-                          <td>{{ formatDate(item.created_at) }}</td>
-                          <td>
-                            <div class="api-key-actions">
-                              <v-btn
-                                v-if="!item.is_revoked"
-                                size="x-small"
-                                color="warning"
-                                variant="tonal"
-                                @click="revokeApiKey(item.key_id)"
-                              >
-                                {{ tm('apiKey.revoke') }}
-                              </v-btn>
-                              <v-btn
-                                size="x-small"
-                                color="error"
-                                variant="tonal"
-                                @click="deleteApiKey(item.key_id)"
-                              >
-                                {{ tm('apiKey.delete') }}
-                              </v-btn>
-                            </div>
-                          </td>
-                        </tr>
-                        <tr v-if="apiKeys.length === 0">
-                          <td
-                            colspan="6"
-                            class="text-center text-medium-emphasis"
-                          >
-                            {{ tm('apiKey.empty') }}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </v-table>
+                              {{ tm('apiKey.empty') }}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </v-table>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
+        </v-form>
       </main>
+
+      <div class="settings-feedback">
+        <v-slide-y-reverse-transition>
+          <div
+            v-if="showSettingsBar"
+            class="settings-bar"
+            :class="{
+              'settings-bar--saved': recentlySaved && !systemConfigHasChanges,
+            }"
+          >
+            <template v-if="systemConfigHasChanges || systemConfigSaving">
+              <div
+                class="settings-bar__status"
+                role="status"
+                :class="{ 'text-error': saveError }"
+              >
+                <v-icon v-if="saveError" size="20"
+                  >mdi-alert-circle-outline</v-icon
+                >
+                <span v-else class="settings-bar__dot"></span>
+                {{
+                  saveError ||
+                  (systemConfigSaving
+                    ? tm('systemConfig.saving')
+                    : tm('systemConfig.unsaved', {
+                        count: modifiedKeys.size,
+                      }))
+                }}
+              </div>
+              <div class="settings-bar__actions">
+                <v-btn
+                  variant="text"
+                  :disabled="systemConfigSaving"
+                  @click="discardChanges"
+                >
+                  {{ tm('systemConfig.discard') }}
+                </v-btn>
+                <v-btn
+                  color="primary"
+                  variant="flat"
+                  :loading="systemConfigSaving"
+                  aria-keyshortcuts="Control+S Meta+S"
+                  @click="saveSystemConfig()"
+                >
+                  {{ tm('systemConfig.save') }}
+                  <kbd aria-hidden="true">{{ saveShortcut }}</kbd>
+                </v-btn>
+              </div>
+            </template>
+            <div
+              v-else-if="recentlySaved"
+              class="settings-bar__status"
+              role="status"
+            >
+              <v-icon size="20" color="success">mdi-check-circle</v-icon>
+              {{ tm('systemConfig.messages.saveSuccess') }}
+            </div>
+            <template v-else>
+              <div class="settings-bar__status" role="status">
+                <v-icon size="20">mdi-restart</v-icon>
+                {{ tm('systemConfig.restartRequired') }}
+              </div>
+              <v-btn variant="tonal" @click="restartAstrBot">
+                {{ tm('system.restart.button') }}
+              </v-btn>
+            </template>
+          </div>
+        </v-slide-y-reverse-transition>
+      </div>
     </div>
   </div>
 
+  <v-dialog
+    :model-value="leaveDialogOpen"
+    max-width="470"
+    @update:model-value="finishLeave(false)"
+  >
+    <v-card class="pa-2">
+      <v-card-title class="text-wrap px-6 font-weight-bold">
+        {{ tm('systemConfig.leaveTitle') }}
+      </v-card-title>
+      <v-card-text>{{ tm('systemConfig.leaveMessage') }}</v-card-text>
+      <v-card-actions class="flex-wrap ga-1 px-4">
+        <v-btn @click="finishLeave(false)">
+          {{ tm('systemConfig.keepEditing') }}
+        </v-btn>
+        <v-spacer />
+        <v-btn color="error" @click="finishLeave(true)">
+          {{ tm('systemConfig.leaveDiscard') }}
+        </v-btn>
+        <v-btn color="primary" variant="flat" @click="saveSystemConfig()">
+          {{ tm('systemConfig.save') }}
+        </v-btn>
+      </v-card-actions>
+    </v-card>
+  </v-dialog>
   <WaitingForRestart ref="wfr" />
   <BackupDialog ref="backupDialog" />
   <DashboardTwoFactorDialog
-    v-model="configSave2faDialogVisible"
+    :model-value="configSave2faDialogVisible"
     :error-message="configSave2faError"
     :saving="configSave2faSaving"
     :rotation-hint="configSave2faRotationHint"
+    @update:model-value="handleConfigSave2faCancel"
     @confirm="handleConfigSave2faConfirm"
-    @cancel="handleConfigSave2faCancel"
   />
   <DashboardStepUpDialog
     v-model="stepUpDialogOpen"
@@ -623,7 +719,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  watch,
+} from 'vue';
+import { onBeforeRouteLeave } from 'vue-router';
 import { apiKeyApi, systemConfigApi } from '@/api/v1';
 import ConfigRevisionConflict from '@/components/config/ConfigRevisionConflict.vue';
 import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
@@ -639,6 +744,7 @@ import LogExportButton from '@/components/shared/LogExportButton.vue';
 import DashboardTwoFactorDialog from '@/components/shared/DashboardTwoFactorDialog.vue';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
+import { useSettingsDraft } from '@/composables/useSettingsDraft';
 import {
   profileUpdateHeaders,
   runConfigMutationWithStepUp,
@@ -724,6 +830,7 @@ interface SystemConfigItemMeta {
   editor_mode?: boolean;
   editor_theme?: string;
   editor_language?: string;
+  validationRules?: ((value: string) => boolean | string)[];
   [key: string]: unknown;
 }
 
@@ -834,21 +941,30 @@ const newApiKeyScopes = ref<ApiKeyScope[]>([
   'file',
 ]);
 const createdApiKeyPlaintext = ref('');
-const systemConfigData = ref<Record<string, unknown>>({});
+const systemConfigForm = ref<{
+  validate: () => Promise<{ valid: boolean }>;
+  resetValidation: () => void;
+  $el: HTMLElement;
+} | null>(null);
 const systemConfigMetadata = ref<SystemConfigMetadata>({});
 const systemConfigLoading = ref(false);
 const systemConfigSaving = ref(false);
+const saveError = ref('');
+const recentlySaved = ref(false);
+let savedTimer: number | undefined;
+const leaveDialogOpen = ref(false);
+let resolveLeave: ((allow: boolean) => void) | undefined;
+const saveShortcut = /Mac|iPhone|iPad/.test(navigator.platform)
+  ? '⌘ S'
+  : 'Ctrl + S';
 const systemRevisionConflict = ref(false);
 let systemRevision = '';
-const systemConfigLastSavedSnapshot = ref('{}');
-const systemConfigRestartRequired = ref(false);
 const configSave2faDialogVisible = ref(false);
 const configSave2faError = ref('');
 const configSave2faSaving = ref(false);
 const configSave2faRotationHint = ref('');
-const configSavePendingData = ref<Record<string, unknown> | null>(null);
+const configSavePendingData = shallowRef<Record<string, unknown> | null>(null);
 const configSavePendingHeaders = ref<Record<string, string>>({});
-const systemConfigAutoSaveTimer = ref<number | null>(null);
 const serverUtcEpochMs = ref<number | null>(null);
 const serverUtcOffsetMinutes = ref<number | null>(null);
 const serverTimezone = ref<string | null>(null);
@@ -914,12 +1030,6 @@ const settingsNavItems = computed(() => [
 const configIncludedScopes: ApiKeyScope[] = ['bot', 'provider'];
 const previousApiKeyScopes = ref<ApiKeyScope[]>([...newApiKeyScopes.value]);
 
-const systemConfigHasChanges = computed(
-  () =>
-    JSON.stringify(systemConfigData.value || {}) !==
-    systemConfigLastSavedSnapshot.value,
-);
-
 const timezoneTimePreview = computed(() => {
   if (
     serverUtcEpochMs.value === null ||
@@ -981,6 +1091,19 @@ const timezoneTimePreview = computed(() => {
   return { localTime, offsetLabel };
 });
 
+const callbackAddressRules = [
+  (value: string) => {
+    if (!value) return true;
+    try {
+      const url = new URL(value);
+      if (/^https?:\/\/[^?#\s]+$/i.test(value) && url.host) return true;
+    } catch {
+      // Malformed and unsupported callback URLs share one validation hint.
+    }
+    return tm('systemConfig.invalidCallback');
+  },
+];
+
 const systemConfigGroups = computed<SystemConfigGroup[]>(() => {
   const systemSection =
     systemConfigMetadata.value?.system_group?.metadata?.system || {};
@@ -989,7 +1112,10 @@ const systemConfigGroups = computed<SystemConfigGroup[]>(() => {
     const items: Record<string, SystemConfigItemMeta> = {};
     itemKeys.forEach((itemKey) => {
       if (systemItems[itemKey]) {
-        items[itemKey] = systemItems[itemKey];
+        items[itemKey] =
+          itemKey === 'callback_api_base'
+            ? { ...systemItems[itemKey], validationRules: callbackAddressRules }
+            : systemItems[itemKey];
       }
     });
     return {
@@ -1041,6 +1167,28 @@ const systemConfigGroups = computed<SystemConfigGroup[]>(() => {
     (group) => Object.keys(group.metadata[group.key].items ?? {}).length > 0,
   );
 });
+
+const settingsDraft = useSettingsDraft(
+  computed(() => [
+    ...systemConfigGroups.value.flatMap((group) =>
+      Object.keys(group.metadata[group.key]?.items ?? {}),
+    ),
+    'pypi_index_url',
+  ]),
+);
+const {
+  draft: systemConfigData,
+  modifiedKeys,
+  restartRequired,
+} = settingsDraft;
+const systemConfigHasChanges = computed(() => modifiedKeys.value.size > 0);
+const showSettingsBar = computed(
+  () =>
+    systemConfigHasChanges.value ||
+    systemConfigSaving.value ||
+    recentlySaved.value ||
+    restartRequired.value,
+);
 
 const generalSystemConfigGroups = computed(() =>
   systemConfigGroups.value.filter(
@@ -1140,17 +1288,6 @@ const updateServerClock = (data: Record<string, unknown>): void => {
   serverClockTickMs.value = serverClockAnchorMs.value;
 };
 
-const refreshServerClock = async () => {
-  try {
-    const response = await systemConfigApi.get();
-    if (response.data.status === 'ok') {
-      updateServerClock(response.data.data);
-    }
-  } catch {
-    updateServerClock({});
-  }
-};
-
 const loadSystemConfig = async () => {
   if (systemConfigLoading.value || systemConfigSaving.value) return;
   systemConfigLoading.value = true;
@@ -1168,15 +1305,11 @@ const loadSystemConfig = async () => {
       showToast(tm('systemConfig.messages.loadFailed'), 'error');
       return;
     }
-    systemConfigData.value = data.config;
     systemRevision = data.revision;
     systemRevisionConflict.value = false;
     systemConfigMetadata.value = data.metadata || {};
     updateServerClock(data);
-    systemConfigLastSavedSnapshot.value = JSON.stringify(
-      systemConfigData.value || {},
-    );
-    systemConfigRestartRequired.value = false;
+    settingsDraft.load(data.config, Boolean(data.restart_required));
   } catch (error) {
     showToast(
       getResponseErrorMessage(error, tm('systemConfig.messages.loadFailed')),
@@ -1191,49 +1324,111 @@ const saveSystemConfig = async (
   configOverride: Record<string, unknown> | null = null,
   headers: Record<string, string> = {},
   allow2faPrompt = true,
-): Promise<{ success: boolean; requires2fa?: boolean }> => {
+): Promise<void> => {
   if (
     systemConfigSaving.value ||
     systemConfigLoading.value ||
     systemRevisionConflict.value ||
     !systemRevision
-  )
-    return { success: false };
-
+  ) {
+    finishLeave(false);
+    return;
+  }
+  if (!configOverride && !systemConfigHasChanges.value) {
+    finishLeave(false);
+    return;
+  }
   systemConfigSaving.value = true;
-  const configPayload: Record<string, unknown> = JSON.parse(
-    JSON.stringify(configOverride || systemConfigData.value || {}),
-  );
+  leaveDialogOpen.value = false;
+  saveError.value = '';
   try {
+    if (!configOverride && systemConfigForm.value) {
+      const validation = await systemConfigForm.value.validate();
+      if (!validation.valid) {
+        saveError.value = tm('systemConfig.invalid');
+        const invalid =
+          systemConfigForm.value.$el.querySelector<HTMLElement>(
+            '.v-input--error',
+          );
+        const section = invalid?.closest('section')?.id;
+        if (section) {
+          activeSettingsSection.value =
+            section === 'system-config'
+              ? 'general'
+              : section.replace('settings-', '');
+          await nextTick();
+          invalid?.querySelector<HTMLInputElement>('input')?.focus();
+        }
+        return;
+      }
+    }
+    const configPayload: Record<string, unknown> = JSON.parse(
+      JSON.stringify(configOverride || settingsDraft.snapshot()),
+    ) as Record<string, unknown>;
+    const dashboard = configPayload.dashboard as
+      { totp?: Record<string, unknown> } | undefined;
+    const totp = dashboard?.totp;
+    if (
+      modifiedKeys.value.has('dashboard.totp.enable') &&
+      totp?.enable &&
+      (!totp.secret || !totp.recovery_code_hash)
+    ) {
+      activeSettingsSection.value = 'security';
+      saveError.value = tmMeta(
+        'system_group.system.dashboard.totp.setupRequiredHint',
+      );
+      return;
+    }
     const requestHeaders: Record<string, string> = {
       ...headers,
       ...profileUpdateHeaders(systemRevision),
     };
-    const res = await runConfigMutationWithStepUp(
-      (stepUp) => {
-        if (stepUp) {
-          Object.assign(requestHeaders, stepUpHeaders(stepUp));
-        }
-        return systemConfigApi.update(configPayload, {
-          headers: requestHeaders,
-          validateStatus: (status) =>
-            (status >= 200 && status < 300) || status === 401 || status === 409,
-        });
-      },
-      'default',
-      requestStepUp,
-    );
-    if (!res) return { success: false };
+    let res: Awaited<ReturnType<typeof systemConfigApi.update>> | null = null;
+    try {
+      res = await runConfigMutationWithStepUp(
+        (stepUp) => {
+          if (stepUp) {
+            Object.assign(requestHeaders, stepUpHeaders(stepUp));
+          }
+          return systemConfigApi.update(configPayload, {
+            headers: requestHeaders,
+            validateStatus: (status) =>
+              (status >= 200 && status < 300) ||
+              status === 401 ||
+              status === 409,
+          });
+        },
+        'default',
+        requestStepUp,
+      );
+    } catch (error) {
+      const status = (error as { response?: { status?: number } })?.response
+        ?.status;
+      if (status !== undefined && status < 500) throw error;
+      // A dropped response can hide a committed write. Never replay it blindly.
+      const check = await systemConfigApi.get();
+      if (check.data.status !== 'ok') throw error;
+      const checked = (check.data.data ?? {}) as SystemConfigResponseData;
+      if (
+        !checked.config ||
+        !settingsDraft.wasApplied(configPayload, checked.config)
+      ) {
+        throw error;
+      }
+      res = check;
+    }
+    if (!res) return;
 
     if (res.status === 409 && res.data.data?.revision_conflict === true) {
       systemRevisionConflict.value = true;
       configSavePendingData.value = null;
       configSavePendingHeaders.value = {};
       configSave2faDialogVisible.value = false;
-      return { success: false };
+      return;
     }
 
     if (res.status === 401 && res.data?.data?.totp_required) {
+      if (!systemConfigHasChanges.value) return;
       if (allow2faPrompt && !headers['X-2FA-Code']) {
         configSavePendingData.value = configPayload;
         configSavePendingHeaders.value = { ...requestHeaders };
@@ -1241,82 +1436,112 @@ const saveSystemConfig = async (
         configSave2faRotationHint.value =
           getConfigSaveRotationHint(configPayload);
         configSave2faDialogVisible.value = true;
-        return { success: false, requires2fa: true };
+        return;
       }
       configSave2faError.value = tmMeta(
         'system_group.system.dashboard.totp.configSaveError',
       );
       configSave2faDialogVisible.value = true;
-      return { success: false, requires2fa: true };
+      return;
     }
 
-    const revision = res.data.data?.revision;
-    if (res.data.status !== 'ok' || typeof revision !== 'string' || !revision) {
-      showToast(
-        res.data.message || tm('systemConfig.messages.saveFailed'),
-        'error',
-      );
-      return { success: false };
+    const status = (res.data.data ?? {}) as SystemConfigResponseData;
+    if (
+      res.data.status !== 'ok' ||
+      typeof status.revision !== 'string' ||
+      !status.revision
+    ) {
+      saveError.value =
+        res.data.message || tm('systemConfig.messages.saveFailed');
+      return;
     }
 
     configSavePendingData.value = null;
     configSavePendingHeaders.value = {};
     configSave2faDialogVisible.value = false;
     configSave2faError.value = '';
-    // Preserve edits made during autosave. The clock-only GET below must
-    // never advance the revision attached to this submitted snapshot.
-    systemRevision = revision;
-    systemConfigLastSavedSnapshot.value = JSON.stringify(configPayload);
-    await refreshServerClock();
-    systemConfigRestartRequired.value = true;
-    showToast(
-      res.data.message || tm('systemConfig.messages.saveSuccess'),
-      'success',
-    );
-    return { success: true };
+    systemRevision = status.revision;
+    settingsDraft.markSaved(configPayload, Boolean(status.restart_required));
+    updateServerClock(status);
+    const warning = res.data.message?.match(/⚠[\s\S]*/u);
+    if (warning) showToast(warning[0], 'warning');
+    if (!systemConfigHasChanges.value) {
+      clearTimeout(savedTimer);
+      recentlySaved.value = true;
+      savedTimer = window.setTimeout(() => {
+        recentlySaved.value = false;
+      }, 1500);
+    }
   } catch (error) {
-    showToast(
-      getResponseErrorMessage(error, tm('systemConfig.messages.saveFailed')),
-      'error',
+    saveError.value = getResponseErrorMessage(
+      error,
+      tm('systemConfig.messages.saveFailed'),
     );
-    return { success: false };
   } finally {
     systemConfigSaving.value = false;
+    if (configSave2faDialogVisible.value) {
+      if (saveError.value) configSave2faError.value = saveError.value;
+    } else {
+      finishLeave(!saveError.value && !systemConfigHasChanges.value);
+    }
   }
 };
 
-const scheduleSystemConfigAutoSave = (
-  delay: number | FocusEvent = 250,
-): void => {
-  if (
-    systemConfigLoading.value ||
-    systemRevisionConflict.value ||
-    !systemRevision
-  )
-    return;
-  if (systemConfigAutoSaveTimer.value) {
-    clearTimeout(systemConfigAutoSaveTimer.value);
-  }
-  systemConfigAutoSaveTimer.value = setTimeout(async () => {
-    systemConfigAutoSaveTimer.value = null;
-    if (!systemConfigHasChanges.value) return;
-    if (stepUpDialogOpen.value || configSave2faDialogVisible.value) return;
-    if (systemConfigSaving.value) {
-      scheduleSystemConfigAutoSave();
-      return;
-    }
-    await saveSystemConfig();
-  }, delay as number);
+const discardChanges = (): void => {
+  settingsDraft.discard();
+  systemConfigForm.value?.resetValidation();
+  saveError.value = '';
 };
 
 watch(
-  systemConfigData,
+  modifiedKeys,
   () => {
-    if (!systemConfigHasChanges.value) return;
-    scheduleSystemConfigAutoSave(700);
+    if (!systemConfigSaving.value) saveError.value = '';
+    recentlySaved.value = false;
   },
-  { deep: true },
+  { flush: 'sync' },
 );
+
+const finishLeave = (allow: boolean): void => {
+  leaveDialogOpen.value = false;
+  resolveLeave?.(allow);
+  resolveLeave = undefined;
+};
+
+onBeforeRouteLeave(() => {
+  if (configSave2faDialogVisible.value) return Promise.resolve(false);
+  if (!systemConfigSaving.value && !systemConfigHasChanges.value) {
+    return Promise.resolve(true);
+  }
+  // A second navigation supersedes the first while a save is in flight.
+  resolveLeave?.(false);
+  leaveDialogOpen.value = !systemConfigSaving.value;
+  return new Promise<boolean>((resolve) => {
+    resolveLeave = resolve;
+  });
+});
+
+const warnBeforeUnload = (event: BeforeUnloadEvent): void => {
+  if (!systemConfigHasChanges.value && !systemConfigSaving.value) return;
+  event.preventDefault();
+  event.returnValue = true;
+};
+
+const handleSaveShortcut = (event: KeyboardEvent): void => {
+  if (
+    !(event.ctrlKey || event.metaKey) ||
+    event.key.toLowerCase() !== 's' ||
+    event.altKey ||
+    event.shiftKey ||
+    event.isComposing ||
+    event.defaultPrevented
+  )
+    return;
+  event.preventDefault();
+  if (!document.querySelector('.v-dialog.v-overlay--active')) {
+    void saveSystemConfig();
+  }
+};
 
 const getConfigSaveRotationHint = (
   configPayload: Record<string, unknown>,
@@ -1345,24 +1570,15 @@ const handleConfigSave2faConfirm = async (payload: string) => {
     'X-2FA-Code': payload,
   };
   try {
-    await saveSystemConfig(
-      JSON.parse(JSON.stringify(configSavePendingData.value)),
-      headers,
-      false,
-    );
+    await saveSystemConfig(configSavePendingData.value, headers, false);
   } finally {
     configSave2faSaving.value = false;
   }
 };
 
 const handleConfigSave2faCancel = () => {
-  if (systemConfigLastSavedSnapshot.value) {
-    try {
-      systemConfigData.value = JSON.parse(systemConfigLastSavedSnapshot.value);
-    } catch (_) {
-      // Ignore invalid snapshots.
-    }
-  }
+  if (configSave2faSaving.value) return;
+  finishLeave(false);
   configSavePendingData.value = null;
   configSavePendingHeaders.value = {};
   configSave2faError.value = '';
@@ -1530,10 +1746,12 @@ const resetThemeColors = () => {
 };
 
 onMounted(async () => {
-  await Promise.all([loadApiKeys(), loadSystemConfig()]);
+  window.addEventListener('beforeunload', warnBeforeUnload);
+  window.addEventListener('keydown', handleSaveShortcut);
   serverClockTimer.value = window.setInterval(() => {
     serverClockTickMs.value = performance.now();
   }, 1000);
+  await Promise.all([loadApiKeys(), loadSystemConfig()]);
   const hash = window.location.hash;
   if (hash.includes('settings-appearance')) {
     activeSettingsSection.value = 'appearance';
@@ -1553,10 +1771,9 @@ onUnmounted(() => {
     clearInterval(serverClockTimer.value);
     serverClockTimer.value = null;
   }
-  if (systemConfigAutoSaveTimer.value) {
-    clearTimeout(systemConfigAutoSaveTimer.value);
-    systemConfigAutoSaveTimer.value = null;
-  }
+  clearTimeout(savedTimer);
+  window.removeEventListener('beforeunload', warnBeforeUnload);
+  window.removeEventListener('keydown', handleSaveShortcut);
 });
 </script>
 
@@ -2061,60 +2278,100 @@ onUnmounted(() => {
   border-top-right-radius: 0;
 }
 
-.system-config-restart-bar {
-  position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 30;
-  width: min(420px, calc(100vw - 48px));
-  border: 0;
-  border-radius: 12px;
-  background:
-    linear-gradient(
-      rgba(var(--v-theme-on-surface), 0.055),
-      rgba(var(--v-theme-on-surface), 0.055)
-    ),
-    rgba(var(--v-theme-surface), 0.74);
-  box-shadow: none;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+.settings-main.has-feedback {
+  padding-bottom: 18px;
+  scroll-padding-bottom: 18px;
+  mask-image: linear-gradient(black calc(100% - 16px), transparent);
 }
 
-.system-config-restart-bar__inner {
+.settings-main :deep(.config-item--modified .property-name)::after,
+.settings-item__title.modified::after {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-start: 8px;
+  border-radius: 50%;
+  background: rgb(var(--v-theme-primary));
+  vertical-align: middle;
+  content: '';
+}
+
+.settings-feedback {
+  grid-column: 2;
+  display: flex;
+  justify-content: center;
+}
+
+.settings-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   width: 100%;
-  min-height: 48px;
-  padding: 8px 12px 8px 16px;
+  min-width: 0;
+  margin: 8px 0 12px;
+  padding: 12px 14px 12px 22px;
+  border: 1px solid var(--settings-border);
+  border-radius: 10px;
+  color: rgb(var(--v-theme-on-surface));
+  background: rgb(var(--v-theme-surface));
+  box-shadow:
+    0 8px 26px rgba(22, 41, 64, 0.14),
+    0 2px 5px rgba(22, 41, 64, 0.06);
 }
 
-.system-config-restart-bar__message {
+.settings-bar__status,
+.settings-bar__actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+}
+
+.settings-bar__status {
   min-width: 0;
-  color: rgba(var(--v-theme-on-surface), 0.78);
-  font-size: 0.84rem;
-  font-weight: 560;
-  line-height: 1.35;
+  font-size: 0.9rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
 }
 
-.system-config-restart-bar__message .v-icon {
-  color: rgba(var(--v-theme-on-surface), 0.54);
+.settings-bar__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 3px;
+  border-radius: 50%;
+  background: rgb(var(--v-theme-primary));
+  box-shadow: 0 0 0 4px rgba(var(--v-theme-primary), 0.12);
 }
 
-.system-config-restart-bar__button {
-  flex: 0 0 auto;
-  min-height: 32px;
-  border: 0;
-  border-radius: 9px;
-  color: rgba(var(--v-theme-on-surface), 0.76) !important;
-  background-color: rgba(var(--v-theme-on-surface), 0.1) !important;
-  box-shadow: none !important;
-  font-size: 0.82rem;
+.settings-bar .v-btn {
+  border-radius: 10px;
+  font-size: 0.86rem;
   font-weight: 650;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.settings-bar__actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.settings-bar kbd {
+  margin-inline-start: 10px;
+  padding: 2px 5px;
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 0.69rem;
+  font-weight: 500;
+  line-height: 1.1;
+}
+
+.settings-bar--saved {
+  width: fit-content;
+  padding: 12px 18px;
 }
 
 @media (max-width: 720px) {
@@ -2128,6 +2385,7 @@ onUnmounted(() => {
 
   .settings-layout {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr) auto;
     gap: 22px;
   }
 
@@ -2189,14 +2447,35 @@ onUnmounted(() => {
     max-width: none;
   }
 
-  .system-config-restart-bar__inner {
-    align-items: center;
-    gap: 8px;
-    padding: 8px 10px 8px 12px;
+  .settings-feedback {
+    grid-column: 1;
+    grid-row: 3;
   }
 
-  .system-config-restart-bar__message {
-    font-size: 0.8rem;
+  .settings-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: max(6px, env(safe-area-inset-bottom));
+    padding: 10px 12px;
+  }
+
+  .settings-bar__status {
+    padding-inline-start: 4px;
+    font-size: 0.83rem;
+  }
+
+  .settings-bar__actions {
+    margin-inline-start: auto;
+    gap: 4px;
+  }
+
+  .settings-bar .v-btn {
+    padding: 0 10px;
+    font-size: 0.82rem;
+  }
+
+  .settings-bar kbd {
+    display: none;
   }
 }
 </style>

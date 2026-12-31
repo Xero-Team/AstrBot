@@ -45,6 +45,7 @@ interface Props {
   metadata: Record<string, ConfigSectionMeta>;
   iterable: Record<string, unknown>;
   metadataKey: string;
+  modifiedKeys?: Set<string>;
   searchKeyword?: string;
   pluginName?: string;
   pluginI18n?: Record<string, unknown>;
@@ -323,6 +324,7 @@ function shouldShowSection(): boolean {
         v-for="([itemKey, itemMeta], index) in getVisibleItemEntries(false)"
         :key="itemKey"
         class="config-item"
+        :class="{ 'config-item--modified': modifiedKeys?.has(itemKey) }"
       >
         <v-row v-if="!itemMeta?.invisible" class="config-row">
           <v-col
@@ -467,6 +469,7 @@ function shouldShowSection(): boolean {
             v-for="([itemKey, itemMeta], index) in getVisibleItemEntries(true)"
             :key="itemKey"
             class="config-item"
+            :class="{ 'config-item--modified': modifiedKeys?.has(itemKey) }"
           >
             <v-row v-if="!itemMeta?.invisible" class="config-row">
               <v-col cols="12" sm="6" class="property-info">

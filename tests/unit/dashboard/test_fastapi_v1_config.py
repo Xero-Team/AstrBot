@@ -210,6 +210,33 @@ async def test_v1_system_config_update_preserves_independent_bot_provider_sectio
 
 
 @pytest.mark.asyncio
+async def test_v1_system_config_save_returns_clock_and_persistent_restart_hint(
+    asgi_client: httpx.AsyncClient,
+    fake_core_lifecycle,
+):
+    url = "/api/v1/system-config"
+    headers = _jwt_headers()
+    config = fake_core_lifecycle.astrbot_config
+    loaded = await asgi_client.get(url, headers=headers)
+    assert loaded.json()["data"]["restart_required"] is False
+    save_headers = {**headers, "X-Config-Revision": loaded.json()["data"]["revision"]}
+    payload = copy.deepcopy(config)
+    payload["http_proxy"] = "http://127.0.0.1:7890"
+    payload["timezone"] = "UTC"
+    response = await asgi_client.put(url, headers=save_headers, json=payload)
+    assert response.status_code == 200, response.text
+    status = response.json()["data"]
+    assert "server_utc_time" in status
+    assert status["server_utc_offset_minutes"] == 0
+    assert status["restart_required"] is True
+    assert status["revision"]
+    assert "config" not in status
+
+    reloaded = await asgi_client.get(url, headers=headers)
+    assert reloaded.json()["data"]["restart_required"] is True
+
+
+@pytest.mark.asyncio
 async def test_v1_system_config_returns_system_metadata(
     asgi_client: httpx.AsyncClient,
 ):

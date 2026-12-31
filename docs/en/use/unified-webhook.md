@@ -45,7 +45,7 @@ https://astrbot.example.com
 
 This is the public base address that external services actually use to reach AstrBot. It only generates and displays callback/file URLs; it does not configure DNS, TLS, port mappings, or a reverse proxy. Do not append a platform-specific `/api/v1/webhooks/...` path.
 
-System settings save automatically. If the page reports that a restart is required, restart AstrBot before creating the platform.
+Select **Save changes** after updating the callback address. If the page reports that a restart is required, restart AstrBot before creating the platform.
 
 ## 3. Create the Platform and Copy Its URL
 

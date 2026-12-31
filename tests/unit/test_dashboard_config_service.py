@@ -1474,7 +1474,9 @@ async def test_superseded_totp_config_persistence_keeps_runtime_rotation_state(
 
 @pytest.mark.asyncio
 async def test_delete_profile_clears_routing_entries_for_deleted_config() -> None:
-    acm = SimpleNamespace(delete_conf=AsyncMock(return_value=True))
+    acm = SimpleNamespace(
+        delete_conf=AsyncMock(return_value=True), confs={"default": {}}
+    )
     ucr = SimpleNamespace(
         umop_to_conf_id={
             "onebot:group:123": "conf-a",
@@ -1501,7 +1503,9 @@ async def test_delete_profile_clears_routing_entries_for_deleted_config() -> Non
 async def test_delete_profile_preserves_more_specific_routes_for_other_profiles() -> (
     None
 ):
-    acm = SimpleNamespace(delete_conf=AsyncMock(return_value=True))
+    acm = SimpleNamespace(
+        delete_conf=AsyncMock(return_value=True), confs={"default": {}}
+    )
     ucr = SimpleNamespace(
         umop_to_conf_id={
             "::": "conf-a",
@@ -2096,7 +2100,7 @@ async def test_totp_profile_update_rejects_stale_revision_after_rotation(
 async def test_create_profile_blanks_dashboard_secrets_and_disables_totp():
     create_conf = AsyncMock(return_value="new-profile")
     service = config_service.ConfigProfileService(
-        SimpleNamespace(confs={}, create_conf=create_conf),
+        SimpleNamespace(confs={"default": {}}, create_conf=create_conf),
         SimpleNamespace(),
         SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
         SimpleNamespace(),
@@ -2136,7 +2140,7 @@ async def test_create_profile_blanks_dashboard_secrets_and_disables_totp():
 async def test_create_profile_blanks_redacted_get_payload_secrets():
     create_conf = AsyncMock(return_value="new-profile")
     service = config_service.ConfigProfileService(
-        SimpleNamespace(confs={}, create_conf=create_conf),
+        SimpleNamespace(confs={"default": {}}, create_conf=create_conf),
         SimpleNamespace(),
         SimpleNamespace(reload_pipeline_scheduler=AsyncMock()),
         SimpleNamespace(),
@@ -2170,7 +2174,7 @@ async def test_create_profile_blanks_redacted_get_payload_secrets():
 
 def test_profile_schema_returns_detached_redacted_default_config():
     service = config_service.ConfigProfileService(
-        SimpleNamespace(confs={}),
+        SimpleNamespace(confs={"default": {}}),
         SimpleNamespace(),
         SimpleNamespace(),
         SimpleNamespace(),

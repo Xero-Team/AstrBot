@@ -24,7 +24,7 @@ async function mountSettings() {
       provide: { $confirm: vi.fn().mockResolvedValue(true) },
       stubs: {
         AstrBotConfigV4: {
-          props: ['iterable'],
+          props: ['iterable', 'modifiedKeys'],
           template: '<input class="timezone" v-model="iterable.timezone" />',
         },
         DashboardAppearanceSettings: true,
@@ -44,36 +44,55 @@ async function mountSettings() {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers();
   api.get
     .mockReset()
     .mockResolvedValueOnce(snapshot('initial'))
-    .mockResolvedValue(snapshot('clock-only'));
-  api.update
-    .mockReset()
-    .mockResolvedValue({ data: { status: 'ok', data: { revision: 'saved' } } });
+    .mockResolvedValue(snapshot('fresh'));
+  api.update.mockReset().mockResolvedValue({
+    data: {
+      status: 'ok',
+      data: { revision: 'saved', restart_required: false },
+    },
+  });
 });
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-it('keeps newer edits and ignores the clock-only read between autosaves', async () => {
+it('keeps newer edits during a save and sends the new revision on the next manual save', async () => {
   const pending = Promise.withResolvers<unknown>();
   api.update.mockReturnValueOnce(pending.promise);
   const wrapper = await mountSettings();
   const input = wrapper.get('.timezone');
   await input.setValue('Asia/Shanghai');
-  await vi.advanceTimersByTimeAsync(700);
+  await wrapper
+    .get('button[aria-keyshortcuts="Control+S Meta+S"]')
+    .trigger('click');
+  await flushPromises();
   expect(api.update).toHaveBeenCalledWith(
     expect.objectContaining({ timezone: 'Asia/Shanghai' }),
     expect.objectContaining({ headers: { 'X-Config-Revision': 'initial' } }),
   );
   await input.setValue('Asia/Tokyo');
-  pending.resolve({ data: { status: 'ok', data: { revision: 'next' } } });
+  pending.resolve({
+    data: {
+      status: 'ok',
+      data: { revision: 'next', restart_required: false },
+    },
+  });
   await flushPromises();
-  await vi.advanceTimersByTimeAsync(700);
-  expect(api.get).toHaveBeenCalledTimes(3);
+  expect((wrapper.get('.timezone').element as HTMLInputElement).value).toBe(
+    'Asia/Tokyo',
+  );
+  expect(api.get).toHaveBeenCalledTimes(1);
+  expect(api.update).toHaveBeenCalledTimes(1);
+  expect(wrapper.find('.settings-bar').exists()).toBe(true);
+
+  await wrapper
+    .get('button[aria-keyshortcuts="Control+S Meta+S"]')
+    .trigger('click');
+  await flushPromises();
   expect(api.update).toHaveBeenLastCalledWith(
     expect.objectContaining({ timezone: 'Asia/Tokyo' }),
     expect.objectContaining({ headers: { 'X-Config-Revision': 'next' } }),
@@ -81,7 +100,7 @@ it('keeps newer edits and ignores the clock-only read between autosaves', async 
   wrapper.unmount();
 });
 
-it('retains the revision through 2FA and pauses conflicting autosaves until confirmed reload', async () => {
+it('retains the revision through 2FA and pauses conflicting saves until confirmed reload', async () => {
   api.update
     .mockResolvedValueOnce({
       status: 401,
@@ -93,7 +112,10 @@ it('retains the revision through 2FA and pauses conflicting autosaves until conf
     });
   const wrapper = await mountSettings();
   await wrapper.get('.timezone').setValue('Asia/Shanghai');
-  await vi.advanceTimersByTimeAsync(700);
+  await wrapper
+    .get('button[aria-keyshortcuts="Control+S Meta+S"]')
+    .trigger('click');
+  await flushPromises();
   wrapper
     .getComponent({ name: 'DashboardTwoFactorDialog' })
     .vm.$emit('confirm', '123456');
@@ -109,17 +131,34 @@ it('retains the revision through 2FA and pauses conflicting autosaves until conf
     'Asia/Shanghai',
   );
   await wrapper.get('.timezone').setValue('Asia/Tokyo');
-  await vi.advanceTimersByTimeAsync(3000);
-  expect(api.update).toHaveBeenCalledTimes(2);
-  api.get.mockResolvedValueOnce(snapshot('fresh'));
   await wrapper.get('.settings-main .v-alert button').trigger('click');
   await flushPromises();
   expect(wrapper.text()).not.toContain('This profile changed elsewhere');
   await wrapper.get('.timezone').setValue('Asia/Tokyo');
-  await vi.advanceTimersByTimeAsync(700);
+  await wrapper
+    .get('button[aria-keyshortcuts="Control+S Meta+S"]')
+    .trigger('click');
+  await flushPromises();
   expect(api.update).toHaveBeenLastCalledWith(
     expect.anything(),
     expect.objectContaining({ headers: { 'X-Config-Revision': 'fresh' } }),
   );
+  wrapper.unmount();
+});
+
+it('discards local edits and restores the last saved snapshot', async () => {
+  const wrapper = await mountSettings();
+  await wrapper.get('.timezone').setValue('Asia/Shanghai');
+  expect(wrapper.find('.settings-bar').exists()).toBe(true);
+  const discard = wrapper
+    .findAll('.settings-bar button')
+    .find((button) => button.text().includes('Discard'));
+  expect(discard).toBeTruthy();
+  await discard!.trigger('click');
+  await flushPromises();
+  expect((wrapper.get('.timezone').element as HTMLInputElement).value).toBe(
+    'UTC',
+  );
+  expect(wrapper.find('.settings-bar').exists()).toBe(false);
   wrapper.unmount();
 });

@@ -332,7 +332,10 @@ async def update_system_config(
         expected_revision=request.headers.get("X-Config-Revision"),
         allow_dashboard_edit=_can_edit_dashboard_config(auth),
     )
-    return ok({"revision": revision} if revision else {}, message="保存成功~")
+    status = service.get_system_status()
+    if revision:
+        status["revision"] = revision
+    return ok(status, message="保存成功~")
 
 
 @router.get("/config-routes")

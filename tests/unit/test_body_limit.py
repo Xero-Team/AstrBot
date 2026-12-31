@@ -202,9 +202,7 @@ class TestCheckBodyLimit:
         ]
         for path, limit in cases:
             assert (
-                _check_body_limit(
-                    path, limit, MULTIPART, default_limit=default_limit
-                )
+                _check_body_limit(path, limit, MULTIPART, default_limit=default_limit)
                 is None
             ), path
             result = _check_body_limit(

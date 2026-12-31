@@ -68,8 +68,7 @@ _BODY_LIMIT_OVERRIDES: tuple[tuple[str, int], ...] = (
 _BODY_LIMIT_EXACT_OVERRIDES: dict[str, int] = {
     "/api/v1/backups/upload": MAX_DIRECT_UPLOAD_BYTES + _MULTIPART_OVERHEAD_BYTES,
     "/api/v1/appearance/wallpapers": MAX_WALLPAPER_BYTES + _MULTIPART_OVERHEAD_BYTES,
-    "/api/v1/chat/transcriptions": MAX_TRANSCRIPTION_BYTES
-    + _MULTIPART_OVERHEAD_BYTES,
+    "/api/v1/chat/transcriptions": MAX_TRANSCRIPTION_BYTES + _MULTIPART_OVERHEAD_BYTES,
     "/api/v1/data-files/entries": _DATA_TEXT_REQUEST_MAX_BYTES,
     "/api/v1/data-files/upload": DATA_UPLOAD_REQUEST_MAX_BYTES,
     "/api/v1/file": MAX_UPLOAD_FILE_SIZE_BYTES + _MULTIPART_OVERHEAD_BYTES,

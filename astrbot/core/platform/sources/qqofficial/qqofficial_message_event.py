@@ -823,7 +823,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             # Streaming segments are aggregated by send_streaming() into one
             # receipt; an intermediate state=1 chunk is not delivered output.
             return result
-        send_result = await super().send(message_to_send, outcome=result)
+        send_result = await self._record_send(message_to_send, outcome=result)
         if not isinstance(send_result, PlatformSendResult):
             return send_result
         return send_result

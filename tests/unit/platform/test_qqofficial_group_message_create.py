@@ -355,7 +355,7 @@ async def test_post_send_one_scopes_at_everyone_to_supported_destinations(
 
     event._send_with_markdown_fallback = send_with_markdown_fallback
 
-    with patch.object(AstrMessageEvent, "send", AsyncMock(return_value=None)):
+    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
         await event._post_send_one(event.send_buffer)
 
     if scene == "group":
@@ -1112,7 +1112,7 @@ async def test_post_send_one_c2c_stream_downgrades_rich_media_to_non_stream(
     monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
     with patch.object(
         AstrMessageEvent,
-        "send",
+        "_record_send",
         AsyncMock(return_value=None),
     ) as parent_send:
         await event._post_send_one(event.send_buffer, stream={"state": 1, "id": None})
@@ -1191,7 +1191,7 @@ async def test_post_send_one_routes_text_for_every_qq_message_source(
     event.track_temporary_local_file = MagicMock()
     event.post_c2c_message = AsyncMock(return_value={"id": "c2c-sent"})
 
-    with patch.object(AstrMessageEvent, "send", AsyncMock(return_value=None)):
+    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
         await event._post_send_one(
             event.send_buffer,
             stream={"state": 10, "id": None},
@@ -1259,7 +1259,7 @@ async def test_post_send_one_fills_message_reference_for_reply(
         staticmethod(lambda _message: self_ref),
     )
 
-    with patch.object(AstrMessageEvent, "send", AsyncMock(return_value=None)):
+    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
         await event._post_send_one(
             MessageChain([Plain("hi"), Reply(id=reply_id, message_str="")])
         )
@@ -1308,7 +1308,7 @@ async def test_post_send_one_group_media_uses_group_target_and_last_media_wins(
         )
 
     monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
-    with patch.object(AstrMessageEvent, "send", AsyncMock(return_value=None)):
+    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
         await event._post_send_one(event.send_buffer, stream={"state": 1})
 
     event.upload_group_and_c2c_image.assert_awaited_once_with(

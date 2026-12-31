@@ -922,7 +922,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
         )
         # Preserve AstrMessageEvent's metrics and outbound-state bookkeeping
         # while returning the platform's concrete message IDs.
-        await super().send(message, outcome=result)
+        await self._record_send(message, outcome=result)
         return result
 
     async def get_group(

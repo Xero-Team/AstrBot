@@ -1060,21 +1060,36 @@ class AstrMessageEvent:
 
     """平台适配器"""
 
-    async def send(
-        self,
-        message: MessageChain,
-        *,
-        outcome: PlatformSendResult | DeliveryReceipt | None = None,
-    ) -> PlatformSendResult | None:
+    async def send(self, message: MessageChain) -> PlatformSendResult | None:
         """发送消息到消息平台。
 
         Args:
             message (MessageChain): 消息链，具体使用方式请参考文档。
-            outcome: The platform acceptance outcome already obtained by the
+
+        """
+        return await self._record_send(message)
+
+    async def _record_send(
+        self,
+        message: MessageChain,
+        outcome: PlatformSendResult | DeliveryReceipt | None = None,
+    ) -> PlatformSendResult | None:
+        """Record delivery bookkeeping for a completed platform send.
+
+        Adapters that submit to the platform directly call this with the
+        acceptance outcome they obtained; the public ``send`` entry point keeps
+        its original signature so every adapter override stays compatible.
+
+        Args:
+            message: Message chain handed to the platform.
+            outcome: Platform acceptance outcome already obtained by the
                 adapter. Adapters that completed their platform submission
                 without a concrete receipt may omit it, which records a
                 successful acceptance for framework bookkeeping.
 
+        Returns:
+            The supplied ``PlatformSendResult`` when there is one, otherwise a
+            synthesized success result for the message chain.
         """
         trace = getattr(self, "trace", None)
         if (

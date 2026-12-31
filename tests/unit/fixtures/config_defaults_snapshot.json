@@ -1,6 +1,6 @@
 {
   "default_config": {
-    "schema_revision": 10,
+    "schema_revision": 11,
     "platform_settings": {
       "locale": "zh-CN",
       "unique_session": false,
@@ -252,6 +252,7 @@
       "host": "127.0.0.1",
       "port": 6185,
       "disable_access_log": true,
+      "max_content_length_mb": 512,
       "trust_proxy_headers": false,
       "chatui_multi_model": {
         "enable": false,
@@ -3739,6 +3740,9 @@
         "dashboard.trust_proxy_headers": {
           "type": "bool"
         },
+        "dashboard.max_content_length_mb": {
+          "type": "int"
+        },
         "dashboard.auth_rate_limit.enable": {
           "type": "bool"
         },
@@ -5711,6 +5715,11 @@
               "description": "信任代理请求头获取客户端 IP",
               "type": "bool",
               "hint": "关闭时忽略 X-Forwarded-For/X-Real-IP，仅使用连接地址。"
+            },
+            "dashboard.max_content_length_mb": {
+              "description": "Dashboard 请求体大小上限 (MB)",
+              "type": "int",
+              "hint": "Dashboard API 默认请求体大小上限，单位为 MB，默认 512。超过上限时返回 413 并提示换算后的 MB 上限。修改后需要重启 AstrBot。"
             },
             "dashboard.chatui_multi_model.enable": {
               "description": "启用 ChatUI 多模型并行对话",

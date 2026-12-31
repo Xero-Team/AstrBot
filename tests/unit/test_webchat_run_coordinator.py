@@ -248,3 +248,80 @@ def test_duplicate_client_request_id_is_rejected_while_queue_id_stays_internal()
     )
     assert second.request_id == "queue-2"
     coordinator.close_run_now(second)
+
+
+def test_reserved_request_id_blocks_duplicates_until_claimed() -> None:
+    coordinator = WebChatRunCoordinator(WebChatQueueManager())
+    token = coordinator.reserve_request_id("request-1")
+
+    assert coordinator.is_request_id_active("request-1")
+    with pytest.raises(DuplicateWebChatRunError):
+        coordinator.reserve_request_id("request-1")
+    with pytest.raises(DuplicateWebChatRunError):
+        coordinator.create_run(
+            session_id="session-1",
+            username="alice",
+            request_id="request-1",
+        )
+    with pytest.raises(DuplicateWebChatRunError):
+        coordinator.create_run(
+            session_id="session-1",
+            username="alice",
+            request_id="request-1",
+            reservation_token="stale-token",
+        )
+
+    run = coordinator.create_run(
+        session_id="session-1",
+        username="alice",
+        request_id="request-1",
+        reservation_token=token,
+    )
+    assert run.request_id == "request-1"
+    assert coordinator.get_run("request-1") is run
+    with pytest.raises(DuplicateWebChatRunError):
+        coordinator.reserve_request_id("request-1")
+    coordinator.close_run_now(run)
+    assert not coordinator.is_request_id_active("request-1")
+
+
+def test_reserved_request_id_cannot_be_claimed_as_client_request_id() -> None:
+    coordinator = WebChatRunCoordinator(WebChatQueueManager())
+    token = coordinator.reserve_request_id("request-1")
+
+    with pytest.raises(DuplicateWebChatRunError):
+        coordinator.create_run(
+            session_id="session-1",
+            username="alice",
+            request_id="request-2",
+            client_request_id="request-1",
+        )
+    assert coordinator.get_run("request-2") is None
+    assert coordinator.is_request_id_active("request-1")
+
+    run = coordinator.create_run(
+        session_id="session-1",
+        username="alice",
+        request_id="request-1",
+        client_request_id="request-1",
+        reservation_token=token,
+    )
+    assert run.request_id == "request-1"
+    coordinator.close_run_now(run)
+
+
+def test_release_request_id_only_accepts_the_reservation_token() -> None:
+    coordinator = WebChatRunCoordinator(WebChatQueueManager())
+    token = coordinator.reserve_request_id("request-1")
+
+    coordinator.release_request_id("request-1", "stale-token")
+    assert coordinator.is_request_id_active("request-1")
+    coordinator.release_request_id("request-1", token)
+    assert not coordinator.is_request_id_active("request-1")
+
+    run = coordinator.create_run(
+        session_id="session-1",
+        username="alice",
+        request_id="request-1",
+    )
+    coordinator.close_run_now(run)

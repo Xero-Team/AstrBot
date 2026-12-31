@@ -209,6 +209,7 @@ DEFAULT_CONFIG = {
         "host": "127.0.0.1",
         "port": 6185,
         "disable_access_log": True,
+        "max_content_length_mb": 512,
         "trust_proxy_headers": False,
         "chatui_multi_model": {
             "enable": False,

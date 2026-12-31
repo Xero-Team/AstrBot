@@ -125,6 +125,32 @@ describe('StatsPage', () => {
     expect(clearIntervalSpy).toHaveBeenCalled();
   });
 
+  it('labels the overview card as token usage and distinguishes calendar-day from rolling windows', async () => {
+    api.providerTokens.mockResolvedValueOnce({
+      data: {
+        data: {
+          ...providerStats,
+          today_total_tokens: 1_500_000,
+        },
+      },
+    });
+    const wrapper = mountWithVuetify(StatsPage);
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("Today's Token Usage");
+    expect(text).toContain('1.50M');
+    expect(text).toContain('Since 00:00 server local time');
+    expect(text).not.toContain("Today's Model Calls");
+    expect(text).toContain(
+      'Message and platform ranges start at the query time; token ranges align the window start down to the whole hour.',
+    );
+    expect(text).toContain('Past 1 day');
+    expect(text).toContain('7 Days');
+
+    wrapper.unmount();
+  });
+
   it('aggregates platform rankings by adapter type while preserving legacy rows', async () => {
     api.get.mockResolvedValueOnce({
       data: {

@@ -389,6 +389,7 @@ Claude Code 的设置写入 `~/.claude/settings.json` 的 `env`，使用 `ANTHRO
 | `username`               | `astrbot`     | 初始用户名。                                                                            |
 | `host`                   | `127.0.0.1`   | 默认只监听 loopback。远程访问必须显式改为 `0.0.0.0` 或指定接口，并配置防火墙/反向代理。 |
 | `port`                   | `6185`        | HTTP(S) 监听端口。                                                                      |
+| `max_content_length_mb`  | `512`         | Dashboard API 默认请求体上限（MB）；超过时返回 413 并用 MB 表达上限，修改后需重启。     |
 | `trust_proxy_headers`    | `false`       | 是否信任 `X-Forwarded-For` / `X-Real-IP`；只应在受控反向代理后启用。                    |
 | `auth_rate_limit.enable` | `true`        | 登录、TOTP 等认证端点限流。                                                             |
 | `totp.*`                 | 由 WebUI 管理 | 为配置导出保留的 Dashboard TOTP 快照，不是账户认证的权威来源。                          |

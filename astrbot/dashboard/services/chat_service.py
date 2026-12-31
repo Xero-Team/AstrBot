@@ -46,7 +46,12 @@ from astrbot.core.webchat.result_reducer import (
     merge_webchat_refs,
     parse_webchat_attachment,
 )
-from astrbot.core.webchat.run_coordinator import WebChatRun, WebChatRunCoordinator
+from astrbot.core.webchat.run_coordinator import (
+    DuplicateWebChatRunError,
+    WebChatRun,
+    WebChatRunCoordinator,
+)
+from astrbot.dashboard.schemas import CHAT_RUN_REQUEST_ID_PATTERN
 from astrbot.dashboard.services.chunked_upload_service import (
     ChunkedUploadError,
     ChunkedUploadService,
@@ -63,6 +68,7 @@ if TYPE_CHECKING:
 SSE_HEARTBEAT = ": heartbeat\n\n"
 MAX_UPLOAD_FILE_SIZE_MB = 512
 MAX_UPLOAD_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_SIZE_MB * 1024 * 1024
+MAX_TRANSCRIPTION_BYTES = 25 * 1024 * 1024
 CHAT_RUN_SUBSCRIBER_QUEUE_SIZE = 256
 WEBCHAT_IMAGE_MIME_TYPES = {
     **{
@@ -268,6 +274,7 @@ def serialize_history_entry(history) -> dict:
 _SHARE_TOKEN_BYTES = 32
 _SHARE_EXPIRY_DAYS = frozenset({0, 1, 7, 30, 90})
 _MAX_SHARE_TRANSCRIPT_MESSAGES = 2000
+_REQUEST_ID_RE = re.compile(CHAT_RUN_REQUEST_ID_PATTERN)
 
 
 def hash_share_token(token: str) -> str:
@@ -657,7 +664,7 @@ class ChatService:
         wav = temp_dir / f"transcription_{recording_id}.wav"
         try:
             size = await save_upload_to_path(
-                file, source, root=temp_dir, max_bytes=25 * 1024 * 1024
+                file, source, root=temp_dir, max_bytes=MAX_TRANSCRIPTION_BYTES
             )
             if not size:
                 raise ChatServiceError("Recording is empty")
@@ -1031,6 +1038,13 @@ class ChatService:
             run = self.chat_run_states.get(webchat_run.request_id)
             if run is None:
                 continue
+            content = build_bot_history_content(
+                deepcopy(run.message_parts),
+                agent_stats=deepcopy(run.agent_stats),
+                refs=deepcopy(run.refs),
+            )
+            if run.branch:
+                content["branch"] = deepcopy(run.branch)
             snapshots.append(
                 {
                     "run_id": webchat_run.request_id,
@@ -1038,11 +1052,7 @@ class ChatService:
                     "llm_checkpoint_id": run.llm_checkpoint_id,
                     "status": webchat_run.status,
                     "revision": run.revision,
-                    "content": build_bot_history_content(
-                        deepcopy(run.message_parts),
-                        agent_stats=deepcopy(run.agent_stats),
-                        refs=deepcopy(run.refs),
-                    ),
+                    "content": content,
                 }
             )
         return snapshots
@@ -1097,17 +1107,20 @@ class ChatService:
         run.subscribers.add(subscriber)
         snapshot = None
         if include_snapshot:
+            content = build_bot_history_content(
+                deepcopy(run.message_parts),
+                agent_stats=deepcopy(run.agent_stats),
+                refs=deepcopy(run.refs),
+            )
+            if run.branch:
+                content["branch"] = deepcopy(run.branch)
             snapshot = {
                 "run_id": run.run.request_id,
                 "session_id": run.run.session_id,
                 "llm_checkpoint_id": run.llm_checkpoint_id,
                 "status": run.run.status,
                 "revision": run.revision,
-                "content": build_bot_history_content(
-                    deepcopy(run.message_parts),
-                    agent_stats=deepcopy(run.agent_stats),
-                    refs=deepcopy(run.refs),
-                ),
+                "content": content,
             }
         snapshot_revision = run.revision
 
@@ -1119,7 +1132,11 @@ class ChatService:
                 else:
                     session_info = {
                         "type": "session_id",
-                        "data": None,
+                        "data": (
+                            {"llm_checkpoint_id": run.llm_checkpoint_id}
+                            if saved_user_record is None
+                            else None
+                        ),
                         "session_id": run.run.session_id,
                     }
                     yield f"data: {json.dumps(session_info, ensure_ascii=False)}\n\n"
@@ -1529,6 +1546,33 @@ class ChatService:
         api_key_principal: dict[str, object] | None = None,
         dashboard_principal: dict[str, object] | None = None,
     ) -> AsyncIterator[str]:
+        reserved_message_id = post_data.get("message_id")
+        reservation_token = post_data.get("_reserved_message_id")
+        try:
+            return await self._build_chat_stream(
+                username,
+                post_data,
+                api_key_principal=api_key_principal,
+                dashboard_principal=dashboard_principal,
+            )
+        except BaseException:
+            if isinstance(reserved_message_id, str) and isinstance(
+                reservation_token, str
+            ):
+                self.webchat_run_coordinator.release_request_id(
+                    reserved_message_id,
+                    reservation_token,
+                )
+            raise
+
+    async def _build_chat_stream(
+        self,
+        username: str,
+        post_data: dict,
+        *,
+        api_key_principal: dict[str, object] | None = None,
+        dashboard_principal: dict[str, object] | None = None,
+    ) -> AsyncIterator[str]:
         if "message" not in post_data and "files" not in post_data:
             raise ChatServiceError("Missing key: message or files")
         if "session_id" not in post_data and "conversation_id" not in post_data:
@@ -1579,11 +1623,20 @@ class ChatService:
                 llm_checkpoint_id=llm_checkpoint_id,
             )
 
-        webchat_run = self.webchat_run_coordinator.create_run(
-            session_id=webchat_conv_id,
-            username=username,
-            request_id=message_id,
-        )
+        reservation_token = post_data.get("_reserved_message_id")
+        try:
+            webchat_run = self.webchat_run_coordinator.create_run(
+                session_id=webchat_conv_id,
+                username=username,
+                request_id=message_id,
+                reservation_token=(
+                    reservation_token if isinstance(reservation_token, str) else None
+                ),
+            )
+        except DuplicateWebChatRunError:
+            if saved_user_record is not None and saved_user_record.id is not None:
+                await self.platform_history_mgr.delete_by_id(saved_user_record.id)
+            raise ChatServiceError("Duplicate active message_id") from None
         run = ChatRunState(
             run=webchat_run,
             llm_checkpoint_id=llm_checkpoint_id,
@@ -2400,6 +2453,49 @@ class ChatService:
         except (TypeError, ValueError) as exc:
             raise ChatServiceError("Invalid key: message_id") from exc
 
+        request_id = data.get("request_id")
+        reservation_token: str | None = None
+        if request_id is not None:
+            if not isinstance(request_id, str) or not request_id.strip():
+                raise ChatServiceError("Invalid key: request_id")
+            request_id = request_id.strip()
+            # The id becomes the run id path segment of the resume route, so
+            # only URL-safe tokens can satisfy the recovery contract.
+            if not _REQUEST_ID_RE.fullmatch(request_id):
+                raise ChatServiceError("Invalid key: request_id")
+            try:
+                reservation_token = self.webchat_run_coordinator.reserve_request_id(
+                    request_id
+                )
+            except DuplicateWebChatRunError:
+                raise ChatServiceError("Request ID is already active") from None
+
+        try:
+            payload = await self._rewrite_regenerate_turn(
+                username,
+                data,
+                session_id=session_id,
+                message_id=message_id,
+            )
+        except BaseException:
+            if request_id is not None and reservation_token is not None:
+                self.webchat_run_coordinator.release_request_id(
+                    request_id, reservation_token
+                )
+            raise
+        if request_id is not None and reservation_token is not None:
+            payload["message_id"] = request_id
+            payload["_reserved_message_id"] = reservation_token
+        return payload
+
+    async def _rewrite_regenerate_turn(
+        self,
+        username: str,
+        data: dict,
+        *,
+        session_id: str,
+        message_id: int,
+    ) -> dict:
         session = await self.db.get_platform_session_by_id(session_id)
         if not session:
             raise ChatServiceError(f"Session {session_id} not found")

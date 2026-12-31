@@ -88,6 +88,7 @@ MISC_CONFIG_GROUP = {
         },
         "dashboard.ssl.enable": {"type": "bool"},
         "dashboard.trust_proxy_headers": {"type": "bool"},
+        "dashboard.max_content_length_mb": {"type": "int"},
         "dashboard.auth_rate_limit.enable": {"type": "bool"},
         "dashboard.auth_rate_limit.average_interval": {"type": "float"},
         "dashboard.auth_rate_limit.max_burst": {"type": "int"},

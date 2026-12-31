@@ -459,6 +459,8 @@ const {
   continueEditedMessage,
   regenerateMessage,
   stopSession,
+  cleanupConnections,
+  resumeSessionRun,
 } = useMessages({
   currentSessionId: currSessionId,
   webchatStepUpTokens: webChatStepUpTokens,
@@ -677,6 +679,7 @@ const {
   deleteProject: deleteProjectById,
   getProjectSessions,
   loadSessionMessages,
+  restoreSessionRun: resumeSessionRun,
   restoreSessionProviderSelection,
   clearSessionDraft,
   replyTarget,
@@ -777,6 +780,7 @@ watch(currSessionId, (sessionId, previousSessionId) => {
   if (!previousSessionId || sessionId === previousSessionId) return;
   cancelStepUp();
   webChatStepUpTokens.value = null;
+  cleanupConnections(previousSessionId);
 });
 
 const pointerMediaQuery = window.matchMedia('(pointer: coarse)');

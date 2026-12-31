@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from astrbot.core.astr_agent_runtime.computer.local_policy import default_policy_dict
 
-CONFIG_SCHEMA_REVISION = 10
+CONFIG_SCHEMA_REVISION = 11
 
 
 class ConfigMigrationError(RuntimeError):
@@ -255,6 +255,18 @@ def _migrate_removed_runner_compression_options(conf: dict) -> bool:
     return changed
 
 
+def _migrate_dashboard_max_content_length_mb(conf: dict) -> bool:
+    """Give the Dashboard request body limit a valid positive MB value."""
+    dashboard = conf.get("dashboard")
+    if not isinstance(dashboard, dict):
+        return False
+    value = dashboard.get("max_content_length_mb")
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        dashboard["max_content_length_mb"] = 512
+        return True
+    return False
+
+
 def _migrate_removed_gemini_thinking_budget(conf: dict) -> bool:
     """Drop the retired Gemini 2.x thinking-budget key from saved providers.
 
@@ -328,6 +340,8 @@ def migrate_config_dict(conf: dict) -> bool:
             changed |= _migrate_removed_runner_compression_options(conf)
         elif revision == 9:
             changed |= _migrate_removed_gemini_thinking_budget(conf)
+        elif revision == 10:
+            changed |= _migrate_dashboard_max_content_length_mb(conf)
         revision += 1
         changed = True
 

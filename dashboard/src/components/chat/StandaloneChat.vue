@@ -193,6 +193,7 @@ const {
   createLocalExchange,
   sendMessageStream,
   stopSession,
+  cleanupConnections,
 } = useMessages({
   currentSessionId: currSessionId,
   webchatStepUpTokens: webChatStepUpTokens,
@@ -221,6 +222,7 @@ watch(currSessionId, (sessionId, previousSessionId) => {
   if (!previousSessionId || sessionId === previousSessionId) return;
   cancelStepUp();
   webChatStepUpTokens.value = null;
+  cleanupConnections(previousSessionId);
 });
 
 const activeConfigId = ref<string | null>(null);

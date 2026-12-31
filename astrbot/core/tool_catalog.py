@@ -89,6 +89,7 @@ ACTION_GATED_WRITE_TOOL_NAMES: frozenset[str] = frozenset({"future_task"})
 
 DELEGATE_CODING_TASK_TOOL_NAME = "delegate_coding_task"
 SUBMIT_WORK_TASK_TOOL_NAME = "submit_work_task"
+TOOL_TASK_TOOL_NAME = "astrbot_tool_task"
 
 # Tools that belong to exactly one loop.  A work run must not be able to submit
 # more work, and a conversation run must not carry out the work itself, so the
@@ -310,6 +311,9 @@ def _platform_baseline(inputs: ToolCatalogInputs) -> set[str]:
         names.add(SUBMIT_WORK_TASK_TOOL_NAME)
     if inputs.work_loop_delegation:
         names.add(DELEGATE_CODING_TASK_TOOL_NAME)
+    # A timed-out tool is handed over as a task in every main-agent run, so
+    # the tool that manages it never leaves the catalog.
+    names.add(TOOL_TASK_TOOL_NAME)
     return names
 
 

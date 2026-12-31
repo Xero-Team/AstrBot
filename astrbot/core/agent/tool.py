@@ -296,6 +296,16 @@ class ToolSet:
     """
 
     tools: list[FunctionTool] = Field(default_factory=list)
+    # Discovery-assembled sets carry a stable prefix order: newly revealed
+    # tools append after the fixed core and the discovery tool. Provider
+    # schemas must serialize that order instead of re-sorting by name.
+    preserve_order: bool = False
+
+    def _schema_tools(self) -> list[FunctionTool]:
+        """Return the tools in the order provider serializers emit them."""
+        if self.preserve_order:
+            return list(self.tools)
+        return sorted(self.tools, key=lambda tool: tool.name)
 
     def empty(self) -> bool:
         """Check if the tool set is empty."""
@@ -378,7 +388,7 @@ class ToolSet:
         """Convert tools to the Chat Completions function-tool format."""
         result = []
         # Stable ordering preserves prompt-cache prefixes for compatible providers.
-        for tool in sorted(self.tools, key=lambda tool: tool.name):
+        for tool in self._schema_tools():
             func_def = {"type": "function", "function": {"name": tool.name}}
             if tool.description:
                 func_def["function"]["description"] = tool.description
@@ -404,7 +414,7 @@ class ToolSet:
         falls back to non-strict tool calling when a schema is incompatible.
         """
         result: list[dict] = []
-        for tool in self.tools:
+        for tool in self._schema_tools():
             item: dict[str, Any] = {"type": "function", "name": tool.name}
             if tool.description:
                 item["description"] = tool.description
@@ -424,7 +434,7 @@ class ToolSet:
             ValueError: If a tool explicitly declares a non-object root type.
         """
         result = []
-        for tool in self.tools:
+        for tool in self._schema_tools():
             input_schema: dict[str, Any] = {"type": "object"}
             if tool.parameters:
                 if tool.parameters.get("type", "object") != "object":
@@ -594,7 +604,7 @@ class ToolSet:
             return result
 
         tools = []
-        for tool in self.tools:
+        for tool in self._schema_tools():
             d: dict[str, Any] = {"name": tool.name}
             if tool.description:
                 d["description"] = tool.description
@@ -612,6 +622,12 @@ class ToolSet:
     def names(self) -> list[str]:
         """获取所有工具的名称列表"""
         return [tool.name for tool in self.tools]
+
+    def estimate_token_count(self) -> int:
+        """Estimate the fixed context tokens of this tool schema set."""
+        from .context.token_counter import EstimateTokenCounter
+
+        return EstimateTokenCounter().estimate_tool_schema_tokens(self.tools)
 
     def merge(self, other: ToolSet) -> None:
         """Merge another ToolSet into this one."""
@@ -641,3 +657,10 @@ class ContextWrapper[TContext]:
     tool_call_timeout: int = 120  # Default tool call timeout in seconds
     tools: ToolSet | None = None
     """The executable tools available to this run."""
+    tool_tasks: bool = False
+    """Whether a tool outliving ``tool_call_timeout`` is handed over as a task.
+
+    Only runs that offer ``astrbot_tool_task`` set this. Everywhere else a
+    timed-out tool is stopped and reported as a timeout error, because the
+    model would be reminded to use a tool its catalog does not have.
+    """

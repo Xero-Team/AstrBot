@@ -107,8 +107,10 @@ LINE 等需要公网媒体 URL 的目标要求配置可访问的 HTTPS `callback
 - `/conversation rename <新标题>`：重命名当前对话，标题可以包含空格。
 - `/conversation delete`：删除当前对话。
 - `/conversation create-for <会话 ID>`：为指定群会话创建新对话，需要 `session.assign` 和 `session.manage`。
+- `/conversation compact`：使用压缩模型总结当前对话历史，并将压缩前历史保存为可回看的快照；仅在本地 Agent Runner 下可用，压缩失败或期间历史发生变化时保留原历史。需要 `session.manage`。
+- `/conversation snapshot [--index N|-i N] [--page N|-p N]`：查看当前对话保留的压缩前快照，默认显示最新快照，每页 6 条；每个对话最多保留最近 5 份。需要 `session.read`。
 
-`reset`、`delete`、`create`、`switch`、`rename` 始终声明 `session.manage`。私聊对端是当前会话的 `session_owner`，因此可以直接 `/conversation reset` 等管理指令；群聊仍需要 `session_admin` 及以上。Dashboard 中的指令权限配置优先于默认行为。
+`reset`、`delete`、`create`、`switch`、`rename`、`compact` 始终声明 `session.manage`。私聊对端是当前会话的 `session_owner`，因此可以直接 `/conversation reset` 等管理指令；群聊仍需要 `session_admin` 及以上。Dashboard 中的指令权限配置优先于默认行为。
 
 ### 运行任务
 

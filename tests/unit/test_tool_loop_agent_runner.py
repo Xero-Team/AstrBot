@@ -564,7 +564,7 @@ def runner(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["prompt", "tool"])
-@pytest.mark.parametrize("added_tokens", [395, 396])
+@pytest.mark.parametrize("added_tokens", [395, 396, 486])
 async def test_compression_counts_only_messages_after_reported_usage(
     runner, provider_request, mock_hooks, source, added_tokens
 ):
@@ -590,7 +590,10 @@ async def test_compression_counts_only_messages_after_reported_usage(
         llm_compress_provider=summary,
     )
 
-    if added_tokens == 395:
+    # The first request of a run uses the soft 82% threshold; later steps only
+    # compress once the hard context window is exceeded.
+    should_compress = added_tokens >= 486 if source == "tool" else added_tokens >= 396
+    if not should_compress:
         await _drain_events(runner.step_until_done(3))
         assert summary.call_count == 0
         assert chat.call_count == (1 if source == "prompt" else 2)
@@ -780,7 +783,7 @@ async def test_max_step_final_request_includes_limit_prompt(
         streaming=False,
     )
 
-    async def snapshot_context_manager(messages, trusted_token_usage=0):
+    async def snapshot_context_manager(messages, trusted_token_usage=0, **_kwargs):
         return list(messages)
 
     runner.request_context_manager.process = snapshot_context_manager
@@ -851,7 +854,7 @@ async def test_tool_loop_next_request_includes_tool_result(
         streaming=False,
     )
 
-    async def snapshot_context_manager(messages, trusted_token_usage=0):
+    async def snapshot_context_manager(messages, trusted_token_usage=0, **_kwargs):
         return list(messages)
 
     runner.request_context_manager.process = snapshot_context_manager
@@ -919,7 +922,7 @@ async def test_tool_loop_keeps_tool_call_paired_when_result_text_is_empty(
         streaming=False,
     )
 
-    async def snapshot_context_manager(messages, trusted_token_usage=0):
+    async def snapshot_context_manager(messages, trusted_token_usage=0, **_kwargs):
         return list(messages)
 
     runner.request_context_manager.process = snapshot_context_manager

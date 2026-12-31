@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         session_admission_key_from_event,
     )
     from astrbot.core.config.astrbot_config import AstrBotConfig
+    from astrbot.core.conversation_compact import ConversationCompactionError
     from astrbot.core.star.register import register_agent as agent
     from astrbot.core.star.register import register_llm_tool as llm_tool
     from astrbot.core.star.session_llm_manager import sender_service_config
@@ -89,6 +90,10 @@ _EXPORTS = {
         "BaseFunctionToolExecutor",
     ),
     "AstrBotConfig": ("astrbot.core.config.astrbot_config", "AstrBotConfig"),
+    "ConversationCompactionError": (
+        "astrbot.core.conversation_compact",
+        "ConversationCompactionError",
+    ),
     "agent": ("astrbot.core.star.register", "register_agent"),
     "llm_tool": ("astrbot.core.star.register", "register_llm_tool"),
     "safe_error": ("astrbot.core.utils.error_redaction", "safe_error"),
@@ -144,6 +149,7 @@ logger = _PluginContextLogger()
 __all__ = [
     "AstrBotConfig",
     "AuthContext",
+    "ConversationCompactionError",
     "BaseFunctionToolExecutor",
     "FunctionTool",
     "Decision",

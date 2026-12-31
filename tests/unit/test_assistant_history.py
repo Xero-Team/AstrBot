@@ -295,3 +295,32 @@ def test_latest_sequence_state_is_bounded():
     assert len(committer._latest_sequence_by_conversation) == 4096
     assert "conversation-0" not in committer._latest_sequence_by_conversation
     assert "conversation-4999" in committer._latest_sequence_by_conversation
+
+
+@pytest.mark.asyncio
+async def test_turn_in_flight_commits_onto_remembered_compacted_history():
+    base = [
+        {"role": "user", "content": "old-0"},
+        {"role": "assistant", "content": "old-answer"},
+    ]
+    compacted = [{"role": "assistant", "content": "summary"}]
+    manager = SimpleNamespace(
+        update_conversation=AsyncMock(),
+        get_conversation=AsyncMock(return_value=SimpleNamespace(history=compacted)),
+    )
+    committer = AssistantHistoryCommitter()
+    committer.remember_history("conversation-1", compacted)
+    pending = _pending(
+        sequence=1,
+        snapshot=[*base, {"role": "user", "content": "now"}],
+        base_history=base,
+        unit_start=len(base),
+        expected_total=len(base) + 2,
+    )
+    assert await committer.commit(manager, pending, _accepted("now-answer"))
+    history = manager.update_conversation.await_args.kwargs["history"]
+    assert history == [
+        {"role": "assistant", "content": "summary"},
+        {"role": "user", "content": "now"},
+        {"role": "assistant", "content": "now-answer"},
+    ]

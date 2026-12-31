@@ -100,6 +100,31 @@ AI_FEATURE_METADATA = {
                     "agent_runner.runner_type": "local",
                 },
             },
+            "agent_runner.config.upkeep.night_compact.enable": {
+                "description": "夜间闲置会话压缩",
+                "type": "bool",
+                "hint": "在设定时刻后台压缩近期活跃、当前闲置且超过上下文阈值的会话历史，结果可通过快照查看。",
+                "condition": {
+                    "agent_runner.runner_type": "local",
+                },
+            },
+            "agent_runner.config.upkeep.night_compact.hour": {
+                "description": "夜间压缩时刻",
+                "type": "int",
+                "hint": "本地时间 0-23 点。",
+                "condition": {
+                    "agent_runner.runner_type": "local",
+                },
+            },
+            "agent_runner.config.upkeep.night_compact.threshold_ratio": {
+                "description": "夜间压缩阈值",
+                "type": "float",
+                "slider": {"min": 0, "max": 1, "step": 0.05},
+                "hint": "上下文 token 占用超过模型上下文窗口该比例时压缩，范围 0-1。",
+                "condition": {
+                    "agent_runner.runner_type": "local",
+                },
+            },
         },
         "condition": {
             "agent_runner.runner_type": "local",
@@ -195,6 +220,7 @@ AI_FEATURE_METADATA = {
             "agent_runner.config.misc.tool_call_timeout": {
                 "description": "工具调用超时时间（秒）",
                 "type": "int",
+                "hint": "单次工具调用超时秒数。超时后本地 Agent 不会终止该工具，而是将其作为后台任务继续运行，并提示模型用 `astrbot_tool_task` 等待结果、查看状态或取消。",
                 "condition": {
                     "agent_runner.runner_type": "local",
                 },
@@ -205,6 +231,30 @@ AI_FEATURE_METADATA = {
                 "options": ["skills_like", "full"],
                 "labels": ["Skills-like（两阶段）", "Full（完整参数）"],
                 "hint": "skills-like 先下发工具名称与描述，再下发参数；full 一次性下发完整参数。",
+                "condition": {
+                    "agent_runner.runner_type": "local",
+                },
+            },
+            "agent_runner.config.misc.tool_search_threshold": {
+                "description": "延迟工具发现阈值",
+                "type": "int",
+                "hint": "单次请求的活跃工具数超过该值时，仅下发核心工具与 tool_search 发现工具，其余工具由模型按需搜索后使用；设为 0 可禁用延迟发现。仅在工具调用模式为 full 时生效。",
+                "condition": {
+                    "agent_runner.runner_type": "local",
+                },
+            },
+            "agent_runner.config.misc.tool_search_max_results": {
+                "description": "单次工具发现返回上限",
+                "type": "int",
+                "hint": "tool_search 单次搜索最多返回并解锁的延迟工具数量。",
+                "condition": {
+                    "agent_runner.runner_type": "local",
+                },
+            },
+            "agent_runner.config.misc.tool_search_auto_load_builtin": {
+                "description": "内置工具始终常驻",
+                "type": "bool",
+                "hint": "开启延迟发现时，内置工具仍始终随请求下发；关闭后内置工具也需经 tool_search 发现（交接/Handoff 工具始终常驻）。",
                 "condition": {
                     "agent_runner.runner_type": "local",
                 },

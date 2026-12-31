@@ -8,6 +8,7 @@ from sqlmodel import col, delete, select
 from astrbot.core.core_runtime import CoreRuntime
 from astrbot.core.db.po import (
     ChatRequestStat,
+    ConversationCompressionSnapshot,
     ConversationV2,
     PlatformMessageHistory,
     Preference,
@@ -190,6 +191,24 @@ async def _delete_bot_history_rows(
     async with db.get_db() as session:
         async with session.begin():
             if "conversations" in targets:
+                conversation_ids = select(ConversationV2.conversation_id).where(
+                    col(ConversationV2.platform_id) == bot_id
+                )
+                await session.execute(
+                    delete(ConversationCompressionSnapshot).where(
+                        or_(
+                            func.substr(
+                                ConversationCompressionSnapshot.user_id,
+                                1,
+                                len(prefix),
+                            )
+                            == prefix,
+                            col(ConversationCompressionSnapshot.conversation_id).in_(
+                                conversation_ids
+                            ),
+                        )
+                    )
+                )
                 await session.execute(
                     delete(ConversationV2).where(
                         col(ConversationV2.platform_id) == bot_id

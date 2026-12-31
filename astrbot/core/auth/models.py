@@ -91,6 +91,8 @@ ACTIONS = frozenset(
         "tool.memory_write",
         "tool.schedule_read",
         "tool.schedule_write",
+        "tool.search",
+        "tool.task_manage",
         "skill.read",
         "dashboard.account.manage",
         "filesystem.read",

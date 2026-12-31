@@ -135,6 +135,16 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 已废弃的 `max_turns`、`trim_turns` 和 `overflow_strategy`，其余压缩设置保持不变。
 配置 schema revision 10 会从已保存的 Provider 条目中移除已废弃的 Gemini 2.x
 `gm_thinking_config.budget`，同时保留 `gm_thinking_config.level`。
+配置 schema revision 11 会为已保存的 OpenAI 兼容 Provider 条目补充
+`enable_prompt_cache_key`：官方 OpenAI 来源默认 `true`，其他兼容来源默认 `false`。
+配置 schema revision 12 会为已保存的 `provider_settings.tool_history_policy` 补充
+`compress_old_turns`（默认 `false`）、`keep_recent_turns`（默认 `3`）与
+`compress_batch_size`（默认 `5`），与运行时缺省值一致。
+配置 schema revision 13 会为已保存的本地 Runner `agent_runner.config.upkeep.night_compact`
+补充 `enable`（默认 `false`）、`hour`（默认 `3`）与 `threshold_ratio`（默认 `0.8`）。
+配置 schema revision 14 会为已保存的本地 Runner `agent_runner.config.misc`
+补充 `tool_search_threshold`（默认 `25`）、`tool_search_max_results`（默认 `5`）与
+`tool_search_auto_load_builtin`（默认 `true`）。
 
 完整行为见 [自动上下文压缩](../use/context-compress)。
 
@@ -143,11 +153,15 @@ WebUI 创建的其他配置档位于 `data/config/abconf_<uuid>.json`。消息�
 - `agent_runner.runner_type`：`local` 使用内置 Agent；也可选择 Dify、Coze、DashScope 或 DeerFlow。第三方 Runner 的密钥和应用 ID 写在 `agent_runner.config` 中。
 - `agent_runner.config.misc.max_steps`：本地 Agent 单次运行最大 step，默认 `128`，也适用于当前子代理执行。
 - `agent_runner.config.max_steps`：第三方 Runner 的 step 上限，默认 `128`。
-- `agent_runner.config.misc.tool_call_timeout`：单次工具调用超时秒数，默认 `120`。
+- `agent_runner.config.misc.tool_call_timeout`：单次工具调用超时秒数，默认 `120`。本地工具超时后不会终止，而是作为该会话的工具任务继续运行；模型收到提醒而不是结果，并用 `astrbot_tool_task` 等待结果、查看状态或取消。无人等待就完成的任务会通过后台任务唤醒路径把结果发回会话。
 - `agent_runner.config.misc.tool_schema_mode`：`full` 发送完整工具 schema；`skills_like` 使用较轻的两阶段 schema，只藏参数，不改变工具目录。
+- `agent_runner.config.misc.tool_search_threshold`：延迟工具发现阈值，默认 `25`。仅在 `full` 模式下，单次请求组装出的活跃工具数超过该值时，模型只会直接收到核心工具与 `tool_search` 发现工具，其余工具由模型按需搜索后解锁；设为 `0` 可禁用延迟发现。Handoff 工具始终常驻，MCP 与插件/会话工具默认延迟。
+- `agent_runner.config.misc.tool_search_max_results`：单次 `tool_search` 搜索最多返回并解锁的延迟工具数量，默认 `5`。
+- `agent_runner.config.misc.tool_search_auto_load_builtin`：延迟发现启用时，内置工具是否仍始终常驻，默认 `true`；关闭后内置工具也需要经 `tool_search` 发现。发现状态在单次运行内保存在消息历史之外，上下文压缩不会丢失已解锁的工具；执行前仍走统一授权判定，发现本身不会扩大请求工具目录。
 - `agent_runner.config.misc.sanitize_context_by_modalities`：按当前模型能力清理历史中的不支持模态和工具结构，会改变模型实际看到的上下文。
 - `agent_runner.config.misc.follow_up_mode`：选择生成中收到消息的处理方式。`steer`（默认）会把新消息并入当前轮；`queue` 会等当前轮结束后再作为新的一轮处理。排队模式每个会话最多允许 32 个等待轮次，超出后的消息会被跳过并记录 debug 日志。
 - `agent_runner.config.proxy_mode` / `proxy_url`：第三方 Runner 的出站代理；`inherit` 跟随全局代理，`direct` 明确直连，`custom` 仅使用 `proxy_url`。
+- `agent_runner.config.upkeep.night_compact.enable` / `hour` / `threshold_ratio`：夜间闲置会话压缩，默认关闭，时刻默认 `3` 点，上下文阈值默认 `0.8`，详见 [自动上下文压缩](../use/context-compress)。
 
 ## `provider_settings`
 

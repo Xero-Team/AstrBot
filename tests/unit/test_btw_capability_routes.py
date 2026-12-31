@@ -20,7 +20,11 @@ from astrbot.core.astr_agent_runtime.main_agent.web_search import (
 from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.skills._skill_snapshot import SkillSnapshot
-from astrbot.core.tool_catalog import ToolCatalogInputs, assemble_tool_catalog
+from astrbot.core.tool_catalog import (
+    TOOL_TASK_TOOL_NAME,
+    ToolCatalogInputs,
+    assemble_tool_catalog,
+)
 from astrbot.core.tools.function_tool_manager import FunctionToolManager
 from astrbot.core.tools.work_tools import SubmitWorkTaskTool
 
@@ -98,7 +102,9 @@ def test_plugin_assignments_match_main_and_handoff(
     if loop != "work":
         expected.add("builtin_tool")
     assert req.func_tool is not None
-    assert set(req.func_tool.names()) == expected
+    # The main catalog always includes the builtin tool-task manager, while a
+    # handoff runs without tool-task handover and only carries assigned tools.
+    assert set(req.func_tool.names()) == expected | {TOOL_TASK_TOOL_NAME}
     if not expected:
         # A handoff of nothing is no handoff at all.
         assert handoff is None
@@ -200,7 +206,7 @@ def test_mcp_server_assignment_matches_main_and_handoff(
     )
     expected = {tool.name for tool in manager.func_list} if allowed else set()
     assert req.func_tool is not None
-    assert set(req.func_tool.names()) == expected
+    assert set(req.func_tool.names()) == expected | {TOOL_TASK_TOOL_NAME}
     assert (set(handoff.names()) if handoff is not None else set()) == expected
 
 

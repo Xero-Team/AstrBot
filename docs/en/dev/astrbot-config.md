@@ -133,7 +133,18 @@ Configuration schema revision 9 removes the retired `max_turns`, `trim_turns`, a
 `overflow_strategy` keys from saved `agent_runner.config.compression` objects while
 preserving the remaining compression settings. Revision 10 removes the retired
 Gemini 2.x `gm_thinking_config.budget` key from saved provider entries while
-preserving `gm_thinking_config.level`.
+preserving `gm_thinking_config.level`. Revision 11 materializes
+`enable_prompt_cache_key` on saved OpenAI-compatible provider entries: `true`
+for the official OpenAI source and `false` for other compatible sources.
+Revision 12 materializes
+`provider_settings.tool_history_policy.compress_old_turns` (default `false`),
+`keep_recent_turns` (default `3`), and `compress_batch_size` (default `5`) on
+saved documents to match the runtime defaults. Revision 13 materializes
+`enable` (default `false`), `hour` (default `3`), and `threshold_ratio` (default
+`0.8`) under `agent_runner.config.upkeep.night_compact` for saved local runners.
+Revision 14 materializes `agent_runner.config.misc.tool_search_threshold`
+(default `25`), `tool_search_max_results` (default `5`), and
+`tool_search_auto_load_builtin` (default `true`) for saved local runners.
 
 See [Automatic Context Compression](../use/context-compress) for the full behavior.
 
@@ -142,11 +153,15 @@ See [Automatic Context Compression](../use/context-compress) for the full behavi
 - `agent_runner.runner_type` selects the built-in `local` Agent or Dify, Coze, DashScope, or DeerFlow. Third-party keys and app IDs live in `agent_runner.config`.
 - `agent_runner.config.misc.max_steps` is the local Agent step cap, default `128`, and also applies to current SubAgent executions.
 - `agent_runner.config.max_steps` is the third-party runner step cap, default `128`.
-- `agent_runner.config.misc.tool_call_timeout` is the per-tool timeout in seconds, default `120`.
+- `agent_runner.config.misc.tool_call_timeout` is the per-tool timeout in seconds, default `120`. A local tool that outlives it keeps running as a chat-scoped tool task; the model gets a reminder instead of a result and uses `astrbot_tool_task` to wait for the result, check its status, or cancel it. A finished task nobody waits for is reported back to the chat through the background task wake path.
 - `agent_runner.config.misc.tool_schema_mode` uses `full` schemas or the lighter two-stage `skills_like` mode. `skills_like` hides parameters; it does not shrink the tool catalog.
+- `agent_runner.config.misc.tool_search_threshold` is the deferred tool discovery threshold, default `25`. Only in `full` mode, when one request assembles more active tools than this, the model receives just core tools plus the `tool_search` discovery tool and unlocks the rest on demand. Set `0` to disable deferred discovery. Handoff tools always stay loaded; MCP, plugin, and session tools are deferred by default.
+- `agent_runner.config.misc.tool_search_max_results` caps how many deferred tools one `tool_search` call returns and unlocks, default `5`.
+- `agent_runner.config.misc.tool_search_auto_load_builtin` keeps builtin tools always loaded while deferred discovery is active, default `true`; turning it off defers builtin tools too. Discovery state lives outside message history for the run, so context compaction cannot lose unlocked tools; execution still goes through the shared authorization decision and discovery never widens the request's tool catalog.
 - `agent_runner.config.misc.sanitize_context_by_modalities` removes unsupported modalities and tool structures according to the current model, changing the history seen by that model.
 - `agent_runner.config.misc.follow_up_mode` selects how a message received during generation is handled. `steer` (default) folds it into the active turn; `queue` waits for the active turn to finish and processes it as a new turn. Queue mode admits at most 32 waiting turns per session; later messages are skipped with a debug log.
 - `agent_runner.config.proxy_mode` / `proxy_url` control third-party outbound proxies: `inherit` follows the global proxy, `direct` connects without environment proxies, and `custom` uses only `proxy_url`.
+- `agent_runner.config.upkeep.night_compact.enable` / `hour` / `threshold_ratio` configure nightly idle conversation compaction; it is off by default, the hour defaults to `3`, and the context threshold defaults to `0.8`. See [Automatic Context Compression](../use/context-compress).
 
 ## `provider_settings`
 

@@ -89,6 +89,9 @@ DEFAULT_CONFIG = {
         "tool_history_policy": {
             "mode": "full",
             "placeholder": "[Stale tool result omitted, call the tool again if needed]",
+            "compress_old_turns": False,
+            "keep_recent_turns": 3,
+            "compress_batch_size": 5,
         },
         "quoted_message_parser": {
             "max_component_chain_depth": 4,

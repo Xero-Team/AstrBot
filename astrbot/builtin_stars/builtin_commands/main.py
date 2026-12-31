@@ -230,6 +230,12 @@ class Main(star.Star):
         """Reset conversation history"""
         await self.conversation_c.reset(message)
 
+    @filter.permission("session.manage")
+    @conversation.command("compact")
+    async def conversation_compact(self, message: AstrMessageEvent) -> None:
+        """Summarize conversation history and keep a pre-compression snapshot"""
+        await self.conversation_c.compact(message)
+
     @filter.command_group("task")
     def task(self) -> None:
         """Manage running tasks"""
@@ -271,6 +277,17 @@ class Main(star.Star):
     ) -> None:
         """Show conversation history"""
         await self.conversation_c.history(event, page)
+
+    @filter.permission("session.read")
+    @conversation.command("snapshot")
+    async def conversation_snapshot(
+        self,
+        event: AstrMessageEvent,
+        index: Annotated[int, option("--index", "-i")] = 1,
+        page: Annotated[int, option("--page", "-p")] = 1,
+    ) -> None:
+        """Show a retained pre-compression conversation snapshot"""
+        await self.conversation_c.snapshot(event, index, page)
 
     @filter.permission("session.read")
     @conversation.command("list")

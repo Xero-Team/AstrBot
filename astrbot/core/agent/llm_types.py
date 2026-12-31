@@ -96,6 +96,9 @@ class ProviderRequest:
     """Runtime-only marker for idempotent event attachment preparation."""
     tool_history_mode: str = "full"
     tool_history_placeholder: str = ""
+    compress_old_turns: bool = False
+    compress_keep_recent_turns: int = 3
+    compress_batch_size: int = 5
     prepared_content: tuple[ProviderContentBlock, ...] = field(default_factory=tuple)
     """Prepared provider-neutral content retained for inspection and adapters."""
 

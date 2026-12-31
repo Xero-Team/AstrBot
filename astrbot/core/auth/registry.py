@@ -129,6 +129,12 @@ ACTION_ROLE_GRANTS: dict[str, frozenset[Role]] = {
     # ``tool.schedule_write``.
     "tool.schedule_read": _SESSION_AND_ABOVE,
     "tool.schedule_write": _SESSION_OWNER_AND_ABOVE,
+    # Searching the request's already-authorized tool catalog reveals no new
+    # capability, so every session member may use it.
+    "tool.search": _SESSION_AND_ABOVE,
+    # Managing a timed-out tool task only acts on work the chat already
+    # started, so every session member may do it.
+    "tool.task_manage": _SESSION_AND_ABOVE,
     "skill.read": _SESSION_AND_ABOVE,
     "dashboard.account.manage": _ROOT_ONLY,
     "filesystem.read": frozenset({Role.OPERATOR, Role.ROOT}),

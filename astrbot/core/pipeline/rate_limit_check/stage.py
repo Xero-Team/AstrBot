@@ -159,29 +159,34 @@ class RateLimitStage(Stage):
     async def _check_permission_rule_limit(
         self, event: AstrMessageEvent, umo: str
     ) -> bool:
-        """Apply sender-scoped rule rate limits; return True when refused."""
+        """Apply sender-scoped rule rate limits; return True when refused.
+
+        A matched limit must never be bypassed when the runtime database or
+        configuration lookup is unavailable: the limiter is omitted so
+        ``check_rate_limit`` can fail closed.
+        """
         ctx = getattr(self, "ctx", None)
-        if ctx is None:
-            return False
-        execution_context = getattr(ctx, "execution_context", None)
-        db = getattr(execution_context, "database", None)
-        if db is None:
-            return False
         config: object = getattr(ctx, "astrbot_config", None)
-        get_config = getattr(execution_context, "get_config", None)
-        if callable(get_config):
-            try:
-                routed = get_config(umo=umo)
-            except Exception as exc:  # noqa: BLE001 - never block a message on rule lookup
-                logger.warning(
-                    "Permission rule config lookup failed: %s", safe_error("", exc)
-                )
-            else:
-                if isinstance(routed, dict):
-                    config = routed
-        limiter = self._rule_limiter
-        if limiter is None or limiter.db is not db:
-            limiter = self._rule_limiter = get_limiter(db)
+        db = None
+        if ctx is not None:
+            execution_context = getattr(ctx, "execution_context", None)
+            db = getattr(execution_context, "database", None)
+            get_config = getattr(execution_context, "get_config", None)
+            if callable(get_config):
+                try:
+                    routed = get_config(umo=umo)
+                except Exception as exc:  # noqa: BLE001 - snapshot policy still applies
+                    logger.warning(
+                        "Permission rule config lookup failed: %s", safe_error("", exc)
+                    )
+                else:
+                    if isinstance(routed, dict):
+                        config = routed
+        limiter = None
+        if db is not None:
+            limiter = self._rule_limiter
+            if limiter is None or limiter.db is not db:
+                limiter = self._rule_limiter = get_limiter(db)
         allowed, reply = await check_rate_limit(event, config, limiter)
         if allowed:
             return False

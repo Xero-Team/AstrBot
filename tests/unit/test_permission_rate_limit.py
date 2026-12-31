@@ -11,6 +11,7 @@ from sqlalchemy import text
 from astrbot.core.auth.models import AuthContext
 from astrbot.core.auth.permission_rate_limit import (
     DEFAULT_REPLY,
+    UNAVAILABLE_REPLY,
     RateLimiter,
     account_of,
     check_rate_limit,
@@ -198,13 +199,25 @@ async def test_check_rate_limit_uses_custom_reply_and_skips_unlimited(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_check_rate_limit_tolerates_counter_failure(tmp_path, monkeypatch):
+async def test_check_rate_limit_fails_closed_on_counter_failure():
     class BrokenLimiter:
         async def acquire(self, *args, **kwargs):
             raise RuntimeError("database unavailable")
 
     event = _event(policy=PermissionPolicy(rate_limits=((60, 1),)))
-    assert await check_rate_limit(event, {}, BrokenLimiter()) == (True, "")
+    assert await check_rate_limit(event, {}, BrokenLimiter()) == (
+        False,
+        UNAVAILABLE_REPLY,
+    )
+
+
+@pytest.mark.asyncio
+async def test_check_rate_limit_fails_closed_without_limiter():
+    limited = _event(policy=PermissionPolicy(rate_limits=((60, 1),)))
+    assert await check_rate_limit(limited, {}, None) == (False, UNAVAILABLE_REPLY)
+
+    unlimited = _event(policy=PermissionPolicy(tools_deny=("shell",)))
+    assert await check_rate_limit(unlimited, {}, None) == (True, "")
 
 
 def test_account_is_platform_and_sender_and_cron_events_are_not_counted():

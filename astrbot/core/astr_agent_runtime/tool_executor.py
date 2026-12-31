@@ -274,7 +274,6 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             if isinstance(part, TextContent):
                 verdict = await moderator.check_text(
                     str(getattr(part, "text", "")),
-                    truncate=True,
                 )
                 if verdict.blocked:
                     removed += 1

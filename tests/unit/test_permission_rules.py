@@ -125,8 +125,9 @@ def test_inheritance_depth_is_bounded():
 
 
 def test_rule_and_rate_limit_bounds():
-    assert parse_rule_set("not-a-list").rules == ()
-    assert len(parse_rule_set([{} for _ in range(MAX_RULES + 1)]).rules) == 0
+    assert parse_rule_set("not-a-list").invalid is True
+    assert parse_rule_set([{} for _ in range(MAX_RULES + 1)]).invalid is True
+    assert parse_rule_set([{"id": "ok"}, "not-a-rule"]).invalid is True
     assert len(parse_rule_set([{} for _ in range(MAX_RULES)]).rules) == MAX_RULES
 
     limits = parse_rate_limits(
@@ -152,6 +153,21 @@ def test_rule_and_rate_limit_bounds():
         )
         == MAX_RATE_LIMITS_PER_RULE
     )
+
+
+def test_invalid_configuration_fails_closed_and_reports_once(monkeypatch, caplog):
+    import logging
+
+    from astrbot.core.auth import rules as rules_module
+
+    monkeypatch.setattr(rules_module, "_invalid_rule_logged", set())
+    with caplog.at_level(logging.WARNING):
+        first = parse_rule_set([{"id": "ok"}, "not-a-rule"])
+        second = parse_rule_set([{"id": "ok"}, "not-a-rule"])
+
+    assert first.invalid is True and second.invalid is True
+    assert first.resolve(_facts()).tools_deny == ("*",)
+    assert caplog.text.count("Invalid permission_rules configuration") == 1
 
 
 def test_deny_wins_over_allow_for_tools_and_mcp():
@@ -202,8 +218,13 @@ def test_policy_for_event_prefers_snapshot_and_config_failure_is_safe():
     )
     profile = {CONFIG_KEY: [{"id": "deep", "match": "p_user-1", "tools_deny": ["x"]}]}
     assert policy_for_event(plain_event, profile).rule_id == "deep"
-    # Invalid configuration collapses to the default, unrestricted policy.
-    assert resolve_config_policy({CONFIG_KEY: "broken"}, _facts()).is_default
+    # Invalid configuration fails closed instead of becoming unrestricted.
+    broken = resolve_config_policy({CONFIG_KEY: "broken"}, _facts())
+    assert not broken.is_default
+    assert broken.tools_deny == ("*",)
+    assert broken.mcp_deny == ("*",)
+    assert not broken.allows_tool("shell")
+    assert not broken.allows_mcp_server("docs")
     assert resolve_config_policy(None, _facts()).is_default
 
 

@@ -94,9 +94,9 @@ ChatUI 里的高风险工具（本机 Shell、文件写入、浏览器等）是�
 - `role:<member role>`：按可信平台身份事实（`member` / `admin` / `owner`）
 - `*`：所有人
 
-规则可声明 `tools_allow` / `tools_deny`、`mcp_allow` / `mcp_deny`、`rate_limit`（`window` 秒与 `count` 次，可多条同时生效）、`rate_limit_reply`、`cron_max_tasks` 和 `cron_min_interval_hours`。deny 永远优先于 allow；被规则拒绝的工具会从模型可见工具集中剪掉，执行期仍有 `authorize()` 兜底。`inherits` 按 id 继承未显式设置的字段（继承层数上限 16 层并检测环）；匹配条件与 `enabled` 不继承。配置非法或解析失败时回落到默认角色策略（fail-closed），规则数与窗口数均有上限。
+规则可声明 `tools_allow` / `tools_deny`、`mcp_allow` / `mcp_deny`、`rate_limit`（`window` 秒与 `count` 次，可多条同时生效）、`rate_limit_reply`、`cron_max_tasks` 和 `cron_min_interval_hours`。deny 永远优先于 allow；被规则拒绝的工具会从模型可见工具集中剪掉，执行期仍有 `authorize()` 兜底。`inherits` 按 id 继承未显式设置的字段（继承层数上限 16 层并检测环）；匹配条件与 `enabled` 不继承。结构非法的配置（非列表、规则数超过上限或存在非对象规则项）会记录日志并 fail-closed 拒绝工具与 MCP 服务器，而不是静默丢弃限制；规则数与窗口数均有上限。
 
-限流按 `<platform_id>:<sender_id>` 跨会话共享，使用 SQLite 表 `permission_usage` 的滑动窗口，重启不清零；被拒请求不计入，每个拒绝周期只提醒一次；定时任务、后台唤醒等合成事件不计数。未设置 `cron_max_tasks` / `cron_min_interval_hours` 时，普通成员默认最多保留 1 个定时任务且最小间隔 6 小时，`admin` / `owner` 默认不限制。定时任务创建的合成事件会携带创建时的 `group_id`，因此 `g_` 与 `<group>/<sender>` 规则在任务运行时仍能匹配。
+限流按 `<platform_id>:<sender_id>` 跨会话共享，使用 SQLite 表 `permission_usage` 的滑动窗口，重启不清零；被拒请求不计入，每个拒绝周期只提醒一次；定时任务、后台唤醒等合成事件不计数。命中的限额在运行时数据库或计数器不可用时拒绝本轮请求，而不是绕过限额。未设置 `cron_max_tasks` / `cron_min_interval_hours` 时，普通成员默认最多保留 1 个定时任务且最小间隔 6 小时，`admin` / `owner` 默认不限制。定时任务创建的合成事件会携带创建时的 `group_id`，因此 `g_` 与 `<group>/<sender>` 规则在任务运行时仍能匹配。
 
 ```json
 {

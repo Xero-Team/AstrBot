@@ -28,10 +28,9 @@ from __future__ import annotations
 import fnmatch
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
-if TYPE_CHECKING:
-    from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot import logger
 
 CONFIG_KEY = "permission_rules"
 # The trusted request metadata key carrying an MCP tool's server name.
@@ -51,6 +50,19 @@ MEMBER_CRON_MAX_TASKS = 1
 MEMBER_CRON_MIN_INTERVAL_S = 6 * 3600
 # Platform member roles that are not limited by the member defaults.
 ADMIN_MEMBER_ROLES = frozenset({"owner", "admin"})
+# Distinct invalid-configuration shapes that have already been reported.
+_INVALID_RULE_LOG_LIMIT = 8
+_invalid_rule_logged: set[str] = set()
+
+
+class PermissionRuleEvent(Protocol):
+    """Inbound event surface consumed by permission rule evaluation."""
+
+    platform_member_role: str
+
+    def get_sender_id(self) -> str: ...
+
+    def get_group_id(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +170,13 @@ class PermissionPolicy:
 
 
 DEFAULT_POLICY = PermissionPolicy()
+# A structurally invalid configuration must not turn tool and MCP denials
+# into an unrestricted default, so it denies every restricted surface.
+INVALID_CONFIG_POLICY = PermissionPolicy(
+    rule_id="invalid-config",
+    tools_deny=("*",),
+    mcp_deny=("*",),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,9 +184,12 @@ class PermissionRuleSet:
     """A bounded, validated list of permission rules."""
 
     rules: tuple[dict[str, Any], ...] = ()
+    invalid: bool = False
 
     def resolve(self, facts: RuleFacts) -> PermissionPolicy:
         """Return the effective policy of the first matching enabled rule."""
+        if self.invalid:
+            return INVALID_CONFIG_POLICY
         by_id: dict[str, dict[str, Any]] = {}
         for rule in self.rules:
             identifier = _rule_id(rule)
@@ -183,27 +205,45 @@ class PermissionRuleSet:
         return DEFAULT_POLICY
 
 
+def _warn_invalid_rule_set(signature: str) -> None:
+    if signature in _invalid_rule_logged:
+        return
+    if len(_invalid_rule_logged) >= _INVALID_RULE_LOG_LIMIT:
+        _invalid_rule_logged.clear()
+    _invalid_rule_logged.add(signature)
+    logger.warning(
+        "Invalid permission_rules configuration (%s); denying tools and MCP "
+        "servers until fixed.",
+        signature,
+    )
+
+
 def parse_rule_set(raw: object) -> PermissionRuleSet:
     """Parse the configured permission rules within the resource bounds.
 
-    A structurally invalid configuration (not a list, or more than
-    ``MAX_RULES`` entries) is ignored so the existing role policy remains the
-    only grant path instead of partially applying a broken rule set.
+    A structurally invalid configuration (not a list, more than ``MAX_RULES``
+    entries, or a non-object rule) is reported and resolved fail-closed: the
+    returned set denies the restricted surfaces instead of silently collapsing
+    to the unrestricted default.
 
     Args:
         raw: The raw value of the ``permission_rules`` configuration key.
 
     Returns:
-        A bounded rule set; empty when the configuration is unusable.
+        A bounded rule set, marked invalid when the configuration is unusable.
     """
     if raw is None:
         return PermissionRuleSet()
     if not isinstance(raw, (list, tuple)):
-        return PermissionRuleSet()
+        _warn_invalid_rule_set(f"type={type(raw).__name__}")
+        return PermissionRuleSet(invalid=True)
     if len(raw) > MAX_RULES:
-        return PermissionRuleSet()
-    rules = tuple(rule for rule in raw[:MAX_RULES] if isinstance(rule, dict))
-    return PermissionRuleSet(rules=rules)
+        _warn_invalid_rule_set(f"entries={len(raw)}>{MAX_RULES}")
+        return PermissionRuleSet(invalid=True)
+    if any(not isinstance(rule, dict) for rule in raw):
+        _warn_invalid_rule_set("non-object rule entry")
+        return PermissionRuleSet(invalid=True)
+    return PermissionRuleSet(rules=tuple(raw))
 
 
 def resolve_config_policy(config: object, facts: RuleFacts) -> PermissionPolicy:
@@ -212,7 +252,7 @@ def resolve_config_policy(config: object, facts: RuleFacts) -> PermissionPolicy:
     return parse_rule_set(raw).resolve(facts)
 
 
-def rule_facts_from_event(event: AstrMessageEvent) -> RuleFacts:
+def rule_facts_from_event(event: PermissionRuleEvent) -> RuleFacts:
     """Return trusted matching facts for an inbound event."""
     sender = getattr(event, "get_sender_id", None)
     sender_id = str(sender() or "") if callable(sender) else ""
@@ -223,7 +263,7 @@ def rule_facts_from_event(event: AstrMessageEvent) -> RuleFacts:
 
 
 def policy_for_event(
-    event: AstrMessageEvent, config: object | None = None
+    event: PermissionRuleEvent, config: object | None = None
 ) -> PermissionPolicy:
     """Return the policy snapshot carried by the event, or resolve it now.
 
@@ -399,6 +439,7 @@ __all__ = [
     "ADMIN_MEMBER_ROLES",
     "CONFIG_KEY",
     "DEFAULT_POLICY",
+    "INVALID_CONFIG_POLICY",
     "MAX_INHERIT_DEPTH",
     "MAX_RATE_LIMITS_PER_RULE",
     "MAX_RULES",
@@ -407,6 +448,7 @@ __all__ = [
     "MEMBER_CRON_MAX_TASKS",
     "MEMBER_CRON_MIN_INTERVAL_S",
     "PermissionPolicy",
+    "PermissionRuleEvent",
     "PermissionRuleSet",
     "RuleFacts",
     "condition_matches",

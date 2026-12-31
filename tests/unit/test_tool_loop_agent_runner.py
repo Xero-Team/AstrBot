@@ -1660,7 +1660,8 @@ async def test_fallback_skips_oversized_and_preserves_primary_error(
     final_resp = runner.get_final_llm_resp()
     assert final_resp is not None and final_resp.role == "err"
     assert "primary-1m (gpt-6.3-astra)" in final_resp.completion_text
-    assert "RuntimeError: primary provider failed" in final_resp.completion_text
+    assert "RuntimeError" in final_resp.completion_text
+    assert "primary provider failed" not in final_resp.completion_text
     assert "1 fallback(s) skipped due to context limit" in final_resp.completion_text
     assert fb_small.call_count == 0 and fb_err.call_count == 1
     assert runner.provider is primary
@@ -4841,3 +4842,75 @@ async def test_content_filtered_only_candidate_returns_generic_user_message(
     assert final_response.role == "err"
     assert "content policy" in final_response.completion_text
     assert "moderation detail" not in final_response.completion_text
+
+
+@pytest.mark.asyncio
+async def test_content_filter_after_other_failure_returns_generic_policy_message(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    class _FilteredProvider(MockProvider):
+        async def text_chat(self, **kwargs):
+            self.call_count += 1
+            raise LLMContentFilteredError("provider raw moderation detail")
+
+    primary = MockFailingProvider()
+    primary.provider_config["id"] = "primary"
+    fallback = _FilteredProvider()
+    fallback.provider_config["id"] = "fallback"
+
+    await runner.reset(
+        provider=primary,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        fallback_providers=[fallback],
+    )
+
+    await _drain_events(runner.step_until_done(3))
+
+    final_response = runner.get_final_llm_resp()
+    assert final_response is not None
+    assert final_response.role == "err"
+    assert "content policy" in final_response.completion_text
+    assert "moderation detail" not in final_response.completion_text
+    assert "primary provider failed" not in final_response.completion_text
+
+
+@pytest.mark.asyncio
+async def test_content_filter_first_keeps_generic_message_after_later_failure(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    from astrbot.core.exceptions import LLMContentFilteredError
+
+    class _FilteredProvider(MockProvider):
+        async def text_chat(self, **kwargs):
+            self.call_count += 1
+            raise LLMContentFilteredError("provider raw moderation detail")
+
+    primary = _FilteredProvider()
+    primary.provider_config["id"] = "primary"
+    fallback = MockFailingProvider()
+    fallback.provider_config["id"] = "fallback"
+
+    await runner.reset(
+        provider=primary,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+        fallback_providers=[fallback],
+    )
+
+    await _drain_events(runner.step_until_done(3))
+
+    final_response = runner.get_final_llm_resp()
+    assert final_response is not None
+    assert final_response.role == "err"
+    assert "content policy" in final_response.completion_text
+    assert "moderation detail" not in final_response.completion_text
+    assert "primary provider failed" not in final_response.completion_text

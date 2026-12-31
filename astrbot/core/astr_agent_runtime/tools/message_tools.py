@@ -495,7 +495,6 @@ class GetGroupMessageHistoryTool(FunctionTool[AstrAgentContext]):
         if moderator is not None and moderator.enabled:
             filtered, removed = await moderator.filter_texts(
                 [str(row.get("text", "")) for row in window_rows],
-                truncate=True,
             )
             window_rows = [
                 row

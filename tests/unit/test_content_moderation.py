@@ -209,3 +209,80 @@ async def test_group_history_filters_blocked_records_and_keeps_paging(temp_db):
     assert "badword" not in result
     assert "content_safety=Removed 1 unsafe group history message(s)." in result
     assert "has_more=false" in result
+
+
+@pytest.mark.asyncio
+async def test_tool_executor_checks_unsafe_suffix_beyond_first_chunk():
+    long_text = ("safe " * 1000) + "badword"
+    assert len(long_text) > 4000
+    tool_result = CallToolResult(
+        content=[
+            TextContent(type="text", text="safe output"),
+            TextContent(type="text", text=long_text),
+        ],
+    )
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=SimpleNamespace(unified_msg_origin="webchat:FriendMessage:s"),
+            context=SimpleNamespace(
+                get_config=lambda umo=None: _content_safety_config("badword")
+            ),
+        )
+    )
+
+    moderated = await FunctionToolExecutor._moderate_result(context, tool_result)
+
+    texts = [getattr(part, "text", None) for part in moderated.content]
+    assert "safe output" in texts
+    assert long_text not in texts
+    assert "badword" not in str(texts)
+    assert TOOL_RESULT_REMOVED_NOTICE.format(count=1) in texts
+
+
+@pytest.mark.asyncio
+async def test_group_history_checks_unsafe_suffix_beyond_first_chunk(temp_db):
+    manager = PlatformMessageHistoryManager(temp_db)
+    group_id = "telegram:GroupMessage:group-1"
+    long_text = ("a" * 4005) + "badword"
+    for text in ("safe row", long_text):
+        await manager.insert_message_chain(
+            platform_id="telegram",
+            user_id=group_id,
+            message_chain=MessageChain([Plain(text)]),
+            role="user",
+            is_group=True,
+            sender_id="alice",
+            sender_name="Alice",
+        )
+    event = type(
+        "Event",
+        (),
+        {
+            "unified_msg_origin": group_id,
+            "get_message_type": lambda self: MessageType.GROUP_MESSAGE,
+            "get_platform_id": lambda self: "telegram",
+            "get_extra": lambda self, key, default=None: default,
+        },
+    )()
+    config = {
+        "provider_ltm_settings": {"group_message_history_enable": True},
+        "content_safety": {
+            "internal_keywords": {"enable": True, "extra_keywords": ["badword"]},
+            "baidu_aip": {"enable": False},
+        },
+    }
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=event,
+            context=SimpleNamespace(
+                get_config=lambda umo=None: config,
+                message_history_manager=manager,
+            ),
+        )
+    )
+
+    result = await GetGroupMessageHistoryTool().call(context, limit=3)
+
+    assert "safe row" in result
+    assert "badword" not in result
+    assert "content_safety=Removed 1 unsafe group history message(s)." in result

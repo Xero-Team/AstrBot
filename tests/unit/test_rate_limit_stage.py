@@ -273,3 +273,63 @@ async def test_permission_rule_limit_runs_before_session_window(tmp_path):
         assert third.sent == []
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_permission_rule_limit_fails_closed_without_database():
+    from types import SimpleNamespace
+
+    from astrbot.core.auth.permission_rate_limit import UNAVAILABLE_REPLY
+
+    limiter = rate_limit_stage.RateLimitStage()
+    ctx = SimpleNamespace(
+        astrbot_config={
+            "platform_settings": {
+                "rate_limit": {
+                    "count": 0,
+                    "time": 60,
+                    "strategy": "discard",
+                    "max_sessions": 10,
+                }
+            },
+            "permission_rules": [
+                {
+                    "id": "all",
+                    "match": "*",
+                    "rate_limit": [{"window": 60, "count": 1}],
+                }
+            ],
+        },
+        execution_context=SimpleNamespace(database=None),
+    )
+    await limiter.initialize(ctx)
+
+    event = RuleEvent()
+    await limiter.process(event)
+
+    assert event.stopped is True
+    assert len(event.sent) == 1
+    assert event.result is None
+    assert UNAVAILABLE_REPLY in event.sent[0].get_plain_text()
+
+
+@pytest.mark.asyncio
+async def test_permission_rule_limit_fails_closed_without_context_uses_snapshot():
+    from astrbot.core.auth.models import AuthContext, PermissionPolicy
+    from astrbot.core.auth.permission_rate_limit import UNAVAILABLE_REPLY
+
+    limiter = rate_limit_stage.RateLimitStage()
+    event = RuleEvent()
+    event.auth_context = AuthContext(
+        subject=None,  # type: ignore[arg-type]
+        source="im",
+        config_id="default",
+        authenticated=True,
+        permission_policy=PermissionPolicy(rate_limits=((60, 1),)),
+    )
+
+    await limiter.process(event)
+
+    assert event.stopped is True
+    assert len(event.sent) == 1
+    assert UNAVAILABLE_REPLY in event.sent[0].get_plain_text()

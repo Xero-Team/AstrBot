@@ -33,6 +33,9 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 DEFAULT_REPLY = "请求太频繁了，请 {wait} 后再试（限制：{limit}）。"
+# Reply when a matched quota cannot be checked; the request is refused instead
+# of bypassing the configured limit.
+UNAVAILABLE_REPLY = "请求频率限制暂时无法校验，请稍后再试。"
 # How often uses older than the longest allowed window are deleted.
 PRUNE_INTERVAL_S = 600.0
 # Accounts remembered as already told about a refusal before a cleanup.
@@ -246,7 +249,8 @@ async def check_rate_limit(
     Returns:
         (allowed, reply). When allowed is False, reply is the notice to send
         or an empty string when the account was already told during this
-        refusal period.
+        refusal period. A matched limit whose counter is unavailable fails
+        closed: the request is refused with the generic unavailable notice.
     """
     if not is_counted(event):
         return True, ""
@@ -255,16 +259,20 @@ async def check_rate_limit(
     if not policy.rate_limits or not account:
         return True, ""
     if limiter is None:
-        return True, ""
+        logger.warning(
+            "Permission rate limit limiter unavailable for %s; refusing request.",
+            account,
+        )
+        return False, UNAVAILABLE_REPLY
     try:
-        use_id, refused = await limiter.acquire(account, policy.rate_limits)
-    except Exception as exc:  # noqa: BLE001 - never block chat on a counter failure
+        _use_id, refused = await limiter.acquire(account, policy.rate_limits)
+    except Exception as exc:  # noqa: BLE001 - fail closed on counter failure
         logger.warning(
             "Permission rate limit check failed for %s: %s",
             account,
             safe_error("", exc),
         )
-        return True, ""
+        return False, UNAVAILABLE_REPLY
     if refused is None:
         return True, ""
     wait, (window, count) = refused
@@ -292,6 +300,7 @@ __all__ = [
     "MAX_NOTIFIED",
     "PRUNE_INTERVAL_S",
     "RateLimiter",
+    "UNAVAILABLE_REPLY",
     "account_of",
     "check_rate_limit",
     "format_duration",

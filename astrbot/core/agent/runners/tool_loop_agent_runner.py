@@ -179,6 +179,9 @@ class _LLMFallbackState:
 
     total_candidates: int
     primary_failure: tuple[str, LLMResponse | Exception] | None = None
+    # Set once any candidate is blocked by provider content policy, even when
+    # a later candidate fails differently and becomes the primary failure.
+    content_filtered: bool = False
     skipped_for_context: list[tuple[str, int, int]] = field(default_factory=list)
     context_tokens: int | None = None
     succeeded: bool = False
@@ -1259,6 +1262,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         failure: LLMResponse | Exception,
     ) -> None:
         """Keep the first failure that explains why the fallback chain ended."""
+        if isinstance(failure, LLMContentFilteredError):
+            state.content_filtered = True
         if state.primary_failure is None:
             state.primary_failure = (candidate_label, failure)
 
@@ -1270,16 +1275,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             if state.skipped_for_context
             else ""
         )
+        if state.content_filtered:
+            return LLMResponse(
+                role="err",
+                completion_text=(
+                    "The request was blocked by the model provider's content policy."
+                ),
+            )
         if state.primary_failure is not None:
             failed_label, failure = state.primary_failure
-            if isinstance(failure, LLMContentFilteredError):
-                return LLMResponse(
-                    role="err",
-                    completion_text=(
-                        "The request was blocked by the model provider's content "
-                        "policy."
-                    ),
-                )
             if isinstance(failure, LLMResponse):
                 if not skip_note and state.total_candidates == 1:
                     return failure
@@ -1293,7 +1297,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 role="err",
                 completion_text=(
                     "All chat models failed: "
-                    f"[{failed_label}] {type(failure).__name__}: {failure}{skip_note}"
+                    f"[{failed_label}] {type(failure).__name__}{skip_note}"
                 ),
             )
         if state.skipped_for_context:

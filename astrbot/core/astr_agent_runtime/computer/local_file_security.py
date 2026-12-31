@@ -8,7 +8,88 @@ import stat
 from pathlib import Path
 from typing import Literal, NoReturn
 
+from astrbot import logger
 from astrbot.core.astr_agent_runtime.computer.local_policy import LocalFilesystemPolicy
+from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+from astrbot.core.utils.error_redaction import redact_sensitive_text
+
+SECRET_DIRECTORY_NAMES = frozenset(
+    {
+        ".aws",
+        ".azure",
+        ".docker",
+        ".git",
+        ".gnupg",
+        ".kube",
+        ".password-store",
+        ".ssh",
+        "gcloud",
+    }
+)
+SECRET_FILE_NAMES = frozenset(
+    {
+        ".env",
+        ".env.local",
+        ".git-credentials",
+        ".netrc",
+        ".npmrc",
+        ".pgpass",
+        ".pypirc",
+        "_netrc",
+        "authorized_keys",
+        "credentials",
+        "credentials.json",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "id_rsa",
+        "known_hosts",
+    }
+)
+SECRET_FILE_SUFFIXES = frozenset(
+    {
+        ".jks",
+        ".kdbx",
+        ".key",
+        ".keystore",
+        ".p12",
+        ".pem",
+        ".pfx",
+        ".ppk",
+    }
+)
+ASTRBOT_RUNTIME_SECRET_DIRS = frozenset(
+    {
+        "backups",
+        "config",
+        "plugin_data",
+        "plugins",
+        "site-packages",
+    }
+)
+ASTRBOT_RUNTIME_SECRET_FILES = frozenset(
+    {
+        "astrbot.db",
+        "astrbot.db-shm",
+        "astrbot.db-wal",
+        "cmd_config.json",
+        "data_v4.db",
+        "data_v4.db-shm",
+        "data_v4.db-wal",
+        "logs/traces.db",
+        "logs/traces.db-shm",
+        "logs/traces.db-wal",
+        "mcp_auth.json",
+        "mcp_server.json",
+    }
+)
+ASTRBOT_RUNTIME_REPLACEABLE_SECRETS = frozenset(
+    {
+        "cmd_config.json",
+        "mcp_auth.json",
+        "mcp_server.json",
+    }
+)
 
 
 def _descriptor_relative_access_available() -> bool:
@@ -76,6 +157,72 @@ def _validate_opened_file(file_fd: int, path: str) -> None:
             "Access denied: file has multiple hard links and may alias content "
             f"outside allowed directories. Link count: {file_stat.st_nlink}. "
             f"Blocked path: {path}."
+        )
+
+
+def _is_astrbot_runtime_secret(resolved: Path) -> bool:
+    try:
+        data_root = Path(get_astrbot_data_path()).resolve(strict=False)
+        relative = resolved.relative_to(data_root)
+    except OSError, ValueError:
+        return False
+    parts = relative.parts
+    if not parts:
+        return False
+    relative_key = "/".join(part.lower() for part in parts)
+    if relative_key in ASTRBOT_RUNTIME_SECRET_FILES:
+        return True
+    if len(parts) == 1:
+        name = parts[0].lower()
+        for secret in ASTRBOT_RUNTIME_REPLACEABLE_SECRETS:
+            if name == f"{secret}.bak":
+                return True
+            stem = secret.rsplit(".", 1)[0]
+            if name == f"{stem}.tmp":
+                return True
+            if name.startswith(f".{secret}.") and name.endswith(".tmp"):
+                return True
+    return parts[0].lower() in ASTRBOT_RUNTIME_SECRET_DIRS
+
+
+def reject_secret_path(path: str | Path) -> None:
+    """Reject paths that must never leave AstrBot as message attachments.
+
+    Args:
+        path: Absolute or relative path selected for outbound transfer.
+
+    Raises:
+        PermissionError: The path is a host credential location or AstrBot
+            runtime configuration, database, or backup state.
+    """
+    candidate = Path(path)
+    try:
+        resolved = candidate.resolve(strict=False)
+    except OSError, RuntimeError:
+        resolved = candidate
+
+    def _deny(reason: str) -> None:
+        logger.warning(
+            "Blocked outbound attachment path %s: %s",
+            redact_sensitive_text(str(path)),
+            reason,
+        )
+        raise PermissionError(reason)
+
+    parts = (*candidate.parts, *resolved.parts)
+    if any(part.lower() in SECRET_DIRECTORY_NAMES for part in parts):
+        _deny("Access denied: credential directories cannot be sent as attachments.")
+    names = (candidate.name.lower(), resolved.name.lower())
+    if (
+        any(name in SECRET_FILE_NAMES or name.startswith(".env.") for name in names)
+        or candidate.suffix.lower() in SECRET_FILE_SUFFIXES
+        or resolved.suffix.lower() in SECRET_FILE_SUFFIXES
+    ):
+        _deny("Access denied: credential files cannot be sent as attachments.")
+    if _is_astrbot_runtime_secret(resolved):
+        _deny(
+            "Access denied: AstrBot runtime configuration, database, and backups "
+            "cannot be sent as attachments."
         )
 
 

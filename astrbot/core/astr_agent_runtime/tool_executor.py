@@ -84,6 +84,7 @@ from astrbot.core.utils.string_utils import (
     normalize_and_dedupe_strings,
 )
 from astrbot.core.utils.task_utils import create_tracked_task
+from astrbot.core.utils.trace import trace_execution
 
 
 class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
@@ -860,6 +861,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
 
         session = MessageSession.from_str(event.unified_msg_origin)
         get_group_id = getattr(event, "get_group_id", None)
+        cron_origin = isinstance(event, CronMessageEvent) and (
+            event.source == "cron" or bool(getattr(event, "cron_origin", False))
+        )
         cron_event = CronMessageEvent(
             context=ctx,
             session=session,
@@ -869,120 +873,125 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             targetless=getattr(event, "targetless", False) is True,
             source="background_task",
             group_id=str(get_group_id() or "") if callable(get_group_id) else "",
+            cron_origin=cron_origin,
         )
-        cron_event.platform_member_role = getattr(
-            event, "platform_member_role", "unknown"
-        )
-        cron_event.platform_role_source = getattr(event, "platform_role_source", "none")
-        cron_event.platform_role_expires_at = getattr(
-            event, "platform_role_expires_at", None
-        )
-        cron_event.subject = getattr(event, "subject", None)
-        cron_event.resource = getattr(event, "resource", None)
-        auth_context = getattr(event, "auth_context", None)
-        if auth_context is not None:
-            # A background notification is a new event/run.  Do not carry a
-            # consumed WebChat proof (or its raw token) into the later agent
-            # invocation; otherwise the per-run cache becomes unbounded by
-            # the lifetime of the original AuthContext object.
-            metadata = {
-                key: value
-                for key, value in auth_context.metadata.items()
-                if key not in {"webchat_step_up_tokens", "_webchat_step_up_consumed"}
-            }
-            cron_event.auth_context = replace(
-                auth_context,
-                request_id=str(uuid.uuid4()),
-                step_up_token=None,
-                metadata=metadata,
+        with trace_execution(cron_event.trace):
+            cron_event.platform_member_role = getattr(
+                event, "platform_member_role", "unknown"
             )
-        cfg = ctx.get_config(umo=event.unified_msg_origin) or {}
-        enabled_plugins_name = cfg.get("plugin_set", ["*"])
-        cron_event.plugins_name = (
-            None if enabled_plugins_name == ["*"] else enabled_plugins_name
-        )
-        from astrbot.core.streaming_override import resolve_streaming_response
+            cron_event.platform_role_source = getattr(
+                event, "platform_role_source", "none"
+            )
+            cron_event.platform_role_expires_at = getattr(
+                event, "platform_role_expires_at", None
+            )
+            cron_event.subject = getattr(event, "subject", None)
+            cron_event.resource = getattr(event, "resource", None)
+            auth_context = getattr(event, "auth_context", None)
+            if auth_context is not None:
+                # A background notification is a new event/run.  Do not carry a
+                # consumed WebChat proof (or its raw token) into the later agent
+                # invocation; otherwise the per-run cache becomes unbounded by
+                # the lifetime of the original AuthContext object.
+                metadata = {
+                    key: value
+                    for key, value in auth_context.metadata.items()
+                    if key
+                    not in {"webchat_step_up_tokens", "_webchat_step_up_consumed"}
+                }
+                cron_event.auth_context = replace(
+                    auth_context,
+                    request_id=str(uuid.uuid4()),
+                    step_up_token=None,
+                    metadata=metadata,
+                )
+            cfg = ctx.get_config(umo=event.unified_msg_origin) or {}
+            enabled_plugins_name = cfg.get("plugin_set", ["*"])
+            cron_event.plugins_name = (
+                None if enabled_plugins_name == ["*"] else enabled_plugins_name
+            )
+            from astrbot.core.streaming_override import resolve_streaming_response
 
-        config, max_agent_step = local_agent_runtime_from_profile(
-            cfg,
-            tool_call_timeout=run_context.tool_call_timeout,
-            streaming_response=await resolve_streaming_response(
-                cron_event,
+            config, max_agent_step = local_agent_runtime_from_profile(
                 cfg,
-                getattr(ctx, "preferences", None),
-            ),
-        )
-
-        req = ProviderRequest()
-        req.image_urls = list(image_urls) if image_urls else []
-        conv = await _get_session_conv(event=cron_event, plugin_context=ctx)
-        if stop_signal.is_set():
-            return
-        req.conversation = conv
-        req.contexts = load_sanitized_history(conv.history)
-
-        bg = json.dumps(extras["background_task_result"], ensure_ascii=False)
-        req.system_prompt += interpolate_placeholders(
-            BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
-            {"background_task_result": bg},
-        )
-        req.prompt = (
-            "Proceed according to your system instructions. "
-            "Output using same language as previous conversation. "
-            "You can use `send_message_to_user` to send images, files, and other generated artifacts. "
-            "Only messages sent through `send_message_to_user` are delivered to the user. "
-            "Use it for all user-facing messages, including any necessary summary. "
-            'When finished, respond only with "Task complete".'
-        )
-        if not req.func_tool:
-            req.func_tool = ToolSet()
-        req.func_tool.add_tool(
-            ctx.get_llm_tool_manager().get_builtin_tool(SendMessageToUserTool)
-        )
-
-        result = await build_main_agent(
-            event=cron_event, plugin_context=ctx, config=config, req=req
-        )
-        if stop_signal.is_set():
-            return
-        if not result:
-            logger.error(f"Failed to build main agent for background task {tool_name}.")
-            return
-
-        runner = result.agent_runner
-        async for _ in runner.step_until_done(max_agent_step):
-            # agent will send message to user via using tools
-            pass
-        llm_resp = runner.get_final_llm_resp()
-        task_meta = extras.get("background_task_result", {})
-        summary_note = (
-            f"[BackgroundTask] {summary_name} "
-            f"(task_id={task_meta.get('task_id', task_id)}) finished. "
-            f"Result: {task_meta.get('result') or result_text or 'no content'}"
-        )
-        if llm_resp and llm_resp.completion_text:
-            summary_note += (
-                f"I finished the task, here is the result: {llm_resp.completion_text}"
+                tool_call_timeout=run_context.tool_call_timeout,
+                streaming_response=await resolve_streaming_response(
+                    cron_event,
+                    cfg,
+                    getattr(ctx, "preferences", None),
+                ),
             )
-        await persist_agent_history(
-            ctx.conversation_manager,
-            event=cron_event,
-            req=req,
-            summary_note=summary_note,
-            assistant_history_committer=getattr(
-                ctx, "assistant_history_committer", None
-            ),
-        )
-        if not llm_resp:
-            logger.warning("background task agent got no response")
-            return
-        # Set once anything reaches this session, e.g. via send_message_to_user.
-        if not cron_event._has_send_oper:
-            logger.warning(
-                f"Background task {tool_name} (task_id={task_id}) finished, but "
-                "nothing was sent to the user. The result was only saved to the "
-                "conversation history."
+
+            req = ProviderRequest()
+            req.image_urls = list(image_urls) if image_urls else []
+            conv = await _get_session_conv(event=cron_event, plugin_context=ctx)
+            if stop_signal.is_set():
+                return
+            req.conversation = conv
+            req.contexts = load_sanitized_history(conv.history)
+
+            bg = json.dumps(extras["background_task_result"], ensure_ascii=False)
+            req.system_prompt += interpolate_placeholders(
+                BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
+                {"background_task_result": bg},
             )
+            req.prompt = (
+                "Proceed according to your system instructions. "
+                "Output using same language as previous conversation. "
+                "You can use `send_message_to_user` to send images, files, and other generated artifacts. "
+                "Only messages sent through `send_message_to_user` are delivered to the user. "
+                "Use it for all user-facing messages, including any necessary summary. "
+                'When finished, respond only with "Task complete".'
+            )
+            if not req.func_tool:
+                req.func_tool = ToolSet()
+            req.func_tool.add_tool(
+                ctx.get_llm_tool_manager().get_builtin_tool(SendMessageToUserTool)
+            )
+
+            result = await build_main_agent(
+                event=cron_event, plugin_context=ctx, config=config, req=req
+            )
+            if stop_signal.is_set():
+                return
+            if not result:
+                logger.error(
+                    f"Failed to build main agent for background task {tool_name}."
+                )
+                return
+
+            runner = result.agent_runner
+            async for _ in runner.step_until_done(max_agent_step):
+                # agent will send message to user via using tools
+                pass
+            llm_resp = runner.get_final_llm_resp()
+            task_meta = extras.get("background_task_result", {})
+            summary_note = (
+                f"[BackgroundTask] {summary_name} "
+                f"(task_id={task_meta.get('task_id', task_id)}) finished. "
+                f"Result: {task_meta.get('result') or result_text or 'no content'}"
+            )
+            if llm_resp and llm_resp.completion_text:
+                summary_note += f"I finished the task, here is the result: {llm_resp.completion_text}"
+            await persist_agent_history(
+                ctx.conversation_manager,
+                event=cron_event,
+                req=req,
+                summary_note=summary_note,
+                assistant_history_committer=getattr(
+                    ctx, "assistant_history_committer", None
+                ),
+            )
+            if not llm_resp:
+                logger.warning("background task agent got no response")
+                return
+            # Set once anything reaches this session, e.g. via send_message_to_user.
+            if not cron_event._has_send_oper:
+                logger.warning(
+                    f"Background task {tool_name} (task_id={task_id}) finished, but "
+                    "nothing was sent to the user. The result was only saved to the "
+                    "conversation history."
+                )
 
     @classmethod
     async def _normalize_local_output(

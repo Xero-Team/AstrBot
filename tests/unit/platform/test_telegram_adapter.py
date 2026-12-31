@@ -32,6 +32,7 @@ from astrbot.api.event import MessageChain
 from astrbot.core.command import CommandCatalog, CommandCatalogRegistration
 from astrbot.core.pipeline.turn_router import LlmAccess, TurnRouteInput, route_turn
 from astrbot.core.platform import Group
+from astrbot.core.platform.astr_message_event import STREAMING_DELIVERY_ATTEMPTS_EXTRA
 from astrbot.core.platform.contracts.onebot import OneBotActionValidationError
 from astrbot.core.platform.contracts.telegram import (
     TELEGRAM_CAPABILITY_NAME,
@@ -2635,7 +2636,7 @@ async def test_telegram_streaming_draft_break_flushes_real_message_and_resets_dr
     event._send_message_draft = AsyncMock()
     event._send_final_segment = AsyncMock()
     event._process_chain_items = AsyncMock(
-        side_effect=lambda chain, payload, user_name, message_thread_id, on_text: (
+        side_effect=lambda chain, payload, user_name, message_thread_id, on_text, *_args: (
             on_text(chain.get_plain_text())
         )
     )
@@ -2662,6 +2663,39 @@ async def test_telegram_streaming_draft_break_flushes_real_message_and_resets_dr
         call("hello ", {"chat_id": "123"}),
         call("world", {"chat_id": "123"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_draft_flushes_pending_text_before_media():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    event._send_message_draft = AsyncMock()
+    order: list[tuple[str, str]] = []
+
+    async def final_segment(text: str, _payload: dict) -> None:
+        order.append(("text", text))
+
+    async def send_photo(**kwargs):
+        order.append(("media", str(kwargs.get("photo"))))
+        return SimpleNamespace(message_id=800)
+
+    event._send_final_segment = AsyncMock(side_effect=final_segment)
+    client.send_photo.side_effect = send_photo
+    image = Comp.Image(file="photo.jpg")
+
+    async def generator():
+        yield MessageChain([Comp.Plain("caption"), image])
+
+    with patch.object(
+        type(image),
+        "convert_to_file_path",
+        AsyncMock(return_value="photo.jpg"),
+    ):
+        await event._send_streaming_draft("123", None, {"chat_id": "123"}, generator())
+
+    assert order == [("text", "caption"), ("media", "photo.jpg")]
+    event._send_final_segment.assert_awaited_once_with("caption", {"chat_id": "123"})
 
 
 @pytest.mark.asyncio
@@ -2803,7 +2837,7 @@ async def test_telegram_streaming_edit_break_resets_message_id_and_sends_new_mes
     event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
     event._ensure_typing = AsyncMock()
     event._process_chain_items = AsyncMock(
-        side_effect=lambda chain, payload, user_name, message_thread_id, on_text: (
+        side_effect=lambda chain, payload, user_name, message_thread_id, on_text, *_args: (
             on_text(chain.get_plain_text())
         )
     )
@@ -2893,6 +2927,7 @@ async def test_telegram_streaming_edit_reports_failed_suffix_without_new_segment
     )
 
     assert result.status == "partial"
+    assert event._has_send_oper is True
     assert result.message_count == 1
     assert result.delivery_attempts[0].semantic_text == "A" * 4000
     assert result.delivery_attempts[1].semantic_text == "B" * 96
@@ -2920,6 +2955,7 @@ async def test_telegram_streaming_edit_reports_initial_send_failure():
     )
 
     assert result.status == "failed"
+    assert event._has_send_oper is False
     assert result.delivery_attempts[0].semantic_text == "undelivered"
 
 
@@ -2954,6 +2990,223 @@ async def test_telegram_streaming_edit_retains_prefix_on_intermediate_failure():
         ("accepted", "hello"),
         ("failed", " world"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_edit_records_accepted_media_attempts():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_photo.return_value = SimpleNamespace(message_id=501)
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    event._ensure_typing = AsyncMock()
+    image = Comp.Image(file="photo.jpg")
+
+    async def generator():
+        yield MessageChain([image])
+
+    with patch.object(
+        type(image),
+        "convert_to_file_path",
+        AsyncMock(return_value="photo.jpg"),
+    ):
+        result = await event._send_streaming_edit(
+            "123", None, {"chat_id": "123"}, generator()
+        )
+
+    assert result.status == "accepted"
+    assert result.has_output is True
+    assert result.message_count == 1
+    assert result.message_ids == ("501",)
+    assert [(a.status, a.message_ids) for a in result.delivery_attempts] == [
+        ("accepted", ("501",))
+    ]
+    assert [a.semantic_text for a in result.delivery_attempts] == ["[Image]"]
+    assert event._has_send_oper is True
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_edit_orders_text_before_later_media():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_message.side_effect = [
+        SimpleNamespace(message_id=601),
+        SimpleNamespace(message_id=603),
+    ]
+    client.send_photo.return_value = SimpleNamespace(message_id=602)
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    event._ensure_typing = AsyncMock()
+    image = Comp.Image(file="photo.jpg")
+
+    async def generator():
+        yield MessageChain([Comp.Plain("hello"), image])
+        yield MessageChain([Comp.Plain(" world")])
+
+    with patch.object(
+        type(image),
+        "convert_to_file_path",
+        AsyncMock(return_value="photo.jpg"),
+    ):
+        result = await event._send_streaming_edit(
+            "123", None, {"chat_id": "123"}, generator()
+        )
+
+    assert result.status == "accepted"
+    assert [
+        (a.status, a.message_ids, a.semantic_text) for a in result.delivery_attempts
+    ] == [
+        ("accepted", ("601",), "hello"),
+        ("accepted", ("602",), " [Image]"),
+        ("accepted", ("603",), " world"),
+    ]
+    assert "".join(a.semantic_text for a in result.delivery_attempts) == (
+        "hello [Image] world"
+    )
+    assert result.message_ids == ("601", "602", "603")
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_edit_flushes_oversized_pending_text_before_media():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    visible: dict[int, str] = {}
+
+    async def send_message(*, text, **_kwargs):
+        if len(text) > TelegramPlatformEvent.MAX_MESSAGE_LENGTH:
+            raise ValueError("message too long")
+        message_id = len(visible) + 1
+        visible[message_id] = text
+        return SimpleNamespace(message_id=message_id)
+
+    async def edit_message_text(*, text, message_id, **_kwargs):
+        if len(text) > TelegramPlatformEvent.MAX_MESSAGE_LENGTH:
+            raise ValueError("message too long")
+        visible[message_id] = text
+
+    client.send_message.side_effect = send_message
+    client.edit_message_text.side_effect = edit_message_text
+    client.send_photo.return_value = SimpleNamespace(message_id=500)
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    event._ensure_typing = AsyncMock()
+    image = Comp.Image(file="photo.jpg")
+
+    async def generator():
+        yield MessageChain([Comp.Plain("A" * 4500), image, Comp.Plain("B" * 200)])
+
+    with patch.object(
+        type(image),
+        "convert_to_file_path",
+        AsyncMock(return_value="photo.jpg"),
+    ):
+        result = await event._send_streaming_edit(
+            "123", None, {"chat_id": "123"}, generator()
+        )
+
+    assert "".join(visible.values()).startswith("A" * 4500)
+    assert "".join(visible.values()).endswith("B" * 200)
+    assert all(
+        len(text) <= TelegramPlatformEvent.MAX_MESSAGE_LENGTH
+        for text in visible.values()
+    )
+    assert client.send_photo.await_count == 1
+    assert result.status == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_edit_records_media_before_failed_text_suffix():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_document.return_value = SimpleNamespace(message_id=601)
+    client.send_message.return_value = SimpleNamespace(message_id=602)
+    client.edit_message_text.side_effect = RuntimeError("transport rejected")
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    event._ensure_typing = AsyncMock()
+    file_component = Comp.File(file="report.pdf", name="report.pdf")
+
+    async def generator():
+        yield MessageChain([file_component])
+
+    with (
+        patch.object(
+            type(file_component),
+            "get_file",
+            AsyncMock(return_value="report.pdf"),
+        ),
+        patch(
+            "astrbot.core.platform.sources.telegram.tg_event.asyncio.get_running_loop",
+            return_value=SimpleNamespace(time=lambda: 100.0),
+        ),
+    ):
+        result = await event._send_streaming_edit(
+            "123", None, {"chat_id": "123"}, generator()
+        )
+
+    assert result.status == "accepted"
+    assert event._has_send_oper is True
+    assert result.message_ids == ("601",)
+    assert result.message_count == 1
+    assert [a.semantic_text for a in result.delivery_attempts] == ["[File]"]
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_edit_publishes_flushed_text_when_media_raises():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_message.return_value = SimpleNamespace(message_id=701)
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    event._ensure_typing = AsyncMock()
+    image = Comp.Image(file="photo.jpg")
+
+    async def generator():
+        yield MessageChain([Comp.Plain("hello"), image])
+
+    with patch.object(
+        type(image),
+        "convert_to_file_path",
+        AsyncMock(side_effect=RuntimeError("media download failed")),
+    ):
+        with pytest.raises(RuntimeError, match="media download failed"):
+            await event._send_streaming_edit(
+                "123", None, {"chat_id": "123"}, generator()
+            )
+
+    published = event.get_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA)
+    assert [(a.status, a.semantic_text) for a in published] == [
+        ("accepted", "hello"),
+        ("unknown", ""),
+    ]
+    assert event._has_send_oper is True
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_edit_publishes_current_content_and_unknown_remainder():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    client.send_message.return_value = SimpleNamespace(message_id=702)
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    event._ensure_typing = AsyncMock()
+    event._record_streaming_send = AsyncMock()
+
+    async def generator():
+        yield MessageChain([Comp.Plain("hello")])
+        yield MessageChain([Comp.Plain(" world")])
+        raise RuntimeError("stream interrupted")
+
+    with patch(
+        "astrbot.core.platform.sources.telegram.tg_event.asyncio.get_running_loop",
+        return_value=SimpleNamespace(time=lambda: 10.0),
+    ):
+        with pytest.raises(RuntimeError, match="stream interrupted"):
+            await event._send_streaming_edit(
+                "123", None, {"chat_id": "123"}, generator()
+            )
+
+    published = event.get_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA)
+    assert [(a.status, a.message_ids, a.semantic_text) for a in published] == [
+        ("accepted", ("702",), "hello"),
+        ("unknown", (), " world"),
+    ]
+    result = event._record_streaming_send.await_args.args[0]
+    assert result.status == "partial"
 
 
 @pytest.mark.asyncio
@@ -5179,6 +5432,44 @@ async def test_telegram_streaming_chain_items_send_location_and_dice():
     )
     client.send_dice.assert_awaited_once_with(chat_id="123")
     assert appended == []
+
+
+@pytest.mark.asyncio
+async def test_telegram_streaming_chain_items_flush_only_before_media():
+    TelegramPlatformEvent = _load_telegram_platform_event()
+    client = MockTelegramBuilder.create_bot()
+    event = TelegramPlatformEvent("msg", MagicMock(), MagicMock(), "session", client)
+    appended: list[str] = []
+    flushed: list[bool] = []
+
+    async def before_media() -> bool:
+        flushed.append(True)
+        return True
+
+    await event._process_chain_items(
+        MessageChain([Comp.Plain("hello"), Comp.Reply(id="1"), Comp.Plain(" tail")]),
+        {"chat_id": "123"},
+        "123",
+        None,
+        appended.append,
+        before_media,
+    )
+
+    assert appended == ["hello", " tail"]
+    assert flushed == []
+
+    client.send_location.return_value = SimpleNamespace(message_id=1)
+    await event._process_chain_items(
+        MessageChain([Comp.Plain("media"), Comp.Location(lat=1.5, lon=2.5)]),
+        {"chat_id": "123"},
+        "123",
+        None,
+        appended.append,
+        before_media,
+    )
+
+    assert flushed == [True]
+    assert appended == ["hello", " tail", "media"]
 
 
 @pytest.mark.asyncio

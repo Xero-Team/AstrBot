@@ -110,6 +110,10 @@ def work_event_for(
         targetless=getattr(event, "targetless", False) is True,
         source="btw",
         group_id=str(get_group_id() or "") if callable(get_group_id) else "",
+        cron_origin=(
+            getattr(event, "source", None) == "cron"
+            or bool(getattr(event, "cron_origin", False))
+        ),
     )
     work_event.platform_member_role = getattr(event, "platform_member_role", "unknown")
     work_event.platform_role_source = getattr(event, "platform_role_source", "none")

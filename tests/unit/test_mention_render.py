@@ -161,6 +161,24 @@ def test_supplement_mention_display_keeps_payload_after_mention_prefix():
     assert req.prompt == "@Bot hello"
 
 
+def test_supplement_mention_display_strips_fullwidth_consumed_prefix():
+    event = _group_event(
+        [Mention(target="bot-1", name="Bot"), Plain("／ hello")],
+        message_str="hello",
+        extras={"_consumed_route_prefix": "／"},
+    )
+    req = ProviderRequest(prompt="")
+
+    supplement_mention_display(event, req, prompt_has_text=True)
+
+    assert req.prompt == "@Bot hello"
+    reminder = req.extra_user_content_parts[-1]
+    assert isinstance(reminder, TextPart)
+    assert reminder.text == (
+        "<system_reminder>@Bot refers to you (Your ID: bot-1).</system_reminder>"
+    )
+
+
 def test_supplement_mention_display_noops_without_renderable_mention():
     event = _group_event([Plain("hello")])
     req = ProviderRequest(prompt="hello")

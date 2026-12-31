@@ -118,6 +118,15 @@ def session_temp_roots(umo: str) -> tuple[Path, ...]:
     )
 
 
+def tool_image_cache_root() -> Path:
+    """Runtime-owned directory for images cached from tool results."""
+    from astrbot.core.agent.tool_image_cache import ToolImageCache
+
+    return (Path(get_astrbot_temp_path()) / ToolImageCache.CACHE_DIR_NAME).resolve(
+        strict=False
+    )
+
+
 def is_local_runtime(context: ContextWrapper[AstrAgentContext]) -> bool:
     cfg = context.context.context.get_config(
         umo=context.context.event.unified_msg_origin

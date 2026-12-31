@@ -1,7 +1,7 @@
 import asyncio
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 from urllib.parse import quote, unquote, urlsplit
@@ -35,7 +35,10 @@ from astrbot.core.message.components import (
 )
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import AstrBotMessage, Group, MessageType, PlatformMetadata
-from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astr_message_event import (
+    STREAMING_DELIVERY_ATTEMPTS_EXTRA,
+    AstrMessageEvent,
+)
 from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.session_lock import SessionLockManager
@@ -181,6 +184,8 @@ class _StreamingEditSession:
         self.message_id = None
         self.attempts: list[DeliveryAttempt] = []
         self.delivery_failed = False
+        self._last_accepted_semantic_text = ""
+        self._last_accepted_was_marker = False
         self.last_edit_time = 0.0
         self.throttle_interval = 0.6
         self.last_chat_action_time = 0.0
@@ -188,6 +193,86 @@ class _StreamingEditSession:
 
     def append_text(self, text: str) -> None:
         self.delta += text
+
+    def append_accepted_attempt(
+        self,
+        semantic_text: str,
+        *,
+        message_ids: tuple[str, ...],
+        is_marker: bool = False,
+    ) -> None:
+        """Record one accepted submission in local order with marker spacing."""
+        if (
+            self._last_accepted_semantic_text
+            and semantic_text
+            and (is_marker or self._last_accepted_was_marker)
+            and not self._last_accepted_semantic_text.endswith((" ", "\n"))
+            and not semantic_text.startswith((" ", "\n"))
+        ):
+            semantic_text = f" {semantic_text}"
+        self.attempts.append(
+            DeliveryAttempt(
+                status="accepted",
+                message_count=1,
+                message_ids=message_ids,
+                semantic_text=semantic_text,
+            )
+        )
+        self._last_accepted_semantic_text = semantic_text
+        self._last_accepted_was_marker = is_marker
+
+    def record_media_attempt(self, result: Any, component: Any) -> None:
+        """Record an accepted direct media submission for streaming delivery."""
+        message_id = getattr(result, "message_id", None)
+        self.append_accepted_attempt(
+            f"[{component.__class__.__name__}]",
+            message_ids=(str(message_id),) if message_id is not None else (),
+            is_marker=True,
+        )
+
+    def build_interrupted_attempts(self) -> tuple[DeliveryAttempt, ...]:
+        """Return complete attempts when streaming aborts by exception."""
+        if self.current_content:
+            self.append_accepted_attempt(
+                self.current_content,
+                message_ids=(str(self.message_id),)
+                if self.message_id is not None
+                else (),
+            )
+        remainder = self.delta
+        if self.current_content and self.delta.startswith(self.current_content):
+            remainder = self.delta[len(self.current_content) :]
+        return (
+            *self.attempts,
+            DeliveryAttempt(
+                status="unknown",
+                semantic_text=remainder,
+                error_summary="platform streaming interrupted before completion",
+            ),
+        )
+
+    async def flush_pending_text(self) -> bool:
+        """Finalize buffered text in Telegram-sized chunks before later media."""
+        limit = self.event.MAX_MESSAGE_LENGTH
+        while len(self.delta) > limit:
+            overflow = self.delta[limit:]
+            self.delta = self.delta[:limit]
+            if not await self.finalize_segment():
+                self.attempts.append(
+                    DeliveryAttempt(
+                        status="skipped",
+                        semantic_text=overflow,
+                        error_summary="telegram stream stopped after submission failure",
+                    )
+                )
+                self.delta = ""
+                self.delivery_failed = True
+                return False
+            self.delta = overflow
+        if await self.finalize_segment():
+            return True
+        self.delivery_failed = True
+        return False
 
     async def update_message(self, text: str, *, final: bool) -> bool:
         """Send or update the active segment and retain its accepted text."""
@@ -218,13 +303,9 @@ class _StreamingEditSession:
                 "Telegram streaming submission failed: %s", safe_error("", exc)
             )
             if self.current_content:
-                self.attempts.append(
-                    DeliveryAttempt(
-                        status="accepted",
-                        message_count=1,
-                        message_ids=(str(self.message_id),),
-                        semantic_text=self.current_content,
-                    )
+                self.append_accepted_attempt(
+                    self.current_content,
+                    message_ids=(str(self.message_id),),
                 )
             self.attempts.append(
                 DeliveryAttempt(
@@ -236,13 +317,9 @@ class _StreamingEditSession:
             return False
 
         if final:
-            self.attempts.append(
-                DeliveryAttempt(
-                    status="accepted",
-                    message_count=1,
-                    message_ids=(str(self.message_id),),
-                    semantic_text=text,
-                )
+            self.append_accepted_attempt(
+                text,
+                message_ids=(str(self.message_id),),
             )
         return True
 
@@ -251,9 +328,12 @@ class _StreamingEditSession:
         if not self.delta.strip():
             self.delta = ""
             return True
-        if not await self.update_message(self.delta, final=True):
+        text = self.delta
+        if not await self.update_message(text, final=True):
             return False
-        rendered = _render_streaming_markdown(self.delta, self.event.MAX_MESSAGE_LENGTH)
+        self.current_content = ""
+        self.delta = ""
+        rendered = _render_streaming_markdown(text, self.event.MAX_MESSAGE_LENGTH)
         if rendered is not None:
             try:
                 await self.event._client.edit_message_text(
@@ -269,8 +349,6 @@ class _StreamingEditSession:
                     "Telegram streaming Markdown finalization failed: %s",
                     safe_error("", exc),
                 )
-        self.current_content = ""
-        self.delta = ""
         self.message_id = None
         return True
 
@@ -859,7 +937,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
         )
         # Preserve AstrMessageEvent's metrics and outbound-state bookkeeping
         # while returning the platform's concrete message IDs.
-        await super().send(message)
+        await self._record_send(message, outcome=result)
         return result
 
     async def get_group(
@@ -1075,12 +1153,20 @@ class TelegramPlatformEvent(AstrMessageEvent):
         user_name: str,
         message_thread_id: str | None,
         on_text: Callable[[str], None],
+        before_media: Callable[[], Awaitable[bool]] | None = None,
+        on_media_attempt: Callable[[Any, Any], None] | None = None,
     ) -> None:
         """处理 MessageChain 中的各类组件，文本通过 on_text 回调追加，媒体直接发送。"""
         for i in chain.chain:
             if isinstance(i, Plain):
                 on_text(i.text)
-            elif isinstance(i, Image):
+                continue
+            if not isinstance(i, (Image, File, Record, Video, Location, Dice)):
+                logger.warning(f"不支持的消息类型: {type(i)}")
+                continue
+            if before_media is not None and not await before_media():
+                return
+            if isinstance(i, Image):
                 image_path = await i.convert_to_file_path()
                 if i.sub_type == "animation" or _is_gif(image_path):
                     action = ChatAction.UPLOAD_VIDEO
@@ -1090,7 +1176,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     action = ChatAction.UPLOAD_PHOTO
                     send_coro = self._client.send_photo
                     media_kwarg = {"photo": image_path}
-                await self._send_media_with_action(
+                result = await self._send_media_with_action(
                     self._client,
                     action,
                     send_coro,
@@ -1098,10 +1184,12 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     **media_kwarg,
                     **cast(Any, payload),
                 )
+                if on_media_attempt is not None:
+                    on_media_attempt(result, i)
             elif isinstance(i, File):
                 path = await i.get_file()
                 name = i.name or os.path.basename(path)
-                await self._send_media_with_action(
+                result = await self._send_media_with_action(
                     self._client,
                     ChatAction.UPLOAD_DOCUMENT,
                     self._client.send_document,
@@ -1110,9 +1198,11 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     filename=name,
                     **cast(Any, payload),
                 )
+                if on_media_attempt is not None:
+                    on_media_attempt(result, i)
             elif isinstance(i, Record):
                 path = await i.convert_to_file_path()
-                await self._send_voice_with_fallback(
+                result = await self._send_voice_with_fallback(
                     self._client,
                     path,
                     payload,
@@ -1121,9 +1211,11 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     message_thread_id=message_thread_id,
                     use_media_action=True,
                 )
+                if on_media_attempt is not None:
+                    on_media_attempt(result, i)
             elif isinstance(i, Video):
                 path = await i.convert_to_file_path()
-                await self._send_media_with_action(
+                result = await self._send_media_with_action(
                     self._client,
                     ChatAction.UPLOAD_VIDEO,
                     self._client.send_video,
@@ -1131,16 +1223,24 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     video=path,
                     **cast(Any, payload),
                 )
+                if on_media_attempt is not None:
+                    on_media_attempt(result, i)
             elif isinstance(i, Location):
-                await self._send_location(self._client, i, payload)
+                result = await self._send_location(self._client, i, payload)
+                if on_media_attempt is not None:
+                    on_media_attempt(result, i)
             elif isinstance(i, Dice):
-                await self._client.send_dice(**cast(Any, payload))
-            else:
-                logger.warning(f"不支持的消息类型: {type(i)}")
+                result = await self._client.send_dice(**cast(Any, payload))
+                if on_media_attempt is not None:
+                    on_media_attempt(result, i)
 
-    async def _send_final_segment(self, delta: str, payload: dict[str, Any]) -> None:
+    async def _send_final_segment(
+        self,
+        delta: str,
+        payload: dict[str, Any],
+    ) -> list[str]:
         """将累积文本作为 MarkdownV2 真实消息发送，失败时回退到纯文本。"""
-        await self._send_text_chunks(self._client, delta, payload)
+        return await self._send_text_chunks(self._client, delta, payload)
 
     async def send_streaming(self, generator, use_fallback: bool = False):
         user_name, message_thread_id, business_connection_id = (
@@ -1162,20 +1262,41 @@ class TelegramPlatformEvent(AstrMessageEvent):
 
         if use_draft:
             logger.info("[Telegram] 流式输出: 使用 sendMessageDraft (私聊)")
-            await self._send_streaming_draft(
+            result = await self._send_streaming_draft(
                 user_name, message_thread_id, payload, generator
             )
-        else:
-            logger.info("[Telegram] Streaming through send/edit messages")
-            # One stream per bot and destination; group IDs include the topic.
-            destination = self.get_group_id() or self.route_identity.target_id
-            key = f"{self.get_platform_id()}:{destination}"
-            async with _group_stream_locks.acquire_lock(key):
-                return await self._send_streaming_edit(
-                    user_name, message_thread_id, payload, generator
-                )
+            return await self._record_streaming_send(result)
+        logger.info("[Telegram] Streaming through send/edit messages")
+        # One stream per bot and destination; group IDs include the topic.
+        destination = self.get_group_id() or self.route_identity.target_id
+        key = f"{self.get_platform_id()}:{destination}"
+        async with _group_stream_locks.acquire_lock(key):
+            return await self._send_streaming_edit(
+                user_name, message_thread_id, payload, generator
+            )
 
-        return await self._record_streaming_send()
+    def _final_segment_attempt(self, text: str, sent: Any) -> DeliveryAttempt:
+        """Convert one final-segment submission into a delivery attempt."""
+        if sent is None:
+            return DeliveryAttempt(
+                status="unknown",
+                semantic_text=text,
+                error_summary="telegram final segment returned no receipt",
+            )
+        if isinstance(sent, PlatformSendResult):
+            return sent.to_delivery_attempt(semantic_text=text)
+        message_ids = tuple(str(message_id) for message_id in sent)
+        if not message_ids:
+            return DeliveryAttempt(
+                status="skipped",
+                semantic_text=text,
+            )
+        return DeliveryAttempt(
+            status="accepted",
+            message_count=len(message_ids),
+            message_ids=message_ids,
+            semantic_text=text,
+        )
 
     async def _send_streaming_draft(
         self,
@@ -1183,7 +1304,7 @@ class TelegramPlatformEvent(AstrMessageEvent):
         message_thread_id: str | None,
         payload: dict[str, Any],
         generator,
-    ) -> None:
+    ) -> PlatformSendResult:
         """使用 sendMessageDraft API 进行流式推送（私聊专用）。
 
         流式过程中使用 sendMessageDraft 推送草稿动画，
@@ -1196,6 +1317,22 @@ class TelegramPlatformEvent(AstrMessageEvent):
         last_sent_text = ""
         done = False  # 信号：生成器已结束
         text_changed = asyncio.Event()  # 有新 token 到达时触发
+        attempts: list[DeliveryAttempt] = []
+
+        async def _send_real_segment(text: str) -> None:
+            sent = await self._send_final_segment(text, payload)
+            attempts.append(self._final_segment_attempt(text, sent))
+
+        def _record_media_attempt(result: Any, component: Any) -> None:
+            message_id = getattr(result, "message_id", None)
+            attempts.append(
+                DeliveryAttempt(
+                    status="accepted",
+                    message_count=1,
+                    message_ids=(str(message_id),) if message_id is not None else (),
+                    semantic_text=f"[{component.__class__.__name__}]",
+                )
+            )
 
         async def _draft_sender_loop() -> None:
             """信号驱动的草稿发送循环，有新内容就发，RTT 自然限流。"""
@@ -1247,44 +1384,84 @@ class TelegramPlatformEvent(AstrMessageEvent):
             delta += t
             text_changed.set()  # 唤醒发送循环
 
-        try:
-            async for chain in generator:
-                if not isinstance(chain, MessageChain):
-                    continue
-
-                if chain.type == "break":
-                    # 分割符：发送真实消息保留内容，重置缓冲区
-                    if delta:
-                        # 用 emoji 清空 draft 显示，避免 draft 和真实消息同时可见
-                        await self._send_message_draft(
-                            user_name,
-                            draft_id,
-                            "\u23f3",
-                            message_thread_id,
-                        )
-                        await self._send_final_segment(delta, payload)
-                    delta = ""
-                    last_sent_text = ""
-                    draft_id = self._allocate_draft_id()
-                    continue
-
-                await self._process_chain_items(
-                    chain, payload, user_name, message_thread_id, _append_text
-                )
-        finally:
-            done = True
-            text_changed.set()  # 唤醒循环使其退出
-            await sender_task
-
-        # 流式结束：用 emoji 清空 draft，然后发真实消息持久化
-        if delta:
+        async def _flush_before_media() -> bool:
+            nonlocal delta, draft_id, last_sent_text
+            if not delta:
+                return True
+            pending = delta
+            delta = ""
+            last_sent_text = ""
             await self._send_message_draft(
                 user_name,
                 draft_id,
                 "\u23f3",
                 message_thread_id,
             )
-            await self._send_final_segment(delta, payload)
+            await _send_real_segment(pending)
+            draft_id = self._allocate_draft_id()
+            return True
+
+        try:
+            try:
+                async for chain in generator:
+                    if not isinstance(chain, MessageChain):
+                        continue
+
+                    if chain.type == "break":
+                        # 分割符：发送真实消息保留内容，重置缓冲区
+                        if delta:
+                            # 用 emoji 清空 draft 显示，避免 draft 和真实消息同时可见
+                            await self._send_message_draft(
+                                user_name,
+                                draft_id,
+                                "\u23f3",
+                                message_thread_id,
+                            )
+                            await _send_real_segment(delta)
+                        delta = ""
+                        last_sent_text = ""
+                        draft_id = self._allocate_draft_id()
+                        continue
+
+                    await self._process_chain_items(
+                        chain,
+                        payload,
+                        user_name,
+                        message_thread_id,
+                        _append_text,
+                        _flush_before_media,
+                        _record_media_attempt,
+                    )
+            finally:
+                done = True
+                text_changed.set()  # 唤醒循环使其退出
+                await sender_task
+
+            # 流式结束：用 emoji 清空 draft，然后发真实消息持久化
+            if delta:
+                await self._send_message_draft(
+                    user_name,
+                    draft_id,
+                    "\u23f3",
+                    message_thread_id,
+                )
+                await _send_real_segment(delta)
+        except BaseException:
+            attempts.append(
+                DeliveryAttempt(
+                    status="unknown",
+                    semantic_text=delta,
+                    error_summary="platform streaming interrupted before completion",
+                )
+            )
+            await self._publish_streaming_attempts(attempts)
+            raise
+
+        return PlatformSendResult.from_delivery_attempts(
+            attempts,
+            platform_id=self.get_platform_id(),
+            target=self.route_identity.target_id,
+        )
 
     async def _send_streaming_edit(
         self,
@@ -1303,72 +1480,98 @@ class TelegramPlatformEvent(AstrMessageEvent):
         await self._ensure_typing(user_name, message_thread_id)
         session.last_chat_action_time = asyncio.get_running_loop().time()
 
-        async for chain in generator:
-            if not isinstance(chain, MessageChain):
-                continue
+        try:
+            async for chain in generator:
+                if not isinstance(chain, MessageChain):
+                    continue
 
-            if chain.type == "break":
-                if not await session.finalize_segment():
-                    session.delivery_failed = True
-                    break
-                continue
-
-            for component in chain.chain:
-                if isinstance(component, Reply):
-                    reply_parameters = self._reply_parameters(component.id)
-                    if reply_parameters is not None:
-                        payload["reply_parameters"] = reply_parameters
-
-            await self._process_chain_items(
-                chain, payload, user_name, message_thread_id, session.append_text
-            )
-
-            while len(session.delta) > self.MAX_MESSAGE_LENGTH:
-                overflow = session.delta[self.MAX_MESSAGE_LENGTH :]
-                session.delta = session.delta[: self.MAX_MESSAGE_LENGTH]
-                if not await session.finalize_segment():
-                    if overflow:
-                        session.attempts.append(
-                            DeliveryAttempt(
-                                status="skipped",
-                                semantic_text=overflow,
-                                error_summary="telegram stream stopped after submission failure",
-                            )
-                        )
-                    session.delivery_failed = True
-                    break
-                session.delta = overflow
-            if (
-                not session.delivery_failed
-                and session.delta.strip()
-                and session.delta != session.current_content
-            ):
-                current_time = asyncio.get_running_loop().time()
-                time_since_last_edit = current_time - session.last_edit_time
-                if (
-                    session.message_id is None
-                    or time_since_last_edit >= session.throttle_interval
-                ):
-                    current_time = asyncio.get_running_loop().time()
-                    if (
-                        current_time - session.last_chat_action_time
-                        >= session.chat_action_interval
-                    ):
-                        await self._ensure_typing(user_name, message_thread_id)
-                        session.last_chat_action_time = current_time
-                    if not await session.update_message(session.delta, final=False):
+                if chain.type == "break":
+                    if not await session.finalize_segment():
                         session.delivery_failed = True
                         break
-                    session.last_edit_time = asyncio.get_running_loop().time()
+                    continue
 
-            if session.delivery_failed:
-                break
+                for component in chain.chain:
+                    if isinstance(component, Reply):
+                        reply_parameters = self._reply_parameters(component.id)
+                        if reply_parameters is not None:
+                            payload["reply_parameters"] = reply_parameters
 
-        if session.delta and not session.delivery_failed:
-            await session.finalize_segment()
-        await self._record_streaming_send()
-        return PlatformSendResult.from_delivery_attempts(
+                await self._process_chain_items(
+                    chain,
+                    payload,
+                    user_name,
+                    message_thread_id,
+                    session.append_text,
+                    session.flush_pending_text,
+                    session.record_media_attempt,
+                )
+
+                while len(session.delta) > self.MAX_MESSAGE_LENGTH:
+                    overflow = session.delta[self.MAX_MESSAGE_LENGTH :]
+                    session.delta = session.delta[: self.MAX_MESSAGE_LENGTH]
+                    if not await session.finalize_segment():
+                        if overflow:
+                            session.attempts.append(
+                                DeliveryAttempt(
+                                    status="skipped",
+                                    semantic_text=overflow,
+                                    error_summary="telegram stream stopped after submission failure",
+                                )
+                            )
+                        session.delivery_failed = True
+                        break
+                    session.delta = overflow
+                if (
+                    not session.delivery_failed
+                    and session.delta.strip()
+                    and session.delta != session.current_content
+                ):
+                    current_time = asyncio.get_running_loop().time()
+                    time_since_last_edit = current_time - session.last_edit_time
+                    if (
+                        session.message_id is None
+                        or time_since_last_edit >= session.throttle_interval
+                    ):
+                        current_time = asyncio.get_running_loop().time()
+                        if (
+                            current_time - session.last_chat_action_time
+                            >= session.chat_action_interval
+                        ):
+                            await self._ensure_typing(user_name, message_thread_id)
+                            session.last_chat_action_time = current_time
+                        if not await session.update_message(session.delta, final=False):
+                            session.delivery_failed = True
+                            break
+                        session.last_edit_time = asyncio.get_running_loop().time()
+
+                if session.delivery_failed:
+                    break
+
+            if session.delta and not session.delivery_failed:
+                await session.finalize_segment()
+        except BaseException:
+            await self._publish_streaming_attempts(session.build_interrupted_attempts())
+            raise
+        result = PlatformSendResult.from_delivery_attempts(
             session.attempts,
             platform_id=self.get_platform_id(),
             target=self.route_identity.target_id,
         )
+        await self._record_streaming_send(result)
+        return result
+
+    async def _publish_streaming_attempts(
+        self,
+        attempts: list[DeliveryAttempt] | tuple[DeliveryAttempt, ...],
+    ) -> None:
+        """Publish already submitted attempts when streaming aborts by exception."""
+        if not attempts:
+            return
+        self.set_extra(STREAMING_DELIVERY_ATTEMPTS_EXTRA, tuple(attempts))
+        result = PlatformSendResult.from_delivery_attempts(
+            attempts,
+            platform_id=self.get_platform_id(),
+            target=self.route_identity.target_id,
+        )
+        await self._record_streaming_send(result)

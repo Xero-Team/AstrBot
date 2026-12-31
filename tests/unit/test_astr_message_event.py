@@ -1067,8 +1067,10 @@ class TestSendStreaming:
     """Tests for send_streaming method."""
 
     @pytest.mark.asyncio
-    async def test_send_streaming_sets_has_send_oper(self, astr_message_event):
-        """Test send_streaming sets _has_send_oper flag."""
+    async def test_send_streaming_without_receipt_does_not_record_output(
+        self, astr_message_event
+    ):
+        """A base streaming call without a platform receipt is not delivered."""
         assert astr_message_event._has_send_oper is False
 
         async def generator():
@@ -1079,11 +1081,40 @@ class TestSendStreaming:
         await astr_message_event.send_streaming(generator())
         await asyncio.sleep(0)
 
-        assert astr_message_event._has_send_oper is True
-        metrics.record_platform_event.assert_awaited_once_with(
+        assert astr_message_event._has_send_oper is False
+        metrics.record_platform_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "expected_output"),
+        [
+            ("accepted", True),
+            ("partial", True),
+            ("failed", False),
+            ("unknown", False),
+            ("skipped", False),
+        ],
+    )
+    async def test_streaming_result_marks_output_only_for_delivered_statuses(
+        self, astr_message_event, status, expected_output
+    ):
+        metrics = SimpleNamespace(record_platform_event=AsyncMock())
+        astr_message_event.bind_metrics(metrics)
+        from astrbot.core.platform.send_result import PlatformSendResult
+
+        result = PlatformSendResult(
             platform_id="test_platform_id",
-            platform_type="test_platform",
+            success=status in {"accepted", "partial"},
+            target="session123",
+            status=status,
+            message_count=1 if expected_output else 0,
         )
+        recorded = await astr_message_event._record_streaming_send(result)
+        await asyncio.sleep(0)
+
+        assert recorded is result
+        assert astr_message_event._has_send_oper is expected_output
+        assert metrics.record_platform_event.await_count == int(expected_output)
 
     @pytest.mark.asyncio
     async def test_buffered_streaming_response_preserves_component_order(

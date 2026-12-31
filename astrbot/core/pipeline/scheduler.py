@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable
-from contextlib import aclosing
+from contextlib import asynccontextmanager
 from time import time
 from typing import Protocol, cast
 
@@ -34,6 +34,39 @@ def _drop_webchat_back_queue(event: AstrMessageEvent) -> None:
         message_id = getattr(event.message_obj, "message_id", None)
         if message_id is not None:
             remove_back_queue(str(message_id))
+
+
+@asynccontextmanager
+async def _preserving_aclosing(agen: AsyncGenerator[None]):
+    """Close a stage generator without masking an active exception.
+
+    A close failure while an exception or cancellation is already unwinding
+    is logged instead of replacing the original failure. Without an active
+    exception the close failure propagates, and cancellation is never
+    swallowed.
+
+    Args:
+        agen: Async generator returned by a stage's ``process`` method.
+    """
+    body_raised = False
+    try:
+        try:
+            yield agen
+        except BaseException:
+            body_raised = True
+            raise
+    finally:
+        try:
+            await agen.aclose()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if not body_raised:
+                raise
+            logger.warning(
+                "Failed to close stage generator after a pipeline failure.",
+                exc_info=True,
+            )
 
 
 async def send_closing_frame(event: AstrMessageEvent, *, unwinding: bool) -> None:
@@ -142,7 +175,7 @@ class PipelineScheduler:
             if isinstance(coroutine, AsyncGenerator):
                 # 如果返回的是异步生成器, 实现洋葱模型的核心
                 agen = cast(AsyncGenerator[None], coroutine)
-                async with aclosing(agen) as closing_agen:
+                async with _preserving_aclosing(agen) as closing_agen:
                     async for _ in closing_agen:
                         # 此处是前置处理完成后的暂停点(yield), 下面开始执行后续阶段
                         was_stopped = event.is_stopped()

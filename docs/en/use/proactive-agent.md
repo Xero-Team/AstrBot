@@ -29,6 +29,8 @@ The Main Agent has the ability to manage scheduled tasks. You can tell it:
 
 The Main Agent will call built-in scheduling tools to arrange these plans.
 
+An Agent woken by a scheduled task cannot create, edit, or delete future tasks, so one run cannot chain more scheduling without supervision; schedule or adjust tasks from an ordinary conversation. A targetless internal cron run (one with no delivery session) is the only retained nested-create path and can only create another targetless task; editing and deleting remain blocked for it as well.
+
 You can view and manage all future tasks by clicking **Future Tasks** in the left navigation bar of the AstrBot WebUI.
 
 ![](https://files.astrbot.app/docs/source/images/proactive-agent/image-1.png)

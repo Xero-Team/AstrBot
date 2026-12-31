@@ -781,6 +781,266 @@ async def test_sendmessage_uses_returned_message_id_without_warning(
 
 
 @pytest.mark.asyncio
+async def test_sendmessage_serializes_concurrent_sends_for_same_session():
+    adapter = _send_result_adapter({"ret": 0, "message_id": "wx-1"})
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    active_requests = 0
+    max_active_requests = 0
+
+    async def request_json(*_args, **_kwargs):
+        nonlocal active_requests, max_active_requests
+        active_requests += 1
+        max_active_requests = max(max_active_requests, active_requests)
+        if active_requests == 1:
+            first_started.set()
+            await release_first.wait()
+        active_requests -= 1
+        return {"ret": 0, "message_id": "wx-1"}
+
+    adapter.client.request_json = AsyncMock(side_effect=request_json)
+    first = asyncio.create_task(
+        adapter._send_items_to_session(
+            "user",
+            [{"type": 1, "text_item": {"text": "first"}}],
+        )
+    )
+    await first_started.wait()
+    second = asyncio.create_task(
+        adapter._send_items_to_session(
+            "user",
+            [{"type": 1, "text_item": {"text": "second"}}],
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert adapter.client.request_json.await_count == 1
+    release_first.set()
+    assert await asyncio.gather(first, second) == [True, True]
+    assert max_active_requests == 1
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_retries_retryable_error_with_same_payload(monkeypatch):
+    adapter = _send_result_adapter({})
+    adapter._save_account_state = AsyncMock()
+    adapter.client.request_json = AsyncMock(
+        side_effect=[
+            {"ret": -2, "errcode": 0, "errmsg": "prepare failed"},
+            {"ret": 0, "message_id": "wx-1"},
+        ]
+    )
+    sleep = AsyncMock()
+    monkeypatch.setattr(weixin_oc_adapter.asyncio, "sleep", sleep)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is True
+    assert adapter.client.request_json.await_count == 2
+    sleep.assert_awaited_once_with(WeixinOCAdapter.SENDMESSAGE_RETRY_DELAYS_S[0])
+    payloads = [
+        call.kwargs["payload"] for call in adapter.client.request_json.await_args_list
+    ]
+    assert payloads[0] == payloads[1]
+    adapter._save_account_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_retry_uses_refreshed_context_token(monkeypatch):
+    adapter = _send_result_adapter({})
+    adapter._save_account_state = AsyncMock()
+    responses = iter(
+        [
+            {"ret": -2, "errcode": 0, "errmsg": "prepare failed"},
+            {"ret": 0, "message_id": "wx-1"},
+        ]
+    )
+    sent_tokens: list[str] = []
+
+    async def fake_request_json(*_args, **kwargs):
+        sent_tokens.append(kwargs["payload"]["msg"]["context_token"])
+        return next(responses)
+
+    adapter.client.request_json = AsyncMock(side_effect=fake_request_json)
+
+    async def refresh_context(_delay):
+        adapter._context_tokens["user"] = "refreshed-context-token"
+
+    sleep = AsyncMock(side_effect=refresh_context)
+    monkeypatch.setattr(weixin_oc_adapter.asyncio, "sleep", sleep)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is True
+    assert sent_tokens == ["context-token", "refreshed-context-token"]
+    assert adapter._context_tokens["user"] == "refreshed-context-token"
+    adapter._save_account_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_retry_stops_when_session_timeout_clears_tokens(monkeypatch):
+    adapter = _send_result_adapter({})
+    adapter._save_account_state = AsyncMock()
+    adapter.client.request_json = AsyncMock(
+        return_value={"ret": -2, "errcode": 0, "errmsg": "prepare failed"}
+    )
+
+    async def simulate_timeout(_delay):
+        adapter.token = None
+        adapter._context_tokens.clear()
+
+    sleep = AsyncMock(side_effect=simulate_timeout)
+    monkeypatch.setattr(weixin_oc_adapter.asyncio, "sleep", sleep)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is False
+    assert adapter.client.request_json.await_count == 1
+    sleep.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_retry_stops_when_context_token_removed(monkeypatch):
+    adapter = _send_result_adapter({})
+    adapter._save_account_state = AsyncMock()
+    adapter.client.request_json = AsyncMock(
+        return_value={"ret": -2, "errcode": 0, "errmsg": "prepare failed"}
+    )
+
+    async def clear_context(_delay):
+        adapter._context_tokens.clear()
+
+    sleep = AsyncMock(side_effect=clear_context)
+    monkeypatch.setattr(weixin_oc_adapter.asyncio, "sleep", sleep)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is False
+    assert adapter.client.request_json.await_count == 1
+    sleep.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_retry_exhaustion_invalidates_stale_context_token(
+    monkeypatch,
+):
+    attempts = len(WeixinOCAdapter.SENDMESSAGE_RETRY_DELAYS_S) + 1
+    adapter = _send_result_adapter({})
+    adapter._save_account_state = AsyncMock()
+    adapter.client.request_json = AsyncMock(
+        return_value={"ret": -2, "errcode": 0, "errmsg": "prepare failed"}
+    )
+    sleep = AsyncMock()
+    monkeypatch.setattr(weixin_oc_adapter.asyncio, "sleep", sleep)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is False
+    assert adapter.client.request_json.await_count == attempts
+    assert sleep.await_count == len(WeixinOCAdapter.SENDMESSAGE_RETRY_DELAYS_S)
+    assert "user" not in adapter._context_tokens
+    assert adapter._context_tokens_revision == 1
+    assert adapter._context_tokens_dirty is True
+    adapter._save_account_state.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_retry_exhaustion_invalidates_last_attempted_refreshed_context(
+    monkeypatch,
+):
+    adapter = _send_result_adapter({})
+    adapter._save_account_state = AsyncMock()
+    adapter.client.request_json = AsyncMock(
+        return_value={"ret": -2, "errcode": 0, "errmsg": "prepare failed"}
+    )
+
+    async def refresh_context(_delay):
+        adapter._context_tokens["user"] = "refreshed-context-token"
+
+    sleep = AsyncMock(side_effect=refresh_context)
+    monkeypatch.setattr(weixin_oc_adapter.asyncio, "sleep", sleep)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is False
+    assert "user" not in adapter._context_tokens
+    assert adapter._context_tokens_revision == 1
+    assert adapter._context_tokens_dirty is True
+    adapter._save_account_state.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_retry_exhaustion_keeps_context_refreshed_during_final_request(
+    monkeypatch,
+):
+    adapter = _send_result_adapter({})
+    adapter._save_account_state = AsyncMock()
+    attempts = len(WeixinOCAdapter.SENDMESSAGE_RETRY_DELAYS_S) + 1
+    call_count = 0
+
+    async def request_with_refresh(*_args, **_kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == attempts:
+            adapter._context_tokens["user"] = "newer-context-token"
+        return {"ret": -2, "errcode": 0, "errmsg": "prepare failed"}
+
+    adapter.client.request_json = AsyncMock(side_effect=request_with_refresh)
+    sleep = AsyncMock()
+    monkeypatch.setattr(weixin_oc_adapter.asyncio, "sleep", sleep)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is False
+    assert adapter._context_tokens["user"] == "newer-context-token"
+    assert adapter._context_tokens_revision == 0
+    adapter._save_account_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sendmessage_does_not_retry_non_retryable_error(monkeypatch):
+    adapter = _send_result_adapter({})
+    adapter._save_account_state = AsyncMock()
+    adapter.client.request_json = AsyncMock(
+        return_value={"ret": 0, "errcode": 40003, "errmsg": "invalid user"}
+    )
+    sleep = AsyncMock()
+    monkeypatch.setattr(weixin_oc_adapter.asyncio, "sleep", sleep)
+
+    sent = await adapter._send_items_to_session(
+        "user",
+        [{"type": 1, "text_item": {"text": "hi"}}],
+    )
+
+    assert sent is False
+    assert adapter.client.request_json.await_count == 1
+    sleep.assert_not_awaited()
+    assert adapter._context_tokens["user"] == "context-token"
+    adapter._save_account_state.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_weixin_oc_media_send_reports_text_failure():
     adapter = _make_adapter({"id": "weixin-oc-test", "weixin_oc_token": "token"})
     adapter._resolve_media_file_path = AsyncMock(return_value=Path("image.png"))

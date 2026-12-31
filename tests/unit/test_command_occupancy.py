@@ -4,13 +4,16 @@ import pytest
 
 from astrbot.core.command import (
     CommandEngine,
+    CommandResolution,
     CommandResolutionKind,
     build_command_catalog,
 )
 from astrbot.core.message.components import Plain
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
 from astrbot.core.star.command_management import (
+    list_command_conflicts,
     list_commands,
+    load_path_winners,
     rename_command,
     takeover_command,
 )
@@ -104,6 +107,144 @@ async def test_command_listing_can_be_scoped_to_enabled_plugins(temp_db):
 
     commands = await list_commands(temp_db, catalogs.handlers, {"alpha"})
     assert [item["plugin"] for item in commands] == ["alpha"]
+
+
+def test_fullwidth_and_halfwidth_registered_names_conflict():
+    first = _command_handler("plugin.alpha", "ｈｅｌｐ", "alpha")
+    second = _command_handler("plugin.beta", "help", "beta")
+
+    catalog = build_command_catalog([first, second])
+
+    assert ("help",) not in catalog.commands
+    assert catalog.resolve("help").kind is CommandResolutionKind.UNKNOWN_ROOT
+
+
+@pytest.mark.asyncio
+async def test_fullwidth_and_halfwidth_conflict_is_listed_and_takeover_is_canonical(
+    temp_db,
+):
+    catalogs = RuntimeCatalogs()
+    catalogs.plugins.publish(
+        StarMetadata(name="alpha", module_path="plugin.alpha", activated=True)
+    )
+    catalogs.plugins.publish(
+        StarMetadata(name="beta", module_path="plugin.beta", activated=True)
+    )
+    first = _command_handler("plugin.alpha", "ｈｅｌｐ", "alpha")
+    second = _command_handler("plugin.beta", "help", "beta")
+    catalogs.handlers.append(first)
+    catalogs.handlers.append(second)
+    await temp_db.initialize()
+
+    conflicts = await list_command_conflicts(
+        temp_db,
+        catalogs.handlers,
+        config_id="profile-a",
+    )
+
+    assert [item["public_path"] for item in conflicts] == ["help"]
+    assert {handler["command_id"] for handler in conflicts[0]["handlers"]} == {
+        "alpha:ｈｅｌｐ",
+        "beta:help",
+    }
+
+    descriptor = await takeover_command(
+        temp_db,
+        catalogs.handlers,
+        "alpha:ｈｅｌｐ",
+        config_id="profile-a",
+    )
+    rows = await temp_db.list_command_conflicts(config_id="profile-a")
+
+    assert descriptor.command_id == "alpha:ｈｅｌｐ"
+    assert {row.conflict_key for row in rows} == {"help"}
+    assert {row.command_id: row.status for row in rows} == {
+        "alpha:ｈｅｌｐ": "takeover",
+        "beta:help": "pending",
+    }
+
+
+@pytest.mark.asyncio
+async def test_takeover_replaces_stale_fullwidth_conflict_rows(temp_db):
+    catalogs = RuntimeCatalogs()
+    catalogs.plugins.publish(
+        StarMetadata(name="alpha", module_path="plugin.alpha", activated=True)
+    )
+    catalogs.plugins.publish(
+        StarMetadata(name="beta", module_path="plugin.beta", activated=True)
+    )
+    first = _command_handler("plugin.alpha", "ｈｅｌｐ", "alpha")
+    second = _command_handler("plugin.beta", "help", "beta")
+    catalogs.handlers.append(first)
+    catalogs.handlers.append(second)
+    await temp_db.initialize()
+    await temp_db.upsert_command_conflict(
+        conflict_key="ｈｅｌｐ",
+        handler_full_name=first.handler_full_name,
+        plugin_name="alpha",
+        config_id="profile-a",
+        command_id="alpha:ｈｅｌｐ",
+        status="takeover",
+        resolution="takeover",
+    )
+
+    descriptor = await takeover_command(
+        temp_db,
+        catalogs.handlers,
+        "beta:help",
+        config_id="profile-a",
+    )
+    rows = await temp_db.list_command_conflicts(config_id="profile-a")
+    winners = await load_path_winners(temp_db, config_id="profile-a")
+
+    assert descriptor.command_id == "beta:help"
+    assert {row.conflict_key for row in rows} == {"help"}
+    assert {row.command_id: row.status for row in rows} == {
+        "alpha:ｈｅｌｐ": "pending",
+        "beta:help": "takeover",
+    }
+    assert winners == {("help",): second.handler_full_name}
+
+
+def test_fullwidth_group_path_matches_resolution_group_path():
+    from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
+
+    group_filter = CommandGroupFilter("ａｄｍｉｎ")
+    handler = StarHandlerMetadata(
+        EventType.AdapterMessageEvent,
+        "plugin.alpha_admin",
+        "admin",
+        "plugin.alpha",
+        lambda self: None,
+        [group_filter],
+    )
+    resolution = CommandResolution(
+        CommandResolutionKind.INCOMPLETE_GROUP,
+        "admin",
+        group_path=("admin",),
+    )
+
+    matched = WakingCheckStage._groups_for_resolution(
+        {id(group_filter): (group_filter, handler)},
+        resolution,
+    )
+
+    assert matched == [group_filter]
+
+
+def test_takeover_winner_accepts_fullwidth_path_key():
+    first = _command_handler("plugin.alpha", "ｈｅｌｐ", "alpha")
+    second = _command_handler("plugin.beta", "help", "beta")
+
+    catalog = build_command_catalog(
+        [first, second],
+        path_winners={("ｈｅｌｐ",): first.handler_full_name},
+    )
+
+    matched = catalog.resolve("help")
+    assert matched.kind is CommandResolutionKind.MATCHED
+    assert matched.entries[0].handler_id == first.handler_full_name
+    assert len(matched.entries) == 1
 
 
 def test_unique_owner_returns_after_rename():

@@ -12,6 +12,7 @@ from astrbot.core.pipeline.turn_router import (
     llm_access_from_config,
     longest_prefix_match,
 )
+from astrbot.core.utils.string_utils import to_halfwidth
 
 from .group_chat_context import GroupChatContext
 from .i18n import MESSAGES
@@ -69,7 +70,10 @@ class Main(star.Star):
             if not isinstance(first_message, Comp.Plain):
                 return
             bare_prefix = first_message.text.strip()
-            if bare_prefix not in command_prefixes:
+            normalized_prefixes = {
+                to_halfwidth(prefix) for prefix in command_prefixes if prefix
+            }
+            if to_halfwidth(bare_prefix) not in normalized_prefixes:
                 return
 
             access = llm_access_from_config(cfg)

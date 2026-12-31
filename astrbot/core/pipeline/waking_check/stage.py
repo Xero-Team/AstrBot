@@ -22,6 +22,7 @@ from astrbot.core.command import (
     CommandResolutionKind,
     render_diagnostic,
 )
+from astrbot.core.command.registrations import normalize_command_path
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import Reply
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
@@ -165,7 +166,7 @@ class WakingCheckStage(Stage):
             event.stop_event()
             return
 
-        event.message_str = event.message_str.strip(" \t")
+        event.message_str = event.message_str.strip(" \t\u3000")
         extras = getattr(event, "_extras", None)
         if not isinstance(extras, dict):
             extras = {}
@@ -835,12 +836,15 @@ class WakingCheckStage(Stage):
         resolution: CommandResolution,
     ) -> list[CommandGroupFilter]:
         group_path = resolution.group_path
+        if not group_path:
+            return []
+        canonical_group_path = normalize_command_path(group_path)
         return [
             group_filter
             for group_filter, _handler in group_handlers.values()
-            if group_path
+            if canonical_group_path
             in {
-                tuple(name.split(" "))
+                normalize_command_path(tuple(name.split(" ")))
                 for name in group_filter.get_complete_command_names()
             }
         ]

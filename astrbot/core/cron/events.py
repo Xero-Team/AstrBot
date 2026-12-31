@@ -27,7 +27,7 @@ from astrbot.core.utils.error_redaction import safe_error
 
 
 class CronMessageEvent(AstrMessageEvent):
-    """Synthetic event used when a cron job triggers the main agent loop."""
+    """Synthetic event used for scheduler- and runtime-triggered agent runs."""
 
     def __init__(
         self,
@@ -40,6 +40,7 @@ class CronMessageEvent(AstrMessageEvent):
         extras: dict[str, Any] | None = None,
         message_type: MessageType = MessageType.FRIEND_MESSAGE,
         targetless: bool = False,
+        source: str = "cron",
     ) -> None:
         platform_meta = PlatformMetadata(
             name="cron",
@@ -64,6 +65,7 @@ class CronMessageEvent(AstrMessageEvent):
         self.session = session
         self.context_obj = context
         self.targetless = targetless
+        self.source = source
         self.set_extra("explicit_surface", True)
 
         if extras:

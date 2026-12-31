@@ -10,6 +10,7 @@ import {
 import { useProviderModelSelection } from '@/composables/useProviderModelSelection';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import { getPluginInstallReturnUrl } from '@/utils/pluginInstallLink';
+import { versionsMismatch } from '@/utils/versionCompare';
 
 // Imported lazily so the router module (which reads this store in its guards)
 // does not form a static import cycle with the store.
@@ -124,17 +125,9 @@ export const useAuthStore = defineStore('auth', {
             validateStatus: () => true,
           });
           const versionData = versionRes.data?.data || {};
-          const coreVersion = String(versionData.version || '')
-            .trim()
-            .replace(/^v/i, '');
-          const dashboardVersion = String(versionData.dashboard_version || '')
-            .trim()
-            .replace(/^v/i, '');
           if (
             versionRes.status < 400 &&
-            coreVersion &&
-            dashboardVersion &&
-            coreVersion !== dashboardVersion
+            versionsMismatch(versionData.version, versionData.dashboard_version)
           ) {
             sessionStorage.setItem(UPGRADE_RECOVERY_TOKEN_KEY, sessionToken);
             window.dispatchEvent(

@@ -107,6 +107,7 @@ def work_event_for(
         },
         message_type=session.message_type,
         targetless=getattr(event, "targetless", False) is True,
+        source="btw",
     )
     work_event.platform_member_role = getattr(event, "platform_member_role", "unknown")
     work_event.platform_role_source = getattr(event, "platform_role_source", "none")

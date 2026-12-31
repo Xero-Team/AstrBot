@@ -82,6 +82,7 @@ import {
   type VersionData,
 } from '@/api/v1';
 import { useI18n } from '@/i18n/composables';
+import { versionsMismatch } from '@/utils/versionCompare';
 import DashboardStepUpDialog from './DashboardStepUpDialog.vue';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { stepUpHeaders } from '@/utils/stepUp';
@@ -112,23 +113,9 @@ const initialStartTime = ref<number | string | null>(null);
 let restartTimer: ReturnType<typeof setInterval> | null = null;
 let detecting = false;
 
-function normalizeVersion(version?: string | null) {
-  return (version || '').trim().replace(/^v/i, '');
-}
-
 function displayVersion(version?: string | null) {
-  const normalized = normalizeVersion(version);
-  return normalized ? `v${normalized}` : 'unknown';
-}
-
-function versionsMismatch(core?: string | null, dashboard?: string | null) {
-  const normalizedCore = normalizeVersion(core);
-  const normalizedDashboard = normalizeVersion(dashboard);
-  return Boolean(
-    normalizedCore &&
-    normalizedDashboard &&
-    normalizedCore !== normalizedDashboard,
-  );
+  const trimmed = (version || '').trim().replace(/^v/i, '');
+  return trimmed ? `v${trimmed}` : 'unknown';
 }
 
 function getDismissKey() {

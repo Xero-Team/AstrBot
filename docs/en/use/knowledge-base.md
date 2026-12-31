@@ -108,9 +108,9 @@ The **Retrieval** tab on the knowledge-base page can test recall without sending
 
 ## Agentic retrieval
 
-Default (`knowledge_base.agentic_mode = false`): every LLM request retrieves against the user text and injects hits as temporary context.
+Default (`knowledge_base.agentic_mode = false`): every LLM request retrieves against the user text and injects hits as temporary context. Automatic retrieval is skipped for scheduled tasks.
 
-When Agentic is on: retrieval becomes the `astr_kb_search` tool and the model decides when to call it. The model must support function calling, and the tool panel must not disable that tool. See [Function calling](./function-calling).
+When Agentic is on: retrieval becomes the `astr_kb_search` tool and the model decides when to call it. During a scheduled task the model can still choose to query the knowledge base. The model must support function calling, and the tool panel must not disable that tool. See [Function calling](./function-calling).
 
 Use Agentic when some turns need documents and some are small talk. Use default injection when almost every turn on this profile should ground in the corpus.
 

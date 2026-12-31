@@ -102,6 +102,23 @@ async def test_none_message_does_not_send(cron_event):
     send.assert_not_awaited()
 
 
+def test_cron_event_source_defaults_to_cron(cron_event):
+    event, _send = cron_event
+
+    assert event.source == "cron"
+
+
+def test_cron_event_records_explicit_source():
+    event = CronMessageEvent(
+        context=SimpleNamespace(send_message=AsyncMock()),
+        session=MessageSession.from_str("test:FriendMessage:session-1"),
+        message="background task finished",
+        source="background_task",
+    )
+
+    assert event.source == "background_task"
+
+
 def test_cron_event_uses_sender_identity_for_the_sender(cron_event):
     event, _send = cron_event
 

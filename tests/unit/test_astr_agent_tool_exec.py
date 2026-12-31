@@ -956,6 +956,81 @@ async def test_background_wakeup_honors_explicit_runtime_and_safety_mode(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_error", "expected_notice"),
+    [
+        (False, "The tool returned no content."),
+        (True, "error: The tool failed without returning any content."),
+    ],
+)
+async def test_background_wakeup_reports_empty_tool_result(
+    monkeypatch: pytest.MonkeyPatch,
+    is_error: bool,
+    expected_notice: str,
+):
+    captured: dict = {}
+
+    async def _fake_get_session_conv(**_kwargs):
+        return SimpleNamespace(history="[]")
+
+    async def _fake_build_main_agent(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(agent_runner=_DoneRunner())
+
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.main_agent.request._get_session_conv",
+        _fake_get_session_conv,
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.main_agent.builder.build_main_agent",
+        _fake_build_main_agent,
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tool_executor.persist_agent_history",
+        AsyncMock(),
+    )
+
+    send_tool = FunctionTool(
+        name="send_message_to_user",
+        description="send",
+        parameters={"type": "object", "properties": {}},
+    )
+    context = SimpleNamespace(
+        active_event_registry=ActiveEventRegistry(),
+        get_config=lambda **_kwargs: {
+            "provider_settings": {},
+            "agent_runner": {"runner_type": "local", "config": {}},
+        },
+        get_llm_tool_manager=lambda: SimpleNamespace(
+            get_builtin_tool=lambda _tool_cls: send_tool
+        ),
+        conversation_manager=SimpleNamespace(),
+        preferences=None,
+    )
+    event = _DummyEvent([])
+    event.subject = None
+    event.resource = None
+    event.auth_context = None
+    run_context = ContextWrapper(
+        context=SimpleNamespace(event=event, context=context),
+        tool_call_timeout=60,
+    )
+
+    await FunctionToolExecutor._wake_main_agent_for_background_result(
+        run_context,
+        task_id="task-id",
+        tool_name="long_tool",
+        result_text="\n",
+        tool_args={},
+        note="task finished",
+        summary_name="BackgroundTask",
+        is_error=is_error,
+    )
+
+    assert expected_notice in captured["req"].system_prompt
+
+
+@pytest.mark.asyncio
 async def test_background_wakeup_inherits_targetless_delivery_isolation(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1440,3 +1515,44 @@ async def test_execute_background_accumulates_all_tool_result_fragments(
 
     assert "first" in captured["result_text"]
     assert "second" in captured["result_text"]
+
+
+@pytest.mark.asyncio
+async def test_execute_background_forwards_empty_error_result(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured: dict = {}
+
+    async def _fake_execute_local(
+        cls, tool, run_context, tool_call_timeout=3600, **tool_args
+    ):
+        yield mcp.types.CallToolResult(content=[], is_error=True)
+
+    async def _fake_wake(cls, run_context, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_execute_local",
+        classmethod(_fake_execute_local),
+    )
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_wake_main_agent_for_background_result",
+        classmethod(_fake_wake),
+    )
+
+    tool = FunctionTool(
+        name="background-tool",
+        description="run in the background",
+        parameters={"type": "object", "properties": {}},
+        is_background_task=True,
+    )
+    await FunctionToolExecutor._execute_background(
+        tool=tool,
+        run_context=_build_run_context(),
+        task_id="task-id",
+    )
+
+    assert captured["result_text"] == ""
+    assert captured["is_error"] is True

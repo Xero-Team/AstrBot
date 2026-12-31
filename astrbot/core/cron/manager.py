@@ -670,6 +670,7 @@ class CronJobManager:
             extras=extras or {},
             message_type=session.message_type,
             targetless=targetless,
+            source="cron",
         )
 
         with (

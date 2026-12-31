@@ -102,9 +102,9 @@ OCR 是可选项，需要自行安装 `pytesseract` 与 Tesseract 二进制。�
 
 ## Agentic 检索
 
-默认（`knowledge_base.agentic_mode = false`）：每次 LLM 请求都会按用户这句话检索，结果作为临时上下文注入。
+默认（`knowledge_base.agentic_mode = false`）：每次 LLM 请求都会按用户这句话检索，结果作为临时上下文注入。定时任务触发时跳过自动检索。
 
-打开 Agentic 后：检索变成工具 `astr_kb_search`，由模型决定何时调用。需要模型支持函数调用，并且工具面板没有把该工具关掉。见 [函数调用](./function-calling)。
+打开 Agentic 后：检索变成工具 `astr_kb_search`，由模型决定何时调用。定时任务中模型仍可主动查询知识库。需要模型支持函数调用，并且工具面板没有把该工具关掉。见 [函数调用](./function-calling)。
 
 Agentic 适合「有时要查资料、有时只是闲聊」；默认注入适合「这个配置文件的对话几乎都要依据文档」。
 

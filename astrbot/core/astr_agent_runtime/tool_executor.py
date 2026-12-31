@@ -624,6 +624,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
     ) -> None:
         """Run the subagent handoff and, on completion, wake the main agent."""
         result_text = ""
+        is_error = False
         tool_args = dict(tool_args)
         tool_args["image_urls"] = await cls._collect_handoff_image_urls(
             run_context,
@@ -637,6 +638,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 **tool_args,
             ):
                 if isinstance(r, CallToolResult):
+                    is_error = is_error or bool(getattr(r, "is_error", False))
                     for content in r.content:
                         if isinstance(content, TextContent):
                             result_text += content.text + "\n"
@@ -654,6 +656,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             tool_name=tool.name,
             result_text=result_text,
             tool_args=tool_args,
+            is_error=is_error,
             note=(
                 event.get_extra("background_note")
                 or f"Background task for subagent '{tool.agent.name}' finished."
@@ -672,12 +675,14 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
     ) -> None:
         # run the tool
         result_text = ""
+        is_error = False
         try:
             async for r in cls._execute_local(
                 tool, run_context, tool_call_timeout=3600, **tool_args
             ):
                 # collect results, currently we just collect the text results
                 if isinstance(r, CallToolResult):
+                    is_error = is_error or bool(getattr(r, "is_error", False))
                     for content in r.content:
                         if isinstance(content, TextContent):
                             result_text += content.text + "\n"
@@ -695,6 +700,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             tool_name=tool.name,
             result_text=result_text,
             tool_args=tool_args,
+            is_error=is_error,
             note=(
                 event.get_extra("background_note")
                 or f"Background task {tool.name} finished."
@@ -713,6 +719,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         tool_args: dict[str, T.Any],
         note: str,
         summary_name: str,
+        is_error: bool = False,
         extra_result_fields: dict[str, T.Any] | None = None,
     ) -> None:
         # Lazy import: astr_main_agent imports this executor at module scope.
@@ -730,10 +737,16 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         if stop_signal.is_set():
             return
 
+        if not result_text.strip():
+            result_text = (
+                "error: The tool failed without returning any content."
+                if is_error
+                else "The tool returned no content."
+            )
         task_result = {
             "task_id": task_id,
             "tool_name": tool_name,
-            "result": result_text or "",
+            "result": result_text,
             "tool_args": tool_args,
         }
         if extra_result_fields:
@@ -751,6 +764,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             extras=extras,
             message_type=session.message_type,
             targetless=getattr(event, "targetless", False) is True,
+            source="background_task",
         )
         cron_event.platform_member_role = getattr(
             event, "platform_member_role", "unknown"

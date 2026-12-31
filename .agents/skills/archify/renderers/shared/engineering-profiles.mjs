@@ -1,8 +1,58 @@
+import { rendererEnv } from './renderer-context.mjs';
 import { throwDiagnosticError } from './diagnostics.mjs';
 
 const DEPLOYMENT_PROFILE = 'deployment-ownership';
 const DEPLOYMENT_BOUNDARY_KINDS = new Set(['region', 'security-group']);
 const PRIVATE_STATE_TYPES = new Set(['database']);
+
+export function findMalformedScalar(text) {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 0) return { kind: 'nul', codeUnit: 'U+0000', offset: index };
+    if (code < 0xD800 || code > 0xDFFF) continue;
+    const next = text.charCodeAt(index + 1);
+    if (code <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF) {
+      index += 1;
+      continue;
+    }
+    return { kind: 'unpaired-surrogate', codeUnit: `U+${code.toString(16).toUpperCase().padStart(4, '0')}`, offset: index };
+  }
+  return null;
+}
+
+export function malformedTextDiagnostics(root, code, locate) {
+  const diagnostics = [];
+  const pending = [{ value: root, path: '' }];
+  while (pending.length) {
+    const { value, path } = pending.pop();
+    if (typeof value === 'string') {
+      const evidence = findMalformedScalar(value);
+      if (!evidence) continue;
+      diagnostics.push({
+        code,
+        severity: 'error',
+        message: `Text contains ${evidence.kind === 'nul' ? 'a NUL character' : 'an unpaired UTF-16 surrogate'} (${evidence.codeUnit}).`,
+        subject: locate(path),
+        evidence,
+        supportedFixes: ['Replace the malformed character at the reported path with the intended Unicode character or remove it, then rerun validation.'],
+      });
+    } else if (value && typeof value === 'object') {
+      const entries = Object.entries(value);
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const [key, child] = entries[index];
+        pending.push({ value: child, path: `${path}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}` });
+      }
+    }
+  }
+  return diagnostics;
+}
+
+export function validateShowcaseSourceText(diagramType, diagram, qualityOverride) {
+  const effective = qualityOverride || rendererEnv().ARCHIFY_QUALITY_PROFILE || diagram?.meta?.quality_profile;
+  if (effective !== 'showcase') return;
+  const diagnostics = malformedTextDiagnostics(diagram, 'source/malformed-text', path => ({ diagramType, path }));
+  if (diagnostics.length) throwDiagnosticError('Showcase source contains malformed text.', diagnostics);
+}
 
 function subject(collection, index, item = {}) {
   return {
@@ -87,18 +137,6 @@ export function deploymentOwnershipDiagnostics(diagram) {
           subject: subject('components', index, component),
           evidence: { componentType: component.type, privateMemberships: 0 },
           supportedFixes: ['add the component id to the real private security-group boundary wraps list'],
-        });
-      } else if (privateScopes.length > 1) {
-        diagnostics.push({
-          code: 'engineering/deployment-private-state-ambiguous',
-          severity: 'error',
-          message: `Stateful component ${JSON.stringify(component.id)} belongs to more than one private security-group boundary.`,
-          subject: subject('components', index, component),
-          evidence: {
-            componentType: component.type,
-            securityGroups: privateScopes.map(({ boundary, index: boundaryIndex }) => ({ boundaryIndex, label: boundary.label })),
-          },
-          supportedFixes: ['keep the component id in exactly one real security-group boundary wraps list'],
         });
       }
     }

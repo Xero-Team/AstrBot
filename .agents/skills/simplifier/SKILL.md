@@ -34,8 +34,8 @@ not less reading. Follow `AGENTS.md`; cite it, do not paste it. Load
 - Security invariants, trust-boundary validation, data-loss handling, OpenAPI
   plus generated clients, and bilingual docs are not optional when the change
   requires them.
-- No unrequested comments. If a corner is cut, say so in the reply, not in
-  the code.
+- No unrequested comments, including the upstream `shortcut:` marker. If a
+  corner is cut, say so in the reply, not in the code.
 - Agents may commit this skill when asked. They must not merge, push `master`,
   tag, or publish.
 
@@ -45,30 +45,41 @@ Which current path to reuse, and whether the request itself should shrink.
 Ask only when a skipped piece would change user-visible behavior or
 acceptance. Default to the higher ladder rung and continue.
 
+## Scope before the ladder
+
+Read the task and the code it touches first. List every place the change must
+reach: callers, tests, fixtures, config, exports. Check what it could break for
+users: data it would destroy or expose, callers that stop working. That is the
+scope; extra features are not.
+
 ## The ladder
 
-Read the task and the code it touches first. Trace the real flow. Then stop
-at the first rung that holds:
+Stop at the first rung that holds:
 
-1. **Need it?** Speculative or "for later" → skip it and say so in one line.
-2. **Already here?** Reuse the helper, pattern, or type in this checkout.
-   Re-implementing a file away is slop. Reusing a deprecated path is not
-   reuse; delete that path instead.
-3. **Stdlib / language?** Python 3.15, pathlib, asyncio, existing Vue/CSS.
-4. **Native platform?** Browser, OS, DB constraint, FastAPI/Vite feature
-   already in the stack.
-5. **Already installed?** Check `pyproject.toml` / `uv.lock` or the matching
+1. **Need it?** Speculative or "for later" → skip it and say so in one line. A
+   vague request gets the smallest version that does the core job.
+2. **Already here?** Reuse the helper, pattern, or type in this checkout the
+   way the surrounding code does. Re-implementing a file away is slop. Reusing
+   a deprecated path is not reuse; delete that path instead.
+3. **Stdlib or native platform?** Python 3.15, pathlib, asyncio, browser, OS,
+   DB constraint, FastAPI/Vite feature already in the stack, existing Vue/CSS.
+   A house component beats a native widget.
+4. **Already installed?** Check `pyproject.toml` / `uv.lock` or the matching
    Dashboard/docs lockfile. Never add a dependency for a few lines.
-6. **One line?** One line.
-7. **Only then:** the minimum that works, fewest files, shortest correct diff.
+5. **One line?** One line a reader gets at a glance.
+6. **Only then:** the minimum that works, fewest files, shortest correct diff.
 
-Two rungs work → take the higher one. Bug fix = root cause: grep callers and
-put one guard in the shared function, not a patch on the ticket's path only.
+Two rungs work → take the higher one. Keep the structure the codebase already
+has: its layers, interfaces, and conventions. Code you move or merge keeps its
+error handling and validation. Bug fix = root cause: grep callers and put one
+guard in the shared function, not a patch on the ticket's path only. Lazy about
+the solution, never about the change: finish every caller, test, and fixture
+the change breaks.
 
 ## Do not
 
-- Add interfaces, factories, wrappers, or config for a single implementation
-  or a value that never changes.
+- Add interfaces, factories, wrappers, options, or config for a single
+  implementation or a value that never changes.
 - Scaffold "for later", new test frameworks, or ad-hoc `demo()` / `__main__`
   checks. Put a focused pytest (or Dashboard vitest) next to existing
   coverage when the logic is non-trivial.
@@ -81,7 +92,8 @@ put one guard in the shared function, not a patch on the ticket's path only.
 
 ## Output
 
-Code or a delete-list first. Then at most three short lines:
+Code or a delete-list first. Then one or two short lines: what was skipped or
+not checked, and any risk the user must know, for example
 `skipped: [X], add when [Y].` Unrequested essays are complexity in prose.
 
 Review-only requests stay a delete-list, one line each:

@@ -113,7 +113,7 @@ tree at the frozen SHA; this table is a starting map, not a substitute for
 | `runtime`          | Process starts, owns services, shuts down cleanly  | `main.py`, `runtime_bootstrap.py`, `core_lifecycle.py`, `runtime_services.py`, `initial_loader.py` | architecture    |
 | `config`           | Profiles, defaults, atomic async save              | `astrbot/core/config/`, `astrbot_config_mgr.py`, `umop_config_router.py`                           | dataflow        |
 | `authz`            | One `authorize()` door, Dashboard auth, API keys   | `astrbot/core/auth/`, `astrbot/dashboard/api/auth.py`, `authorization.py`                          | architecture    |
-| `db`               | `data_v4.db` schema, domain stores                 | `astrbot/core/db/`                                                                                 | architecture    |
+| `db`               | `astrbot.db` schema, revisions, domain stores      | `astrbot/core/db/`, `astrbot/core/db/migrations/`                                                  | architecture    |
 | `pipeline`         | EventBus → ordered stages → respond                | `event_bus.py`, `astrbot/core/pipeline/`                                                           | workflow        |
 | `command`          | Orbit parse/bind, command catalog                  | `astrbot/core/command/`, star filters                                                              | sequence        |
 | `platform`         | IM adapters normalize to `AstrMessageEvent`        | `astrbot/core/platform/`                                                                           | architecture    |

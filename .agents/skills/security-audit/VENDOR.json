@@ -1,8 +1,10 @@
 {
   "source": "https://github.com/cloudflare/security-audit-skill",
   "fork": "https://github.com/Xero-Team/security-audit-skill",
+  "fork_note": "The Xero-Team/security-audit-skill fork is stale at c1c8a8c1471069fb0e188eeaff69b8e8db6564a8; this overlay tracks upstream cloudflare/security-audit-skill at the pinned commit below.",
   "path": "skills/security-audit",
-  "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+  "commit": "ff8913ca900023b4b50b7d0db54fb9c321d7d29f",
+  "fetched_at_utc": "2026-12-31T05:32:39Z",
   "license": "MIT",
   "skill_license": "AGPL-3.0-or-later",
   "purpose": "checkout-only AstrBot overlay of the upstream workflow; not a copy of the upstream skill tree",
@@ -10,10 +12,12 @@
   "local_patches": [
     "SKILL.md and REFERENCE.md are AstrBot overlays, not upstream prompts",
     "Five AstrBot-oriented references replace the ten domain companions",
-    "One Python validator with unit tests replaces the Node schema/ledger validators",
+    "One Python validator with unit tests replaces the Node schema/ledger validators and input hardening",
+    "Unit review, diff review, and threat-model draft modes are adapted in prose; no upstream Node plan, merge, diff, dependency, or delegation scripts are vendored",
     "Runs live under the gitignored .tmp/security-audit/ inside the checkout",
     "Findings route through SECURITY.md; the skill never files a public Issue or PR",
-    "Coverage IDs are plain stable identifiers, not percent-encoded paths",
-    "Execution safety stays universal: every local check runs in an OS sandbox"
+    "Coverage IDs are plain stable identifiers, not upstream percent-encoded canonical IDs",
+    "Ledger fields keep the AstrBot names checks, selected_attack_class_blocks, and excluded_blocks; upstream local_checks, selected_companion_blocks, and ordinary_attack_class_block are rejected",
+    "Execution safety stays universal: every local check runs in an OS sandbox, and a missing sandbox is needs_validation"
   ]
 }

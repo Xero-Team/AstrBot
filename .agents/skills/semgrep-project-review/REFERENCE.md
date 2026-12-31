@@ -11,8 +11,8 @@ troubleshooting. Policy lives in [SKILL.md](./SKILL.md).
   upstream source tree; it invokes the published CLI and container image. The
   wrapper code in this repository is AGPL-3.0-or-later like the rest of the
   checkout.
-- Local CLI pin while writing this skill: `semgrep==1.157.0`.
-- Container fallback pin: `docker.io/semgrep/semgrep:1.182.0`.
+- Local CLI pin while writing this skill: `semgrep==1.190.0`.
+- Container fallback pin: `docker.io/semgrep/semgrep:1.190.0`.
 - This skill is an AstrBot overlay, not a copy of an upstream agent skill. It
   adds the `uvx` invocation, a Python 3.15 parse mirror, a local AstrBot rule
   pack, normalized findings, a mandatory audit loop, and deduped Issue filing.
@@ -22,8 +22,9 @@ troubleshooting. Policy lives in [SKILL.md](./SKILL.md).
 On the maintainer's Fedora 46 / glibc 2.44 development environment, Semgrep
 `1.158.0` through `1.182.0` crashed `semgrep-core` with `SIGSEGV` even on a
 one-line file. `1.157.0` was the newest local release that completed a scan.
-The container image `1.182.0` works and provides the newest parser available
-without the host binary crash.
+`1.190.0` runs locally (version check, a one-file scan, and a Python 3.15
+`except A, B:` match all completed) and the container tag exists, so the local
+pin and the fallback image now match.
 
 Use the defaults. Bump either pin only after running `doctor`, a one-file scan,
 and a repository scan with `--severity ERROR` on the target host.
@@ -32,10 +33,10 @@ Override points:
 
 | Variable                  | Default                             | Meaning                                                                |
 | ------------------------- | ----------------------------------- | ---------------------------------------------------------------------- |
-| `SEMGREP_VERSION`         | `1.157.0`                           | Local `uvx --from semgrep==<version>` pin; `latest` uses `uvx semgrep` |
+| `SEMGREP_VERSION`         | `1.190.0`                           | Local `uvx --from semgrep==<version>` pin; `latest` uses `uvx semgrep` |
 | `SEMGREP_BIN`             | unset                               | Explicit CLI path or wrapper; bypasses `uvx`                           |
 | `SEMGREP_ENGINE`          | `auto`                              | `auto`, `local`, or `container`                                        |
-| `SEMGREP_CONTAINER_IMAGE` | `docker.io/semgrep/semgrep:1.182.0` | Container fallback image                                               |
+| `SEMGREP_CONTAINER_IMAGE` | `docker.io/semgrep/semgrep:1.190.0` | Container fallback image                                               |
 
 `SEMGREP_BIN` is useful for a release binary or a test double. When it is set,
 `SEMGREP_VERSION` and `uvx` are ignored.
@@ -88,9 +89,12 @@ during the audit; do not file the same defect twice.
 
 ## Python 3.15 parse normalization
 
-Semgrep's Python grammar does not understand PEP 758 `except A, B:` clauses even
-in 1.182.0. This repository uses that syntax in about 100 files, so a direct
-scan reports `PartialParsing` and can miss findings after the clause.
+Semgrep releases through 1.182.0 do not understand PEP 758 `except A, B:`
+clauses. This repository uses that syntax in about 100 files, so a scan with
+those parsers reports `PartialParsing` and can miss findings after the clause.
+The local `1.190.0` pin parses those clauses natively (verified with a match
+inside the `except` block), but the mirror rewrite stays the default so local
+runs and the container fallback behave identically.
 
 The wrapper therefore:
 
@@ -128,7 +132,7 @@ uses `podman` first, then `docker`:
 
 ```bash
 podman run --rm -v <mirror>:/src:Z -w /src --userns=keep-id \
-  docker.io/semgrep/semgrep:1.182.0 semgrep scan ...
+  docker.io/semgrep/semgrep:1.190.0 semgrep scan ...
 ```
 
 For Docker it passes `--user $(id -u):$(id -g)` instead of

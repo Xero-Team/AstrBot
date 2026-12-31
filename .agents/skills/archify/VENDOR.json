@@ -1,16 +1,26 @@
 {
   "source": "https://github.com/tt-a1i/archify",
   "path": "archify/",
-  "commit": "06dd052602dd9a369e4d034e24faef0917b5a60c",
-  "version": "2.17.0-dev.1",
-  "license": "MIT",
-  "fetched_at_utc": "2026-09-02T08:31:59Z",
+  "commit": "4e9bcf344738873b4ae4601aee8be5a47262ddfa",
+  "version": "3.5.0",
+  "license": "Apache-2.0 (with MIT-licensed historical portion; see LICENSE, LICENSE-MIT, and NOTICE)",
+  "fetched_at_utc": "2026-12-31T05:30:11Z",
   "purpose": "checkout-only maintainer tool; excluded from sdist, wheel, and runtime image",
-  "excludes": ["test/", "examples/*.html"],
+  "excludes": [
+    "modules/code-analysis/test/",
+    "examples/*.html",
+    "node_modules/"
+  ],
   "local_patches": [
     "SKILL.md is the AstrBot overlay, not the upstream prompt",
+    "REFERENCE.md is the AstrBot checkout overlay",
+    "agents/openai.yaml supplies Codex UI metadata and is not in the upstream package",
     "package.json scripts trimmed to files that exist in this tree",
-    "brand capture is HTTPS-only",
-    "assets/template.html does not load Google Fonts"
+    "scripts/check-checkout.mjs is AstrBot-authored and checks doctor, all native examples, and negative loader cases",
+    "renderers/shared/brand-marks.mjs restores full IPv6 hextet expansion and restrictive private-range classification",
+    "brand capture, brand lookup, redirect handling, and icon-link scanning are HTTPS-only",
+    "bin/open-artifact.mjs Windows target passing uses upstream ARCHIFY_OPEN_TARGET with a constant command; the opener env-var safety is upstream now (no AstrBot rename needed)",
+    "assets/template.html embeds JetBrains Mono and Excalifont as data: WOFF2 and makes no Google Fonts request (upstream 3.5.0 behavior; no local template patch needed)",
+    "LICENSE, LICENSE-MIT, NOTICE, and THIRD_PARTY_NOTICES.md are retained from the upstream 3.5.0 package"
   ]
 }

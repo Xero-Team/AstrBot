@@ -7,9 +7,10 @@ file; do not restate it in reports.
 
 This skill is an AstrBot overlay of
 [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill)
-(MIT, Copyright 2025-2026 Cloudflare, Inc.), consumed through the
-`Xero-Team/security-audit-skill` fork at commit
-`c1c8a8c1471069fb0e188eeaff69b8e8db6564a8`.
+(MIT, Copyright 2025-2026 Cloudflare, Inc.) at commit
+`ff8913ca900023b4b50b7d0db54fb9c321d7d29f`. The
+`Xero-Team/security-audit-skill` fork is referenced only as provenance and is
+stale at `c1c8a8c1471069fb0e188eeaff69b8e8db6564a8`.
 
 This directory is an AGPL-3.0-or-later overlay of those MIT-derived portions.
 The full upstream MIT permission notice is reproduced in
@@ -17,19 +18,29 @@ The full upstream MIT permission notice is reproduced in
 commit, license, purpose, and every local patch. Keep both files when you change
 the overlay.
 
-Absorbed: source-first boundary/result gate; universal execution safety (every
-local check runs in an OS sandbox with an empty allowlisted environment);
-`confirmed` / `needs_validation` / `rejected` verdicts; adversarial independence
-(a validator that did not hunt the candidate, and a fresh owner plus fresh
-evidence for each re-attempt); coverage ledger as the coverage claim; prior-run
-additivity; target-neutral reporting; severity from impact; "defense-in-depth
-gaps are not vulnerabilities".
+Absorbed: default unit review (small read-only reviews, baseline, and change
+drift), one-pass diff review, threat-model draft mode, threat-model guidance
+with its two exceptions, source-first boundary/result gate, universal execution
+safety (every local check runs in an OS sandbox with an empty allowlisted
+environment), disposable-container/VM advice, offline toolchain settings,
+target text as data and never quoting target secrets, tracked-symlink user
+decision, `confirmed` / `needs_validation` / `rejected` verdicts, adversarial
+independence (a validator that did not hunt the candidate, and a fresh owner
+plus fresh evidence for each re-attempt), coverage ledger as the coverage claim,
+prior-run additivity, target-neutral reporting, severity from impact, "defense
+in depth gaps are not vulnerabilities", and the upstream validator's input
+hardening, visible-text rules, source-location checks, block-name checks,
+parent-ownership check, and child-evidence rules.
 
 Cut or replaced: the ten domain companions (five AstrBot-oriented files
-remain); the 1,600-line Node schema/ledger validators (one Python script with
-unit tests); the descriptor-level artifact-promotion choreography (a bounded
-parent-side copy rule remains); percent-encoded coverage IDs; fixed six-phase
-names.
+remain); the Node schema/ledger validators, input scanner, diff/unit plan and
+merge scripts, dependency scan, and delegation prompts (one Python script with
+unit tests owns validation and run state; the modes are adapted in prose); the
+descriptor-level artifact-promotion choreography (a bounded parent-side copy
+rule remains); percent-encoded coverage IDs; upstream ledger field names
+(`local_checks`, `selected_companion_blocks`, `ordinary_attack_class_block`)
+which this overlay rejects in favor of `checks`,
+`selected_attack_class_blocks`, and `excluded_blocks`; fixed six-phase names.
 
 Do not vendor the upstream tree into `.agents/skills/`.
 
@@ -154,15 +165,21 @@ coverage.
 
 Optional bookkeeping: `wave`, `attempts`, `prior_status`,
 `selected_attack_class_blocks`, `excluded_blocks`. Blocks are `FILE.md#section`
-tokens; `excluded_blocks` entries are `{block, reason}`; a block may not be both
-selected and excluded. The pre-rename `selected_companion_blocks` and
+tokens that must name an existing heading or bold class name in the skill's
+Markdown files; `excluded_blocks` entries are `{block, reason}`; a block may not
+be both selected and excluded. The pre-rename `selected_companion_blocks` and
 `ordinary_attack_class_block` fields are rejected.
 
 A check is `{agent_id, reviewed_paths, invariant, method, result, artifact}`.
 `method` is `source` (artifact `null`) or `local` (artifact under exactly
 `agents/<check.agent_id>/artifacts/`). Keep `coverage_id` stable across runs for
-the same source object; fail on duplicates and on two IDs for the same semantic
-tuple.
+the same source object; units must be sorted lexicographically by `coverage_id`,
+and the validator fails on duplicates and on two IDs for the same semantic
+tuple. All visible text is bounded (4096 characters; canonical refs 1024 and NFC;
+`coverage_id` 65536) with no control, format, or default-ignorable characters.
+Local artifacts must be regular files with no symlink component when checked.
+`--parent <id>` rejects a live unit or check owned by the parent agent, and an
+archived attempt's verifier evidence stays with that attempt.
 
 State table (the validator enforces it):
 
@@ -211,8 +228,30 @@ File: `findings.json`, a JSON array sorted by fingerprint. The script
 A multi-step trace starts at `entrypoint`, ends at `sink`, and labels the middle
 `propagation`; a one-entry trace is `entrypoint` or `sink`. All paths are
 repository-relative with no absolute prefix, `..`, or backslash. Every
-fingerprint in a record must be linked from a ledger unit, and a complete run
-cannot leave a `candidate` fingerprint without a record.
+fingerprint in a record must be linked from a ledger unit or archived attempt;
+a live `candidate` fingerprint must have a findings record, and a complete run
+cannot leave one without a record. A top-level unit-review findings object is
+rejected with a specific message; the six-phase files stay top-level arrays.
+With `--check-paths`, each cited file must resolve to a regular file inside the
+checkout with `line` at most the file's line count (2,147,483,647 max, 64 MiB
+source cap); symlinks that escape the checkout and special files are rejected.
+Input files are strict UTF-8 with no duplicate object keys/symlinks, capped at
+5 MiB, 64 nesting levels, 1,000 collection entries/fields, and 100 reported
+errors, with unsafe diagnostic characters escaped.
+
+## Threat model
+
+Read `THREAT-MODEL.md`, `docs/threat-model.md`, `docs/security/threat-model.md`,
+or `.security/threat-model.md` before work in every mode; when none exists, use
+the shallowest tracked file named `threat-model`, `threat_model`, `threat
+model`, or `threatmodel` (`.md`, `.markdown`, `.txt`), ignoring vendor, test,
+and fixture trees. It is strong guidance for where to look, what to report, and
+what proof a finding needs, except when the code clearly contradicts it or a
+`critical`, or `high` with high confidence, defect warrants reporting against
+it. It never changes the locked rules, output contract, execution safety, or
+write isolation. The skill may draft `THREAT-MODEL.md` in one bounded read-only
+pass, marking owner-only assumptions `(assumed)`; a draft is not owner guidance
+until an owner reads it, and an existing file is never silently replaced.
 
 ## Severity anchors
 

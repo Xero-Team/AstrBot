@@ -14,8 +14,8 @@ from astrbot.core.star.command_ids import BUILTIN_COMMANDS_MODULE
 
 from ..context import PipelineContext
 from ..stage import Stage
+from ..turn_router import is_passthrough_notice_event
 
-_NOTICE_REQUEST_TYPES = frozenset({"notice", "request"})
 SENDER_BLOCKED_PASSTHROUGH_HANDLERS = frozenset(
     {
         f"{BUILTIN_COMMANDS_MODULE}_user_unblock",
@@ -55,7 +55,7 @@ class AdmissionCheckStage(Stage):
     async def process(self, event: AstrMessageEvent) -> None:
         if event.get_platform_name() == "webchat":
             return
-        if event.get_extra("onebot_post_type") in _NOTICE_REQUEST_TYPES:
+        if is_passthrough_notice_event(event):
             return
         if await self._can_bypass(event):
             return

@@ -20,6 +20,23 @@ MANAGER_FLUSH_TOKEN = "_turn_flush_token"  # noqa: S105  # constant/name, not a 
 MANAGER_FLUSH_SENTINEL = object()
 
 
+def is_passthrough_notice_event(event: object) -> bool:
+    """Return whether an event is a non-message passthrough notification.
+
+    Args:
+        event: Inbound event exposing ``get_extra``.
+
+    Returns:
+        True for OneBot notice/request events and platform notification events.
+    """
+    get_extra = getattr(event, "get_extra", None)
+    if not callable(get_extra):
+        return False
+    return get_extra("onebot_post_type") in {"notice", "request"} or bool(
+        get_extra("platform_notice_event")
+    )
+
+
 def is_manager_flush(extras: dict | None) -> bool:
     """Return whether extras were signed by TurnWindowManager.
 

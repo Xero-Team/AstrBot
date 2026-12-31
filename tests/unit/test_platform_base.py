@@ -59,6 +59,21 @@ def test_commit_event_binds_runtime_metrics_to_event():
 
 
 @pytest.mark.asyncio
+async def test_platform_notice_events_are_not_forwarded_to_envelope_observers():
+    platform = _DummyPlatform({}, Queue())
+    observer = AsyncMock()
+    platform.add_envelope_observer(observer)
+    event = _make_event("notice")
+    event.set_extra("platform_notice_event", True)
+
+    assert platform.commit_event(event)
+    await asyncio.sleep(0)
+
+    observer.assert_not_awaited()
+    assert platform.envelope_dispatch_stats()["envelope_tasks_inflight"] == 0
+
+
+@pytest.mark.asyncio
 async def test_platform_termination_cancels_send_metric_task():
     """A send metric cannot continue after its adapter has been terminated."""
     metric_started = asyncio.Event()

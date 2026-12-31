@@ -41,6 +41,7 @@ from ..turn_router import (
     TurnRouteInput,
     command_prefixes_from_config,
     is_manager_flush,
+    is_passthrough_notice_event,
     llm_access_from_config,
     route_turn,
     strip_inbound_flush_flags,
@@ -211,8 +212,7 @@ class WakingCheckStage(Stage):
                 llm_access=self._llm_access_for_event(event),
                 catalog=self.command_catalog.snapshot,
                 self_id=str(event.get_self_id()),
-                is_notice_or_request=event.get_extra("onebot_post_type")
-                in {"notice", "request"},
+                is_notice_or_request=is_passthrough_notice_event(event),
                 has_open_window=has_open_window
                 or bool(event.get_extra("turn_continuation")),
                 is_manager_flush=manager_flush,
@@ -279,7 +279,7 @@ class WakingCheckStage(Stage):
                 wake_reasons = set(wake_reasons)
             wake_reasons.add(WakeReason.PLUGIN_HANDLER.value)
             event.set_extra("wake_reasons", wake_reasons)
-        if event.is_wake:
+        if event.is_wake and not is_passthrough_notice_event(event):
             self._umo_auto_name_recorder.schedule(event)
 
     def _admit_active_waiter(self, event: AstrMessageEvent) -> bool:
@@ -522,8 +522,7 @@ class WakingCheckStage(Stage):
                 llm_access=self._llm_access_for_event(event),
                 catalog=self.command_catalog.snapshot,
                 self_id=str(event.get_self_id()),
-                is_notice_or_request=event.get_extra("onebot_post_type")
-                in {"notice", "request"},
+                is_notice_or_request=is_passthrough_notice_event(event),
                 has_open_window=has_open_window,
                 is_manager_flush=manager_flush,
                 explicit_surface=bool(event.get_extra("explicit_surface")),

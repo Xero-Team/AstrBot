@@ -10,7 +10,24 @@
 | Video        | Yes             | Yes          | Sent video is converted to MP4.                                      |
 | File         | Yes             | Yes          |                                                                      |
 
-Quoted messages are parsed with their text, images, videos, and files.
+Rich-text (`post`) messages parse text, links, mentions, images, media,
+`code_block` (as fenced code), `emotion` (as `[emoji_type]`), `hr` (as `---`),
+and `md` tags. Unsupported message types (`sticker`, `interactive`, `share_chat`,
+`share_user`, `system`, and `merge_forward`) degrade to readable placeholders
+such as `[sticker]` or `[merged forward]`. Unknown message types are logged and
+skipped instead of entering the pipeline as empty events.
+
+Quoted messages are parsed with their text, images, videos, and files. Outbound
+quotes work both for `platform_settings.reply_with_quote` and for cross-session
+or proactive messages that carry a `Reply` component. Proactive `Reply` targets
+are verified against the destination chat; a quote from another chat is ignored
+so the message still reaches the requested session. When an inbound message
+belongs to a Lark thread, replies stay in that thread and target its root
+message.
+
+Lark allows images up to 10 MB and files, audio, and video up to 30 MB. The
+adapter checks the size before uploading and sends a visible notice such as
+`[image too large (max 10 MB)]` instead of silently dropping the attachment.
 
 Lark permissions decide which group messages reach AstrBot. Whether the built-in
 AI responds is still governed by the active profile's `llm_access.group`,
@@ -20,6 +37,15 @@ independent AI-admission policy.
 Proactive message push: Supported.
 
 Streaming output: Supported. You must enable the `Create and update cards (cardkit:card:write)` permission for your app in the Lark Developer Console.
+If the final streaming update fails, AstrBot sends the text that was not shown
+as a normal message, and card cleanup retries are bounded.
+
+Event subscriptions: In addition to `im.message.receive_v1`, the adapter handles
+message recall, reaction created/deleted, message read, chat member user/bot
+added/deleted/withdrawn, chat updated/disbanded, bot p2p chat entered, and
+`card.action.trigger`. These events enter the normal AstrBot pipeline with
+extras such as `lark_event_type` and never trigger an LLM wake by themselves;
+chat and member events also invalidate the cached chat details.
 
 The Lark client version must be >= 7.20. Lower versions only display the title and an upgrade prompt.
 

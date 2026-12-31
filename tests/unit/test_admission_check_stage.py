@@ -118,6 +118,17 @@ async def test_notice_and_request_skip_unlisted_deny():
 
 
 @pytest.mark.asyncio
+async def test_platform_notice_event_skips_unlisted_deny():
+    stage = await _stage(unlisted_sessions="deny")
+    notice = make_real_event(message_type=MessageType.GROUP_MESSAGE)
+    notice.set_extra("platform_notice_event", True)
+
+    await stage.process(notice)
+
+    assert notice.is_stopped() is False
+
+
+@pytest.mark.asyncio
 async def test_webchat_skips_unlisted_deny():
     stage = await _stage(unlisted_sessions="deny")
     event = make_real_event(message_type=MessageType.FRIEND_MESSAGE)

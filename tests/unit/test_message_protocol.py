@@ -231,6 +231,14 @@ def test_line_and_slack_capabilities_match_message_payload_limits() -> None:
     assert MESSAGE_CAPABILITIES["slack"].max_text_length == 3000
 
 
+def test_lark_capabilities_declare_quote_json_and_media_limit() -> None:
+    lark = MESSAGE_CAPABILITIES["lark"]
+    assert lark.quote is True
+    assert lark.native_namespaces == frozenset({"lark"})
+    assert lark.native_kinds == frozenset({"json"})
+    assert lark.max_media_size == 30 * 1024 * 1024
+
+
 def test_delivery_planner_converts_media_to_existing_components() -> None:
     envelope = MessageEnvelope(
         source_route=_route(),
@@ -953,9 +961,7 @@ def test_native_snapshot_is_detached_and_encoder_rehydrates_each_send():
     event.get_platform_name = lambda: "lark"
     envelope = envelope_from_event(event)
     component.data["key"] = "changed"
-    capabilities = MessageDeliveryCapabilities(
-        native_namespaces=frozenset({"lark"}), native_kinds=frozenset({"json"})
-    )
+    capabilities = MESSAGE_CAPABILITIES["lark"]
     chain = plan_message_delivery(
         envelope, capabilities, target_umo=event.unified_msg_origin
     )[0]

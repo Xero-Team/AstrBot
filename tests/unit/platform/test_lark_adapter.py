@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -20,8 +21,10 @@ def _adapter() -> LarkPlatformAdapter:
     adapter = LarkPlatformAdapter.__new__(LarkPlatformAdapter)
     adapter.bot_name = "astrbot"
     adapter.bot_open_id = "bot-open"
+    adapter.preferences = None
     adapter.event_id_timestamps = {}
     adapter._shutdown_event = asyncio.Event()
+    adapter._background_tasks = set()
     adapter.lark_api = SimpleNamespace(
         im=SimpleNamespace(
             v1=SimpleNamespace(
@@ -30,6 +33,91 @@ def _adapter() -> LarkPlatformAdapter:
         )
     )
     return adapter
+
+
+def _receive_event(
+    *,
+    message_type: str = "text",
+    content: str = '{"text":"hello"}',
+    chat_type: str = "p2p",
+    chat_id: str = "chat-1",
+    parent_id: str | None = None,
+    thread_id: str | None = None,
+    root_id: str | None = None,
+    sender_open_id: str | None = "user-open-1",
+    sender_type: str | None = "user",
+    mentions: list | None = None,
+    message_id: str | None = "msg-1",
+):
+    sender = SimpleNamespace(
+        sender_id=SimpleNamespace(open_id=sender_open_id),
+    )
+    if sender_type is not None:
+        setattr(sender, "sender_type", sender_type)
+    message = SimpleNamespace(
+        create_time="1710000000123",
+        chat_type=chat_type,
+        chat_id=chat_id,
+        parent_id=parent_id,
+        thread_id=thread_id,
+        root_id=root_id,
+        mentions=mentions or [],
+        content=content,
+        message_type=message_type,
+        message_id=message_id,
+    )
+    return SimpleNamespace(event=SimpleNamespace(message=message, sender=sender))
+
+
+def _mock_lark_chat(adapter: LarkPlatformAdapter, chat_mode: str) -> None:
+    adapter.lark_api.im.v1.chat = SimpleNamespace(
+        aget=AsyncMock(
+            return_value=SimpleNamespace(
+                success=lambda: True,
+                code=0,
+                msg="ok",
+                data=SimpleNamespace(
+                    name="Chat",
+                    avatar=None,
+                    owner_id=None,
+                    user_manager_id_list=None,
+                    user_count="2",
+                    chat_mode=chat_mode,
+                ),
+            )
+        )
+    )
+
+
+def _mock_lark_message_chat(
+    adapter: LarkPlatformAdapter,
+    chat_id: str,
+    *,
+    sender_open_id: str = "",
+) -> None:
+    adapter.lark_api.im.v1.message.aget = AsyncMock(
+        return_value=SimpleNamespace(
+            success=lambda: True,
+            code=0,
+            msg="ok",
+            data=SimpleNamespace(
+                items=[
+                    SimpleNamespace(
+                        chat_id=chat_id,
+                        sender=SimpleNamespace(
+                            id=sender_open_id,
+                            id_type="open_id",
+                        ),
+                    )
+                ]
+            ),
+        )
+    )
+
+
+async def _drain_background_tasks(adapter: LarkPlatformAdapter) -> None:
+    if adapter._background_tasks:
+        await asyncio.gather(*list(adapter._background_tasks))
 
 
 def test_lark_parse_post_content_flattens_nested_and_mixed_components():
@@ -54,6 +142,72 @@ def test_lark_parse_post_content_flattens_nested_and_mixed_components():
         {"tag": "text", "text": "\n"},
         {"tag": "a", "text": "Doc", "href": "https://example.com"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_lark_parse_post_prefers_content_v2_for_md_tags():
+    adapter = _adapter()
+
+    components = await adapter._parse_post_or_image_message_components(
+        message_id="msg-post-v2",
+        message_type="post",
+        content={
+            "title": "Title",
+            "content": [[{"tag": "text", "text": "converted"}]],
+            "content_v2": [
+                [{"tag": "md", "text": "**bold**"}],
+                [{"tag": "hr"}],
+            ],
+        },
+        at_map={},
+        tracked_paths=[],
+    )
+
+    assert [component.text for component in components] == [
+        "Title",
+        "\n",
+        "**bold**",
+        "\n",
+        "---",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lark_parse_post_supports_code_block_emotion_hr_and_md_tags():
+    adapter = _adapter()
+
+    components = await adapter._parse_post_or_image_message_components(
+        message_id="msg-post-tags",
+        message_type="post",
+        content={
+            "title": "",
+            "content": [
+                [
+                    {"tag": "code_block", "language": "PYTHON", "text": "print(1)"},
+                    {"tag": "emotion", "emoji_type": "SMILE"},
+                    {"tag": "emotion"},
+                    {"tag": "hr"},
+                    {"tag": "md", "text": "**bold**"},
+                    {"tag": "code_block", "language": "GO", "text": ""},
+                ]
+            ],
+        },
+        at_map={},
+        tracked_paths=[],
+    )
+
+    assert [type(component) for component in components] == [Comp.Plain] * 5
+    assert [component.text for component in components] == [
+        "```PYTHON\nprint(1)\n```",
+        "[SMILE]",
+        "[emotion]",
+        "---",
+        "**bold**",
+    ]
+    assert (
+        adapter._build_message_str_from_components(components, preserve_whitespace=True)
+        == "```PYTHON\nprint(1)\n```[SMILE][emotion]---**bold**"
+    )
 
 
 def test_lark_post_preserves_title_paragraphs_and_indentation():
@@ -593,8 +747,12 @@ async def test_lark_parse_media_resolves_lazily_and_requires_file_key():
 
 
 @pytest.mark.asyncio
-async def test_lark_parse_unknown_message_type_returns_empty_components():
+async def test_lark_parse_unknown_message_type_logs_and_returns_empty_components(
+    monkeypatch,
+):
     adapter = _adapter()
+    logger_warning = MagicMock()
+    monkeypatch.setattr(lark_adapter_module.logger, "warning", logger_warning)
 
     components = await adapter._parse_message_components(
         message_id="msg-unknown",
@@ -604,6 +762,44 @@ async def test_lark_parse_unknown_message_type_returns_empty_components():
     )
 
     assert components == []
+    logger_warning.assert_called_once()
+    assert "msg-unknown" in logger_warning.call_args.args
+    assert "unsupported" in logger_warning.call_args.args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message_type", "placeholder"),
+    [
+        ("sticker", "[sticker]"),
+        ("interactive", "[interactive card]"),
+        ("share_chat", "[shared chat]"),
+        ("share_user", "[shared user]"),
+        ("system", "[system message]"),
+        ("merge_forward", "[merged forward]"),
+    ],
+)
+async def test_lark_parse_known_unsupported_message_type_degrades_to_placeholder(
+    message_type,
+    placeholder,
+    monkeypatch,
+):
+    adapter = _adapter()
+    logger_warning = MagicMock()
+    monkeypatch.setattr(lark_adapter_module.logger, "warning", logger_warning)
+
+    components = await adapter._parse_message_components(
+        message_id="msg-placeholder",
+        message_type=message_type,
+        content={},
+        at_map={},
+    )
+
+    assert [component.text for component in components] == [placeholder]
+    assert all(isinstance(component, Comp.Plain) for component in components)
+    logger_warning.assert_called_once()
+    assert "msg-placeholder" in logger_warning.call_args.args
+    assert message_type in logger_warning.call_args.args
 
 
 @pytest.mark.asyncio
@@ -1294,6 +1490,53 @@ async def test_lark_reply_send_lock_serializes_same_conversation():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sender_id", "session_id", "expected_key"),
+    [
+        ("", "oc_chat1", "chat_id:oc_chat1"),
+        ("ou_user", "ou_user", "open_id:ou_user"),
+    ],
+)
+async def test_lark_p2p_notification_send_lock_matches_session_key(
+    sender_id,
+    session_id,
+    expected_key,
+):
+    locks = SessionLockManager()
+    event = _event_with_send_locks(locks, sender_id=sender_id)
+    event.session.session_id = session_id
+    event._extras = {
+        "lark_proactive_reply": True,
+        "lark_chat_id": "oc_chat1",
+    }
+    order: list[str] = []
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def session_lock_holder() -> None:
+        async with locks.acquire_lock(expected_key):
+            order.append("session-enter")
+            entered.set()
+            await release.wait()
+            order.append("session-leave")
+
+    async def notification_event() -> None:
+        await entered.wait()
+        async with event._reply_send_lock():
+            order.append("event-enter")
+
+    session_task = asyncio.create_task(session_lock_holder())
+    event_task = asyncio.create_task(notification_event())
+    await entered.wait()
+    await asyncio.sleep(0)
+    assert order == ["session-enter"]
+    assert not event_task.done()
+    release.set()
+    await asyncio.gather(session_task, event_task)
+    assert order == ["session-enter", "session-leave", "event-enter"]
+
+
+@pytest.mark.asyncio
 async def test_lark_reply_send_lock_allows_different_conversations():
     locks = SessionLockManager()
     first_event = _event_with_send_locks(locks, group_id="chat-1")
@@ -1357,3 +1600,1068 @@ async def test_lark_send_reply_serializes_concurrent_sends(monkeypatch):
     release.set()
     await asyncio.gather(first_task, second_task)
     assert order == ["enter-1", "leave-1", "enter-2", "leave-2"]
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_msg_skips_unknown_message_type_without_enqueue(monkeypatch):
+    adapter = _adapter()
+    adapter.handle_msg = AsyncMock()
+    logger_warning = MagicMock()
+    monkeypatch.setattr(lark_adapter_module.logger, "warning", logger_warning)
+
+    await adapter.convert_msg(_receive_event(message_type="unsupported", content="{}"))
+
+    adapter.handle_msg.assert_not_awaited()
+    assert any(
+        "msg-1" in call.args and "unsupported" in call.args
+        for call in logger_warning.call_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_msg_commits_placeholder_for_known_unsupported_type():
+    adapter = _adapter()
+    adapter.handle_msg = AsyncMock()
+
+    await adapter.convert_msg(
+        _receive_event(message_type="merge_forward", content="{}")
+    )
+
+    abm = adapter.handle_msg.await_args.args[0]
+    assert abm.message_str == "[merged forward]"
+    assert [component.text for component in abm.message] == ["[merged forward]"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender_type", ["app", "bot", "anonymous"])
+async def test_lark_convert_msg_skips_non_user_senders(sender_type, monkeypatch):
+    adapter = _adapter()
+    adapter.handle_msg = AsyncMock()
+    logger_warning = MagicMock()
+    monkeypatch.setattr(lark_adapter_module.logger, "warning", logger_warning)
+
+    await adapter.convert_msg(_receive_event(sender_type=sender_type))
+
+    adapter.handle_msg.assert_not_awaited()
+    assert any(sender_type in call.args for call in logger_warning.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_msg_skips_bot_self_message(monkeypatch):
+    adapter = _adapter()
+    adapter.handle_msg = AsyncMock()
+    logger_warning = MagicMock()
+    monkeypatch.setattr(lark_adapter_module.logger, "warning", logger_warning)
+
+    await adapter.convert_msg(_receive_event(sender_open_id="bot-open"))
+
+    adapter.handle_msg.assert_not_awaited()
+    assert any("bot-open" in call.args for call in logger_warning.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_msg_defaults_missing_sender_type_to_user():
+    adapter = _adapter()
+    adapter.handle_msg = AsyncMock()
+
+    await adapter.convert_msg(_receive_event(sender_type=None))
+
+    adapter.handle_msg.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_msg_records_thread_metadata_on_message():
+    adapter = _adapter()
+    adapter._build_reply_from_parent_id = AsyncMock(return_value=None)
+    adapter.handle_msg = AsyncMock()
+
+    await adapter.convert_msg(
+        _receive_event(
+            chat_type="group",
+            chat_id="chat-thread",
+            parent_id="parent-1",
+            thread_id="thread-1",
+            root_id="root-1",
+        )
+    )
+
+    adapter._build_reply_from_parent_id.assert_awaited_once()
+    abm = adapter.handle_msg.await_args.args[0]
+    assert abm.lark_thread_id == "thread-1"
+    assert abm.lark_root_id == "root-1"
+    assert abm.lark_parent_id == "parent-1"
+    assert abm.session_id == "chat-thread"
+
+
+@pytest.mark.asyncio
+async def test_lark_handle_msg_attaches_thread_extras_to_event():
+    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    abm = AstrBotMessage()
+    abm.type = MessageType.FRIEND_MESSAGE
+    abm.session_id = "ou_user"
+    abm.sender = MessageMember(user_id="ou_user", nickname="User")
+    abm.message_str = "hello"
+    abm.message = [Comp.Plain("hello")]
+    abm.message_id = "om_1"
+    setattr(abm, "lark_thread_id", "thread-1")
+    setattr(abm, "lark_root_id", "root-1")
+    setattr(abm, "lark_parent_id", "parent-1")
+
+    await adapter.handle_msg(abm)
+
+    event = adapter.commit_event.call_args.args[0]
+    assert event.get_extra("lark_thread_id") == "thread-1"
+    assert event.get_extra("lark_root_id") == "root-1"
+    assert event.get_extra("lark_parent_id") == "parent-1"
+    assert event.get_extra("lark_is_topic_reply") is True
+    assert event.get_session_id() == "ou_user"
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_to_lark_skips_reply_without_warning(monkeypatch):
+    from astrbot.core.message.message_event_result import MessageChain
+
+    logger_warning = MagicMock()
+    monkeypatch.setattr(lark_event_module.logger, "warning", logger_warning)
+
+    result = await LarkMessageEvent._convert_to_lark(
+        MessageChain(chain=[Comp.Reply(id="om_parent"), Comp.Plain("hello")]),
+        None,
+    )
+
+    assert result == [[{"tag": "md", "text": "hello"}]]
+    logger_warning.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_lark_send_message_chain_uses_reply_component_as_reply_target():
+    from astrbot.core.message.message_event_result import MessageChain
+
+    reply = AsyncMock(
+        return_value=SimpleNamespace(success=lambda: True, code=0, msg="ok")
+    )
+    client = SimpleNamespace(
+        im=SimpleNamespace(
+            v1=SimpleNamespace(message=SimpleNamespace(areply=reply)),
+        )
+    )
+
+    await LarkMessageEvent.send_message_chain(
+        MessageChain([Comp.Reply(id="om_parent"), Comp.Plain("hi")]),
+        client,
+    )
+
+    reply.assert_awaited_once()
+    request = reply.await_args.args[0]
+    assert request.message_id == "om_parent"
+    assert request.request_body.reply_in_thread is False
+
+
+@pytest.mark.asyncio
+async def test_lark_send_by_session_quotes_reply_component_parent_id():
+    from astrbot.core.message.message_event_result import MessageChain
+    from astrbot.core.platform.message_session import MessageSession
+
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.appid = "app-id"
+    adapter.preferences = None
+    reply = AsyncMock(
+        return_value=SimpleNamespace(success=lambda: True, code=0, msg="ok")
+    )
+    message_lookup = AsyncMock(
+        return_value=SimpleNamespace(
+            success=lambda: True,
+            code=0,
+            msg="ok",
+            data=SimpleNamespace(items=[SimpleNamespace(chat_id="chat-1")]),
+        )
+    )
+    adapter.lark_api = SimpleNamespace(
+        im=SimpleNamespace(
+            v1=SimpleNamespace(
+                message=SimpleNamespace(areply=reply, aget=message_lookup)
+            ),
+        )
+    )
+    session = MessageSession(
+        platform_name="lark",
+        message_type=MessageType.GROUP_MESSAGE,
+        session_id="chat-1",
+    )
+
+    await adapter.send_by_session(
+        session,
+        MessageChain([Comp.Reply(id="om_parent"), Comp.Plain("hi")]),
+    )
+
+    message_lookup.assert_awaited_once()
+    reply.assert_awaited_once()
+    request = reply.await_args.args[0]
+    assert request.message_id == "om_parent"
+
+
+@pytest.mark.asyncio
+async def test_lark_reply_target_lookup_times_out_as_non_match(monkeypatch):
+    async def slow_lookup(_request):
+        await asyncio.sleep(1)
+        return SimpleNamespace(success=lambda: True, data=None)
+
+    client = SimpleNamespace(
+        im=SimpleNamespace(
+            v1=SimpleNamespace(message=SimpleNamespace(aget=slow_lookup))
+        )
+    )
+    monkeypatch.setattr(lark_event_module, "_REPLY_TARGET_LOOKUP_TIMEOUT_SECONDS", 0.01)
+
+    matched = await LarkMessageEvent._reply_target_matches_proactive_recipient(
+        client,
+        "om_parent",
+        receive_id="chat-1",
+        receive_id_type="chat_id",
+        fallback_chat_id=None,
+    )
+
+    assert matched is False
+
+
+@pytest.mark.asyncio
+async def test_lark_send_by_session_ignores_reply_from_other_chat():
+    from astrbot.core.message.message_event_result import MessageChain
+    from astrbot.core.platform.message_session import MessageSession
+
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.appid = "app-id"
+    adapter.preferences = None
+    reply = AsyncMock()
+    create = AsyncMock(
+        return_value=SimpleNamespace(success=lambda: True, code=0, msg="ok")
+    )
+    message_lookup = AsyncMock(
+        return_value=SimpleNamespace(
+            success=lambda: True,
+            code=0,
+            msg="ok",
+            data=SimpleNamespace(items=[SimpleNamespace(chat_id="chat-2")]),
+        )
+    )
+    adapter.lark_api = SimpleNamespace(
+        im=SimpleNamespace(
+            v1=SimpleNamespace(
+                message=SimpleNamespace(
+                    areply=reply, acreate=create, aget=message_lookup
+                )
+            ),
+        )
+    )
+    session = MessageSession(
+        platform_name="lark",
+        message_type=MessageType.GROUP_MESSAGE,
+        session_id="chat-1",
+    )
+
+    await adapter.send_by_session(
+        session,
+        MessageChain([Comp.Reply(id="om_foreign"), Comp.Plain("hi")]),
+    )
+
+    message_lookup.assert_awaited_once()
+    reply.assert_not_awaited()
+    create.assert_awaited_once()
+    request = create.await_args.args[0]
+    assert (request.receive_id_type, request.request_body.receive_id) == (
+        "chat_id",
+        "chat-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_lark_send_message_chain_sends_generic_json_as_interactive_card(
+    monkeypatch,
+):
+    from astrbot.core.message.message_event_result import MessageChain
+
+    card = AsyncMock(return_value=True)
+    send_im = AsyncMock()
+    monkeypatch.setattr(LarkMessageEvent, "_send_interactive_card", card)
+    monkeypatch.setattr(LarkMessageEvent, "_send_im_message", send_im)
+    client = SimpleNamespace(im=SimpleNamespace())
+    payload = {"schema": "2.0", "header": {"title": {"tag": "plain_text"}}}
+
+    await LarkMessageEvent.send_message_chain(
+        MessageChain(
+            [Comp.Plain("before"), Comp.Json(data=payload), Comp.Plain("after")]
+        ),
+        client,
+    )
+
+    card.assert_awaited_once()
+    assert card.await_args.args[0] == payload
+    assert send_im.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_lark_send_message_chain_falls_back_to_text_for_failed_json_card(
+    monkeypatch,
+):
+    import json
+
+    from astrbot.core.message.message_event_result import MessageChain
+
+    card = AsyncMock(return_value=False)
+    send_im = AsyncMock()
+    monkeypatch.setattr(LarkMessageEvent, "_send_interactive_card", card)
+    monkeypatch.setattr(LarkMessageEvent, "_send_im_message", send_im)
+    client = SimpleNamespace(im=SimpleNamespace())
+    payload = {"schema": "2.0", "header": {"title": {"tag": "plain_text"}}}
+
+    await LarkMessageEvent.send_message_chain(
+        MessageChain([Comp.Json(data=payload)]),
+        client,
+    )
+
+    card.assert_awaited_once()
+    send_im.assert_awaited_once()
+    content = json.loads(send_im.await_args.kwargs["content"])
+    assert send_im.await_args.kwargs["msg_type"] == "post"
+    assert content["zh_cn"]["content"][0][0]["text"] == json.dumps(
+        payload, ensure_ascii=False
+    )
+
+
+@pytest.mark.asyncio
+async def test_lark_send_message_chain_preserves_json_card_with_reasoning(monkeypatch):
+    from astrbot.core.message.message_event_result import MessageChain
+
+    card = AsyncMock(return_value=True)
+    monkeypatch.setattr(LarkMessageEvent, "_send_interactive_card", card)
+    client = SimpleNamespace(im=SimpleNamespace())
+    payload = {"schema": "2.0", "header": {"title": {"tag": "plain_text"}}}
+    reasoning = {
+        "type": "lark_collapsible_panel_reasoning",
+        "content": "thinking",
+    }
+
+    await LarkMessageEvent.send_message_chain(
+        MessageChain([Comp.Json(data=reasoning), Comp.Json(data=payload)]),
+        client,
+    )
+
+    assert card.await_count == 2
+    assert card.await_args_list[0].args[0]["body"]["elements"][0]["tag"] == (
+        "collapsible_panel"
+    )
+    assert card.await_args_list[1].args[0] == payload
+
+
+def _client_with_cardkit() -> SimpleNamespace:
+    created_card = SimpleNamespace(
+        success=lambda: True,
+        code=0,
+        msg="ok",
+        data=SimpleNamespace(card_id="card_1"),
+    )
+    return SimpleNamespace(
+        im=SimpleNamespace(),
+        cardkit=SimpleNamespace(
+            v1=SimpleNamespace(
+                card=SimpleNamespace(acreate=AsyncMock(return_value=created_card))
+            )
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_lark_send_message_chain_proactive_json_card_failure_falls_back_to_text(
+    monkeypatch,
+):
+    from astrbot.core.message.message_event_result import MessageChain
+
+    send_im = AsyncMock(
+        side_effect=[RuntimeError("card send failed"), True],
+    )
+    monkeypatch.setattr(LarkMessageEvent, "_send_im_message", send_im)
+    client = _client_with_cardkit()
+    payload = {"schema": "2.0", "header": {"title": {"tag": "plain_text"}}}
+
+    await LarkMessageEvent.send_message_chain(
+        MessageChain([Comp.Json(data=payload)]),
+        client,
+        receive_id="chat-1",
+        receive_id_type="chat_id",
+    )
+
+    assert [call.kwargs["msg_type"] for call in send_im.await_args_list] == [
+        "interactive",
+        "post",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lark_send_message_chain_proactive_json_fallback_failure_raises(
+    monkeypatch,
+):
+    from astrbot.core.message.message_event_result import MessageChain
+
+    send_im = AsyncMock(
+        side_effect=[
+            RuntimeError("card send failed"),
+            RuntimeError("text fallback failed"),
+        ],
+    )
+    monkeypatch.setattr(LarkMessageEvent, "_send_im_message", send_im)
+    client = _client_with_cardkit()
+
+    with pytest.raises(RuntimeError, match="text fallback failed"):
+        await LarkMessageEvent.send_message_chain(
+            MessageChain([Comp.Json(data={"k": "v"})]),
+            client,
+            receive_id="chat-1",
+            receive_id_type="chat_id",
+        )
+
+    assert [call.kwargs["msg_type"] for call in send_im.await_args_list] == [
+        "interactive",
+        "post",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lark_notification_event_replies_proactively_not_to_synthetic_id(
+    monkeypatch,
+):
+    from astrbot.core.message.message_event_result import MessageChain
+
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    _mock_lark_chat(adapter, "group")
+
+    await adapter.handle_recalled_event(
+        SimpleNamespace(
+            event=SimpleNamespace(
+                message_id="om_recalled",
+                chat_id="chat-1",
+                recall_time="1710000000000",
+                recall_type="message_owner",
+            )
+        )
+    )
+
+    event = adapter.commit_event.call_args.args[0]
+    assert event.message_obj.message_id != "om_recalled"
+    assert event._resolve_reply_target() == (None, False)
+    assert event._resolve_proactive_target() == ("chat-1", "chat_id")
+
+    captured: dict = {}
+
+    async def fake_send_chain(message, lark_client, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(LarkMessageEvent, "send_message_chain", fake_send_chain)
+    await event._send_reply(MessageChain([Comp.Plain("hello")]))
+
+    assert captured["reply_message_id"] is None
+    assert captured["receive_id"] == "chat-1"
+    assert captured["receive_id_type"] == "chat_id"
+    assert captured["reply_in_thread"] is False
+
+
+def test_lark_event_reply_target_uses_thread_root():
+    event = LarkMessageEvent.__new__(LarkMessageEvent)
+    event.message_obj = SimpleNamespace(message_id="om_parent")
+    event._extras = {"lark_thread_id": "thread_1", "lark_root_id": "om_root"}
+    assert event._resolve_reply_target() == ("om_root", True)
+
+    event._extras = {"lark_thread_id": "thread_1"}
+    assert event._resolve_reply_target() == ("om_parent", True)
+
+    event._extras = {}
+    assert event._resolve_reply_target() == ("om_parent", False)
+
+
+@pytest.mark.asyncio
+async def test_lark_send_im_message_sets_reply_in_thread():
+    reply = AsyncMock(
+        return_value=SimpleNamespace(success=lambda: True, code=0, msg="ok")
+    )
+    client = SimpleNamespace(
+        im=SimpleNamespace(v1=SimpleNamespace(message=SimpleNamespace(areply=reply)))
+    )
+
+    result = await LarkMessageEvent._send_im_message(
+        client,
+        content='{"text":"hi"}',
+        msg_type="text",
+        reply_message_id="om_root",
+        reply_in_thread=True,
+    )
+
+    assert result is True
+    request = reply.await_args.args[0]
+    assert request.message_id == "om_root"
+    assert request.request_body.reply_in_thread is True
+
+
+@pytest.mark.asyncio
+async def test_lark_send_reply_passes_thread_target(monkeypatch):
+    from astrbot.core.message.message_event_result import MessageChain
+
+    locks = SessionLockManager()
+    event = _event_with_send_locks(locks, sender_id="ou_user")
+    event._extras = {"lark_thread_id": "thread_1", "lark_root_id": "om_root"}
+    captured: dict = {}
+
+    async def fake_send_chain(message, lark_client, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(LarkMessageEvent, "send_message_chain", fake_send_chain)
+
+    await event._send_reply(MessageChain([Comp.Plain("hello")]))
+
+    assert captured["reply_message_id"] == "om_root"
+    assert captured["reply_in_thread"] is True
+
+
+@pytest.mark.asyncio
+async def test_lark_convert_to_lark_rejects_oversized_image_with_placeholder(
+    tmp_path,
+):
+    from astrbot.core.message.message_event_result import MessageChain
+    from astrbot.core.platform.sources.lark.lark_event import LARK_IMAGE_MAX_BYTES
+
+    image_path = tmp_path / "big.png"
+    with image_path.open("wb") as image_file:
+        image_file.truncate(LARK_IMAGE_MAX_BYTES + 1)
+
+    result = await LarkMessageEvent._convert_to_lark(
+        MessageChain([Comp.Image(file=str(image_path))]),
+        None,
+    )
+
+    assert result == [[{"tag": "md", "text": "[image too large (max 10 MB)]"}]]
+
+
+@pytest.mark.asyncio
+async def test_lark_send_file_message_prechecks_size_and_sends_notice(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from astrbot.core.platform.sources.lark.lark_event import LARK_FILE_MAX_BYTES
+
+    file_path = tmp_path / "big.bin"
+    with file_path.open("wb") as file_obj:
+        file_obj.truncate(LARK_FILE_MAX_BYTES + 1)
+    file_comp = Comp.File(name="big.bin")
+    upload = AsyncMock()
+    send_im = AsyncMock()
+    monkeypatch.setattr(
+        type(file_comp), "get_file", AsyncMock(return_value=str(file_path))
+    )
+    monkeypatch.setattr(LarkMessageEvent, "_upload_lark_file", upload)
+    monkeypatch.setattr(LarkMessageEvent, "_send_im_message", send_im)
+
+    await LarkMessageEvent._send_file_message(
+        file_comp,
+        SimpleNamespace(),
+        reply_message_id="om_1",
+    )
+
+    upload.assert_not_awaited()
+    send_im.assert_awaited_once()
+    kwargs = send_im.await_args.kwargs
+    assert kwargs["msg_type"] == "text"
+    assert kwargs["reply_message_id"] == "om_1"
+    assert json.loads(kwargs["content"]) == {"text": "[file too large (max 30 MB)]"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("file_type", "max_bytes"),
+    [("image", 10 * 1024 * 1024), ("stream", 30 * 1024 * 1024)],
+)
+async def test_lark_upload_lark_file_rejects_oversized_file_before_upload(
+    tmp_path, file_type, max_bytes
+):
+    file_path = tmp_path / "big.bin"
+    with file_path.open("wb") as file_obj:
+        file_obj.truncate(max_bytes + 1)
+    file_acreate = AsyncMock()
+    image_acreate = AsyncMock()
+    client = SimpleNamespace(
+        im=SimpleNamespace(
+            v1=SimpleNamespace(
+                file=SimpleNamespace(acreate=file_acreate),
+                image=SimpleNamespace(acreate=image_acreate),
+            )
+        )
+    )
+
+    result = await LarkMessageEvent._upload_lark_file(
+        client,
+        path=str(file_path),
+        file_type=file_type,
+    )
+
+    assert result is None
+    file_acreate.assert_not_awaited()
+    image_acreate.assert_not_awaited()
+
+
+def test_lark_socket_event_handler_registers_extended_subscriptions():
+    adapter = _adapter()
+
+    handler = adapter._build_event_handler(lambda event: None)
+
+    assert set(handler._processorMap) == {
+        "p2.im.message.receive_v1",
+        "p2.im.message.recalled_v1",
+        "p2.im.message.reaction.created_v1",
+        "p2.im.message.reaction.deleted_v1",
+        "p2.im.message.message_read_v1",
+        "p2.im.chat.member.user.added_v1",
+        "p2.im.chat.member.user.deleted_v1",
+        "p2.im.chat.member.user.withdrawn_v1",
+        "p2.im.chat.member.bot.added_v1",
+        "p2.im.chat.member.bot.deleted_v1",
+        "p2.im.chat.updated_v1",
+        "p2.im.chat.disbanded_v1",
+        "p2.im.chat.access_event.bot_p2p_chat_entered_v1",
+    }
+    assert set(handler._callback_processor_map) == {"p2.card.action.trigger"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("event_type", "handler_name"),
+    [
+        ("im.message.recalled_v1", "handle_recalled_event"),
+        ("im.message.reaction.created_v1", "handle_reaction_created_event"),
+        ("im.message.reaction.deleted_v1", "handle_reaction_deleted_event"),
+        ("im.message.message_read_v1", "handle_message_read_event"),
+        ("im.chat.member.user.added_v1", "handle_chat_member_user_added_event"),
+        ("im.chat.member.user.deleted_v1", "handle_chat_member_user_deleted_event"),
+        (
+            "im.chat.member.user.withdrawn_v1",
+            "handle_chat_member_user_withdrawn_event",
+        ),
+        ("im.chat.member.bot.added_v1", "handle_chat_member_bot_added_event"),
+        ("im.chat.member.bot.deleted_v1", "handle_chat_member_bot_deleted_event"),
+        ("im.chat.updated_v1", "handle_chat_updated_event"),
+        ("im.chat.disbanded_v1", "handle_chat_disbanded_event"),
+        (
+            "im.chat.access_event.bot_p2p_chat_entered_v1",
+            "handle_p2p_chat_entered_event",
+        ),
+        ("card.action.trigger", "handle_card_action_event"),
+    ],
+)
+async def test_lark_handle_webhook_event_dispatches_extended_event_types(
+    event_type, handler_name, monkeypatch
+):
+    adapter = _adapter()
+    assert lark_adapter_module._WEBHOOK_EVENT_PROCESSORS[event_type][1] == handler_name
+    handler = MagicMock()
+    setattr(adapter, handler_name, handler)
+
+    class FakeProcessor:
+        def __init__(self, callback):
+            self.callback = callback
+
+        def type(self):
+            return lambda payload: {"parsed": payload, "event_type": event_type}
+
+        def do(self, data):
+            self.callback(data)
+
+    monkeypatch.setitem(
+        lark_adapter_module._WEBHOOK_EVENT_PROCESSORS,
+        event_type,
+        (FakeProcessor, handler_name),
+    )
+    payload = {"header": {"event_id": f"evt-{event_type}", "event_type": event_type}}
+
+    await adapter.handle_webhook_event(payload)
+
+    handler.assert_called_once_with({"parsed": payload, "event_type": event_type})
+
+
+@pytest.mark.asyncio
+async def test_lark_recalled_and_card_action_events_map_into_astrbot_events():
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    _mock_lark_chat(adapter, "group")
+
+    recall = SimpleNamespace(
+        event=SimpleNamespace(
+            message_id="om_recalled",
+            chat_id="chat-1",
+            recall_time="1710000000000",
+            recall_type="message_owner",
+        )
+    )
+    await adapter.handle_recalled_event(recall)
+
+    event = adapter.commit_event.call_args.args[0]
+    assert event.get_extra("lark_event_type") == "im.message.recalled_v1"
+    assert event.get_extra("lark_recalled_message_id") == "om_recalled"
+    assert event.get_extra("lark_chat_id") == "chat-1"
+    assert event.get_extra("platform_notice_event") is True
+    assert event.get_extra("lark_proactive_reply") is True
+    assert event.get_extra("skip_private_wake") is None
+    assert event.message_str == "[recalled]"
+    assert event.get_group_id() == "chat-1"
+    assert event.message_obj.message_id != "om_recalled"
+
+    adapter.commit_event.reset_mock()
+    card_payload = SimpleNamespace(
+        event=SimpleNamespace(
+            operator=SimpleNamespace(open_id="ou_op"),
+            token="tok",
+            host="im_message",
+            delivery_type="card",
+            action=SimpleNamespace(
+                value={"k": "v"},
+                tag="button",
+                name="btn",
+                option="",
+                form_value={},
+                input_value="",
+                options=[],
+                checked=True,
+            ),
+            context=SimpleNamespace(
+                open_chat_id="chat-1",
+                open_message_id="om_card",
+            ),
+        )
+    )
+
+    response = adapter.handle_card_action_event(card_payload)
+    await _drain_background_tasks(adapter)
+
+    assert response is not None
+    event = adapter.commit_event.call_args.args[0]
+    assert event.get_extra("lark_event_type") == "card.action.trigger"
+    assert event.get_extra("lark_card_action")["value"] == {"k": "v"}
+    assert event.get_extra("lark_card_action_token") == "tok"
+    assert event.get_extra("lark_operator_id") == "ou_op"
+    assert event.get_extra("lark_message_id") == "om_card"
+    assert event.get_extra("platform_notice_event") is True
+    assert event.get_extra("explicit_surface") is None
+
+
+@pytest.mark.asyncio
+async def test_lark_recall_and_card_action_use_real_p2p_chat_mode():
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    _mock_lark_chat(adapter, "p2p")
+    _mock_lark_message_chat(adapter, "chat-p2p", sender_open_id="ou_recaller")
+
+    await adapter.handle_recalled_event(
+        SimpleNamespace(
+            event=SimpleNamespace(
+                message_id="om_recalled",
+                chat_id="chat-p2p",
+                recall_time="1710000000000",
+                recall_type="message_owner",
+            )
+        )
+    )
+
+    event = adapter.commit_event.call_args.args[0]
+    assert event.message_obj.type == MessageType.FRIEND_MESSAGE
+    assert event.get_group_id() == ""
+    assert event.get_session_id() == "ou_recaller"
+    assert event.get_extra("lark_operator_id") == "ou_recaller"
+
+    adapter.commit_event.reset_mock()
+    adapter.handle_card_action_event(
+        SimpleNamespace(
+            event=SimpleNamespace(
+                operator=SimpleNamespace(open_id="ou_user"),
+                action=SimpleNamespace(value={}),
+                context=SimpleNamespace(
+                    open_chat_id="chat-p2p",
+                    open_message_id="om_card",
+                ),
+            )
+        )
+    )
+    await _drain_background_tasks(adapter)
+
+    event = adapter.commit_event.call_args.args[0]
+    assert event.message_obj.type == MessageType.FRIEND_MESSAGE
+    assert event.get_session_id() == "ou_user"
+
+
+@pytest.mark.asyncio
+async def test_lark_chat_member_event_invalidates_group_cache():
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    _mock_lark_chat(adapter, "group")
+    cache = OrderedDict({"chat-1": (123.0, object())})
+    setattr(adapter.lark_api, "_astrbot_group_info_cache", cache)
+    event = SimpleNamespace(
+        event=SimpleNamespace(
+            chat_id="chat-1",
+            operator_id=SimpleNamespace(open_id="ou_op"),
+        )
+    )
+
+    await adapter.handle_chat_member_user_added_event(event)
+
+    assert "chat-1" in cache
+    cached_chat = cache["chat-1"][1]
+    assert cached_chat.chat_mode == "group"
+    committed = adapter.commit_event.call_args.args[0]
+    assert committed.get_extra("lark_event_type") == "im.chat.member.user.added_v1"
+    assert committed.get_extra("lark_operator_id") == "ou_op"
+    assert committed.get_extra("platform_notice_event") is True
+
+
+@pytest.mark.asyncio
+async def test_lark_reaction_and_read_events_map_fields():
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    _mock_lark_message_chat(adapter, "chat-1")
+    _mock_lark_chat(adapter, "group")
+
+    reaction = SimpleNamespace(
+        event=SimpleNamespace(
+            message_id="om_reacted",
+            reaction_type=SimpleNamespace(emoji_type="THUMBSUP"),
+            operator_type="user",
+            user_id=SimpleNamespace(open_id="ou_reactor"),
+        )
+    )
+    await adapter.handle_reaction_created_event(reaction)
+
+    event = adapter.commit_event.call_args.args[0]
+    assert event.message_str == "[reaction created] THUMBSUP"
+    assert event.get_extra("lark_event_type") == "im.message.reaction.created_v1"
+    assert event.get_extra("lark_reaction_type") == "THUMBSUP"
+    assert event.get_extra("lark_reaction_operator_type") == "user"
+    assert event.get_extra("lark_reaction_message_id") == "om_reacted"
+    assert event.get_extra("lark_operator_id") == "ou_reactor"
+    assert event.get_extra("lark_chat_id") == "chat-1"
+    assert event.get_group_id() == "chat-1"
+    assert event.get_extra("platform_notice_event") is True
+
+    adapter.commit_event.reset_mock()
+    await adapter.handle_reaction_deleted_event(reaction)
+    event = adapter.commit_event.call_args.args[0]
+    assert event.message_str == "[reaction deleted] THUMBSUP"
+    assert event.get_extra("lark_event_type") == "im.message.reaction.deleted_v1"
+
+    adapter.commit_event.reset_mock()
+    read = SimpleNamespace(
+        event=SimpleNamespace(
+            reader=SimpleNamespace(reader_id=SimpleNamespace(open_id="ou_reader")),
+            message_id_list=["om_read_1", "om_read_2"],
+        )
+    )
+    await adapter.handle_message_read_event(read)
+
+    event = adapter.commit_event.call_args.args[0]
+    assert event.message_str == "[message read]"
+    assert event.get_extra("lark_event_type") == "im.message.message_read_v1"
+    assert event.get_extra("lark_read_message_ids") == ["om_read_1", "om_read_2"]
+    assert event.get_extra("lark_operator_id") == "ou_reader"
+    assert event.get_extra("lark_chat_id") == "chat-1"
+    assert event.get_group_id() == "chat-1"
+
+
+@pytest.mark.asyncio
+async def test_lark_reaction_event_skips_when_message_chat_cannot_be_resolved():
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    adapter.lark_api.im.v1.message.aget = AsyncMock(
+        return_value=SimpleNamespace(
+            success=lambda: False,
+            code=403,
+            msg="permission denied",
+        )
+    )
+    reaction = SimpleNamespace(
+        event=SimpleNamespace(
+            message_id="om_unknown",
+            reaction_type=SimpleNamespace(emoji_type="SMILE"),
+            user_id=SimpleNamespace(open_id="ou_reactor"),
+        )
+    )
+
+    await adapter.handle_reaction_created_event(reaction)
+
+    adapter.commit_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler_name", "event_type"),
+    [
+        ("handle_chat_member_user_added_event", "im.chat.member.user.added_v1"),
+        ("handle_chat_member_user_deleted_event", "im.chat.member.user.deleted_v1"),
+        (
+            "handle_chat_member_user_withdrawn_event",
+            "im.chat.member.user.withdrawn_v1",
+        ),
+        ("handle_chat_member_bot_added_event", "im.chat.member.bot.added_v1"),
+        ("handle_chat_member_bot_deleted_event", "im.chat.member.bot.deleted_v1"),
+    ],
+)
+async def test_lark_chat_member_events_invalidate_cache(handler_name, event_type):
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    _mock_lark_chat(adapter, "group")
+    cache = OrderedDict({"chat-1": (123.0, object())})
+    setattr(adapter.lark_api, "_astrbot_group_info_cache", cache)
+    event = SimpleNamespace(
+        event=SimpleNamespace(
+            chat_id="chat-1",
+            operator_id=SimpleNamespace(open_id="ou_op"),
+        )
+    )
+
+    await getattr(adapter, handler_name)(event)
+
+    committed = adapter.commit_event.call_args.args[0]
+    assert committed.get_extra("lark_event_type") == event_type
+    assert committed.get_extra("lark_chat_id") == "chat-1"
+    assert committed.get_extra("lark_operator_id") == "ou_op"
+    assert committed.get_group_id() == "chat-1"
+    assert committed.get_extra("platform_notice_event") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler_name", "event_type", "text"),
+    [
+        ("handle_chat_updated_event", "im.chat.updated_v1", "[chat updated]"),
+        ("handle_chat_disbanded_event", "im.chat.disbanded_v1", "[chat disbanded]"),
+    ],
+)
+async def test_lark_chat_change_events_map_fields(handler_name, event_type, text):
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    _mock_lark_chat(adapter, "group")
+    cache = OrderedDict({"chat-1": (123.0, object())})
+    setattr(adapter.lark_api, "_astrbot_group_info_cache", cache)
+    event = SimpleNamespace(
+        event=SimpleNamespace(
+            chat_id="chat-1",
+            operator_id=SimpleNamespace(open_id="ou_op"),
+        )
+    )
+
+    await getattr(adapter, handler_name)(event)
+
+    committed = adapter.commit_event.call_args.args[0]
+    assert committed.message_str == text
+    assert committed.get_extra("lark_event_type") == event_type
+    assert committed.get_extra("platform_notice_event") is True
+
+
+@pytest.mark.asyncio
+async def test_lark_p2p_chat_entered_event_maps_fields():
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.commit_event = MagicMock()
+    event = SimpleNamespace(
+        event=SimpleNamespace(
+            chat_id="chat-p2p",
+            operator_id=SimpleNamespace(open_id="ou_user"),
+            last_message_id="om_last",
+        )
+    )
+
+    await adapter.handle_p2p_chat_entered_event(event)
+
+    committed = adapter.commit_event.call_args.args[0]
+    assert committed.message_str == "[p2p chat entered]"
+    assert committed.get_extra("lark_event_type") == (
+        "im.chat.access_event.bot_p2p_chat_entered_v1"
+    )
+    assert committed.get_extra("lark_chat_id") == "chat-p2p"
+    assert committed.get_extra("lark_message_id") == "om_last"
+    assert committed.get_extra("lark_operator_id") == "ou_user"
+    assert committed.get_extra("platform_notice_event") is True
+    assert committed.message_obj.type == MessageType.FRIEND_MESSAGE
+    assert committed.get_session_id() == "ou_user"
+
+
+@pytest.mark.asyncio
+async def test_lark_p2p_chat_entered_event_remembers_private_chat_route():
+    adapter = _adapter()
+    adapter.config = {"id": "lark-test"}
+    adapter.appid = "app-id"
+    adapter.commit_event = MagicMock()
+    adapter.preferences = MagicMock(put_async=AsyncMock(), get_async=AsyncMock())
+    event = SimpleNamespace(
+        event=SimpleNamespace(
+            chat_id="chat-p2p",
+            operator_id=SimpleNamespace(open_id="ou_user"),
+            last_message_id="om_last",
+        )
+    )
+
+    await adapter.handle_p2p_chat_entered_event(event)
+
+    adapter.preferences.put_async.assert_awaited_once_with(
+        "lark",
+        "lark-test:app-id",
+        "private_chat:ou_user",
+        "chat-p2p",
+    )
+
+
+@pytest.mark.asyncio
+async def test_lark_send_message_chain_missing_im_raises_for_proactive_reply():
+    from astrbot.core.message.message_event_result import MessageChain
+
+    with pytest.raises(RuntimeError, match="not initialized"):
+        await LarkMessageEvent.send_message_chain(
+            MessageChain([Comp.Reply(id="om_parent"), Comp.Plain("hi")]),
+            SimpleNamespace(im=None),
+            receive_id="chat-1",
+            receive_id_type="chat_id",
+        )
+
+
+def test_lark_socket_mode_private_lifecycle_contract():
+    """Lock the private async lifecycle hooks used by socket mode.
+
+    ``lark-oapi`` 1.10.0 exposes only a blocking ``start()`` that drives a
+    module-level event loop, so AstrBot awaits ``_connect()``/``_disconnect()``
+    inside its own loop. This contract fails loudly if the SDK renames them.
+    """
+    import inspect
+
+    import lark_oapi as lark
+
+    assert inspect.iscoroutinefunction(lark.ws.Client._connect)
+    assert inspect.iscoroutinefunction(lark.ws.Client._disconnect)
+
+
+@pytest.mark.asyncio
+async def test_lark_terminate_disconnects_socket_client():
+    adapter = _adapter()
+    adapter.connection_mode = "socket"
+    adapter.client = SimpleNamespace(_disconnect=AsyncMock())
+
+    await adapter.terminate()
+
+    adapter.client._disconnect.assert_awaited_once()

@@ -257,19 +257,21 @@ async def test_private_route_survives_adapter_recreation_and_is_scoped(private_c
 
 
 @pytest.mark.asyncio
-async def test_file_upload_failure_does_not_report_delivery(private_chat):
+async def test_file_upload_failure_sends_visible_notice(private_chat):
     adapter, event, create, _, preferences = private_chat
     await adapter.convert_msg(event)
     LarkMessageEvent._upload_lark_file.return_value = None
 
-    with pytest.raises(RuntimeError, match="upload"):
-        await adapter.send_by_session(
-            MessageSession("lark-test", MessageType.FRIEND_MESSAGE, "ou_test_user"),
-            MessageChain([Comp.File(file="test.csv", name="test.csv")]),
-        )
+    await adapter.send_by_session(
+        MessageSession("lark-test", MessageType.FRIEND_MESSAGE, "ou_test_user"),
+        MessageChain([Comp.File(file="test.csv", name="test.csv")]),
+    )
 
-    create.assert_not_awaited()
-    Platform.send_by_session.assert_not_awaited()
+    create.assert_awaited_once()
+    request = create.await_args.args[0]
+    assert request.request_body.msg_type == "text"
+    assert json.loads(request.request_body.content) == {"text": "[file upload failed]"}
+    Platform.send_by_session.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -317,3 +319,50 @@ async def test_reply_failure_keeps_boolean_result_without_proactive_fallback(
     assert result is False
     reply.assert_awaited_once()
     create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_quoted_proactive_send_raises(private_chat):
+    adapter, event, create, _, preferences = private_chat
+    await adapter.convert_msg(event)
+    reply = AsyncMock(
+        return_value=SimpleNamespace(
+            success=lambda: False, code=230101, msg="Unavailable"
+        )
+    )
+    adapter.lark_api.im.v1.message.areply = reply
+    adapter.lark_api.im.v1.message.aget = AsyncMock(
+        return_value=SimpleNamespace(
+            success=lambda: True,
+            code=0,
+            msg="ok",
+            data=SimpleNamespace(items=[SimpleNamespace(chat_id="oc_test_private")]),
+        )
+    )
+
+    with pytest.raises(RuntimeError, match="230101"):
+        await adapter.send_by_session(
+            MessageSession("lark-test", MessageType.FRIEND_MESSAGE, "ou_test_user"),
+            MessageChain([Comp.Reply(id="om_parent"), Comp.Plain("hello")]),
+        )
+
+    reply.assert_awaited_once()
+    create.assert_not_awaited()
+    Platform.send_by_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_friend_chat_id_session_routes_as_chat_id(private_chat):
+    adapter, _, create, _, preferences = private_chat
+
+    await adapter.send_by_session(
+        MessageSession("lark-test", MessageType.FRIEND_MESSAGE, "oc_p2p"),
+        MessageChain([Comp.Plain("hello")]),
+    )
+
+    create.assert_awaited_once()
+    request = create.await_args.args[0]
+    assert (request.receive_id_type, request.request_body.receive_id) == (
+        "chat_id",
+        "oc_p2p",
+    )

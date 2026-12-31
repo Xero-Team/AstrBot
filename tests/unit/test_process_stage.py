@@ -178,6 +178,22 @@ async def test_process_stage_initializes_only_one_agent_with_opt_in_conversation
 
 
 @pytest.mark.asyncio
+async def test_process_stage_skips_waiter_dispatch_for_passthrough_notice():
+    stage = _stage(provider_enabled=False)
+    dispatch = AsyncMock(return_value=True)
+    stage.ctx.execution_context = SimpleNamespace(
+        session_waiter_registry=SimpleNamespace(dispatch=dispatch)
+    )
+    event = FakeEvent(extras={"platform_notice_event": True})
+
+    yielded = [item async for item in stage.process(event)]
+
+    assert yielded == []
+    dispatch.assert_not_awaited()
+    assert not event.is_stopped()
+
+
+@pytest.mark.asyncio
 async def test_process_stage_plugin_provider_request_routes_to_agent_and_sets_extra():
     stage = _stage(
         star_responses=[ProviderRequest(prompt="hello")],

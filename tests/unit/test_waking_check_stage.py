@@ -556,6 +556,61 @@ async def test_explicit_surface_admits_plain_hello_under_default_prefix(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_platform_notice_event_never_starts_llm_or_command(monkeypatch):
+    stage = await make_stage(llm_access={"group": "open"})
+    handler = StarHandlerMetadata(
+        EventType.AdapterMessageEvent,
+        "test.plugin_notice",
+        "on_notice",
+        "test.plugin",
+        lambda *_args: None,
+        [EventMessageTypeFilter(EventMessageType.ALL)],
+    )
+    install_handlers(stage, monkeypatch, [handler])
+    stage.ctx.execution_context = SimpleNamespace(
+        turn_window_manager=SimpleNamespace(
+            has_open_window=lambda _key: True,
+            window_key=lambda _event: "group",
+        )
+    )
+    event = FakeEvent(
+        [Plain("/help")],
+        message_text="/help",
+        group_id="chat-1",
+        extras={"platform_notice_event": True, "explicit_surface": True},
+    )
+
+    await stage.process(event)
+
+    assert event.get_extra("should_run_command") is False
+    assert event.get_extra("should_run_llm") is False
+    assert event.get_extra("route_kind") == "passthrough"
+    assert event.is_wake is True
+    assert event.stopped is False
+    assert event.get_extra("activated_handlers") == [handler]
+    assert "plugin_handler" in event.get_extra("wake_reasons")
+    assert event.get_extra("wake_reasons").isdisjoint(
+        {"llm_open", "turn_continuation", "explicit_surface", "command"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_detect_wake_keeps_platform_notice_passthrough_with_open_group():
+    stage = await make_stage(llm_access={"group": "open"})
+    event = FakeEvent(
+        [Plain("hello")],
+        extras={"platform_notice_event": True, "explicit_surface": True},
+    )
+
+    decision = await stage._detect_wake(event)
+
+    assert decision.should_wake is True
+    assert event.get_extra("should_run_llm") is False
+    assert event.get_extra("should_run_command") is False
+    assert event.get_extra("route_kind") == "passthrough"
+
+
+@pytest.mark.asyncio
 async def test_bare_command_prefix_does_not_run_llm(monkeypatch):
     stage = await make_stage()
     install_handlers(stage, monkeypatch, [])

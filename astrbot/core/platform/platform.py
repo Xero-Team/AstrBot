@@ -350,7 +350,7 @@ class Platform(abc.ABC):
                 self._event_queue_full_drops,
             )
             return False
-        if self._envelope_observers:
+        if self._envelope_observers and not event.get_extra("platform_notice_event"):
             self._dispatch_envelope(event)
         return True
 

@@ -12,6 +12,7 @@ from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
 from ..context import PipelineContext
 from ..stage import Stage
+from ..turn_router import is_passthrough_notice_event
 
 
 class RateLimitStage(Stage):
@@ -104,6 +105,8 @@ class RateLimitStage(Stage):
             MessageEventResult: 继续或停止事件处理的结果。
 
         """
+        if is_passthrough_notice_event(event):
+            return
         if self.rate_limit_count <= 0:
             return
 

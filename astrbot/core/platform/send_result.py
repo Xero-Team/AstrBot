@@ -10,6 +10,16 @@ from typing import Literal
 from astrbot.core.utils.error_redaction import redact_sensitive_text
 
 DeliveryStatus = Literal["accepted", "partial", "failed", "unknown", "skipped"]
+OUTPUT_DELIVERY_STATUSES = frozenset({"accepted", "partial"})
+
+
+def delivery_has_output(
+    outcome: PlatformSendResult | DeliveryReceipt | None,
+) -> bool:
+    """Return whether an outcome accepted at least part of one response."""
+    if outcome is None:
+        return False
+    return outcome.has_output
 
 
 def _safe_summary(value: str | None) -> str | None:
@@ -65,6 +75,11 @@ class DeliveryReceipt:
     def accepted_attempts(self) -> tuple[DeliveryAttempt, ...]:
         """Accepted attempts in local submission order."""
         return tuple(attempt for attempt in self.attempts if attempt.accepted)
+
+    @property
+    def has_output(self) -> bool:
+        """Whether at least part of this response reached the platform."""
+        return self.status in OUTPUT_DELIVERY_STATUSES
 
     @property
     def message_ids(self) -> tuple[str, ...]:
@@ -171,6 +186,13 @@ class PlatformSendResult:
         self.delivery_attempts = tuple(self.delivery_attempts)
         if self.message_id and self.message_id not in self.message_ids:
             self.message_ids = (self.message_id, *self.message_ids)
+
+    @property
+    def has_output(self) -> bool:
+        """Whether at least part of this submission was accepted."""
+        if self.status is not None:
+            return self.status in OUTPUT_DELIVERY_STATUSES
+        return self.success
 
     def to_delivery_attempt(self, *, semantic_text: str = "") -> DeliveryAttempt:
         """Map this single platform result into an immutable delivery attempt."""

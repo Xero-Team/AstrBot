@@ -7,9 +7,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
+from astrbot.core.utils.string_utils import to_halfwidth
+
 from .registrations import (
     CommandCatalogRegistration,
     CommandGroupRegistration,
+    normalize_command_path,
 )
 
 
@@ -55,10 +58,10 @@ def collect_command_roots(catalog: _CatalogView) -> dict[str, str]:
     roots: dict[str, str] = {}
     for path, entries in catalog.commands.items():
         if path:
-            roots.setdefault(path[0], entries[0].handler_id)
+            roots.setdefault(to_halfwidth(path[0]), entries[0].handler_id)
     for path in catalog.groups:
         if path:
-            roots.setdefault(path[0], catalog.group_owners.get(path, ""))
+            roots.setdefault(to_halfwidth(path[0]), catalog.group_owners.get(path, ""))
     return roots
 
 
@@ -124,16 +127,19 @@ def apply_exclusive_occupancy(
         unresolved conflict groups.
     """
 
-    winners = dict(path_winners or {})
+    winners = {
+        normalize_command_path(path): winner
+        for path, winner in (path_winners or {}).items()
+    }
+    registrations = (*commands, *groups)
+    normalized_paths = {
+        id(registration): _normalized_paths(registration)
+        for registration in registrations
+    }
     owners: dict[tuple[str, ...], set[str]] = defaultdict(set)
-    for registration in commands:
-        for path in registration.paths:
-            if path:
-                owners[path].add(registration.handler_id)
-    for registration in groups:
-        for path in registration.paths:
-            if path:
-                owners[path].add(registration.handler_id)
+    for registration in registrations:
+        for path in normalized_paths[id(registration)]:
+            owners[path].add(registration.handler_id)
 
     unique_owners: dict[tuple[str, ...], set[str]] = {}
     conflicted: set[tuple[str, ...]] = set()
@@ -171,12 +177,13 @@ def apply_exclusive_occupancy(
         )
         for path, winner in takeover_roots.items()
     }
-    for registration in (*commands, *groups):
+    for registration in registrations:
+        paths = normalized_paths[id(registration)]
         for root in conflicted:
-            if any(_is_prefix(root, path) for path in registration.paths if path):
-                suppressed.update(path for path in registration.paths if path)
+            if any(_is_prefix(root, path) for path in paths):
+                suppressed.update(paths)
         for root, winner in takeover_roots.items():
-            if not any(_is_prefix(root, path) for path in registration.paths if path):
+            if not any(_is_prefix(root, path) for path in paths):
                 continue
             winner_module = winner_modules[root]
             registration_module = getattr(
@@ -201,7 +208,8 @@ def apply_exclusive_occupancy(
         for registration in commands
         if (
             kept := _kept_paths(
-                registration,
+                normalized_paths[id(registration)],
+                registration.handler_id,
                 unique_owners,
                 suppressed,
                 suppressed_handlers,
@@ -213,7 +221,8 @@ def apply_exclusive_occupancy(
         for registration in groups
         if (
             kept := _kept_paths(
-                registration,
+                normalized_paths[id(registration)],
+                registration.handler_id,
                 unique_owners,
                 suppressed,
                 suppressed_handlers,
@@ -231,18 +240,28 @@ def _is_prefix(root: tuple[str, ...], path: tuple[str, ...]) -> bool:
     return len(path) >= len(root) and path[: len(root)] == root
 
 
-def _kept_paths(
+def _normalized_paths(
     registration: CommandCatalogRegistration | CommandGroupRegistration,
+) -> tuple[tuple[str, ...], ...]:
+    paths: dict[tuple[str, ...], None] = {}
+    for raw_path in registration.paths:
+        if raw_path:
+            paths.setdefault(normalize_command_path(raw_path), None)
+    return tuple(paths)
+
+
+def _kept_paths(
+    paths: tuple[tuple[str, ...], ...],
+    handler_id: str,
     unique_owners: Mapping[tuple[str, ...], set[str]],
     suppressed: set[tuple[str, ...]],
     suppressed_handlers: set[str],
 ) -> tuple[tuple[str, ...], ...]:
-    handler_id = getattr(registration, "handler_id", "")
     if handler_id in suppressed_handlers:
         return ()
     kept: list[tuple[str, ...]] = []
-    for path in registration.paths:
-        if not path or path in suppressed:
+    for path in paths:
+        if path in suppressed:
             continue
         if unique_owners.get(path) == {handler_id}:
             kept.append(path)

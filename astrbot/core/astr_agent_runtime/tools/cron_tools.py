@@ -11,6 +11,7 @@ from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.astr_agent_runtime.tools.registry import builtin_tool
 from astrbot.core.auth.models import Resource
+from astrbot.core.cron.events import CronMessageEvent
 from astrbot.core.cron.manager import CronJobSchedulingError
 from astrbot.core.platform.message_type import MessageType
 
@@ -49,6 +50,15 @@ def _job_belongs_to_current_sender(
         _extract_job_session(job) == current_umo
         and _extract_job_sender(job) == current_sender_id
     )
+
+
+def _is_non_targetless_cron_run(event: Any) -> bool:
+    """Return whether this run descends from a delivery-targeted cron job."""
+    if not isinstance(event, CronMessageEvent):
+        return False
+    if getattr(event, "targetless", False) is True:
+        return False
+    return event.source == "cron" or bool(getattr(event, "cron_origin", False))
 
 
 async def _manages_current_session(context: ContextWrapper[AstrAgentContext]) -> bool:
@@ -454,6 +464,14 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
             return "error: cron manager is not available."
 
         action = str(kwargs.get("action") or "").strip().lower()
+        event = context.context.event
+        if action in ("create", "edit", "delete") and _is_non_targetless_cron_run(
+            event
+        ):
+            return (
+                "error: a scheduled run cannot create, edit, or delete future tasks; "
+                "tasks must be scheduled from a normal chat request."
+            )
         if action == "create":
             if not await _authorize_tool_action(
                 context, self.name, "tool.schedule_write"

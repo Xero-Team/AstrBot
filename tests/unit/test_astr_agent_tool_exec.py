@@ -29,12 +29,19 @@ class _DummyEvent:
         self.message_obj = SimpleNamespace(message=message_components or [])
         self.role = "member"
         self.extras: dict[str, object] = {}
+        self._has_send_oper = False
 
     def get_extra(self, key: str, default=None):
         return self.extras.get(key, default)
 
     def set_extra(self, key: str, value) -> None:
         self.extras[key] = value
+
+    def _record_delivery_outcome(self, outcome) -> None:
+        from astrbot.core.platform.send_result import delivery_has_output
+
+        if delivery_has_output(outcome):
+            self._has_send_oper = True
 
 
 class _DummyTool:
@@ -1093,6 +1100,93 @@ async def test_background_wakeup_inherits_targetless_delivery_isolation(
     )
 
     assert captured["event"].targetless is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("early_return", [False, True])
+async def test_background_wakeup_closes_synthetic_event_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    early_return: bool,
+):
+    """The background wake run owns and finishes its synthetic event trace."""
+    from astrbot.core.utils import trace as trace_module
+
+    frames: list[dict] = []
+
+    class _CaptureStore:
+        def append(self, payload, **_kwargs):
+            frames.append(json.loads(json.dumps(payload)))
+            return True
+
+    monkeypatch.setattr(trace_module, "_config", {"trace": {"enable": True}})
+    monkeypatch.setattr(trace_module, "get_trace_store", lambda *_: _CaptureStore())
+    monkeypatch.setattr(trace_module, "_get_log_broker", lambda: None)
+
+    captured: dict = {}
+
+    async def _fake_get_session_conv(**_kwargs):
+        return SimpleNamespace(history="[]")
+
+    async def _fake_build_main_agent(**kwargs):
+        captured["event"] = kwargs["event"]
+        if early_return:
+            return None
+        return SimpleNamespace(agent_runner=_DoneRunner())
+
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.main_agent.request._get_session_conv",
+        _fake_get_session_conv,
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.main_agent.builder.build_main_agent",
+        _fake_build_main_agent,
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tool_executor.persist_agent_history",
+        AsyncMock(),
+    )
+
+    send_tool = FunctionTool(
+        name="send_message_to_user",
+        description="send",
+        parameters={"type": "object", "properties": {}},
+    )
+    context = SimpleNamespace(
+        active_event_registry=ActiveEventRegistry(),
+        get_config=lambda **_kwargs: {
+            "provider_settings": {},
+            "agent_runner": {"runner_type": "local", "config": {}},
+        },
+        get_llm_tool_manager=lambda: SimpleNamespace(
+            get_builtin_tool=lambda _tool_cls: send_tool
+        ),
+        conversation_manager=SimpleNamespace(),
+        preferences=None,
+    )
+    event = _DummyEvent([])
+    event.subject = None
+    event.resource = None
+    event.auth_context = None
+    run_context = ContextWrapper(
+        context=SimpleNamespace(event=event, context=context),
+        tool_call_timeout=60,
+    )
+
+    await FunctionToolExecutor._wake_main_agent_for_background_result(
+        run_context,
+        task_id="task-id",
+        tool_name="long_tool",
+        result_text="ok",
+        tool_args={},
+        note="task finished",
+        summary_name="BackgroundTask",
+    )
+
+    trace = captured["event"].trace
+    assert trace._finished is True
+    assert trace._summary["state"] == "completed"
+    assert frames[-1]["trace"]["state"] == "completed"
+    assert not trace._pending
 
 
 @pytest.mark.asyncio

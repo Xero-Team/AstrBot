@@ -299,6 +299,29 @@ async def test_process_stage_call_llm_flag_skips_wake_agent_request():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_send_oper", [False, True])
+async def test_process_stage_falls_back_to_agent_only_without_delivered_output(
+    has_send_oper,
+):
+    stage = _stage(agent_responses=["agent-step"])
+    event = FakeEvent(
+        extras={"activated_handlers": []},
+        at_or_wake=True,
+        has_send_oper=has_send_oper,
+        result=None,
+    )
+
+    yielded = [item async for item in stage.process(event)]
+
+    if has_send_oper:
+        assert yielded == []
+        assert stage.agent_sub_stage.calls == []
+    else:
+        assert yielded == [None]
+        assert stage.agent_sub_stage.calls == [(event,)]
+
+
+@pytest.mark.asyncio
 async def test_process_stage_existing_result_without_stop_still_runs_wake_agent():
     stage = _stage(agent_responses=["agent-step"])
     event = FakeEvent(

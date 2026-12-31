@@ -355,8 +355,6 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 sentence_delimiter_pattern=re.compile(r"[。？！~…]+"),
             )
 
-        # 先标记事件层“已执行发送操作”，避免异常路径遗漏
-        await super().send_streaming(generator, use_fallback)
         # QQ C2C 流式协议：开始/中间分片使用 state=1，结束分片使用 state=10
         stream_payload = {"state": 1, "id": None, "index": 0, "reset": False}
         last_edit_time = 0  # 上次发送分片的时间
@@ -371,8 +369,10 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                     if (self.send_buffer and self.send_buffer.chain) or (
                         stream_payload.get("id") is not None
                     ):
-                        ret = await self._close_stream_segment(stream_payload)
-                        ret_id = self._extract_response_message_id(ret)
+                        segment_ret = await self._close_stream_segment(stream_payload)
+                        if segment_ret is not None:
+                            ret = segment_ret
+                        ret_id = self._extract_response_message_id(segment_ret)
                         if ret_id is not None:
                             stream_payload["id"] = ret_id
                     # 重置 stream_payload，为下一段流式做准备
@@ -392,19 +392,20 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 # 节流：按时间间隔发送中间分片
                 current_time = asyncio.get_running_loop().time()
                 if current_time - last_edit_time >= throttle_interval:
-                    ret = cast(
-                        message.Message,
-                        await self._post_send(stream=stream_payload),
-                    )
+                    intermediate_ret = await self._post_send(stream=stream_payload)
+                    if intermediate_ret is not None:
+                        ret = cast(message.Message, intermediate_ret)
                     stream_payload["index"] += 1
-                    ret_id = self._extract_response_message_id(ret)
+                    ret_id = self._extract_response_message_id(intermediate_ret)
                     if ret_id is not None:
                         stream_payload["id"] = ret_id
                     last_edit_time = asyncio.get_running_loop().time()
                     self.send_buffer = None  # 清空已发送的分片，避免下次重复发送旧内容
 
             # 结束流式对话，发送 buffer 中剩余内容（空尾也要补收尾帧）
-            ret = await self._close_stream_segment(stream_payload)
+            final_ret = await self._close_stream_segment(stream_payload)
+            if final_ret is not None:
+                ret = final_ret
 
         except asyncio.CancelledError:
             raise
@@ -415,9 +416,12 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             # Clear accumulated buffer to prevent replaying an already-posted prefix
             self.send_buffer = None
 
-        if isinstance(ret, PlatformSendResult):
-            return ret
-        return self._streaming_send_result()
+        result = (
+            ret
+            if isinstance(ret, PlatformSendResult)
+            else self._streaming_send_result()
+        )
+        return await self._record_streaming_send(result)
 
     def _streaming_send_result(self) -> PlatformSendResult:
         """Build a receipt when no final QQ response object is available."""

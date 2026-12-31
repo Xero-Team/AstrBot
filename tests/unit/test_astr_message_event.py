@@ -1086,6 +1086,38 @@ class TestSendStreaming:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "expected_output"),
+        [
+            ("accepted", True),
+            ("partial", True),
+            ("failed", False),
+            ("unknown", False),
+            ("skipped", False),
+        ],
+    )
+    async def test_streaming_result_marks_output_only_for_delivered_statuses(
+        self, astr_message_event, status, expected_output
+    ):
+        metrics = SimpleNamespace(record_platform_event=AsyncMock())
+        astr_message_event.bind_metrics(metrics)
+        from astrbot.core.platform.send_result import PlatformSendResult
+
+        result = PlatformSendResult(
+            platform_id="test_platform_id",
+            success=status in {"accepted", "partial"},
+            target="session123",
+            status=status,
+            message_count=1 if expected_output else 0,
+        )
+        recorded = await astr_message_event._record_streaming_send(result)
+        await asyncio.sleep(0)
+
+        assert recorded is result
+        assert astr_message_event._has_send_oper is expected_output
+        assert metrics.record_platform_event.await_count == int(expected_output)
+
+    @pytest.mark.asyncio
     async def test_buffered_streaming_response_preserves_component_order(
         self, astr_message_event
     ):

@@ -1304,12 +1304,21 @@ async def test_napcat_event_delete_validates_message_event_and_message_id():
         await missing_id_event.delete()
 
 
+def _accepted_send_result(event) -> PlatformSendResult:
+    return PlatformSendResult(
+        platform_id=event.get_platform_id(),
+        success=True,
+        target=event.route_identity.target_id,
+        message_count=1,
+    )
+
+
 @pytest.mark.asyncio
 async def test_napcat_event_send_streaming_batches_without_fallback():
     queue: asyncio.Queue = asyncio.Queue()
     adapter = _make_adapter(queue)
     event = _make_manual_event(adapter, sender_id="445566")
-    event.send = AsyncMock()
+    event.send = AsyncMock(return_value=_accepted_send_result(event))
 
     async def _generator():
         yield MessageChain([Plain("hello")])
@@ -1318,8 +1327,8 @@ async def test_napcat_event_send_streaming_batches_without_fallback():
     result = await event.send_streaming(_generator())
 
     assert isinstance(result, PlatformSendResult)
-    assert result.status == "unknown"
-    assert result.success is False
+    assert result.status == "accepted"
+    assert result.success is True
     event.send.assert_awaited_once()
     sent_chain = event.send.await_args.args[0]
     assert isinstance(sent_chain, MessageChain)
@@ -1339,7 +1348,7 @@ async def test_napcat_event_send_streaming_fallback_sends_components_incremental
     queue: asyncio.Queue = asyncio.Queue()
     adapter = _make_adapter(queue)
     event = _make_manual_event(adapter, sender_id="445566")
-    event.send = AsyncMock()
+    event.send = AsyncMock(return_value=_accepted_send_result(event))
     sleep_mock = AsyncMock()
     monkeypatch.setattr(
         "astrbot.core.platform.sources.napcat.message_event.asyncio.sleep", sleep_mock
@@ -1353,8 +1362,8 @@ async def test_napcat_event_send_streaming_fallback_sends_components_incremental
     result = await event.send_streaming(_generator(), use_fallback=True)
 
     assert isinstance(result, PlatformSendResult)
-    assert result.status == "unknown"
-    assert result.success is False
+    assert result.status == "accepted"
+    assert result.success is True
     assert event.send.await_count == 4
     first_chain = event.send.await_args_list[0].args[0]
     second_chain = event.send.await_args_list[1].args[0]

@@ -1367,6 +1367,113 @@ async def test_send_streaming_c2c_break_ends_previous_segment_and_resets_state()
 
 
 @pytest.mark.asyncio
+async def test_send_streaming_c2c_keeps_delivered_result_across_trailing_break():
+    source = botpy.message.C2CMessage(
+        None,
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    event.platform_meta = PlatformMetadata(
+        name="qq_official",
+        description="QQ",
+        id="qq-official-test",
+    )
+    event._has_send_oper = False
+    sent_streams: list[dict | None] = []
+    times = iter([2.0, 0.5, 0.5])
+
+    async def fake_post_send(stream=None):
+        sent_streams.append(dict(stream) if stream else None)
+        if stream and stream.get("state") == 1:
+            return PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="user-1",
+                status="accepted",
+                message_count=1,
+                message_id="resp-1",
+            )
+        return None
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    loop = asyncio.get_running_loop()
+    original_time = loop.time
+    loop.time = lambda: next(times, 2.0)
+
+    async def generator():
+        yield MessageChain([Plain("first")])
+        yield MessageChain(type="break")
+        yield MessageChain([Plain("second")])
+
+    try:
+        result = await event.send_streaming(generator())
+    finally:
+        loop.time = original_time
+
+    assert sent_streams == [
+        {"state": 1, "id": None, "index": 0, "reset": False},
+        {"state": 10, "id": "resp-1", "index": 1, "reset": False},
+        {"state": 10, "id": None, "index": 0, "reset": False},
+    ]
+    assert isinstance(result, PlatformSendResult)
+    assert result.status == "accepted"
+    assert event._has_send_oper is True
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_c2c_keeps_accepted_result_across_empty_intermediate_send():
+    source = botpy.message.C2CMessage(
+        None,
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    event.platform_meta = PlatformMetadata(
+        name="qq_official",
+        description="QQ",
+        id="qq-official-test",
+    )
+    event._has_send_oper = False
+    times = iter([2.0, 2.1, 2.2, 2.3, 2.4])
+
+    async def fake_post_send(stream=None):
+        if stream and stream.get("state") == 1 and stream.get("index") == 0:
+            return PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="user-1",
+                status="accepted",
+                message_count=1,
+                message_id="resp-1",
+            )
+        return None
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    loop = asyncio.get_running_loop()
+    original_time = loop.time
+    loop.time = lambda: next(times, 9.0)
+
+    async def generator():
+        yield MessageChain([Plain("first")])
+        yield MessageChain(type="break")
+        yield MessageChain([Plain("")])
+
+    try:
+        result = await event.send_streaming(generator())
+    finally:
+        loop.time = original_time
+
+    assert isinstance(result, PlatformSendResult)
+    assert result.status == "accepted"
+    assert event._has_send_oper is True
+
+
+@pytest.mark.asyncio
 async def test_send_streaming_c2c_throttled_updates_reuse_returned_message_id(
     monkeypatch,
 ):

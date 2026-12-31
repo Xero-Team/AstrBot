@@ -108,6 +108,10 @@ def work_event_for(
         message_type=session.message_type,
         targetless=getattr(event, "targetless", False) is True,
         source="btw",
+        cron_origin=(
+            getattr(event, "source", None) == "cron"
+            or bool(getattr(event, "cron_origin", False))
+        ),
     )
     work_event.platform_member_role = getattr(event, "platform_member_role", "unknown")
     work_event.platform_role_source = getattr(event, "platform_role_source", "none")

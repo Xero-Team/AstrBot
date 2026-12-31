@@ -83,13 +83,14 @@ def _input(
     catalog: CommandCatalog | None = None,
     llm: LlmAccess | None = None,
     messages=None,
+    command_prefixes: tuple[str, ...] = ("/",),
     **kwargs,
 ) -> TurnRouteInput:
     return TurnRouteInput(
         message_str=text,
         messages=tuple(messages or [Plain(text)]),
         is_private=private,
-        command_prefixes=("/",),
+        command_prefixes=command_prefixes,
         llm_access=llm or LlmAccess(),
         catalog=catalog or _help_catalog(),
         self_id="bot",
@@ -103,6 +104,118 @@ def test_longest_prefix_does_not_eat_chatgpt():
     assert public_root_token("/chat", ("/",)) == "chat"
     assert public_root_token("chat", ("/",)) == "chat"
     assert public_root_token("/", ("/",)) == ""
+
+
+def test_fullwidth_prefix_matches_halfwidth_config():
+    assert longest_prefix_match("！你好", ("!",)) == "!"
+    assert longest_prefix_match("／help", ("/",)) == "/"
+    assert longest_prefix_match("～在吗", ("~",)) == "~"
+    assert longest_prefix_match("ｗａｋｅ 你好", ("wake",)) == "wake"
+    assert longest_prefix_match("！\u3000你好", ("!",)) == "!"
+    assert longest_prefix_match("！你好", ("!",)) == "!"
+    assert longest_prefix_match("！", ("!",)) == "!"
+    assert longest_prefix_match("！好", ("!",)) == "!"
+    assert longest_prefix_match("！hello", ("!",)) == "!"
+    assert longest_prefix_match("ｗａｋｅｓ 你好", ("wake",)) is None
+    assert public_root_token("／help", ("/",)) == "help"
+    assert public_root_token("／\u3000help", ("/",)) == "help"
+    assert public_root_token("／ｈｅｌｐ", ("/",)) == "help"
+    assert public_root_token("ｈｅｌｐ", ("/",)) == "help"
+    for whitespace in ("\n", "\r", "\t", "\xa0", "\u3000"):
+        assert public_root_token(f"{whitespace}/help", ("/",)) == "help"
+        assert public_root_token(f"/help{whitespace}", ("/",)) == "help"
+
+
+def test_fullwidth_command_prefix_runs_help_command():
+    result = route_turn(_input("／help", command_prefixes=("/",)))
+    assert result.should_run_command is True
+    assert result.should_run_llm is False
+    assert result.message_str == "help"
+    assert result.consumed_prefix == "／"
+    assert result.resolution is not None
+
+
+def test_registered_fullwidth_command_resolves_for_both_spellings():
+    async def help_handler(self, event) -> None: ...
+
+    metadata = StarHandlerMetadata(
+        EventType.AdapterMessageEvent,
+        "plugin.help",
+        "ｈｅｌｐ",
+        "plugin.help",
+        help_handler,
+        [],
+    )
+    command_filter = CommandFilter("ｈｅｌｐ")
+    command_filter.init_handler_md(metadata)
+    metadata.event_filters.append(command_filter)
+    catalog = CommandCatalog(
+        [
+            CommandCatalogRegistration(
+                metadata.handler_full_name,
+                metadata,
+                command_filter.schema,
+                (("ｈｅｌｐ",),),
+                command_filter,
+            )
+        ]
+    )
+
+    for text in ("/help", "/ｈｅｌｐ"):
+        result = route_turn(_input(text, catalog=catalog))
+        assert result.should_run_command is True
+        assert result.message_str == "help"
+        assert result.resolution is not None
+        assert result.resolution.command_path == ("help",)
+    assert catalog.resolve("ｈｅｌｐ").kind is CommandResolutionKind.MATCHED
+
+
+def test_fullwidth_command_tokens_and_separators_resolve():
+    result = route_turn(_input("／ｈｅｌｐ　ｆｏｏ", command_prefixes=("/",)))
+    assert result.should_run_command is True
+    assert result.should_run_llm is False
+    assert result.message_str == "help ｆｏｏ"
+    assert result.resolution is not None
+    assert result.resolution.command_span is not None
+    assert result.resolution.command_span.end == len("help")
+
+
+def test_fullwidth_group_command_resolves_and_keeps_arguments():
+    catalog = _llm_group_catalog()
+    result = route_turn(_input("/llm　ｓｔａｔｕｓ　参数", catalog=catalog))
+    assert result.should_run_command is True
+    assert result.message_str == "llm status 参数"
+    assert result.resolution is not None
+    assert result.resolution.command_path == ("llm", "status")
+
+
+def test_fullwidth_llm_prefix_strips_original_prefix_length():
+    llm = LlmAccess(prefixes=("/",), private="prefix", group="prefix")
+    result = route_turn(_input("／你好", llm=llm))
+    assert result.should_run_llm is True
+    assert result.route_kind == "ordinary"
+    assert result.message_str == "你好"
+    assert result.consumed_prefix == "／"
+    assert result.wake_reasons == frozenset({"llm_prefix"})
+
+
+def test_route_preserves_trailing_newline_for_command_validation():
+    result = route_turn(_input("/help\n", command_prefixes=("/",)))
+    assert result.message_str == "help\n"
+
+
+def test_route_preserves_leading_and_trailing_newline_in_llm_prompt():
+    llm = LlmAccess(prefixes=("/",), private="open", group="open")
+    result = route_turn(_input("/\nhello\n", llm=llm))
+    assert result.should_run_llm is True
+    assert result.message_str == "\nhello\n"
+
+
+def test_fullwidth_space_after_prefix_is_a_boundary():
+    llm = LlmAccess(prefixes=("wake",), private="prefix", group="prefix")
+    result = route_turn(_input("ｗａｋｅ\u3000在吗", llm=llm))
+    assert result.should_run_llm is True
+    assert result.message_str == "在吗"
 
 
 def test_private_open_group_prefix_chat():

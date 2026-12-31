@@ -10,6 +10,7 @@ from astrbot.core.command import (
     CommandResolutionKind,
 )
 from astrbot.core.message.components import Mention, Reply
+from astrbot.core.utils.string_utils import to_halfwidth
 
 RouteKind = Literal["ordinary", "passthrough", "turn_flush"]
 PrivateAccess = Literal["open", "prefix", "off"]
@@ -110,7 +111,7 @@ def public_root_token(text: str, command_prefixes: Sequence[str]) -> str:
     rest = stripped[len(prefix) :].strip() if prefix else stripped
     if not rest:
         return ""
-    return rest.split()[0]
+    return to_halfwidth(rest.split()[0])
 
 
 def llm_access_from_config(config: dict) -> LlmAccess:
@@ -199,7 +200,7 @@ def route_turn(inp: TurnRouteInput) -> TurnRouteResult:
     blocked_by_other_mention = _first_mention_is_other(inp)
     command_text, command_prefix = _strip_command_prefix(inp.message_str, inp)
     if command_prefix is not None and not blocked_by_other_mention:
-        resolution = inp.catalog.resolve(command_text)
+        command_text, resolution = _prepare_command_text(command_text, inp.catalog)
         if resolution.kind is CommandResolutionKind.MATCHED:
             return TurnRouteResult(
                 True,
@@ -267,26 +268,72 @@ def route_turn(inp: TurnRouteInput) -> TurnRouteResult:
     return TurnRouteResult(False, False, "ordinary", frozenset(), inp.message_str, True)
 
 
+_LINE_BREAK_WHITESPACE = frozenset("\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def _strip_edges(text: str) -> str:
+    """Strip horizontal whitespace at both edges without rewriting text."""
+    normalized = to_halfwidth(text)
+    start = 0
+    end = len(text)
+    while (
+        start < end
+        and normalized[start].isspace()
+        and normalized[start] not in _LINE_BREAK_WHITESPACE
+    ):
+        start += 1
+    while (
+        end > start
+        and normalized[end - 1].isspace()
+        and normalized[end - 1] not in _LINE_BREAK_WHITESPACE
+    ):
+        end -= 1
+    return text[start:end]
+
+
 def _matches_prefix(text: str, prefix: str) -> bool:
-    if not text.startswith(prefix):
+    normalized_text = to_halfwidth(text)
+    normalized_prefix = to_halfwidth(prefix)
+    if not normalized_text.startswith(normalized_prefix):
         return False
-    if len(text) == len(prefix):
+    if len(normalized_text) == len(normalized_prefix):
         return True
-    next_ch = text[len(prefix)]
+    next_ch = normalized_text[len(normalized_prefix)]
     if next_ch in " \t":
         return True
-    last = prefix[-1]
+    last = normalized_prefix[-1]
     return not (last.isalnum() and next_ch.isalnum())
 
 
 def _strip_command_prefix(
     message_str: str, inp: TurnRouteInput
 ) -> tuple[str, str | None]:
-    text = message_str.strip(" \t")
+    text = _strip_edges(message_str)
     prefix = longest_prefix_match(text, inp.command_prefixes)
     if prefix is None:
         return text, None
-    return text[len(prefix) :].strip(" \t"), prefix
+    return _strip_edges(text[len(prefix) :]), text[: len(prefix)]
+
+
+def _prepare_command_text(
+    text: str,
+    catalog: CommandCatalog,
+) -> tuple[str, CommandResolution]:
+    """Normalize fullwidth command tokens and separators for resolution.
+
+    ``to_halfwidth`` preserves string length, so spans measured on the
+    normalized text still index the original string. Only the command header
+    and its trailing separator are normalized; argument text stays verbatim.
+    """
+    normalized = to_halfwidth(text)
+    resolution = catalog.resolve(normalized)
+    span = resolution.command_span
+    if resolution.kind is CommandResolutionKind.UNKNOWN_ROOT or span is None:
+        return text, resolution
+    end = span.end
+    while end < len(normalized) and normalized[end] in " \t":
+        end += 1
+    return normalized[:end] + text[end:], resolution
 
 
 def _first_mention_is_other(inp: TurnRouteInput) -> bool:
@@ -303,11 +350,11 @@ def _llm_prefix_has_payload(
 ) -> bool:
     if blocked_by_other_mention:
         return False
-    text = inp.message_str.strip(" \t")
+    text = _strip_edges(inp.message_str)
     prefix = longest_prefix_match(text, inp.llm_access.prefixes)
     if prefix is None:
         return False
-    return bool(text[len(prefix) :].strip(" \t"))
+    return bool(_strip_edges(text[len(prefix) :]))
 
 
 def _llm_gate(
@@ -345,13 +392,13 @@ def _llm_gate(
 def _llm_payload(
     inp: TurnRouteInput, blocked_by_other_mention: bool
 ) -> tuple[str, set[str], str | None]:
-    text = inp.message_str.strip(" \t")
+    text = _strip_edges(inp.message_str)
     if blocked_by_other_mention:
         return text, set(), None
     prefix = longest_prefix_match(text, inp.llm_access.prefixes)
     if prefix is None:
         return text, set(), None
-    return text[len(prefix) :].strip(" \t"), {"llm_prefix"}, prefix
+    return _strip_edges(text[len(prefix) :]), {"llm_prefix"}, text[: len(prefix)]
 
 
 def _reply_to_bot(inp: TurnRouteInput) -> bool:

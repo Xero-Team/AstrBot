@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict, cast
 from urllib.parse import quote
+from weakref import WeakValueDictionary
 
 import qrcode as qrcode_lib
 
@@ -123,6 +124,9 @@ class WeixinOCReplyMeta:
 class WeixinOCAdapter(StatefulPlatform[WeixinOCAccountState]):
     DEFAULT_BASE_URL = ILINK_FIXED_BASE_URL
     SESSION_TIMEOUT_ERRCODE = -14
+    CONTEXT_EXPIRED_RET = -2
+    RETRYABLE_SEND_RET_CODES = frozenset({CONTEXT_EXPIRED_RET})
+    SENDMESSAGE_RETRY_DELAYS_S = (1.5, 3.0, 6.0)
     IMAGE_ITEM_TYPE = 2
     VOICE_ITEM_TYPE = 3
     FILE_ITEM_TYPE = 4
@@ -190,6 +194,7 @@ class WeixinOCAdapter(StatefulPlatform[WeixinOCAccountState]):
         )
 
         self._shutdown_event = asyncio.Event()
+        self._send_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._login_session: OpenClawLoginSession | None = None
         self._sync_buf = ""
         self._qr_expired_count = 0
@@ -1006,40 +1011,80 @@ class WeixinOCAdapter(StatefulPlatform[WeixinOCAccountState]):
                 self.meta().id,
             )
             return False
-        context_token = self._context_tokens.get(user_id)
-        if not context_token:
-            logger.warning(
-                "weixin_oc(%s): context token missing for %s, skip send. You should send one message to refresh context_token.",
-                self.meta().id,
-                user_id,
-            )
-            return False
         msg: dict[str, Any] = {
             "from_user_id": "",
             "to_user_id": user_id,
             "client_id": uuid.uuid4().hex,
             "message_type": 2,
             "message_state": 2,
-            "context_token": context_token,
             "item_list": item_list,
         }
         if run_id:
             msg["run_id"] = run_id
-        payload = await self.client.request_json(
-            "POST",
-            "ilink/bot/sendmessage",
-            payload={"msg": msg},
-            token_required=True,
-            attach_base_info=True,
-        )
-        if not self._is_successful_api_payload(payload):
-            logger.warning(
-                "weixin_oc(%s): sendmessage failed for %s: %s",
-                self.meta().id,
-                user_id,
-                self._format_api_error(payload),
-            )
-            return False
+        async with self._send_lock_for(user_id):
+            # Read after acquiring the lock: a concurrent inbound message may
+            # have refreshed the context while this send was waiting.
+            context_token = self._context_tokens.get(user_id)
+            if not context_token:
+                logger.warning(
+                    "weixin_oc(%s): context token missing for %s, skip send. You should send one message to refresh context_token.",
+                    self.meta().id,
+                    user_id,
+                )
+                return False
+            msg["context_token"] = context_token
+            attempts = len(self.SENDMESSAGE_RETRY_DELAYS_S) + 1
+            payload: dict[str, Any] = {}
+            for attempt in range(attempts):
+                if attempt:
+                    latest_token = self._context_tokens.get(user_id)
+                    if not self.token or not latest_token:
+                        logger.warning(
+                            "weixin_oc(%s): login or context token cleared while retrying sendmessage for %s; stop retrying.",
+                            self.meta().id,
+                            user_id,
+                        )
+                        return False
+                    if latest_token != context_token:
+                        context_token = latest_token
+                        msg["context_token"] = context_token
+                payload = await self.client.request_json(
+                    "POST",
+                    "ilink/bot/sendmessage",
+                    payload={"msg": msg},
+                    token_required=True,
+                    attach_base_info=True,
+                )
+                if self._is_successful_api_payload(payload):
+                    break
+                if not self._is_retryable_send_payload(payload) or attempt >= len(
+                    self.SENDMESSAGE_RETRY_DELAYS_S
+                ):
+                    logger.warning(
+                        "weixin_oc(%s): sendmessage failed for %s: %s",
+                        self.meta().id,
+                        user_id,
+                        self._format_api_error(payload),
+                    )
+                    if int(payload.get("ret") or 0) == self.CONTEXT_EXPIRED_RET:
+                        self._invalidate_expired_context_token(
+                            user_id,
+                            context_token,
+                        )
+                    if self._context_tokens_dirty:
+                        await self._save_account_state()
+                    return False
+                delay = self.SENDMESSAGE_RETRY_DELAYS_S[attempt]
+                logger.warning(
+                    "weixin_oc(%s): transient sendmessage failure for %s: %s; retrying in %.1fs (%d/%d)",
+                    self.meta().id,
+                    user_id,
+                    self._format_api_error(payload),
+                    delay,
+                    attempt + 2,
+                    attempts,
+                )
+                await asyncio.sleep(delay)
         message_id = str(
             payload.get("message_id") or payload.get("msg_id") or ""
         ).strip()
@@ -1107,6 +1152,36 @@ class WeixinOCAdapter(StatefulPlatform[WeixinOCAccountState]):
     @staticmethod
     def _api_errcode(payload: dict[str, Any]) -> int:
         return int(payload.get("errcode") or 0)
+
+    def _send_lock_for(self, user_id: str) -> asyncio.Lock:
+        lock = self._send_locks.get(user_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._send_locks[user_id] = lock
+        return lock
+
+    def _is_retryable_send_payload(self, payload: dict[str, Any]) -> bool:
+        return (
+            int(payload.get("ret") or 0) in self.RETRYABLE_SEND_RET_CODES
+            and int(payload.get("errcode") or 0) == 0
+        )
+
+    def _invalidate_expired_context_token(
+        self,
+        user_id: str,
+        context_token: str,
+    ) -> None:
+        if self._context_tokens.get(user_id) != context_token:
+            # Keep a token refreshed while the send was retrying.
+            return
+        self._context_tokens.pop(user_id, None)
+        self._context_tokens_revision += 1
+        self._context_tokens_dirty = True
+        logger.warning(
+            "weixin_oc(%s): invalidated stale context token for %s; waiting for the next inbound message",
+            self.meta().id,
+            user_id,
+        )
 
     def _is_session_timeout_payload(self, payload: dict[str, Any]) -> bool:
         return (

@@ -71,6 +71,29 @@ def _build_run_context(message_components: list[object] | None = None):
     return ContextWrapper(context=ctx)
 
 
+def _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root) -> None:
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_temp_path",
+        lambda: str(temp_root),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_system_tmp_path",
+        lambda: str(tmp_path / "system-tmp"),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_workspaces_path",
+        lambda: str(tmp_path / "workspaces"),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_temp_path",
+        lambda: str(temp_root),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_data_path",
+        lambda: str(tmp_path / "data"),
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["poll", "write", "write_line", "interrupt"])
 @pytest.mark.parametrize(
@@ -449,27 +472,14 @@ async def test_collect_handoff_image_urls_normalizes_filters_and_appends_event_i
     allowed_local.write_bytes(b"webp")
     blocked_local = tmp_path / "host_secret.webp"
     blocked_local.write_bytes(b"secret")
+    event_image = temp_root / "media_image_event.png"
+    event_image.write_bytes(b"event")
 
     async def _fake_convert_to_file_path(self):
-        return "/tmp/event_image.png"
+        return str(event_image)
 
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
-    monkeypatch.setattr(
-        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_temp_path",
-        lambda: str(temp_root),
-    )
-    monkeypatch.setattr(
-        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_system_tmp_path",
-        lambda: str(tmp_path / "system-tmp"),
-    )
-    monkeypatch.setattr(
-        "astrbot.core.astr_agent_runtime.tools.computer_tools.util.get_astrbot_workspaces_path",
-        lambda: str(tmp_path / "workspaces"),
-    )
-    monkeypatch.setattr(
-        "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_temp_path",
-        lambda: str(temp_root),
-    )
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
 
     run_context = _build_run_context([Image(file="file:///tmp/original.png")])
     image_urls_input = (
@@ -488,7 +498,7 @@ async def test_collect_handoff_image_urls_normalizes_filters_and_appends_event_i
     assert image_urls == [
         "https://example.com/a.png",
         str(allowed_local.resolve()),
-        "/tmp/event_image.png",
+        str(event_image.resolve()),
     ]
 
 
@@ -647,12 +657,19 @@ async def test_handoff_execute_strips_caller_image_urls_prepared(
 
 @pytest.mark.asyncio
 async def test_collect_handoff_image_urls_collects_event_image_when_args_is_none(
+    tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ):
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    event_image = temp_root / "media_image_event_only.png"
+    event_image.write_bytes(b"event")
+
     async def _fake_convert_to_file_path(self):
-        return "/tmp/event_only.png"
+        return str(event_image)
 
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
 
     run_context = _build_run_context([Image(file="file:///tmp/original.png")])
     image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
@@ -660,7 +677,58 @@ async def test_collect_handoff_image_urls_collects_event_image_when_args_is_none
         None,
     )
 
-    assert image_urls == ["/tmp/event_only.png"]
+    assert image_urls == [str(event_image.resolve())]
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_drops_unauthorized_event_image(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    blocked_event = tmp_path / "host_event.webp"
+    blocked_event.write_bytes(b"secret")
+
+    async def _fake_convert_to_file_path(self):
+        return str(blocked_event)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context([Image(file=str(blocked_event))])
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == []
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_allows_webchat_attachment_event_image(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    attachment = tmp_path / "data" / "attachments" / "upload.png"
+    attachment.parent.mkdir(parents=True)
+    attachment.write_bytes(b"upload")
+
+    async def _fake_convert_to_file_path(self):
+        return str(attachment)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context([Image(file=str(attachment))])
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == [str(attachment.resolve())]
 
 
 @pytest.mark.asyncio
@@ -801,19 +869,19 @@ async def test_execute_handoff_normalizes_missing_completion_text_to_empty_strin
 
 @pytest.mark.asyncio
 async def test_collect_handoff_image_urls_keeps_extensionless_existing_event_file(
+    tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ):
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    event_image = temp_root / "astrbot-handoff-image"
+    event_image.write_bytes(b"event")
+
     async def _fake_convert_to_file_path(self):
-        return "/tmp/astrbot-handoff-image"
+        return str(event_image)
 
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
-    monkeypatch.setattr(
-        "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_temp_path",
-        lambda: "/tmp",
-    )
-    monkeypatch.setattr(
-        "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: True
-    )
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
 
     run_context = _build_run_context([Image(file="file:///tmp/original.png")])
     image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
@@ -821,7 +889,7 @@ async def test_collect_handoff_image_urls_keeps_extensionless_existing_event_fil
         [],
     )
 
-    assert image_urls == ["/tmp/astrbot-handoff-image"]
+    assert image_urls == [str(event_image.resolve())]
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from collections.abc import Set as AbstractSet
 from contextlib import aclosing, suppress
 from copy import copy
 from dataclasses import replace
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from astrbot import logger
@@ -74,7 +75,10 @@ from astrbot.core.tools.tool_tasks import (
     timeout_reminder,
     trim_pending_outputs,
 )
-from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
+from astrbot.core.utils.astrbot_path import (
+    get_astrbot_data_path,
+    get_astrbot_temp_path,
+)
 from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.history_saver import persist_agent_history
@@ -90,6 +94,14 @@ from astrbot.core.utils.string_utils import (
 )
 from astrbot.core.utils.task_utils import create_tracked_task
 from astrbot.core.utils.trace import trace_execution
+
+
+def _handoff_event_media_roots() -> tuple[Path, ...]:
+    """AstrBot-owned directories that may hold inbound event media."""
+    return (
+        Path(get_astrbot_temp_path()).resolve(strict=False),
+        (Path(get_astrbot_data_path()) / "attachments").resolve(strict=False),
+    )
 
 
 class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
@@ -230,6 +242,54 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         return urls
 
     @classmethod
+    async def _resolve_handoff_local_image_path(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+        item: str,
+        *,
+        resolver: SendMessageToUserTool,
+        extensionless_local_roots: tuple[str, ...],
+        extra_allowed_roots: tuple[Path, ...] = (),
+    ) -> str | None:
+        candidate_path = item
+        try:
+            if is_file_uri(item):
+                parsed = urlsplit(item)
+                netloc = parsed.netloc
+                is_windows_drive = (
+                    len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha()
+                )
+                if netloc and netloc.lower() != "localhost" and not is_windows_drive:
+                    logger.warning("Blocked remote file URI in handoff image_urls.")
+                    return None
+                candidate_path = file_uri_to_path(item)
+
+            if candidate_path.startswith(("\\\\", "//")):
+                logger.warning("Blocked UNC network path in handoff image_urls.")
+                return None
+
+            if not is_supported_image_ref(
+                candidate_path,
+                allow_extensionless_existing_local_file=True,
+                extensionless_local_roots=extensionless_local_roots,
+            ):
+                return None
+
+            resolved_path, _ = await resolver._resolve_component_path(
+                run_context,
+                candidate_path,
+                component_type="image",
+                extra_allowed_roots=extra_allowed_roots,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning(
+                "Blocked or unresolved local path in handoff image_urls (%s).",
+                type(exc).__name__,
+            )
+            return None
+        return resolved_path
+
+    @classmethod
     async def _collect_handoff_image_urls(
         cls,
         run_context: ContextWrapper[AstrAgentContext],
@@ -256,47 +316,13 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 dropped_count += 1
                 continue
 
-            candidate_path = item
-            try:
-                if is_file_uri(item):
-                    parsed = urlsplit(item)
-                    netloc = parsed.netloc
-                    is_windows_drive = (
-                        len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha()
-                    )
-                    if (
-                        netloc
-                        and netloc.lower() != "localhost"
-                        and not is_windows_drive
-                    ):
-                        logger.warning("Blocked remote file URI in handoff image_urls.")
-                        dropped_count += 1
-                        continue
-                    candidate_path = file_uri_to_path(item)
-
-                if candidate_path.startswith(("\\\\", "//")):
-                    logger.warning("Blocked UNC network path in handoff image_urls.")
-                    dropped_count += 1
-                    continue
-
-                if not is_supported_image_ref(
-                    candidate_path,
-                    allow_extensionless_existing_local_file=True,
-                    extensionless_local_roots=extensionless_local_roots,
-                ):
-                    dropped_count += 1
-                    continue
-
-                resolved_path, _ = await resolver._resolve_component_path(
-                    run_context,
-                    candidate_path,
-                    component_type="image",
-                )
-            except (OSError, ValueError, RuntimeError) as exc:
-                logger.warning(
-                    "Blocked or unresolved local path in handoff image_urls (%s).",
-                    type(exc).__name__,
-                )
+            resolved_path = await cls._resolve_handoff_local_image_path(
+                run_context,
+                item,
+                resolver=resolver,
+                extensionless_local_roots=extensionless_local_roots,
+            )
+            if resolved_path is None:
                 dropped_count += 1
                 continue
             sanitized.append(resolved_path)
@@ -304,15 +330,19 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         event_candidates = normalize_and_dedupe_strings(
             await cls._collect_image_urls_from_message(run_context)
         )
+        event_allowed_roots = _handoff_event_media_roots()
         for item in event_candidates:
-            if is_supported_image_ref(
+            resolved_path = await cls._resolve_handoff_local_image_path(
+                run_context,
                 item,
-                allow_extensionless_existing_local_file=True,
+                resolver=resolver,
                 extensionless_local_roots=extensionless_local_roots,
-            ):
-                sanitized.append(item)
-            else:
+                extra_allowed_roots=event_allowed_roots,
+            )
+            if resolved_path is None:
                 dropped_count += 1
+                continue
+            sanitized.append(resolved_path)
 
         if dropped_count > 0:
             logger.debug(

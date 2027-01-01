@@ -49,9 +49,12 @@ def _is_path_within(path: Path, roots: tuple[Path, ...]) -> bool:
 def _can_send_local_file(
     context: ContextWrapper[AstrAgentContext],
     local_path: Path,
+    *,
+    extra_allowed_roots: tuple[Path, ...] = (),
 ) -> bool:
     umo = context.context.event.unified_msg_origin
-    if not _is_path_within(local_path, _file_send_allowed_roots(umo)):
+    roots = _file_send_allowed_roots(umo) + extra_allowed_roots
+    if not _is_path_within(local_path, roots):
         return False
     try:
         reject_secret_path(local_path)
@@ -173,6 +176,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
         path: str,
         *,
         component_type: str = "file",
+        extra_allowed_roots: tuple[Path, ...] = (),
     ) -> tuple[str, bool]:
         path = str(path).strip()
         if not path:
@@ -198,7 +202,11 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
             local_candidate = Path(path).expanduser().resolve(strict=False)
             if local_candidate.is_file():
                 reject_secret_path(local_candidate)
-                if _can_send_local_file(context, local_candidate):
+                if _can_send_local_file(
+                    context,
+                    local_candidate,
+                    extra_allowed_roots=extra_allowed_roots,
+                ):
                     return str(local_candidate), False
                 # This fork has no remote sandbox runtime, so every host path
                 # outside the allowed roots is denied here instead of falling
@@ -208,6 +216,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                     for root in _file_send_allowed_roots(
                         context.context.event.unified_msg_origin
                     )
+                    + extra_allowed_roots
                 )
                 raise PermissionError(
                     "Local file send is restricted for this user. "

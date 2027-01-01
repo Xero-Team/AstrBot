@@ -1602,6 +1602,76 @@ paths:
               schema:
                 type: string
 
+  /api/v1/chat/views/{view_id}:
+    get:
+      tags: [Chat]
+      summary: Get an interactive plugin view card and host session
+      operationId: getChatView
+      x-astrbot-scope: chat
+      parameters:
+        - name: view_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+
+  /api/v1/chat/views/{view_id}/actions:
+    post:
+      tags: [Chat]
+      summary: Submit an authenticated interactive view action
+      description: >-
+        Streams the resulting chat run over SSE and resolves with one
+        ui_action_result receipt.
+      operationId: runChatViewAction
+      x-astrbot-scope: chat
+      parameters:
+        - name: view_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatViewActionRequest'
+      responses:
+        '200':
+          description: Server-sent chat stream or an error envelope
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /api/v1/chat/views/{view_id}/actions/{interaction_id}:
+    get:
+      tags: [Chat]
+      summary: Read an accepted interactive view action outcome
+      operationId: getChatViewAction
+      x-astrbot-scope: chat
+      parameters:
+        - name: view_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: interaction_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Replayable view action receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatViewActionReceipt'
+
   /api/v1/chat/sessions/{session_id}/messages/{message_id}:
     patch:
       tags: [Chat]
@@ -6810,6 +6880,59 @@ components:
           default: 7
           description: 0 means the link never expires.
       additionalProperties: false
+
+    ChatViewActionRequest:
+      type: object
+      required: [action_id, interaction_id, expected_revision]
+      properties:
+        action_id:
+          type: string
+          minLength: 1
+          maxLength: 200
+        interaction_id:
+          type: string
+          minLength: 1
+          maxLength: 100
+        expected_revision:
+          type: integer
+          minimum: 1
+        data: {}
+      additionalProperties: false
+
+    ChatViewSnapshot:
+      type: object
+      required: [data, revision]
+      properties:
+        data:
+          type: object
+          additionalProperties: true
+        revision:
+          type: integer
+          minimum: 1
+      additionalProperties: false
+
+    ChatViewActionReceipt:
+      type: object
+      properties:
+        view_id:
+          type: string
+        interaction_id:
+          type: string
+        snapshot:
+          $ref: '#/components/schemas/ChatViewSnapshot'
+        error:
+          oneOf:
+            - type: object
+              properties:
+                code:
+                  type: string
+                message:
+                  type: string
+                retryable:
+                  type: boolean
+              additionalProperties: false
+            - type: 'null'
+      additionalProperties: true
 
     ChatMessagePatchRequest:
       type: object

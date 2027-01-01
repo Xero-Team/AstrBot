@@ -4,13 +4,14 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from astrbot import logger
-from astrbot.core.message.components import Image, Mention, MentionAll, Plain
+from astrbot.core.message.components import ActionRow, Image, Mention, MentionAll, Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.platform.streaming import collect_stream
 
 from .wecomai_api import WecomAIBotAPIClient
+from .wecomai_buttons import build_wecom_button_card
 from .wecomai_queue_mgr import WecomAIQueueMgr
 from .wecomai_webhook import WecomAIBotWebhookClient
 
@@ -33,6 +34,9 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
         webhook_client: WecomAIBotWebhookClient | None = None,
         only_use_webhook_url_to_send: bool = False,
         long_connection_sender: (Callable[[str, dict], Awaitable[bool]] | None) = None,
+        long_connection_update_sender: (
+            Callable[[str, dict], Awaitable[bool]] | None
+        ) = None,
     ) -> None:
         """初始化消息事件
 
@@ -42,6 +46,11 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
             platform_meta: 平台元数据
             session_id: 会话 ID
             api_client: API 客户端
+            queue_mgr: Queue manager used by HTTP streaming replies.
+            webhook_client: Optional proactive-message webhook client.
+            only_use_webhook_url_to_send: Whether all output uses the webhook client.
+            long_connection_sender: Sender for normal long-connection replies.
+            long_connection_update_sender: Sender for template-card replacements.
 
         """
         super().__init__(message_str, message_obj, platform_meta, session_id)
@@ -50,6 +59,7 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
         self.webhook_client = webhook_client
         self.only_use_webhook_url_to_send = only_use_webhook_url_to_send
         self.long_connection_sender = long_connection_sender
+        self.long_connection_update_sender = long_connection_update_sender
 
     async def _mark_stream_complete(self, stream_id: str) -> None:
         back_queue = self.queue_mgr.get_or_create_back_queue(stream_id)
@@ -83,6 +93,22 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
             return ""
 
         data = ""
+        action_rows = [
+            component
+            for component in message_chain.chain
+            if isinstance(component, ActionRow)
+        ]
+        template_card = build_wecom_button_card(action_rows)
+        if template_card:
+            await back_queue.put(
+                {
+                    "type": "template_card",
+                    "template_card": template_card,
+                    "streaming": streaming,
+                    "session_id": stream_id,
+                },
+            )
+
         for comp in message_chain.chain:
             if isinstance(comp, MentionAll):
                 data = "@all "
@@ -131,6 +157,8 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                         logger.warning("图片数据为空，跳过")
                 except Exception as e:
                     logger.error("处理图片消息失败: %s", e)
+            elif isinstance(comp, ActionRow):
+                continue
             else:
                 if not suppress_unsupported_log:
                     logger.warning(
@@ -176,6 +204,51 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
             "connection_mode"
         )
         req_id = pending_response.get("callback_params", {}).get("req_id")
+        callback_params = pending_response.get("callback_params", {})
+
+        if callback_params.get("button_interaction") == "true" and message is not None:
+            action_rows = [
+                component
+                for component in message.chain
+                if isinstance(component, ActionRow)
+            ]
+            task_id = callback_params.get("task_id")
+            template_card = build_wecom_button_card(action_rows, task_id=task_id)
+            if template_card is None:
+                content = self._extract_plain_text_from_chain(message) or "Done"
+                template_card = {
+                    "card_type": "text_notice",
+                    "main_title": {"title": content[:26]},
+                    "card_action": {"type": 0},
+                    "task_id": task_id,
+                }
+                if len(content) > 26:
+                    template_card["sub_title_text"] = content[26:138]
+
+            update_body = {
+                "response_type": "update_template_card",
+                "template_card": template_card,
+            }
+            if (
+                connection_mode == "long_connection"
+                and self.long_connection_update_sender
+                and isinstance(req_id, str)
+                and req_id
+            ):
+                accepted = await self.long_connection_update_sender(req_id, update_body)
+                if accepted:
+                    self.queue_mgr.remove_queues(stream_id)
+            else:
+                back_queue = self.queue_mgr.get_or_create_back_queue(stream_id)
+                await back_queue.put(
+                    {
+                        "type": "template_card_update",
+                        "body": update_body,
+                        "session_id": stream_id,
+                    },
+                )
+            await super().send(MessageChain([]))
+            return
 
         if message is None:
             # ``requires_empty_completion`` asks the scheduler to terminate a
@@ -238,17 +311,32 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                 )
 
             content = self._extract_plain_text_from_chain(message)
-            await self.long_connection_sender(
-                req_id,
-                {
+            action_rows = [
+                component
+                for component in message.chain
+                if isinstance(component, ActionRow)
+            ]
+            template_card = build_wecom_button_card(action_rows)
+            if template_card:
+                body = {
+                    "msgtype": "stream_with_template_card",
+                    "stream": {
+                        "id": stream_id,
+                        "finish": True,
+                        "content": content,
+                    },
+                    "template_card": template_card,
+                }
+            else:
+                body = {
                     "msgtype": "stream",
                     "stream": {
                         "id": stream_id,
                         "finish": True,
                         "content": content,
                     },
-                },
-            )
+                }
+            await self.long_connection_sender(req_id, body)
             return await super().send(message)
 
         if self.only_use_webhook_url_to_send and self.webhook_client and message:
@@ -290,6 +378,16 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
         back_queue = self.queue_mgr.get_or_create_back_queue(stream_id)
 
         if (
+            pending_response.get("callback_params", {}).get("button_interaction")
+            == "true"
+        ):
+            merged_chain = MessageChain([])
+            async for chain in generator:
+                merged_chain.chain.extend(chain.chain)
+            await self.send(merged_chain)
+            return
+
+        if (
             connection_mode == "long_connection"
             and self.long_connection_sender
             and isinstance(req_id, str)
@@ -314,6 +412,7 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
 
             increment_plain = ""
             last_stream_update_time = 0.0
+            action_rows: list[ActionRow] = []
             async for chain in generator:
                 if self.webhook_client:
                     await self.webhook_client.send_message_chain(
@@ -322,6 +421,11 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                     )
 
                 chain.squash_plain()
+                action_rows.extend(
+                    component
+                    for component in chain.chain
+                    if isinstance(component, ActionRow)
+                )
                 # 流式输出不 strip，保留换行等格式字符
                 chunk_text = self._extract_plain_text_from_chain(
                     chain, strip_result=False
@@ -343,17 +447,27 @@ class WecomAIBotMessageEvent(AstrMessageEvent):
                     )
                     last_stream_update_time = now
 
-            await self.long_connection_sender(
-                req_id,
-                {
+            template_card = build_wecom_button_card(action_rows)
+            if template_card:
+                body = {
+                    "msgtype": "stream_with_template_card",
+                    "stream": {
+                        "id": stream_id,
+                        "finish": True,
+                        "content": increment_plain,
+                    },
+                    "template_card": template_card,
+                }
+            else:
+                body = {
                     "msgtype": "stream",
                     "stream": {
                         "id": stream_id,
                         "finish": True,
                         "content": increment_plain,
                     },
-                },
-            )
+                }
+            await self.long_connection_sender(req_id, body)
             return await self._record_streaming_send(self._success_send_result())
 
         if self.only_use_webhook_url_to_send and self.webhook_client:

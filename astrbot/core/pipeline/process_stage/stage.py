@@ -1,7 +1,15 @@
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
 
 from astrbot.core.agent.llm_types import ProviderRequest
+from astrbot.core.message.components import Json, UIInteraction
+from astrbot.core.message.interactive_ui import (
+    ViewResult,
+    resolve_view_spec,
+    view_store,
+)
+from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.star.star_handler import StarHandlerMetadata
 from astrbot.core.utils.active_event_registry import ActiveEventControl
@@ -83,6 +91,16 @@ class ProcessStage(Stage):
         event: AstrMessageEvent,
     ) -> AsyncGenerator[None]:
         """处理事件"""
+        # View actions arrive authenticated by the Dashboard host and are
+        # dispatched only to the owning plugin's action handlers.
+        get_ui_interaction = getattr(event, "get_ui_interaction", None)
+        if callable(get_ui_interaction) and isinstance(
+            get_ui_interaction(),
+            UIInteraction,
+        ):
+            async for _ in self._process_ui_interaction(event):
+                yield
+            return
         # Dispatch after access/safety checks and preprocessing, before plugins.
         execution_context = getattr(self.ctx, "execution_context", None)
         registry = getattr(execution_context, "session_waiter_registry", None)
@@ -131,6 +149,84 @@ class ProcessStage(Stage):
                 event.get_result() and not event.is_stopped()
             ) or not event.get_result():
                 async for _ in self._dispatch_agent(event):
+                    yield
+
+    async def _ui_action_results(
+        self,
+        event: AstrMessageEvent,
+    ) -> AsyncIterator[ViewResult | ProviderRequest | None]:
+        """Run the owning plugin's action handlers for one view interaction."""
+        async with aclosing(self.star_request_sub_stage.process(event)) as results:
+            while True:
+                try:
+                    yield await asyncio.wait_for(
+                        anext(results),
+                        timeout=max(
+                            0, self._ui_deadline - asyncio.get_running_loop().time()
+                        ),
+                    )
+                except StopAsyncIteration:
+                    break
+
+    async def _process_ui_interaction(
+        self,
+        event: AstrMessageEvent,
+    ) -> AsyncGenerator[None]:
+        """Handle one authenticated interactive-view action.
+
+        Args:
+            event: Event carrying the UI interaction component.
+        """
+        interaction = event.get_ui_interaction()
+        if not isinstance(interaction, UIInteraction):
+            return
+        update: dict | None = None
+        request: ProviderRequest | None = None
+        self._ui_deadline = asyncio.get_running_loop().time() + 120
+        try:
+            resolve_view_spec(
+                event.get_extra("ui_plugin_module"),
+                interaction.view.name,
+                interaction.view.version,
+                plugins=self.ctx.plugins,
+            )
+            if not event.get_extra("activated_handlers"):
+                raise ValueError("No UI action handler was activated.")
+            async for result in self._ui_action_results(event):
+                if isinstance(result, ViewResult):
+                    if update is not None:
+                        raise ValueError(
+                            "Only one view update is permitted per action."
+                        )
+                    update = result.data
+                elif isinstance(result, ProviderRequest):
+                    if request is not None or result.conversation is not None:
+                        raise ValueError(
+                            "Only one request in the current conversation is permitted."
+                        )
+                    request = result
+                else:
+                    yield
+            error = event.get_extra("ui_action_error")
+        except Exception:
+            error = {
+                "code": "ACTION_FAILED",
+                "message": "The plugin action failed or timed out.",
+            }
+        receipt = await asyncio.to_thread(
+            view_store.finish,
+            interaction.view.id,
+            interaction.interaction_id,
+            update,
+            error,
+        )
+        await event.send(MessageChain(chain=[Json(receipt)], type="ui_action_result"))
+        event.set_extra("ui_action_acknowledged", True)
+        if request is not None and not error:
+            await asyncio.to_thread(view_store.get, interaction.view.id)
+            event.set_extra("provider_request", request)
+            async with aclosing(self.agent_sub_stage.process(event)) as responses:
+                async for _ in responses:
                     yield
 
     def _dispatch_agent(self, event: AstrMessageEvent) -> AsyncGenerator[None]:

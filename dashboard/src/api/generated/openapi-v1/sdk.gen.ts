@@ -194,6 +194,10 @@ import type {
   GetChatSessionResponses,
   GetChatThreadData,
   GetChatThreadResponses,
+  GetChatViewActionData,
+  GetChatViewActionResponses,
+  GetChatViewData,
+  GetChatViewResponses,
   GetCodingCliGlobalConfigData,
   GetCodingCliGlobalConfigResponses,
   GetConfigProfileData,
@@ -524,6 +528,9 @@ import type {
   RevokeChatShareResponses,
   RevokeMcpOAuthData,
   RevokeMcpOAuthResponses,
+  RunChatViewActionData,
+  RunChatViewActionResponse,
+  RunChatViewActionResponses,
   RunCronJobData,
   RunCronJobResponses,
   SearchDataFilesData,
@@ -2689,6 +2696,63 @@ export const resumeChatRun = <ThrowOnError extends boolean = false>(
     responseType: 'text',
     security: [{ name: 'X-API-Key', type: 'apiKey' }],
     url: '/api/v1/chat/runs/{run_id}/stream',
+    ...options,
+  });
+
+/**
+ * Get an interactive plugin view card and host session
+ */
+export const getChatView = <ThrowOnError extends boolean = false>(
+  options: Options<GetChatViewData, ThrowOnError>,
+): RequestResult<GetChatViewResponses, unknown, ThrowOnError> =>
+  (options.client ?? client).get<GetChatViewResponses, unknown, ThrowOnError>({
+    responseType: 'json',
+    security: [{ name: 'X-API-Key', type: 'apiKey' }],
+    url: '/api/v1/chat/views/{view_id}',
+    ...options,
+  });
+
+/**
+ * Submit an authenticated interactive view action
+ *
+ * Streams the resulting chat run over SSE and resolves with one ui_action_result receipt.
+ */
+export const runChatViewAction = <ThrowOnError extends boolean = false>(
+  options: Options<
+    RunChatViewActionData,
+    ThrowOnError,
+    RunChatViewActionResponse
+  >,
+): Promise<ServerSentEventsResult<RunChatViewActionResponses>> =>
+  (options.client ?? client).sse.post<
+    RunChatViewActionResponses,
+    unknown,
+    ThrowOnError
+  >({
+    responseType: 'text',
+    security: [{ name: 'X-API-Key', type: 'apiKey' }],
+    url: '/api/v1/chat/views/{view_id}/actions',
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...options.headers,
+    },
+  });
+
+/**
+ * Read an accepted interactive view action outcome
+ */
+export const getChatViewAction = <ThrowOnError extends boolean = false>(
+  options: Options<GetChatViewActionData, ThrowOnError>,
+): RequestResult<GetChatViewActionResponses, unknown, ThrowOnError> =>
+  (options.client ?? client).get<
+    GetChatViewActionResponses,
+    unknown,
+    ThrowOnError
+  >({
+    responseType: 'json',
+    security: [{ name: 'X-API-Key', type: 'apiKey' }],
+    url: '/api/v1/chat/views/{view_id}/actions/{interaction_id}',
     ...options,
   });
 

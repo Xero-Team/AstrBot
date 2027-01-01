@@ -10,6 +10,8 @@ from astrbot.core.config import AstrBotConfig
 from .base import StarDeclaration
 
 if TYPE_CHECKING:
+    from astrbot.core.message.interactive_ui import ViewSpec
+
     from .base import Star
     from .dashboard_extension_types import DashboardExtensionManifest
 
@@ -88,6 +90,9 @@ class StarMetadata:
 
     dashboard_root: Path | None = None
     """Validated real plugin root used by Dashboard resources."""
+
+    views: list[ViewSpec] = field(default_factory=list)
+    """Validated interactive message view declarations from metadata.yaml."""
 
     authorization_actions: frozenset[str] = field(default_factory=frozenset)
     """Explicit plugin action names declared in metadata.yaml."""

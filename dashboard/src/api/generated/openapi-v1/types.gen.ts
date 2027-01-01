@@ -490,6 +490,32 @@ export type ChatShareCreateRequest = {
   expires_in_days?: 0 | 1 | 7 | 30 | 90;
 };
 
+export type ChatViewActionRequest = {
+  action_id: string;
+  interaction_id: string;
+  expected_revision: number;
+  data?: unknown;
+};
+
+export type ChatViewSnapshot = {
+  data: {
+    [key: string]: unknown;
+  };
+  revision: number;
+};
+
+export type ChatViewActionReceipt = {
+  view_id?: string;
+  interaction_id?: string;
+  snapshot?: ChatViewSnapshot;
+  error?: {
+    code?: string;
+    message?: string;
+    retryable?: boolean;
+  } | null;
+  [key: string]: unknown;
+};
+
 export type ChatMessagePatchRequest = {
   content: {
     [key: string]: unknown;
@@ -3329,6 +3355,64 @@ export type ResumeChatRunResponses = {
 
 export type ResumeChatRunResponse =
   ResumeChatRunResponses[keyof ResumeChatRunResponses];
+
+export type GetChatViewData = {
+  body?: never;
+  path: {
+    view_id: string;
+  };
+  query?: never;
+  url: '/api/v1/chat/views/{view_id}';
+};
+
+export type GetChatViewResponses = {
+  /**
+   * Standard AstrBot success response
+   */
+  200: SuccessEnvelope;
+};
+
+export type GetChatViewResponse =
+  GetChatViewResponses[keyof GetChatViewResponses];
+
+export type RunChatViewActionData = {
+  body: ChatViewActionRequest;
+  path: {
+    view_id: string;
+  };
+  query?: never;
+  url: '/api/v1/chat/views/{view_id}/actions';
+};
+
+export type RunChatViewActionResponses = {
+  /**
+   * Server-sent chat stream or an error envelope
+   */
+  200: string;
+};
+
+export type RunChatViewActionResponse =
+  RunChatViewActionResponses[keyof RunChatViewActionResponses];
+
+export type GetChatViewActionData = {
+  body?: never;
+  path: {
+    view_id: string;
+    interaction_id: string;
+  };
+  query?: never;
+  url: '/api/v1/chat/views/{view_id}/actions/{interaction_id}';
+};
+
+export type GetChatViewActionResponses = {
+  /**
+   * Replayable view action receipt
+   */
+  200: ChatViewActionReceipt;
+};
+
+export type GetChatViewActionResponse =
+  GetChatViewActionResponses[keyof GetChatViewActionResponses];
 
 export type UpdateChatMessageData = {
   body: ChatMessagePatchRequest;

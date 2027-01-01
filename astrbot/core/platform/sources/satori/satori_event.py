@@ -3,6 +3,8 @@ from typing import TYPE_CHECKING
 
 from astrbot import logger
 from astrbot.core.message.components import (
+    ActionRow,
+    Button,
     File,
     Forward,
     Image,
@@ -19,6 +21,7 @@ from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import AstrBotMessage, Group, MessageMember, PlatformMetadata
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import group_member_lookup_over_cap
+from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import (
@@ -478,12 +481,56 @@ class SatoriPlatformEvent(AstrMessageEvent):
             elif isinstance(component, Forward):
                 return f'<message id="{_satori_attr(component.id)}" forward/>'
 
+            elif isinstance(component, ActionRow | Button):
+                return SatoriPlatformEvent._render_button_component(component)
+
             # 对于其他未处理的组件类型，返回空字符串
             return ""
 
         except Exception as e:
             logger.error(f"转换消息组件失败: {e}")
             return ""
+
+    @staticmethod
+    def _render_button_component(component: ActionRow | Button) -> str:
+        """Render a portable button row as Satori button elements."""
+        buttons = component.buttons if isinstance(component, ActionRow) else [component]
+        if not buttons:
+            fallback_text = (
+                component.fallback_text if isinstance(component, ActionRow) else ""
+            )
+            return escape_html(fallback_text or "")
+
+        theme_map = {
+            Button.Style.DEFAULT: "secondary",
+            Button.Style.PRIMARY: "primary",
+            Button.Style.SUCCESS: "success",
+            Button.Style.DANGER: "danger",
+        }
+        button_elements = []
+        for button in buttons:
+            label = escape_html(button.label)
+            theme = theme_map[button.style]
+            if isinstance(button.action, Button.CallbackAction):
+                callback_id = _satori_attr(
+                    encode_button_callback(
+                        button.id,
+                        button.action.data,
+                        expires_at=component.action_expires_at
+                        if isinstance(component, ActionRow)
+                        else None,
+                    )
+                )
+                button_elements.append(
+                    f'<button id="{callback_id}" type="action" '
+                    f'theme="{theme}">{label}</button>'
+                )
+            elif isinstance(button.action, Button.UrlAction):
+                href = _satori_attr(button.action.url)
+                button_elements.append(
+                    f'<button type="link" href="{href}" theme="{theme}">{label}</button>'
+                )
+        return "".join(button_elements)
 
     async def _convert_node_to_satori(self, node: Node) -> str:
         """将单个转发节点转换为 Satori 格式"""
@@ -584,6 +631,9 @@ class SatoriPlatformEvent(AstrMessageEvent):
 
             elif isinstance(component, Forward):
                 return f'<message id="{_satori_attr(component.id)}" forward/>'
+
+            elif isinstance(component, ActionRow | Button):
+                return cls._render_button_component(component)
 
             # 对于其他未处理的组件类型，返回空字符串
             return ""

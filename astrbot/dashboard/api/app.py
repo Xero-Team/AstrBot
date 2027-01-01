@@ -29,6 +29,9 @@ from astrbot.dashboard.services.auth_service import (
 from astrbot.dashboard.services.backup_service import BackupService
 from astrbot.dashboard.services.btw_service import BtwService
 from astrbot.dashboard.services.chat_service import ChatService
+from astrbot.dashboard.services.chat_view_session_service import (
+    ChatViewSessionService,
+)
 from astrbot.dashboard.services.chatui_project_service import ChatUIProjectService
 from astrbot.dashboard.services.command_service import CommandService
 from astrbot.dashboard.services.config_service import (
@@ -72,6 +75,7 @@ from astrbot.dashboard.services.t2i_service import T2iService
 from astrbot.dashboard.services.tools_service import ToolsService
 from astrbot.dashboard.services.webchat_service import WebChatService
 
+from .chat_view_assets import router as chat_view_assets_router
 from .error_handling import internal_error_response
 from .health import router as health_router
 from .observability import router as observability_router
@@ -323,6 +327,7 @@ def _register_shutdown_handler(
     app: FastAPI,
     plugin_page_sessions: PluginPageSessionService,
     plugin_file_tickets: PluginFileTicketService,
+    chat_view_sessions: ChatViewSessionService,
 ) -> None:
     """Shut down Dashboard-owned services when the ASGI app stops."""
 
@@ -331,6 +336,7 @@ def _register_shutdown_handler(
         await app.state.services.backups.shutdown()
         await plugin_page_sessions.shutdown()
         await plugin_file_tickets.shutdown()
+        await chat_view_sessions.shutdown()
 
     app.router.add_event_handler("shutdown", shutdown_plugin_dashboard_services)
 
@@ -368,6 +374,7 @@ def create_dashboard_asgi_app(
     extension_registry = runtime.plugin_manager.extensions.registry
     plugin_page_sessions = PluginPageSessionService(extension_registry, jwt_secret)
     plugin_file_tickets = PluginFileTicketService(extension_registry, jwt_secret)
+    chat_view_sessions = ChatViewSessionService(runtime.catalogs.plugins, jwt_secret)
     plugin_dashboard = PluginDashboardService(
         extension_registry,
         plugin_page_sessions,
@@ -436,6 +443,8 @@ def create_dashboard_asgi_app(
             provider_manager=runtime.provider_manager,
             authorization=getattr(runtime.services, "authorization", None),
             active_event_control=runtime.execution_context.active_event_registry,
+            config_manager=runtime.astrbot_config_mgr,
+            plugins=runtime.catalogs.plugins,
         ),
         chat_projects=ChatUIProjectService(db),
         commands=CommandService(
@@ -493,6 +502,7 @@ def create_dashboard_asgi_app(
         plugin_dashboard=plugin_dashboard,
         plugin_page_sessions=plugin_page_sessions,
         plugin_file_tickets=plugin_file_tickets,
+        chat_view_sessions=chat_view_sessions,
         plugins=PluginService(
             runtime.plugin_manager.lifecycle,
             runtime.plugin_manager.loader,
@@ -577,9 +587,15 @@ def create_dashboard_asgi_app(
     app.include_router(observability_router)
     app.include_router(build_api_router())
     app.include_router(plugin_page_assets_router)
+    app.include_router(chat_view_assets_router)
     app.include_router(plugin_files_router)
     app.include_router(static_files_router)
 
     _install_openapi(app)
-    _register_shutdown_handler(app, plugin_page_sessions, plugin_file_tickets)
+    _register_shutdown_handler(
+        app,
+        plugin_page_sessions,
+        plugin_file_tickets,
+        chat_view_sessions,
+    )
     return app

@@ -27,6 +27,7 @@ class PlatformAdapterDescriptor:
     support_streaming_message: bool
     i18n_resources: object | None
     config_metadata: object | None
+    support_ui_interaction: bool = False
     provisioner: PlatformProvisioner | None = None
 
     @classmethod
@@ -41,6 +42,7 @@ class PlatformAdapterDescriptor:
         support_streaming_message: bool,
         i18n_resources: dict[str, dict] | None,
         config_metadata: dict | None,
+        support_ui_interaction: bool = False,
         provisioner: PlatformProvisioner | None = None,
     ) -> PlatformAdapterDescriptor:
         """Create a descriptor with immutable declaration data."""
@@ -66,6 +68,7 @@ class PlatformAdapterDescriptor:
                 if config_metadata is not None
                 else None
             ),
+            support_ui_interaction=support_ui_interaction,
             provisioner=provisioner,
         )
 
@@ -110,6 +113,7 @@ class PlatformAdapterRegistration:
             adapter_display_name=self.descriptor.adapter_display_name,
             logo_path=self.descriptor.logo_path,
             support_streaming_message=self.descriptor.support_streaming_message,
+            support_ui_interaction=self.descriptor.support_ui_interaction,
             module_path=self.module_path,
             i18n_resources=self.descriptor.i18n(),
             config_metadata=self.descriptor.schema(),

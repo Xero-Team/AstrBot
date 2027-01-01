@@ -25,14 +25,25 @@ import asyncio
 import base64
 import json
 import os
+import threading
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import unquote, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+)
 
 from astrbot import logger
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
@@ -47,6 +58,11 @@ class ComponentType(StrEnum):
     Record = "Record"  # audio
     Video = "Video"  # video
     File = "File"  # file attachment
+    ActionRow = "ActionRow"  # a row of interactive controls
+    Button = "Button"  # an interactive button
+    ButtonInteraction = "ButtonInteraction"  # an inbound button click
+    InteractiveView = "InteractiveView"  # an outbound interactive view reference
+    UIInteraction = "UIInteraction"  # an inbound interactive view action
 
     # IM-specific Segment Types
     Face = "Face"  # Emoji segment for Tencent QQ platform
@@ -177,6 +193,212 @@ class Plain(BaseMessageComponent):
 
     async def to_dict(self) -> dict:
         return {"type": "text", "data": {"text": self.text}}
+
+
+type JSONValue = (
+    StrictStr | StrictInt | StrictFloat | StrictBool | None | list[Any] | dict[str, Any]
+)
+
+
+class Button(BaseMessageComponent):
+    """A portable interactive button."""
+
+    class Style(StrEnum):
+        """Portable visual intent for a button."""
+
+        DEFAULT = "default"
+        PRIMARY = "primary"
+        SUCCESS = "success"
+        DANGER = "danger"
+
+    class CallbackAction(BaseModel):
+        """Run bot-side logic when a button is clicked."""
+
+        type: Literal["callback"] = "callback"
+        data: JSONValue | None = None
+
+        def __init__(self, **values) -> None:
+            """Validate callback context when the component is constructed.
+
+            Args:
+                **values: Pydantic field values for the callback action.
+
+            Raises:
+                ValueError: If data is not valid JSON.
+            """
+            super().__init__(**values)
+            try:
+                json.dumps(self.data, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Button callback data must be JSON-compatible."
+                ) from exc
+
+    class UrlAction(BaseModel):
+        """Open a URL when a button is clicked."""
+
+        type: Literal["url"] = "url"
+        url: str = Field(min_length=1)
+
+    type: ComponentType = ComponentType.Button
+    id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    action: CallbackAction | UrlAction = Field(discriminator="type")
+    style: Style = Style.DEFAULT
+
+    def toDict(self) -> dict:
+        """Serialize the button using the public message component format."""
+        action: dict[str, Any] = {"type": self.action.type}
+        if isinstance(self.action, Button.CallbackAction):
+            if self.action.data is not None:
+                action["data"] = self.action.data
+        else:
+            action["url"] = self.action.url
+        return {
+            "type": "button",
+            "data": {
+                "id": self.id,
+                "label": self.label,
+                "action": action,
+                "style": self.style.value,
+            },
+        }
+
+    async def to_dict(self) -> dict:
+        return self.toDict()
+
+
+_action_row_deadline_lock = threading.Lock()
+
+
+class ActionRow(BaseMessageComponent):
+    """A group of buttons that should be displayed on one row when possible."""
+
+    type: ComponentType = ComponentType.ActionRow
+    buttons: list[Button]
+    fallback_text: str | None = None
+    action_timeout: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    _action_expires_at: float | None = PrivateAttr(default=None)
+
+    @property
+    def action_expires_at(self) -> float | None:
+        """Get the shared callback deadline, starting on first rendering.
+
+        Returns:
+            Unix timestamp for this row's callback expiry, or None if unlimited.
+        """
+        timeout = self.action_timeout
+        if timeout is not None and self._action_expires_at is None:
+            with _action_row_deadline_lock:
+                if self._action_expires_at is None:
+                    self._action_expires_at = time.time() + timeout
+        return self._action_expires_at
+
+    def toDict(self) -> dict[str, Any]:
+        """Serialize the row using the public message component format."""
+        data: dict[str, Any] = {
+            "buttons": [button.toDict()["data"] for button in self.buttons],
+        }
+        if self.fallback_text is not None:
+            data["fallback_text"] = self.fallback_text
+        if self.action_timeout is not None:
+            data["action_timeout"] = self.action_timeout
+        return {"type": "actionrow", "data": data}
+
+    async def to_dict(self) -> dict:
+        return self.toDict()
+
+
+class ButtonInteraction(BaseMessageComponent):
+    """Normalized inbound event produced by a callback button click."""
+
+    type: ComponentType = ComponentType.ButtonInteraction
+    action_id: str
+    data: JSONValue | None = None
+    interaction_id: str
+    source_message_id: str | None = None
+    # Retain the opaque token for expiry validation before plugin dispatch.
+    callback_data: str | None = None
+
+    def toDict(self) -> dict:
+        return {
+            "type": "button_interaction",
+            "data": {
+                "action_id": self.action_id,
+                "data": self.data,
+                "interaction_id": self.interaction_id,
+                "source_message_id": self.source_message_id,
+            },
+        }
+
+    async def to_dict(self) -> dict:
+        return self.toDict()
+
+
+class InteractiveView(BaseMessageComponent):
+    """An outbound reference to a persisted interactive view."""
+
+    type: ComponentType = ComponentType.InteractiveView
+    view_id: str
+    module: str
+    name: str
+    version: int
+    fallback_text: str
+    title: str = ""
+
+    def toDict(self) -> dict:
+        return {
+            "type": "interactive_view",
+            "data": {
+                "view_id": self.view_id,
+                "module": self.module,
+                "name": self.name,
+                "version": self.version,
+                "fallback_text": self.fallback_text,
+                "title": self.title,
+            },
+        }
+
+    async def to_dict(self) -> dict:
+        return self.toDict()
+
+
+class ViewContext(BaseModel):
+    """Persisted snapshot of the card that initiated an interaction."""
+
+    id: str
+    name: str
+    version: int
+    revision: int
+    data: dict[str, Any]
+
+
+class UIInteraction(BaseMessageComponent):
+    """Authenticated user input from a plugin-owned interactive view."""
+
+    type: ComponentType = ComponentType.UIInteraction
+    action_id: str
+    interaction_id: str
+    data: JSONValue | None = None
+    source: Literal["view"] = "view"
+    source_message_id: str | None = None
+    view: ViewContext
+
+    def toDict(self) -> dict:
+        return {
+            "type": "ui_interaction",
+            "data": {
+                "action_id": self.action_id,
+                "interaction_id": self.interaction_id,
+                "data": self.data,
+                "source": self.source,
+                "source_message_id": self.source_message_id,
+                "view": self.view.model_dump(),
+            },
+        }
+
+    async def to_dict(self) -> dict:
+        return self.toDict()
 
 
 class Face(BaseMessageComponent):
@@ -1188,6 +1410,11 @@ ComponentTypes = {
     "record": Record,
     "video": Video,
     "file": File,
+    "actionrow": ActionRow,
+    "button": Button,
+    "buttoninteraction": ButtonInteraction,
+    "interactiveview": InteractiveView,
+    "uiinteraction": UIInteraction,
     # IM-specific Message Segments
     "face": Face,
     "mface": MFace,

@@ -14,10 +14,12 @@ from astrbot import logger
 from astrbot.core.agent.mcp_client import MCPInteractionCoordinator, MCPInteractionKey
 from astrbot.core.auth.models import WEBCHAT_INSTANCE_TOOL_ACTIONS
 from astrbot.core.db.sqlite import SQLiteDatabase
+from astrbot.core.message.interactive_ui import view_store
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 from astrbot.core.utils.datetime_utils import to_utc_isoformat
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.webchat.message_parts import (
+    bind_view_message_parts,
     build_webchat_message_parts,
     create_attachment_part_from_existing_file,
     strip_message_parts_path_fields,
@@ -923,6 +925,16 @@ class WebChatService:
         )
         message_accumulator.record = record
         if record:
+            if record.id is not None:
+                await asyncio.to_thread(
+                    bind_view_message_parts,
+                    parts,
+                    view_store=view_store,
+                    message_id=str(record.id),
+                    platform_id="webchat",
+                    session_id=session_id,
+                    history_platform_id="webchat",
+                )
             await self.send_chat_payload(
                 session,
                 {
@@ -1059,6 +1071,10 @@ class WebChatService:
                 request_metadata,
                 send_json,
             )
+        elif result_type == "actionrow" and isinstance(result_text, dict):
+            message_accumulator.add_part({"type": "actionrow", **result_text})
+        elif result_type == "view" and isinstance(result_text, dict):
+            message_accumulator.add_part({"type": "view", **result_text})
         elif result_type == "follow_up_captured" and isinstance(result_text, dict):
             target_turn_id = result_text.pop("_target_turn_id", None)
             if target_turn_id and saved_user_created_at is not None:

@@ -519,6 +519,7 @@ async def test_discord_handle_msg_does_not_stamp_when_bot_role_is_mentioned(
             interaction_followup_webhook=None,
             _extras={},
             set_extra=MagicMock(),
+            is_button_interaction=lambda: False,
         )
 
     adapter.create_event = fake_create_event
@@ -559,6 +560,7 @@ async def test_discord_handle_msg_does_not_stamp_when_user_is_mentioned(monkeypa
             interaction_followup_webhook=None,
             _extras={},
             set_extra=MagicMock(),
+            is_button_interaction=lambda: False,
         )
 
     adapter.create_event = fake_create_event
@@ -614,6 +616,7 @@ async def test_discord_handle_msg_ignores_non_message_raw_payload(monkeypatch):
         return SimpleNamespace(
             interaction_followup_webhook=None,
             is_wake=False,
+            is_button_interaction=lambda: False,
         )
 
     adapter.create_event = fake_create_event
@@ -642,6 +645,7 @@ async def test_discord_handle_msg_slash_command_wakes_without_mention_checks():
             interaction_followup_webhook=object(),
             _extras={},
             set_extra=MagicMock(),
+            is_button_interaction=lambda: False,
         )
 
     adapter.create_event = fake_create_event

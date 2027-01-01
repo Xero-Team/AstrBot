@@ -24,6 +24,10 @@ from astrbot.core.db.po.conversations import (
     ConversationV2,
 )
 from astrbot.core.db.po.cron import CronJob
+from astrbot.core.db.po.interactive_views import (
+    InteractiveViewActionRecord,
+    InteractiveViewRecord,
+)
 from astrbot.core.db.po.knowledge_base import KnowledgeBaseTask
 from astrbot.core.db.po.memory import (
     MemoryEpisode,
@@ -63,6 +67,8 @@ __all__ = [
     "DashboardAccount",
     "DashboardExternalIdentity",
     "DashboardTrustedDevice",
+    "InteractiveViewActionRecord",
+    "InteractiveViewRecord",
     "KnowledgeBaseTask",
     "MemoryEpisode",
     "MemoryFact",

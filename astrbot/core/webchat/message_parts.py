@@ -6,13 +6,17 @@ import shutil
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from astrbot.core.db.po import Attachment
 from astrbot.core.message.components import (
+    ActionRow,
     BaseMessageComponent,
+    Button,
+    ButtonInteraction,
     File,
     Image,
+    InteractiveView,
     Json,
     Plain,
     Record,
@@ -20,6 +24,13 @@ from astrbot.core.message.components import (
     Video,
 )
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.button_interaction import (
+    decode_button_callback,
+    encode_button_callback,
+)
+
+if TYPE_CHECKING:
+    from astrbot.core.message.interactive_ui import ViewStore
 
 MessagePart = dict[str, Any]
 
@@ -58,6 +69,96 @@ def _safe_display_filename(filename: str | None) -> str:
     return "" if basename in {"", ".", ".."} else basename
 
 
+def serialize_action_row_for_webchat(row: ActionRow) -> dict[str, Any]:
+    """Serialize an action row with opaque callback tokens for WebChat.
+
+    Args:
+        row: Action row component to serialize.
+
+    Returns:
+        The public component ``data`` payload with callback data replaced by
+        opaque tokens the transport can round-trip.
+    """
+    row_data = cast(dict[str, Any], row.toDict()["data"])
+    buttons = cast(list[dict[str, Any]], row_data["buttons"])
+    for button, serialized_button in zip(
+        row.buttons,
+        buttons,
+        strict=True,
+    ):
+        if isinstance(button.action, Button.CallbackAction):
+            serialized_button["action"]["callback_data"] = encode_button_callback(
+                button.id,
+                button.action.data,
+                expires_at=row.action_expires_at,
+            )
+            serialized_button["action"].pop("data", None)
+    return row_data
+
+
+def serialize_view_for_webchat(view: InteractiveView) -> dict[str, Any]:
+    """Resolve an interactive view reference into a WebChat message part.
+
+    Args:
+        view: Outbound view reference produced by the message pipeline.
+
+    Returns:
+        A ``view`` part with its current display metadata, or a ``plain`` part
+        carrying the fallback text when the view can no longer be resolved.
+    """
+    from astrbot.core.message.interactive_ui import (
+        ViewError,
+        resolve_view_spec,
+        view_store,
+    )
+
+    fallback = {"type": "plain", "text": view.fallback_text}
+    try:
+        record = view_store.get(view.view_id)
+        _, spec = resolve_view_spec(record["module"], record["name"], record["version"])
+    except ViewError, KeyError, OSError:
+        return fallback
+    return {
+        "type": "view",
+        "id": view.view_id,
+        "name": spec.name,
+        "title": view.title or spec.title,
+        "description": spec.description,
+        "text": view.fallback_text,
+    }
+
+
+def bind_view_message_parts(
+    message_parts: Sequence[MessagePart],
+    *,
+    view_store: ViewStore,
+    message_id: str,
+    platform_id: str,
+    session_id: str,
+    history_platform_id: str,
+) -> None:
+    """Bind freshly saved view parts to their persisted message record.
+
+    Args:
+        message_parts: Parts persisted in one message history record.
+        view_store: Runtime view store owning the snapshots.
+        message_id: Persisted message identifier.
+        platform_id: Adapter instance that saved the message.
+        session_id: Session that owns the message.
+        history_platform_id: History namespace that contains the message.
+    """
+    for part in message_parts:
+        if part.get("type") != "view" or not isinstance(part.get("id"), str):
+            continue
+        view_store.bind_message(
+            part["id"],
+            message_id,
+            platform_id=platform_id,
+            session_id=session_id,
+            history_platform_id=history_platform_id,
+        )
+
+
 def strip_message_parts_path_fields(
     message_parts: Sequence[MessagePart],
 ) -> list[MessagePart]:
@@ -66,8 +167,11 @@ def strip_message_parts_path_fields(
 
 def webchat_message_parts_have_content(message_parts: Sequence[MessagePart]) -> bool:
     return any(
-        part.get("type") in ("plain", "image", "record", "file", "video")
-        and (part.get("text") or part.get("attachment_id") or part.get("filename"))
+        (
+            part.get("type") in ("plain", "image", "record", "file", "video")
+            and (part.get("text") or part.get("attachment_id") or part.get("filename"))
+        )
+        or (part.get("type") == "button_interaction" and part.get("callback_data"))
         for part in message_parts
     )
 
@@ -158,6 +262,38 @@ async def parse_webchat_message_parts(
             )
             continue
 
+        if part_type == "button_interaction":
+            callback_payload = part.get("callback_data")
+            if not isinstance(callback_payload, str):
+                if strict:
+                    raise ValueError("button_interaction part missing callback_data")
+                continue
+            try:
+                action_id, data = decode_button_callback(
+                    callback_payload, allow_expired=True
+                )
+            except ValueError:
+                if strict:
+                    raise
+                continue
+            source_message_id = part.get("source_message_id")
+            components.append(
+                ButtonInteraction(
+                    action_id=action_id,
+                    data=data,
+                    interaction_id=str(part.get("interaction_id") or uuid.uuid4().hex),
+                    source_message_id=(
+                        str(source_message_id)
+                        if source_message_id is not None
+                        else None
+                    ),
+                    callback_data=callback_payload,
+                )
+            )
+            text_parts.append(action_id)
+            has_content = True
+            continue
+
         if part_type not in MEDIA_PART_TYPES:
             if strict:
                 raise ValueError(f"unsupported message part type: {part_type}")
@@ -231,6 +367,28 @@ async def build_webchat_message_parts(
                     "type": "reply",
                     "message_id": message_id,
                     "selected_text": str(part.get("selected_text", "")),
+                }
+            )
+            continue
+
+        if part_type == "button_interaction":
+            callback_payload = part.get("callback_data")
+            if not isinstance(callback_payload, str):
+                if strict:
+                    raise ValueError("button_interaction part missing callback_data")
+                continue
+            try:
+                decode_button_callback(callback_payload, allow_expired=True)
+            except ValueError:
+                if strict:
+                    raise
+                continue
+            message_parts.append(
+                {
+                    "type": "button_interaction",
+                    "callback_data": callback_payload,
+                    "source_message_id": part.get("source_message_id"),
+                    "interaction_id": uuid.uuid4().hex,
                 }
             )
             continue
@@ -347,6 +505,16 @@ async def message_chain_to_storage_message_parts(
             parts.append(
                 {"type": "plain", "text": json.dumps(comp.data, ensure_ascii=False)}
             )
+            continue
+
+        if isinstance(comp, ActionRow):
+            parts.append(
+                {"type": "actionrow", **serialize_action_row_for_webchat(comp)}
+            )
+            continue
+
+        if isinstance(comp, InteractiveView):
+            parts.append(serialize_view_for_webchat(comp))
             continue
 
         if isinstance(comp, Image):

@@ -39,6 +39,12 @@ export interface ActiveConnection {
   replacedRecordFingerprint?: string;
 }
 
+export interface SendButtonInteractionOptions {
+  sessionId: string;
+  sourceMessageId?: string | number | null;
+  callbackData: string;
+}
+
 export interface SendMessageStreamOptions {
   sessionId: string;
   messageId: string;

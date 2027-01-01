@@ -6,7 +6,7 @@ from wechatpy import WeChatClient
 from wechatpy.replies import ImageReply, VoiceReply
 
 from astrbot import logger
-from astrbot.core.message.components import Image, Plain, Record
+from astrbot.core.message.components import ActionRow, Button, Image, Plain, Record
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import AstrBotMessage, PlatformMetadata
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
@@ -86,6 +86,29 @@ class WeixinOfficialAccountPlatformEvent(AstrMessageEvent):
             "active_send_mode", False
         )
         for comp in message.chain:
+            if isinstance(comp, ActionRow):
+                fallback_parts = [
+                    f"{button.label}: {button.action.url}"
+                    for button in comp.buttons
+                    if isinstance(button.action, Button.UrlAction)
+                ]
+                callback_labels = [
+                    button.label
+                    for button in comp.buttons
+                    if isinstance(button.action, Button.CallbackAction)
+                ]
+                if callback_labels:
+                    fallback_parts.append(
+                        comp.fallback_text
+                        or (
+                            f"可选操作：{' / '.join(callback_labels)}"
+                            "（当前平台不支持按钮，请发送选项名称）"
+                        )
+                    )
+                if not fallback_parts:
+                    continue
+                comp = Plain("\n".join(fallback_parts))
+
             if isinstance(comp, Plain):
                 # Split long text messages if needed
                 plain_chunks = await self.split_plain(comp.text)

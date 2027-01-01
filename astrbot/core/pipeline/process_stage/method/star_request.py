@@ -101,6 +101,20 @@ class StarRequestSubStage(Stage):
                     break
                 event.clear_result()  # 清除上一个 handler 的结果
             except Exception as e:
+                get_ui_interaction = getattr(event, "get_ui_interaction", None)
+                if callable(get_ui_interaction) and get_ui_interaction() is not None:
+                    invalid_input = type(e).__name__ == "ValidationError"
+                    event.set_extra(
+                        "ui_action_error",
+                        {
+                            "code": "INVALID_INPUT"
+                            if invalid_input
+                            else "ACTION_FAILED",
+                            "message": "Invalid action input."
+                            if invalid_input
+                            else "The plugin action failed.",
+                        },
+                    )
                 traceback_text = redact_sensitive_text(traceback.format_exc())
                 error_text = safe_error("", e)
                 plugin_name = md.name or handler.handler_module_path

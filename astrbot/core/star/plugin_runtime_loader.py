@@ -24,6 +24,7 @@ import yaml
 from astrbot import logger
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.execution_context import CoreExecutionContext
+from astrbot.core.message.interactive_ui import load_view_specs
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.requirements_utils import plan_missing_requirements_install
@@ -345,6 +346,7 @@ class PluginRuntimeLoader:
             )
         plugin_root = Path(plugin_path).resolve(strict=True)
         dashboard = validate_dashboard_manifest(metadata, plugin_root)
+        views = load_view_specs(metadata, plugin_root)
         authorization_actions = cls._load_authorization_actions(metadata)
         contributors = cls._load_contributors(metadata)
         links = cls._load_links(metadata)
@@ -376,6 +378,7 @@ class PluginRuntimeLoader:
             ),
             dashboard=dashboard,
             dashboard_root=plugin_root,
+            views=views,
             i18n=cls.load_i18n(plugin_path),
             authorization_actions=authorization_actions,
             contributors=contributors,
@@ -851,6 +854,7 @@ class PluginRuntimeLoader:
         metadata.astrbot_version = metadata_yaml.astrbot_version
         metadata.dashboard = metadata_yaml.dashboard
         metadata.dashboard_root = metadata_yaml.dashboard_root
+        metadata.views = metadata_yaml.views
         metadata.i18n = metadata_yaml.i18n
         metadata.authorization_actions = metadata_yaml.authorization_actions
         metadata.contributors = metadata_yaml.contributors

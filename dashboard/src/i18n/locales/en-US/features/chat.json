@@ -312,5 +312,9 @@
     },
     "configureModels": "Configure models",
     "details": "View details"
+  },
+  "pluginView": {
+    "loading": "Loading interactive view...",
+    "unavailable": "This interactive view is unavailable."
   }
 }

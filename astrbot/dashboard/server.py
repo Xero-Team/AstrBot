@@ -195,7 +195,8 @@ _RATE_LIMITED_ENDPOINTS: frozenset = frozenset(
     }
 )
 _SECRET_RAW_PATH_RE = re.compile(
-    r"^(/api/plugin-pages/v1/sessions/|/api/plugin-files/v1/)[^/]+"
+    r"^(/api/plugin-pages/v1/sessions/|/api/chat-views/v1/sessions/|"
+    r"/api/plugin-files/v1/)[^/]+"
 )
 
 

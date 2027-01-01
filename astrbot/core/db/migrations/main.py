@@ -115,6 +115,16 @@ async def _add_permission_usage(conn: AsyncConnection) -> None:
     await conn.run_sync(SQLModel.metadata.create_all)
 
 
+async def _add_interactive_views(conn: AsyncConnection) -> None:
+    """Create the plugin interactive view tables on an upgraded store.
+
+    ``create_all`` is idempotent, so it adds only the missing tables. Fresh
+    stores already create them in revision 1.
+    """
+    import_all_models()
+    await conn.run_sync(SQLModel.metadata.create_all)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create current schema", _initial_schema),
     Migration(2, "add conversation shares", _add_conversation_shares),
@@ -129,4 +139,5 @@ MIGRATIONS: tuple[Migration, ...] = (
         _add_conversation_compression_snapshots,
     ),
     Migration(9, "add permission usage", _add_permission_usage),
+    Migration(10, "add interactive views", _add_interactive_views),
 )

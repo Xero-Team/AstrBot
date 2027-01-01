@@ -841,6 +841,8 @@ class OpenApiService:
                 msg_type=msg_type,
                 result_text=result_text,
             )
+        elif msg_type == "actionrow" and isinstance(result_text, dict):
+            message_accumulator.add_part({"type": "actionrow", **result_text})
         elif msg_type == "follow_up_captured" and isinstance(result_text, dict):
             result_text.pop("_target_turn_id", None)
         return result

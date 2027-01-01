@@ -6,7 +6,7 @@ from astrbot import logger
 from astrbot.core.config.default import WEBHOOK_SUPPORTED_PLATFORMS
 
 
-def _get_callback_api_base() -> str:
+def get_callback_api_base() -> str:
     try:
         return str(_config.get("callback_api_base", "") if _config else "").rstrip("/")
     except Exception as e:
@@ -48,7 +48,7 @@ def log_webhook_info(platform_name: str, webhook_uuid: str) -> None:
         webhook_uuid: webhook 的 UUID
     """
 
-    callback_base = _get_callback_api_base()
+    callback_base = get_callback_api_base()
 
     if not callback_base:
         callback_base = "http(s)://<your-astrbot-domain>"

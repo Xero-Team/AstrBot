@@ -62,7 +62,11 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
       connection.botVisible = true;
       return;
     }
-    if (!userRecord) return;
+    if (!userRecord) {
+      records.push(botRecord);
+      connection.botVisible = true;
+      return;
+    }
 
     const userIndex = records.indexOf(userRecord);
     const insertionAnchor = resolveInsertionAnchor(connection, records);
@@ -302,6 +306,22 @@ export function createStreamPayloadHandlers(deps: StreamPayloadDeps) {
     }
     if (msgType === 'plain') {
       applyPlainStreamPart(botRecord, data, chainType, streaming);
+      return true;
+    }
+    if (msgType === 'actionrow' && isRecord(data)) {
+      markMessageStarted(botRecord);
+      messageContent(botRecord).message.push({
+        type: 'actionrow',
+        ...data,
+      });
+      return true;
+    }
+    if (msgType === 'view' && isRecord(data)) {
+      markMessageStarted(botRecord);
+      messageContent(botRecord).message.push({
+        type: 'view',
+        ...data,
+      });
       return true;
     }
     if (msgType && MEDIA_STREAM_TYPES.has(msgType)) {

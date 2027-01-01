@@ -109,6 +109,32 @@ class FakeEvent:
             return callback.data
         return None
 
+    def is_button_interaction(self):
+        return any(
+            getattr(component, "type", None) == "ButtonInteraction"
+            for component in self._messages
+        )
+
+    def get_button_interaction(self):
+        return next(
+            (
+                component
+                for component in self._messages
+                if getattr(component, "type", None) == "ButtonInteraction"
+            ),
+            None,
+        )
+
+    def get_ui_interaction(self):
+        return next(
+            (
+                component
+                for component in self._messages
+                if getattr(component, "type", None) == "UIInteraction"
+            ),
+            None,
+        )
+
     def set_extra(self, key, value):
         self._extras[key] = value
 

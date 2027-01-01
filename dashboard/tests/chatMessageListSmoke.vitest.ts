@@ -48,7 +48,7 @@ vi.mock('@/components/chat/ThreadedMarkdownMessagePart.vue', () => ({
   },
 }));
 
-vi.mock('@/components/chat/MarkdownMessagePart.vue', () => ({
+vi.mock('@/components/chat/message_list_comps/MarkdownMessagePart.vue', () => ({
   default: {
     props: ['content'],
     template: '<div class="markdown-message-part-stub">{{ content }}</div>',
@@ -110,6 +110,14 @@ vi.mock('@/components/chat/message_list_comps/ActionRef.vue', () => ({
 vi.mock('@/components/shared/ThemeAwareMarkdownCodeBlock.vue', () => ({
   default: {
     template: '<div class="code-block-stub"></div>',
+  },
+}));
+
+vi.mock('@/components/chat/ChatViewCard.vue', () => ({
+  default: {
+    props: ['part', 'isDark'],
+    template:
+      '<div class="chat-view-card-stub" :data-view-id="part.id" :data-dark="isDark ? \'1\' : \'0\'">{{ part.text }}</div>',
   },
 }));
 
@@ -475,5 +483,85 @@ describe('ChatMessageList smoke', () => {
     await flushPromises();
     expect(testState.copyToClipboard).toHaveBeenCalled();
     expect(testState.toastSuccess).toHaveBeenCalledWith('Copied');
+  });
+
+  it('renders action rows and emits button clicks with the source message', async () => {
+    const wrapper = mountWithVuetify(ChatMessageList, {
+      props: {
+        messages: [
+          {
+            id: 'bot-buttons',
+            created_at: '2026-06-29T12:01:00Z',
+            content: {
+              type: 'bot',
+              message: [
+                { type: 'plain', text: 'Choose an action' },
+                {
+                  type: 'actionrow',
+                  buttons: [
+                    {
+                      id: 'confirm',
+                      label: 'Confirm',
+                      style: 'primary',
+                      action: {
+                        type: 'callback',
+                        callback_data: 'astrbot:abc',
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    await flushPromises();
+
+    const button = wrapper.find('.button-action-row button.message-button');
+    expect(button.exists()).toBe(true);
+    await button.trigger('click');
+    expect(wrapper.emitted('buttonClick')).toEqual([
+      [
+        {
+          message: expect.objectContaining({ id: 'bot-buttons' }),
+          callbackData: 'astrbot:abc',
+        },
+      ],
+    ]);
+  });
+
+  it('renders interactive view parts through the view card', async () => {
+    const wrapper = mountWithVuetify(ChatMessageList, {
+      props: {
+        messages: [
+          {
+            id: 'bot-view',
+            created_at: '2026-06-29T12:02:00Z',
+            content: {
+              type: 'bot',
+              message: [
+                { type: 'plain', text: 'Result' },
+                {
+                  type: 'view',
+                  id: 'view-1',
+                  name: 'card',
+                  title: 'Card',
+                  text: 'Fallback text',
+                },
+              ],
+            },
+          },
+        ],
+        isDark: true,
+      },
+    });
+    await flushPromises();
+
+    const card = wrapper.find('.chat-view-card-stub');
+    expect(card.exists()).toBe(true);
+    expect(card.attributes('data-view-id')).toBe('view-1');
+    expect(card.attributes('data-dark')).toBe('1');
+    expect(card.text()).toBe('Fallback text');
   });
 });

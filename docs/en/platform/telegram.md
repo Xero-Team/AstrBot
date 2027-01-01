@@ -54,6 +54,17 @@ A button carries exactly one of `value` or `url`. URL buttons accept `http`,
 not allocate callback tokens or bindings. Callback handlers can display an
 alert through `client.callbacks.answer("Heads up", show_alert=True)`.
 
+Portable `ActionRow` and `Button` components are also rendered as Telegram
+inline keyboards. Callback buttons use the platform-neutral opaque token and
+are handled by `@filter.button_action(...)` through
+`event.get_button_interaction()`, while URL buttons open their link directly.
+When an action row is attached to a multi-part reply, the inline keyboard stays
+on the last message that is actually sent. An expired portable callback is
+acknowledged with an alert containing the bilingual expiry notice and is not
+delivered to plugin handlers. The Telegram-specific `self.context.telegram`
+flow above keeps its one-shot token, TTL, replay protection, and per-user or
+per-role checks; both callback kinds share the same `callback_query` handler.
+
 ## Update Ingestion
 
 Whenever polling starts or its client is rebuilt, AstrBot explicitly subscribes to `message`, `channel_post`, `business_message`, and `callback_query`. It does not inherit a subscription left on Telegram's servers.

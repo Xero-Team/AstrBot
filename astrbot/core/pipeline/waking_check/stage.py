@@ -24,15 +24,26 @@ from astrbot.core.command import (
 )
 from astrbot.core.command.registrations import normalize_command_path
 from astrbot.core.i18n import get_config_locale, translate
-from astrbot.core.message.components import Reply
+from astrbot.core.message.components import (
+    ButtonInteraction,
+    Reply,
+    UIInteraction,
+)
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.button_interaction import (
+    BUTTON_ACTION_EXPIRED_MESSAGE,
+    ButtonActionExpiredError,
+    decode_button_callback_async,
+)
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.star.filter.button_action import ButtonActionFilter
 from astrbot.core.star.filter.callback import CallbackFilter
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import ActionPermissionFilter
 from astrbot.core.star.filter.platform_notice import PlatformNoticeFilter
+from astrbot.core.star.filter.ui_action import UIActionFilter
 from astrbot.core.star.session_llm_manager import SessionServiceManager
 from astrbot.core.star.session_plugin_manager import SessionPluginManager
 from astrbot.core.star.star_handler import (
@@ -174,6 +185,79 @@ class WakingCheckStage(Stage):
         if not manager_flush:
             strip_inbound_flush_flags(extras)
         await self._resolve_reply_senders(event)
+        interaction = event.get_button_interaction()
+        if isinstance(interaction, ButtonInteraction) and interaction.callback_data:
+            try:
+                await decode_button_callback_async(interaction.callback_data)
+            except ButtonActionExpiredError:
+                event.stop_event()
+                await event.send(MessageChain().message(BUTTON_ACTION_EXPIRED_MESSAGE))
+                return
+            except ValueError:
+                event.stop_event()
+                return
+        if isinstance(interaction, ButtonInteraction):
+            # Portable button clicks are authenticated by their opaque token.
+            # They are plugin surfaces, never implicit LLM turns.
+            event.set_extra("should_run_command", False)
+            event.set_extra("should_run_llm", False)
+            event.set_extra("route_kind", "passthrough")
+            event.set_extra("wake_reasons", {"button_action"})
+            (
+                activated_handlers,
+                handlers_parsed_params,
+                permission_denied,
+            ) = await self._collect_activated_handlers(
+                event,
+                required_filter_type=ButtonActionFilter,
+            )
+            if permission_denied:
+                return
+            activated_handlers = await self.session_plugins.filter_handlers_by_session(
+                event,
+                activated_handlers,
+            )
+            event.set_extra("activated_handlers", activated_handlers)
+            event.set_extra("handlers_parsed_params", handlers_parsed_params)
+            if activated_handlers:
+                event.is_wake = True
+                event.get_extra("wake_reasons").add("plugin_handler")
+            return
+        ui_interaction = event.get_ui_interaction()
+        if isinstance(ui_interaction, UIInteraction):
+            # View actions are authenticated by the Dashboard host and scoped
+            # to the owning plugin. They are never implicit LLM turns.
+            event.message_str = ""
+            event.set_extra("should_run_command", False)
+            event.set_extra("should_run_llm", False)
+            event.set_extra("route_kind", "passthrough")
+            event.set_extra("wake_reasons", {"ui_action"})
+            (
+                activated_handlers,
+                handlers_parsed_params,
+                permission_denied,
+            ) = await self._collect_activated_handlers(
+                event,
+                required_filter_type=UIActionFilter,
+                required_module_path=event.get_extra("ui_plugin_module"),
+            )
+            if permission_denied:
+                return
+            activated_handlers = [
+                handler
+                for handler in activated_handlers
+                if handler.handler_module_path == event.get_extra("ui_plugin_module")
+            ]
+            activated_handlers = await self.session_plugins.filter_handlers_by_session(
+                event,
+                activated_handlers,
+            )
+            event.set_extra("activated_handlers", activated_handlers)
+            event.set_extra("handlers_parsed_params", handlers_parsed_params)
+            if activated_handlers:
+                event.is_wake = True
+                event.get_extra("wake_reasons").add("plugin_handler")
+            return
         if event.is_callback_event():
             # Native interaction callbacks are already authenticated by the
             # adapter that produced them. They are plugin surfaces, never
@@ -618,6 +702,7 @@ class WakingCheckStage(Stage):
         event: AstrMessageEvent,
         *,
         required_filter_type: type | None = None,
+        required_module_path: str | None = None,
     ) -> tuple[list, dict, bool]:
         activated_handlers = []
         handlers_parsed_params = {}
@@ -640,6 +725,12 @@ class WakingCheckStage(Stage):
                     isinstance(filter_ref, required_filter_type)
                     for filter_ref in handler.event_filters
                 )
+            ]
+        if required_module_path is not None:
+            handlers = [
+                handler
+                for handler in handlers
+                if handler.handler_module_path == required_module_path
             ]
         engine = self._command_engine()
         group_handlers = {

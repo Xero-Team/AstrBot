@@ -15,6 +15,7 @@ def register_platform_adapter(
     support_streaming_message: bool = True,
     i18n_resources: dict[str, dict] | None = None,
     config_metadata: dict | None = None,
+    support_ui_interaction: bool = False,
     provisioner: PlatformProvisioner | None = None,
 ):
     """Declare immutable metadata on a platform adapter class.
@@ -38,6 +39,7 @@ def register_platform_adapter(
         support_streaming_message=support_streaming_message,
         i18n_resources=i18n_resources,
         config_metadata=config_metadata,
+        support_ui_interaction=support_ui_interaction,
         provisioner=provisioner,
     )
 

@@ -149,6 +149,13 @@ export function partToPayload(part: MessagePart) {
       selected_text: part.selected_text || '',
     };
   }
+  if (part.type === 'button_interaction') {
+    return {
+      type: 'button_interaction',
+      callback_data: part.callback_data,
+      source_message_id: part.source_message_id,
+    };
+  }
   return {
     type: part.type,
     attachment_id: part.attachment_id,

@@ -223,6 +223,17 @@ export default defineConfig({
                     link: '/guides/listen-message-event',
                   },
                   { text: '发送消息', link: '/guides/send-message' },
+                  {
+                    text: '插件可视化视图',
+                    collapsed: true,
+                    items: [
+                      { text: '概览', link: '/guides/plugin-views/' },
+                      {
+                        text: '交互式消息组件',
+                        link: '/guides/plugin-views/chat-message',
+                      },
+                    ],
+                  },
                   { text: '插件配置', link: '/guides/plugin-config' },
                   { text: '插件国际化', link: '/guides/plugin-i18n' },
                   {
@@ -500,6 +511,17 @@ export default defineConfig({
                     link: '/guides/listen-message-event',
                   },
                   { text: 'Send Messages', link: '/guides/send-message' },
+                  {
+                    text: 'Plugin Views',
+                    collapsed: true,
+                    items: [
+                      { text: 'Overview', link: '/guides/plugin-views/' },
+                      {
+                        text: 'Interactive message component',
+                        link: '/guides/plugin-views/chat-message',
+                      },
+                    ],
+                  },
                   {
                     text: 'Plugin Configuration',
                     link: '/guides/plugin-config',

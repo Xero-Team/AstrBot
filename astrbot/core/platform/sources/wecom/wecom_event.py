@@ -1,15 +1,25 @@
 import asyncio
 import os
+import uuid
 from typing import Any, cast
 
 from wechatpy.enterprise import WeChatClient
 from wechatpy.exceptions import WeChatClientException
 
 from astrbot import logger
-from astrbot.core.message.components import File, Image, Plain, Record, Video
+from astrbot.core.message.components import (
+    ActionRow,
+    Button,
+    File,
+    Image,
+    Plain,
+    Record,
+    Video,
+)
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import AstrBotMessage, PlatformMetadata
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.utils.media_utils import convert_audio_to_amr
 
@@ -272,10 +282,123 @@ class WecomPlatformEvent(AstrMessageEvent):
                     kf_message_api,
                 ):
                     return
+            elif isinstance(component, ActionRow):
+                if not await self._send_action_row(
+                    component,
+                    sender_id,
+                    recipient_id,
+                    kf_message_api,
+                ):
+                    return
             else:
                 logger.warning(f"还没实现这个消息类型的发送逻辑: {component.type}。")
 
         return await super().send(message)
+
+    async def _send_action_row(
+        self,
+        component: ActionRow,
+        sender_id: str,
+        recipient_id: str,
+        kf_message_api: WeChatKFMessage | None,
+    ) -> bool:
+        """Send one portable button row through the active WeCom mode.
+
+        Args:
+            component: Portable button row to render.
+            sender_id: Sender identifier for the active API.
+            recipient_id: Recipient identifier for the active API.
+            kf_message_api: Customer-service API when in WeChat KF mode.
+
+        Returns:
+            Whether delivery succeeded.
+        """
+        if not component.buttons:
+            return True
+        if kf_message_api:
+            menu_list: list[dict[str, Any]] = []
+            for button in component.buttons:
+                if isinstance(button.action, Button.CallbackAction):
+                    callback_id = encode_button_callback(
+                        button.id,
+                        button.action.data,
+                        expires_at=component.action_expires_at,
+                    )
+                    if len(callback_id.encode("utf-8")) > 64:
+                        raise ValueError(
+                            "WeCom customer-service callback IDs cannot exceed 64 bytes."
+                        )
+                    menu_list.append(
+                        {
+                            "type": "click",
+                            "click": {
+                                "id": callback_id,
+                                "content": button.label,
+                            },
+                        }
+                    )
+                elif isinstance(button.action, Button.UrlAction):
+                    menu_list.append(
+                        {
+                            "type": "view",
+                            "view": {
+                                "url": button.action.url,
+                                "content": button.label,
+                            },
+                        }
+                    )
+            await asyncio.to_thread(
+                kf_message_api.send_msgmenu,
+                recipient_id,
+                sender_id,
+                component.fallback_text or "",
+                menu_list,
+                "",
+            )
+            return True
+
+        if len(component.buttons) > 6:
+            raise ValueError("WeCom template cards support at most 6 buttons.")
+        style_map = {
+            Button.Style.DEFAULT: 1,
+            Button.Style.PRIMARY: 2,
+            Button.Style.DANGER: 3,
+            Button.Style.SUCCESS: 4,
+        }
+        button_list: list[dict[str, Any]] = []
+        for button in component.buttons:
+            item: dict[str, Any] = {
+                "text": button.label,
+                "style": style_map[button.style],
+            }
+            if isinstance(button.action, Button.CallbackAction):
+                item["type"] = 0
+                item["key"] = encode_button_callback(
+                    button.id,
+                    button.action.data,
+                    expires_at=component.action_expires_at,
+                )
+            elif isinstance(button.action, Button.UrlAction):
+                item["type"] = 1
+                item["url"] = button.action.url
+            button_list.append(item)
+        await asyncio.to_thread(
+            self._client.message.send,
+            sender_id,
+            recipient_id,
+            msg={
+                "msgtype": "template_card",
+                "template_card": {
+                    "card_type": "button_interaction",
+                    "main_title": {
+                        "title": component.fallback_text or "请选择操作",
+                    },
+                    "button_list": button_list,
+                    "task_id": f"astrbot_{uuid.uuid4().hex}",
+                },
+            },
+        )
+        return True
 
     async def send_streaming(self, generator, use_fallback: bool = False):
         return await self._send_buffered_streaming_response(generator, use_fallback)

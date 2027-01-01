@@ -30,8 +30,15 @@ from astrbot.core.execution_context import CoreExecutionContext
 from astrbot.core.knowledge_base.kb_mgr import KnowledgeBaseManager
 from astrbot.core.log import LogBroker, LogManager
 from astrbot.core.memory import MemoryManager
+from astrbot.core.message.interactive_ui import (
+    configure_view_registry,
+    configure_view_store,
+)
 from astrbot.core.pipeline.scheduler import PipelineContext, PipelineScheduler
 from astrbot.core.pipeline.turn_window import TurnWindowManager
+from astrbot.core.platform.button_interaction import (
+    configure_button_callback_registry,
+)
 from astrbot.core.platform.manager import PlatformManager
 from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
 from astrbot.core.process_reboot import ProcessRebooter
@@ -406,6 +413,11 @@ class AstrBotCoreLifecycle:
             self.services.preferences.terminate,
         )
         await self.db.initialize()
+        button_callback_db_path = getattr(self.db, "db_path", None)
+        if isinstance(button_callback_db_path, (str, Path)):
+            configure_button_callback_registry(button_callback_db_path)
+            configure_view_store(button_callback_db_path)
+        configure_view_registry(self.services.catalogs.plugins)
         if isinstance(self.db, SQLiteDatabase):
             await authorization.start()
         self.services.catalogs.tools.bind_authorization(authorization)

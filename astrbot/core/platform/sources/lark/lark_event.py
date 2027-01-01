@@ -31,6 +31,8 @@ from lark_oapi.api.im.v1 import (
 
 from astrbot import logger
 from astrbot.core.message.components import (
+    ActionRow,
+    Button,
     File,
     Json,
     Mention,
@@ -45,6 +47,7 @@ from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import Group, MessageMember, MessageType
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.astrbot_message import group_member_lookup_over_cap
+from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import (
@@ -630,6 +633,92 @@ class LarkMessageEvent(AstrMessageEvent):
         )
 
     @staticmethod
+    def _build_button_card(
+        components: list[Plain | ActionRow],
+        message_type: str | None = None,
+    ) -> dict:
+        """Build a Card JSON 2.0 payload for portable buttons.
+
+        Args:
+            components: Plain text and button rows to render in order.
+            message_type: AstrBot message type used to restore click context.
+
+        Returns:
+            A Lark Card JSON 2.0 object.
+        """
+        style_map = {
+            Button.Style.DEFAULT: "default",
+            Button.Style.PRIMARY: "primary",
+            Button.Style.SUCCESS: "primary",
+            Button.Style.DANGER: "danger",
+        }
+        elements: list[dict] = []
+        for component in components:
+            if isinstance(component, Plain):
+                if component.text:
+                    elements.append({"tag": "markdown", "content": component.text})
+                continue
+
+            columns: list[dict] = []
+            for button in component.buttons:
+                lark_button = {
+                    "tag": "button",
+                    "type": style_map[button.style],
+                    "text": {
+                        "tag": "plain_text",
+                        "content": button.label,
+                    },
+                }
+                if isinstance(button.action, Button.CallbackAction):
+                    callback = encode_button_callback(
+                        button.id,
+                        button.action.data,
+                        expires_at=component.action_expires_at,
+                    )
+                    callback_value = {"astrbot_callback": callback}
+                    if message_type:
+                        callback_value["astrbot_message_type"] = message_type
+                    lark_button["behaviors"] = [
+                        {
+                            "type": "callback",
+                            "value": callback_value,
+                        }
+                    ]
+                elif isinstance(button.action, Button.UrlAction):
+                    lark_button["behaviors"] = [
+                        {
+                            "type": "open_url",
+                            "default_url": button.action.url,
+                        }
+                    ]
+
+                columns.append(
+                    {
+                        "tag": "column",
+                        "width": "auto",
+                        "vertical_align": "top",
+                        "elements": [lark_button],
+                    }
+                )
+
+            if columns:
+                elements.append(
+                    {
+                        "tag": "column_set",
+                        "flex_mode": "flow",
+                        "horizontal_spacing": "8px",
+                        "columns": columns,
+                    }
+                )
+
+        return {
+            "schema": "2.0",
+            "body": {
+                "elements": elements,
+            },
+        }
+
+    @staticmethod
     async def _send_interactive_card(
         card_json: dict,
         lark_client: lark.Client,
@@ -808,6 +897,7 @@ class LarkMessageEvent(AstrMessageEvent):
         reply_message_id: str | None = None,
         receive_id: str | None = None,
         receive_id_type: str | None = None,
+        message_type: str | None = None,
         fallback_chat_id: str | None = None,
         reply_in_thread: bool = False,
     ) -> None:
@@ -819,6 +909,7 @@ class LarkMessageEvent(AstrMessageEvent):
             reply_message_id: Message to reply to, when sending a reply.
             receive_id: Recipient for proactive messages.
             receive_id_type: Recipient ID type for proactive messages.
+            message_type: AstrBot message type embedded in callback context.
             fallback_chat_id: Known private chat to use if open ID is rejected.
             reply_in_thread: Whether a reply should be posted in the Lark thread.
 
@@ -881,6 +972,42 @@ class LarkMessageEvent(AstrMessageEvent):
                 raise_on_reply_failure=raise_on_reply_failure,
             ):
                 return
+
+        button_components = [
+            comp for comp in other_components if isinstance(comp, Plain | ActionRow)
+        ]
+        action_rows = [
+            comp for comp in button_components if isinstance(comp, ActionRow)
+        ]
+        if action_rows:
+            other_components = [
+                comp
+                for comp in other_components
+                if not isinstance(comp, Plain | ActionRow)
+            ]
+            card_json = LarkMessageEvent._build_button_card(
+                button_components,
+                message_type,
+            )
+            if not await LarkMessageEvent._send_interactive_card(
+                card_json,
+                lark_client=lark_client,
+                reply_message_id=reply_message_id,
+                receive_id=receive_id,
+                receive_id_type=receive_id_type,
+                fallback_chat_id=fallback_chat_id,
+                reply_in_thread=reply_in_thread,
+                raise_on_reply_failure=raise_on_reply_failure,
+            ):
+                for component in button_components:
+                    if isinstance(component, Plain):
+                        other_components.append(component)
+                        continue
+                    fallback = component.fallback_text or " / ".join(
+                        button.label for button in component.buttons
+                    )
+                    if fallback:
+                        other_components.append(Plain(fallback))
 
         # 先发送非文件内容（如果有）
         if other_components:
@@ -1051,6 +1178,7 @@ class LarkMessageEvent(AstrMessageEvent):
                 reply_message_id=reply_message_id,
                 receive_id=receive_id,
                 receive_id_type=receive_id_type,
+                message_type=self.message_obj.type.value,
                 reply_in_thread=reply_in_thread,
             )
 

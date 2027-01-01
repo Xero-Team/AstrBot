@@ -8,6 +8,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 import telegramify_markdown
 from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     InputFile,
     InputMediaDocument,
     InputMediaPhoto,
@@ -22,6 +24,8 @@ from telegram.ext import ExtBot
 
 from astrbot import logger
 from astrbot.core.message.components import (
+    ActionRow,
+    Button,
     Dice,
     File,
     Image,
@@ -39,6 +43,7 @@ from astrbot.core.platform.astr_message_event import (
     STREAMING_DELIVERY_ATTEMPTS_EXTRA,
     AstrMessageEvent,
 )
+from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.session_lock import SessionLockManager
@@ -447,9 +452,15 @@ class TelegramPlatformEvent(AstrMessageEvent):
     ) -> list[str]:
         """按 Telegram 限制切分文本后逐段发送。"""
         message_ids: list[str] = []
-        for chunk in (c for c in cls._split_message(text) if c.strip()):
+        chunks = [chunk for chunk in cls._split_message(text) if chunk.strip()]
+        for index, chunk in enumerate(chunks):
+            chunk_payload = dict(payload)
+            if index < len(chunks) - 1:
+                chunk_payload.pop("reply_markup", None)
             if not use_markdown:
-                result = await client.send_message(text=chunk, **cast(Any, payload))
+                result = await client.send_message(
+                    text=chunk, **cast(Any, chunk_payload)
+                )
             else:
                 try:
                     markdown_text = telegramify_markdown.markdownify(
@@ -458,17 +469,86 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     result = await client.send_message(
                         text=markdown_text,
                         parse_mode="MarkdownV2",
-                        **cast(Any, payload),
+                        **cast(Any, chunk_payload),
                     )
                 except (ValueError, BadRequest) as e:
                     logger.warning(
                         f"Failed to convert message to Markdown，using normal text: {e!s}"
                     )
-                    result = await client.send_message(text=chunk, **cast(Any, payload))
+                    result = await client.send_message(
+                        text=chunk, **cast(Any, chunk_payload)
+                    )
             message_id = getattr(result, "message_id", None)
             if message_id is not None:
                 message_ids.append(str(message_id))
         return message_ids
+
+    @classmethod
+    def _build_inline_keyboard(
+        cls,
+        rows: list[ActionRow],
+    ) -> InlineKeyboardMarkup | None:
+        """Render common button rows as a Telegram inline keyboard.
+
+        Args:
+            rows: Common action rows to render.
+
+        Returns:
+            Telegram markup, or ``None`` when no valid buttons remain.
+        """
+        keyboard: list[list[InlineKeyboardButton]] = []
+        for row in rows:
+            telegram_row: list[InlineKeyboardButton] = []
+            for button in row.buttons:
+                if isinstance(button.action, Button.UrlAction):
+                    telegram_row.append(
+                        InlineKeyboardButton(button.label, url=button.action.url)
+                    )
+                    continue
+
+                if not isinstance(button.action, Button.CallbackAction):
+                    continue
+                callback_data = encode_button_callback(
+                    button.id, button.action.data, expires_at=row.action_expires_at
+                )
+                if len(callback_data.encode("utf-8")) > 64:
+                    logger.warning(
+                        "Skipping Telegram button %r because its callback token "
+                        "exceeds 64 bytes.",
+                        button.id,
+                    )
+                    continue
+                telegram_row.append(
+                    InlineKeyboardButton(
+                        button.label,
+                        callback_data=callback_data,
+                    )
+                )
+            if telegram_row:
+                keyboard.append(telegram_row)
+
+        return InlineKeyboardMarkup(keyboard) if keyboard else None
+
+    @staticmethod
+    def _last_renderable_index(
+        chain: list[Any],
+        *,
+        mention_pending: bool,
+    ) -> int | None:
+        """Return the index of the last component that will send a message."""
+        last: int | None = None
+        pending_mention = mention_pending
+        for index, component in enumerate(chain):
+            if isinstance(component, Plain):
+                if pending_mention or component.text.strip():
+                    last = index
+                    pending_mention = False
+            elif isinstance(
+                component,
+                Image | Video | File | Record | Location | Dice,
+            ):
+                last = index
+        return last
 
     @classmethod
     async def _send_chat_action(
@@ -697,21 +777,32 @@ class TelegramPlatformEvent(AstrMessageEvent):
             business_connection_id,
         )
 
+        action_rows = [
+            component for component in message.chain if isinstance(component, ActionRow)
+        ]
+        reply_markup = (
+            await asyncio.to_thread(cls._build_inline_keyboard, action_rows)
+            if action_rows
+            else None
+        )
+        last_renderable_index = cls._last_renderable_index(
+            list(message.chain),
+            mention_pending=bool(mention_prefix),
+        )
+
         message_ids: list[str] = []
         message_count = 0
         mention_prefix_text = " ".join(mention_prefix)
         index = 0
         while index < len(message.chain):
             component = message.chain[index]
-            payload: dict[str, Any] = {"chat_id": user_name}
-            if has_reply:
-                reply_parameters = cls._reply_parameters(reply_message_id)
-                if reply_parameters is not None:
-                    payload["reply_parameters"] = reply_parameters
-            if message_thread_id:
-                payload["message_thread_id"] = message_thread_id
-            if business_connection_id:
-                payload["business_connection_id"] = business_connection_id
+            payload = cls._base_send_payload(
+                user_name,
+                has_reply=has_reply,
+                reply_message_id=reply_message_id,
+                message_thread_id=message_thread_id,
+                business_connection_id=business_connection_id,
+            )
 
             if isinstance(component, Plain):
                 text = (
@@ -722,6 +813,8 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 if not text.strip():
                     index += 1
                     continue
+                if reply_markup is not None and index == last_renderable_index:
+                    payload["reply_markup"] = reply_markup
                 ids = await cls._send_text_chunks(
                     client, text, payload, use_markdown=use_markdown
                 )
@@ -731,39 +824,23 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 )
                 mention_prefix_text = ""
             elif isinstance(component, Image | Video | File):
-                run: list[Image | Video | File] = []
-                while index < len(message.chain) and isinstance(
-                    message.chain[index], Image | Video | File
-                ):
-                    run.append(cast(Image | Video | File, message.chain[index]))
-                    index += 1
-                items = [await cls._resolve_media_item(item) for item in run]
-                caption = None
-                if len(run) >= 2 and index < len(message.chain):
-                    following = message.chain[index]
-                    if isinstance(following, Plain) and following.text:
-                        caption = following.text
-                        index += 1
-                elif len(run) == 1 and isinstance(run[0], Video):
-                    caption = getattr(run[0], "text", None) or None
-                if mention_prefix_text:
-                    if caption:
-                        caption = f"{mention_prefix_text} {caption}"
-                    elif len(run) < 2:
-                        ids = await cls._send_text_chunks(
-                            client,
-                            mention_prefix_text,
-                            payload,
-                            use_markdown=use_markdown,
-                        )
-                        message_ids.extend(ids)
-                        message_count += len(ids) or 1
-                    mention_prefix_text = ""
-                ids = await cls._send_media_run(client, items, payload, caption=caption)
+                ids, count, index = await cls._send_media_components(
+                    client,
+                    message.chain,
+                    index,
+                    payload,
+                    mention_prefix_text,
+                    use_markdown=use_markdown,
+                    reply_markup=reply_markup,
+                    last_renderable_index=last_renderable_index,
+                )
                 message_ids.extend(ids)
-                message_count += len(ids) or len(items)
+                message_count += count
+                mention_prefix_text = ""
                 continue
             elif isinstance(component, Record):
+                if reply_markup is not None and index == last_renderable_index:
+                    payload["reply_markup"] = reply_markup
                 path = await component.convert_to_file_path()
                 result = await cls._send_voice_with_fallback(
                     client,
@@ -776,16 +853,38 @@ class TelegramPlatformEvent(AstrMessageEvent):
                 if (message_id := getattr(result, "message_id", None)) is not None:
                     message_ids.append(str(message_id))
             elif isinstance(component, Location):
+                if reply_markup is not None and index == last_renderable_index:
+                    payload["reply_markup"] = reply_markup
                 result = await cls._send_location(client, component, payload)
                 message_count += 1
                 if (message_id := getattr(result, "message_id", None)) is not None:
                     message_ids.append(str(message_id))
             elif isinstance(component, Dice):
+                if reply_markup is not None and index == last_renderable_index:
+                    payload["reply_markup"] = reply_markup
                 result = await client.send_dice(**cast(Any, payload))
                 message_count += 1
                 if (message_id := getattr(result, "message_id", None)) is not None:
                     message_ids.append(str(message_id))
             index += 1
+
+        if action_rows and last_renderable_index is None:
+            payload = cls._base_send_payload(
+                user_name,
+                has_reply=has_reply,
+                reply_message_id=reply_message_id,
+                message_thread_id=message_thread_id,
+                business_connection_id=business_connection_id,
+            )
+            ids, count = await cls._send_action_row_fallback(
+                client,
+                action_rows,
+                payload,
+                use_markdown=use_markdown,
+                reply_markup=reply_markup,
+            )
+            message_ids.extend(ids)
+            message_count += count
 
         return PlatformSendResult(
             platform_id=platform_id,
@@ -794,6 +893,105 @@ class TelegramPlatformEvent(AstrMessageEvent):
             message_count=message_count,
             message_ids=tuple(message_ids),
         )
+
+    @staticmethod
+    def _base_send_payload(
+        user_name: str,
+        *,
+        has_reply: bool,
+        reply_message_id: Any,
+        message_thread_id: str | None,
+        business_connection_id: str | None,
+    ) -> dict[str, Any]:
+        """Build the shared Telegram send payload for one component."""
+        payload: dict[str, Any] = {"chat_id": user_name}
+        if has_reply:
+            reply_parameters = TelegramPlatformEvent._reply_parameters(reply_message_id)
+            if reply_parameters is not None:
+                payload["reply_parameters"] = reply_parameters
+        if message_thread_id:
+            payload["message_thread_id"] = message_thread_id
+        if business_connection_id:
+            payload["business_connection_id"] = business_connection_id
+        return payload
+
+    @classmethod
+    async def _send_media_components(
+        cls,
+        client: TelegramClient,
+        chain: list[Any],
+        index: int,
+        payload: dict[str, Any],
+        mention_prefix_text: str,
+        *,
+        use_markdown: bool,
+        reply_markup: InlineKeyboardMarkup | None,
+        last_renderable_index: int | None,
+    ) -> tuple[list[str], int, int]:
+        """Send a contiguous media run and return its ids, count, and next index."""
+        run: list[Image | Video | File] = []
+        while index < len(chain) and isinstance(chain[index], Image | Video | File):
+            run.append(cast(Image | Video | File, chain[index]))
+            index += 1
+        items = [await cls._resolve_media_item(item) for item in run]
+        caption = None
+        if len(run) >= 2 and index < len(chain):
+            following = chain[index]
+            if isinstance(following, Plain) and following.text:
+                caption = following.text
+                index += 1
+        elif len(run) == 1 and isinstance(run[0], Video):
+            caption = getattr(run[0], "text", None) or None
+        message_ids: list[str] = []
+        count = 0
+        if mention_prefix_text:
+            if caption:
+                caption = f"{mention_prefix_text} {caption}"
+            elif len(run) < 2:
+                ids = await cls._send_text_chunks(
+                    client,
+                    mention_prefix_text,
+                    payload,
+                    use_markdown=use_markdown,
+                )
+                message_ids.extend(ids)
+                count += len(ids) or 1
+        if (
+            reply_markup is not None
+            and last_renderable_index is not None
+            and last_renderable_index < index
+        ):
+            payload["reply_markup"] = reply_markup
+        ids = await cls._send_media_run(client, items, payload, caption=caption)
+        message_ids.extend(ids)
+        count += len(ids) or len(items)
+        return message_ids, count, index
+
+    @classmethod
+    async def _send_action_row_fallback(
+        cls,
+        client: TelegramClient,
+        action_rows: list[ActionRow],
+        payload: dict[str, Any],
+        *,
+        use_markdown: bool,
+        reply_markup: InlineKeyboardMarkup | None,
+    ) -> tuple[list[str], int]:
+        """Send the prompt text that carries button rows with no other content."""
+        fallback_text = next(
+            (
+                row.fallback_text
+                for row in action_rows
+                if row.fallback_text and row.fallback_text.strip()
+            ),
+            "Choose an option:",
+        )
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        ids = await cls._send_text_chunks(
+            client, fallback_text, payload, use_markdown=use_markdown
+        )
+        return ids, len(ids) or 1
 
     @staticmethod
     async def _resolve_media_item(
@@ -880,8 +1078,13 @@ class TelegramPlatformEvent(AstrMessageEvent):
     ) -> list[str]:
         """Send compatible media runs as bounded albums with ordered fallback."""
         caption, overflow = cls._split_caption(caption)
+        reply_markup = payload.pop("reply_markup", None)
         message_ids: list[str] = []
-        compatible = len(items) >= 2 and all(item.kind != "animation" for item in items)
+        compatible = (
+            reply_markup is None
+            and len(items) >= 2
+            and all(item.kind != "animation" for item in items)
+        )
         sent = 0
         if compatible:
             for start in range(0, len(items), 10):
@@ -911,19 +1114,32 @@ class TelegramPlatformEvent(AstrMessageEvent):
                     )
         if sent:
             caption = None
-        for offset, item in enumerate(items[sent:]):
+        remaining = items[sent:]
+        for offset, item in enumerate(remaining):
+            item_payload = payload
+            if (
+                reply_markup is not None
+                and overflow is None
+                and offset == len(remaining) - 1
+            ):
+                item_payload = {**payload, "reply_markup": reply_markup}
             result = await cls._send_media_item(
                 client,
                 item,
-                payload,
+                item_payload,
                 caption=caption if offset == 0 else None,
             )
             if (message_id := getattr(result, "message_id", None)) is not None:
                 message_ids.append(str(message_id))
         if overflow is not None:
+            overflow_payload = (
+                {**payload, "reply_markup": reply_markup}
+                if reply_markup is not None
+                else payload
+            )
             message_ids.extend(
                 await cls._send_text_chunks(
-                    client, overflow, payload, use_markdown=False
+                    client, overflow, overflow_payload, use_markdown=False
                 )
             )
         return message_ids

@@ -91,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import { useModuleI18n } from '@/i18n/composables';
 import ProviderChatCompletionBody from '@/components/provider/ProviderChatCompletionBody.vue';
 import ProviderEditDialog from '@/components/provider/ProviderEditDialog.vue';

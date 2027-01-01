@@ -1,6 +1,8 @@
 import asyncio
+import base64
 import inspect
 import json
+import mimetypes
 import time
 import typing as T
 import uuid
@@ -83,7 +85,13 @@ from astrbot.core.utils.image_ref_utils import (
     is_supported_image_ref,
     normalize_external_image_url,
 )
-from astrbot.core.utils.media_utils import file_uri_to_path, is_file_uri
+from astrbot.core.utils.media_utils import (
+    EventMediaStore,
+    describe_media_ref,
+    detect_image_mime_type,
+    file_uri_to_path,
+    is_file_uri,
+)
 from astrbot.core.utils.plugin_scope import plugin_id_for_callback, plugin_scope
 from astrbot.core.utils.string_utils import (
     interpolate_placeholders,
@@ -231,6 +239,14 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         return urls
 
     @classmethod
+    def _event_media_store(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+    ) -> EventMediaStore | None:
+        event = getattr(run_context.context, "event", None)
+        return getattr(event, "_media", None)
+
+    @classmethod
     def _event_owned_media_file(
         cls,
         run_context: ContextWrapper[AstrAgentContext],
@@ -242,11 +258,37 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         hold files for every session, so event images are authorized per file
         through media ownership recorded by adapters and preprocessing.
         """
-        event = getattr(run_context.context, "event", None)
-        media_store = getattr(event, "_media", None)
+        media_store = cls._event_media_store(run_context)
         if media_store is None:
             return None
         return media_store.resolve_owned_path(candidate_path)
+
+    @staticmethod
+    def _local_image_data_url(path: str | Path, data: bytes) -> str:
+        """Encode authorized local image bytes as a stable inline data URL."""
+        mime_type = detect_image_mime_type(data, default_mime_type=None)
+        if mime_type is None:
+            mime_type = mimetypes.guess_type(str(path))[0]
+        if not mime_type or not mime_type.startswith("image/"):
+            mime_type = "application/octet-stream"
+        encoded = base64.b64encode(data).decode("ascii")
+        return f"data:{mime_type};base64,{encoded}"
+
+    @staticmethod
+    def _wake_tool_args(tool_args: dict[str, T.Any]) -> dict[str, T.Any]:
+        """Return background wake tool args without inline media payloads."""
+        image_urls = tool_args.get("image_urls")
+        if not isinstance(image_urls, list):
+            return tool_args
+        sanitized_urls = [
+            describe_media_ref(url)
+            if isinstance(url, str) and url.startswith(("data:", "base64://"))
+            else url
+            for url in image_urls
+        ]
+        if sanitized_urls == image_urls:
+            return tool_args
+        return {**tool_args, "image_urls": sanitized_urls}
 
     @classmethod
     async def _resolve_handoff_local_image_path(
@@ -334,12 +376,23 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             if resolved_path is None:
                 dropped_count += 1
                 continue
-            sanitized.append(resolved_path)
+            media_bytes = await asyncio.to_thread(
+                EventMediaStore.read_safe_local_file,
+                resolved_path,
+            )
+            if media_bytes is None:
+                dropped_count += 1
+                continue
+            sanitized.append(cls._local_image_data_url(resolved_path, media_bytes))
 
+        media_store = cls._event_media_store(run_context)
         event_candidates = normalize_and_dedupe_strings(
             await cls._collect_image_urls_from_message(run_context)
         )
         for item in event_candidates:
+            if media_store is None:
+                dropped_count += 1
+                continue
             owned_file = cls._event_owned_media_file(run_context, item)
             if owned_file is None:
                 dropped_count += 1
@@ -358,7 +411,14 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             ):
                 dropped_count += 1
                 continue
-            sanitized.append(resolved_path)
+            media_bytes = await asyncio.to_thread(
+                media_store.read_owned_file,
+                resolved_path,
+            )
+            if media_bytes is None:
+                dropped_count += 1
+                continue
+            sanitized.append(cls._local_image_data_url(resolved_path, media_bytes))
 
         if dropped_count > 0:
             logger.debug(
@@ -871,7 +931,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             task_id=task_id,
             tool_name=tool.name,
             result_text=result_text,
-            tool_args=tool_args,
+            tool_args=cls._wake_tool_args(tool_args),
             is_error=is_error,
             note=(
                 event.get_extra("background_note")

@@ -925,6 +925,7 @@ def test_event_media_store_rejects_replaced_owned_file(
     media.write_bytes(b"first")
     astr_message_event.track_temporary_local_file(str(media))
     assert astr_message_event._media.owns_path(media)
+    assert astr_message_event._media.read_owned_file(media) == b"first"
 
     replacement = tmp_path / "replacement.png"
     replacement.write_bytes(b"second")
@@ -932,6 +933,7 @@ def test_event_media_store_rejects_replaced_owned_file(
     replacement.replace(media)
 
     assert not astr_message_event._media.owns_path(media)
+    assert astr_message_event._media.read_owned_file(media) is None
 
 
 class TestSetResult:

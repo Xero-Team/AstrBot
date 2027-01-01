@@ -897,6 +897,52 @@ async def _materialize_media_ref(
     return _LocalMediaFile(path=path, mime_type=_guess_mime_type(path))
 
 
+def _read_safe_regular_file(
+    path: Path,
+    *,
+    expected_identity: tuple[int, int] | None = None,
+) -> bytes | None:
+    """Open a validated regular file without following links and read it.
+
+    Args:
+        path: Absolute resolved path of a regular file.
+        expected_identity: Optional ``(st_dev, st_ino)`` identity that the
+            opened descriptor must match.
+
+    Returns:
+        The file bytes when the descriptor passes all checks, otherwise None.
+    """
+    from astrbot.core.astr_agent_runtime.computer.local_file_security import (
+        open_file_in_allowed_roots,
+    )
+
+    try:
+        file_fd = open_file_in_allowed_roots(
+            str(path),
+            (Path(path.anchor),),
+            access="read",
+        )
+    except OSError, ValueError, RuntimeError:
+        return None
+    try:
+        opened = os.fstat(file_fd)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            return None
+        if (
+            expected_identity is not None
+            and (opened.st_dev, opened.st_ino) != expected_identity
+        ):
+            return None
+        with os.fdopen(file_fd, "rb") as file_obj:
+            file_fd = -1
+            return file_obj.read()
+    except OSError:
+        return None
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+
+
 @dataclass(slots=True, eq=False)
 class EventMedia:
     """Share a single input and its conversions for the lifetime of one event."""
@@ -1004,6 +1050,27 @@ class EventMediaStore:
         entry = cls._resolve_safe_local_entry(path)
         return entry[0] if entry is not None else None
 
+    @classmethod
+    def read_safe_local_file(cls, path: str | Path) -> bytes | None:
+        """Read a validated local media file through a checked descriptor.
+
+        The file is revalidated and opened without following links, then the
+        opened descriptor's identity and link count are checked against the
+        resolved path snapshot before reading bytes. This closes the
+        check-then-open window where a path is swapped after authorization.
+
+        Args:
+            path: Candidate local media path or file URI.
+
+        Returns:
+            The complete file bytes for a safe regular file, otherwise None.
+        """
+        entry = cls._resolve_safe_local_entry(path)
+        if entry is None:
+            return None
+        resolved, identity = entry
+        return _read_safe_regular_file(resolved, expected_identity=identity)
+
     def register_owned_path(self, path: str | Path) -> None:
         """Record a local inbound file that belongs to this event.
 
@@ -1031,6 +1098,28 @@ class EventMediaStore:
         if self._owned_paths.get(str(resolved)) != identity:
             return None
         return resolved
+
+    def read_owned_file(self, path: str | Path) -> bytes | None:
+        """Read bytes from a file registered as this event's media.
+
+        The descriptor is opened without following links and validated against
+        the registered file identity and a single link count before returning
+        bytes, so authorization cannot be separated from the content read.
+
+        Args:
+            path: Candidate local path to authorize and read.
+
+        Returns:
+            The complete file bytes when the file is still event-owned,
+            otherwise None.
+        """
+        entry = self._resolve_safe_local_entry(path)
+        if entry is None:
+            return None
+        resolved, identity = entry
+        if self._owned_paths.get(str(resolved)) != identity:
+            return None
+        return _read_safe_regular_file(resolved, expected_identity=identity)
 
     def owns_path(self, path: str | Path) -> bool:
         """Return whether a local path was produced for this event's media.

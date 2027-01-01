@@ -1,5 +1,8 @@
 import asyncio
+import base64
 import json
+import mimetypes
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -8,6 +11,8 @@ import pytest
 
 from astrbot.core.agent.agent import Agent
 from astrbot.core.agent.handoff import HandoffTool
+from astrbot.core.agent.llm_types import ProviderRequest
+from astrbot.core.agent.request_preparation import prepare_provider_request
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.astr_agent_runtime.tool_executor import (
@@ -21,7 +26,17 @@ from astrbot.core.tools.function_tool_manager import (
     FunctionToolManager,
 )
 from astrbot.core.utils.active_event_registry import ActiveEventRegistry
-from astrbot.core.utils.media_utils import EventMediaStore
+from astrbot.core.utils.media_utils import EventMediaStore, detect_image_mime_type
+
+
+def _expected_handoff_data_url(path: Path) -> str:
+    data = path.read_bytes()
+    mime_type = detect_image_mime_type(data, default_mime_type=None)
+    if mime_type is None:
+        mime_type = mimetypes.guess_type(str(path))[0]
+    if not mime_type or not mime_type.startswith("image/"):
+        mime_type = "application/octet-stream"
+    return f"data:{mime_type};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 class _DummyEvent:
@@ -560,8 +575,8 @@ async def test_collect_handoff_image_urls_normalizes_filters_and_appends_event_i
 
     assert image_urls == [
         "https://example.com/a.png",
-        str(allowed_local.resolve()),
-        str(event_image.resolve()),
+        _expected_handoff_data_url(allowed_local),
+        _expected_handoff_data_url(event_image),
     ]
 
 
@@ -638,7 +653,7 @@ async def test_collect_handoff_image_urls_filters_supported_schemes_and_extensio
     assert set(result) == {
         "https://example.com/valid.png",
         "base64://iVBORw0KGgoAAAANSUhEUgAAAAUA",
-        str(allowed_heic.resolve()),
+        _expected_handoff_data_url(allowed_heic),
     }
 
 
@@ -677,7 +692,7 @@ async def test_collect_handoff_image_urls_enforces_local_authorization(
         run_context,
         [str(allowed), str(host_secret), "/sandbox/plot.png"],
     )
-    assert result == [str(allowed.resolve())]
+    assert result == [_expected_handoff_data_url(allowed)]
 
 
 @pytest.mark.asyncio
@@ -743,7 +758,7 @@ async def test_collect_handoff_image_urls_collects_event_image_when_args_is_none
         None,
     )
 
-    assert image_urls == [str(event_image.resolve())]
+    assert image_urls == [_expected_handoff_data_url(event_image)]
 
 
 @pytest.mark.asyncio
@@ -770,7 +785,7 @@ async def test_collect_handoff_image_urls_keeps_deferred_adapter_download(
         [],
     )
 
-    assert image_urls == [str(downloaded.resolve())]
+    assert image_urls == [_expected_handoff_data_url(downloaded)]
 
 
 @pytest.mark.asyncio
@@ -796,7 +811,7 @@ async def test_collect_handoff_image_urls_keeps_deferred_file_uri_source(
         [],
     )
 
-    assert image_urls == [str(downloaded.resolve())]
+    assert image_urls == [_expected_handoff_data_url(downloaded)]
 
 
 @pytest.mark.asyncio
@@ -823,7 +838,7 @@ async def test_collect_handoff_image_urls_keeps_existing_local_event_image(
         [],
     )
 
-    assert image_urls == [str(downloaded.resolve())]
+    assert image_urls == [_expected_handoff_data_url(downloaded)]
 
 
 @pytest.mark.asyncio
@@ -867,6 +882,124 @@ async def test_collect_handoff_image_urls_drops_linked_event_image(
     assert image_urls == []
     assert not event._media.owns_path(target)
     assert not event._media.owns_path(linked)
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_drops_hardlink_before_registration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from PIL import Image as PILImage
+
+    event_image = tmp_path / "event_photo.png"
+    PILImage.new("RGB", (2, 2), (0, 0, 255)).save(event_image)
+    alias = tmp_path / "event_alias.png"
+    alias.hardlink_to(event_image)
+    PILImage.new("RGB", (2, 2), (255, 0, 0)).save(alias)
+
+    async def _fake_convert_to_file_path(self):
+        return str(event_image)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context(
+        [Image(file=str(event_image))],
+        owned_media_paths=[str(event_image)],
+    )
+
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == []
+    assert not run_context.context.event._media.owns_path(event_image)
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_drops_hardlink_created_after_registration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from PIL import Image as PILImage
+
+    event_image = tmp_path / "event_photo.png"
+    PILImage.new("RGB", (2, 2), (0, 0, 255)).save(event_image)
+
+    async def _fake_convert_to_file_path(self):
+        return str(event_image)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context(
+        [Image(file=str(event_image))],
+        owned_media_paths=[str(event_image)],
+    )
+    alias = tmp_path / "event_alias.png"
+    alias.hardlink_to(event_image)
+    PILImage.new("RGB", (2, 2), (255, 0, 0)).save(alias)
+
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == []
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_snapshots_bytes_before_provider_read(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from io import BytesIO
+
+    from PIL import Image as PILImage
+
+    event_image = tmp_path / "event_photo.png"
+    PILImage.new("RGB", (4, 4), (255, 0, 0)).save(event_image)
+    original_bytes = event_image.read_bytes()
+    replacement = tmp_path / "replacement.png"
+    PILImage.new("RGB", (4, 4), (0, 0, 255)).save(replacement)
+
+    async def _fake_convert_to_file_path(self):
+        return str(event_image)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context(
+        [Image(file=str(event_image))],
+        owned_media_paths=[str(event_image)],
+    )
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+    assert image_urls == [
+        "data:image/png;base64," + base64.b64encode(original_bytes).decode("ascii")
+    ]
+
+    event_image.unlink()
+    event_image.write_bytes(replacement.read_bytes())
+
+    prepared = await prepare_provider_request(
+        ProviderRequest(prompt="look", image_urls=image_urls)
+    )
+    assert prepared.image_urls
+    prepared_bytes = base64.b64decode(prepared.image_urls[0].split(",", 1)[1])
+    with PILImage.open(BytesIO(prepared_bytes)) as opened:
+        red, _, blue = opened.convert("RGB").getpixel((0, 0))
+    assert red > 200
+    assert blue < 50
 
 
 @pytest.mark.asyncio
@@ -920,7 +1053,7 @@ async def test_collect_handoff_image_urls_allows_webchat_attachment_event_image(
         [],
     )
 
-    assert image_urls == [str(attachment.resolve())]
+    assert image_urls == [_expected_handoff_data_url(attachment)]
 
 
 @pytest.mark.asyncio
@@ -1002,7 +1135,7 @@ async def test_collect_handoff_image_urls_keeps_extensionless_owned_attachment(
         [],
     )
 
-    assert image_urls == [str(attachment.resolve())]
+    assert image_urls == [_expected_handoff_data_url(attachment)]
 
 
 @pytest.mark.asyncio
@@ -1033,7 +1166,7 @@ async def test_collect_handoff_image_urls_drops_owned_secret_file_and_keeps_imag
         [],
     )
 
-    assert image_urls == [str(image.resolve())]
+    assert image_urls == [_expected_handoff_data_url(image)]
 
 
 @pytest.mark.asyncio
@@ -1074,6 +1207,59 @@ async def test_do_handoff_background_reports_prepared_image_urls(
     )
 
     assert captured["tool_args"]["image_urls"] == ["https://example.com/raw.png"]
+
+
+@pytest.mark.asyncio
+async def test_do_handoff_background_omits_inline_image_payloads_from_wake_args(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured_execute: dict = {}
+    captured_wake: dict = {}
+    inline_image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA"
+
+    async def _fake_collect(cls, run_context, raw_image_urls):
+        return [inline_image]
+
+    async def _fake_execute_handoff(
+        cls, tool, run_context, image_urls_prepared=False, **tool_args
+    ):
+        assert image_urls_prepared is True
+        captured_execute.update(tool_args)
+        yield mcp.types.CallToolResult(
+            content=[mcp.types.TextContent(type="text", text="ok")]
+        )
+
+    async def _fake_wake(cls, run_context, **kwargs):
+        captured_wake.update(kwargs)
+
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_collect_handoff_image_urls",
+        classmethod(_fake_collect),
+    )
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_execute_handoff",
+        classmethod(_fake_execute_handoff),
+    )
+    monkeypatch.setattr(
+        FunctionToolExecutor,
+        "_wake_main_agent_for_background_result",
+        classmethod(_fake_wake),
+    )
+
+    await FunctionToolExecutor._do_handoff_background(
+        tool=_DummyTool(),
+        run_context=_build_run_context(),
+        task_id="task-id",
+        input="hello",
+        image_urls="local.png",
+    )
+
+    assert captured_execute["image_urls"] == [inline_image]
+    assert captured_wake["tool_args"]["image_urls"] == [
+        "data URI mime='image/png' payload_len=28"
+    ]
 
 
 @pytest.mark.asyncio
@@ -1197,7 +1383,7 @@ async def test_collect_handoff_image_urls_keeps_extensionless_existing_event_fil
         [],
     )
 
-    assert image_urls == [str(event_image.resolve())]
+    assert image_urls == [_expected_handoff_data_url(event_image)]
 
 
 @pytest.mark.asyncio

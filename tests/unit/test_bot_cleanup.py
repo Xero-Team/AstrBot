@@ -1,6 +1,7 @@
 """Adapter cleanup must respect selections and exact ownership boundaries."""
 
 import asyncio
+import copy
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -284,7 +285,14 @@ async def test_create_bot_unblocks_a_reused_adapter_id(monkeypatch):
         event_bus=bus,
         platform_manager=SimpleNamespace(load_platform=AsyncMock()),
     )
-    save = AsyncMock(return_value=True)
+
+    async def fake_save(next_config, current, *, is_core):
+        _ = is_core
+        current.clear()
+        current.update(copy.deepcopy(next_config))
+        return True
+
+    save = AsyncMock(side_effect=fake_save)
     monkeypatch.setattr(config_service, "save_config_async", save)
     service = config_service.BotConfigService(
         core.astrbot_config,

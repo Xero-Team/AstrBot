@@ -1573,9 +1573,11 @@ async def test_bot_update_restores_redacted_placeholders(
 ) -> None:
     saved: list[dict] = []
 
-    async def fake_save(post_config, _current_config, is_core=False):
+    async def fake_save(post_config, current_config, is_core=False):
         _ = is_core
         saved.append(copy.deepcopy(post_config))
+        current_config.clear()
+        current_config.update(copy.deepcopy(post_config))
         return True
 
     monkeypatch.setattr(config_service, "save_config_async", fake_save)
@@ -1626,9 +1628,11 @@ async def test_bot_save_drops_ui_logo_token(
 ) -> None:
     saved: list[dict] = []
 
-    async def fake_save(post_config, _current_config, is_core=False):
+    async def fake_save(post_config, current_config, is_core=False):
         _ = is_core
         saved.append(copy.deepcopy(post_config))
+        current_config.clear()
+        current_config.update(copy.deepcopy(post_config))
         return True
 
     monkeypatch.setattr(config_service, "save_config_async", fake_save)
@@ -1659,6 +1663,38 @@ async def test_bot_save_drops_ui_logo_token(
     assert "logo_token" not in saved[1]["platform"][0]
     assert "logo_token" not in platform_manager.load_platform.await_args.args[0]
     assert "logo_token" not in platform_manager.reload.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_bot_save_loads_adapter_with_committed_config_row(tmp_path) -> None:
+    current = AstrBotConfig(str(tmp_path / "cmd_config.json"))
+    current["platform"] = [{"id": "existing", "type": "webchat", "enable": True}]
+    assert await current.save_config_async()
+    platform_manager = SimpleNamespace(
+        load_platform=AsyncMock(),
+        reload=AsyncMock(),
+        terminate_platform=AsyncMock(),
+    )
+    service = config_service.BotConfigService(
+        current,
+        PlatformCatalog(),
+        platform_manager,
+    )
+
+    created = {"id": "new", "type": "webchat", "enable": True}
+    await service.create_bot(created)
+
+    created_row = next(row for row in current["platform"] if row["id"] == "new")
+    assert platform_manager.load_platform.await_args.args[0] is created_row
+    assert created_row is not created
+
+    await service.update_bot(
+        "new",
+        {"id": "new", "type": "webchat", "enable": False},
+    )
+
+    updated_row = next(row for row in current["platform"] if row["id"] == "new")
+    assert platform_manager.reload.await_args.args[0] is updated_row
 
 
 def test_get_plugin_config_redacts_and_copies() -> None:

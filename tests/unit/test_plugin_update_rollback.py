@@ -13,6 +13,22 @@ from astrbot.core.star.plugin_package_installer import (
 )
 from astrbot.core.star.plugin_runtime_common import PluginVersionUnsupportedError
 from astrbot.core.star.updator import PluginUpdator
+from tests.helpers.filesystem import is_case_insensitive_filesystem
+
+
+def _patch_store_entries(
+    monkeypatch: pytest.MonkeyPatch, store: Path, names: tuple[str, ...]
+) -> None:
+    """Report a store listing with entries that only a case-sensitive disk holds."""
+    original_iterdir = Path.iterdir
+    entries = [store / name for name in names]
+
+    def fake_iterdir(self: Path):
+        if self == store:
+            return iter(entries)
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", fake_iterdir)
 
 
 @pytest.mark.asyncio
@@ -1113,13 +1129,15 @@ async def test_failed_residue_case_rename_migrates_state_and_clears_record(
     ]
     assert failed_records == {}
     assert (store / "oldname").is_dir()
-    assert not target.exists()
+    assert [entry.name for entry in store.iterdir()] == ["oldname"]
 
 
 @pytest.mark.asyncio
 async def test_failed_residue_update_ignores_unrelated_case_variant_directory(
     tmp_path: Path,
 ):
+    if is_case_insensitive_filesystem(tmp_path):
+        pytest.skip("requires distinct directories that differ only by case")
     store = tmp_path / "plugins"
     unrelated = store / "Legacy_Dir"
     unrelated.mkdir(parents=True)
@@ -1226,8 +1244,7 @@ async def test_case_variant_lookup_rejects_ambiguous_plugin_matches(tmp_path: Pa
 @pytest.mark.asyncio
 async def test_case_variant_lookup_rejects_ambiguous_directory_matches(tmp_path: Path):
     store = tmp_path / "plugins"
-    for dir_name in ("Foo", "FOO"):
-        (store / dir_name).mkdir(parents=True)
+    (store / "Foo").mkdir(parents=True)
     installer = PluginPackageInstaller.__new__(PluginPackageInstaller)
     installer._plugin_store_path = str(store)
     first = SimpleNamespace(name="bar", root_dir_name="Foo", reserved=False)
@@ -1244,11 +1261,11 @@ async def test_case_variant_lookup_rejects_ambiguous_directory_matches(tmp_path:
 
 
 def test_find_existing_plugin_entry_rejects_ambiguous_case_variants(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "plugins"
-    (store / "Foo").mkdir(parents=True)
-    (store / "FOO").mkdir()
+    store.mkdir(parents=True)
+    _patch_store_entries(monkeypatch, store, ("Foo", "FOO"))
     installer = PluginPackageInstaller.__new__(PluginPackageInstaller)
     installer._plugin_store_path = str(store)
 
@@ -1257,11 +1274,11 @@ def test_find_existing_plugin_entry_rejects_ambiguous_case_variants(
 
 
 def test_find_existing_plugin_entry_rejects_exact_and_variant_collision(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = tmp_path / "plugins"
-    (store / "Foo").mkdir(parents=True)
-    (store / "foo").mkdir()
+    store.mkdir(parents=True)
+    _patch_store_entries(monkeypatch, store, ("Foo", "foo"))
     installer = PluginPackageInstaller.__new__(PluginPackageInstaller)
     installer._plugin_store_path = str(store)
 
@@ -1361,18 +1378,19 @@ async def test_install_rejects_symlink_target_before_reading_metadata(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_install_rejects_case_variant_target_for_other_plugin_root(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     store = tmp_path / "plugins"
     loaded_root = store / "Foo"
     stale_root = store / "foo"
     loaded_root.mkdir(parents=True)
-    stale_root.mkdir()
+    stale_root.mkdir(exist_ok=True)
     (stale_root / "keep.txt").write_text("keep", encoding="utf-8")
     (loaded_root / "metadata.yaml").write_text(
         yaml.safe_dump({"name": "Foo", "version": "1.0.0"}),
         encoding="utf-8",
     )
+    _patch_store_entries(monkeypatch, store, ("Foo", "foo"))
     staging_root = tmp_path / "staging"
     staged = staging_root / "plugin"
     staged.mkdir(parents=True)

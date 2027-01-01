@@ -1855,9 +1855,11 @@ async def test_case_only_rename_migrates_and_restores_plugin_state(
         }
     }
     assert (config_path / "oldname_config.json").is_file()
-    assert not (config_path / "OldName_config.json").exists()
+    assert [entry.name for entry in config_path.iterdir()] == ["oldname_config.json"]
     assert (data_root / "plugin_data" / "oldname").is_dir()
-    assert not (data_root / "plugin_data" / "OldName").exists()
+    assert [entry.name for entry in (data_root / "plugin_data").iterdir()] == [
+        "oldname"
+    ]
     assert [item.handler_full_name for item in database.configs] == [
         "data.plugins.oldname.main_ping"
     ]
@@ -1898,8 +1900,11 @@ async def test_case_only_rename_migrates_and_restores_plugin_state(
         "max_calls": 4,
     }
     assert (config_path / "OldName_config.json").is_file()
-    assert not (config_path / "oldname_config.json").exists()
+    assert [entry.name for entry in config_path.iterdir()] == ["OldName_config.json"]
     assert (data_root / "plugin_data" / "OldName").is_dir()
+    assert [entry.name for entry in (data_root / "plugin_data").iterdir()] == [
+        "OldName"
+    ]
     assert [item.handler_full_name for item in database.configs] == [
         "data.plugins.OldName.main_ping"
     ]
@@ -2224,8 +2229,8 @@ def test_rename_state_entry_handles_samefile_case_variant(
     old_path = tmp_path / "OldName_config.json"
     old_path.write_text('{"old": true}', encoding="utf-8")
     new_path = tmp_path / "oldname_config.json"
-    new_path.write_text('{"new": true}', encoding="utf-8")
     original_samefile = os.path.samefile
+    original_exists = Path.exists
 
     def fake_samefile(first: object, second: object) -> bool:
         # Simulate a case-insensitive filesystem where both spellings resolve
@@ -2237,19 +2242,25 @@ def test_rename_state_entry_handles_samefile_case_variant(
             return True
         return original_samefile(first, second)
 
+    def fake_exists(path: Path) -> bool:
+        if path == new_path and original_exists(old_path):
+            return True
+        return original_exists(path)
+
     monkeypatch.setattr(
         "astrbot.core.star.plugin_lifecycle.os.path.samefile",
         fake_samefile,
     )
+    monkeypatch.setattr(Path, "exists", fake_exists)
 
     assert PluginLifecycle._rename_state_entry(old_path, new_path)
     assert new_path.read_text(encoding="utf-8") == '{"old": true}'
-    assert not old_path.exists()
+    assert [entry.name for entry in tmp_path.iterdir()] == ["oldname_config.json"]
     assert not (tmp_path / "OldName_config.json.case-rename").exists()
 
     assert PluginLifecycle._restore_state_entry(old_path, new_path)
     assert old_path.read_text(encoding="utf-8") == '{"old": true}'
-    assert not new_path.exists()
+    assert [entry.name for entry in tmp_path.iterdir()] == ["OldName_config.json"]
     assert not (tmp_path / "oldname_config.json.case-rename").exists()
 
 
@@ -2258,7 +2269,7 @@ def test_rename_state_entry_rejects_distinct_destination_collision(
 ) -> None:
     old_path = tmp_path / "OldName_config.json"
     old_path.write_text('{"old": true}', encoding="utf-8")
-    new_path = tmp_path / "oldname_config.json"
+    new_path = tmp_path / "Other_config.json"
     new_path.write_text('{"new": true}', encoding="utf-8")
 
     with pytest.raises(FileExistsError, match="目标已存在"):
@@ -2275,21 +2286,27 @@ async def test_rename_state_entry_restores_source_when_second_step_fails(
     old_path = tmp_path / "OldName_config.json"
     old_path.write_text('{"old": true}', encoding="utf-8")
     new_path = tmp_path / "oldname_config.json"
-    new_path.write_text('{"new": true}', encoding="utf-8")
     original_samefile = os.path.samefile
+    original_exists = Path.exists
 
     def fake_samefile(first: object, second: object) -> bool:
-        return (
-            original_samefile(first, second)
-            if {Path(first).name, Path(second).name}
-            != {"OldName_config.json", "oldname_config.json"}
-            else True
-        )
+        if {Path(first).name, Path(second).name} == {
+            "OldName_config.json",
+            "oldname_config.json",
+        }:
+            return True
+        return original_samefile(first, second)
+
+    def fake_exists(path: Path) -> bool:
+        if path == new_path and original_exists(old_path):
+            return True
+        return original_exists(path)
 
     monkeypatch.setattr(
         "astrbot.core.star.plugin_lifecycle.os.path.samefile",
         fake_samefile,
     )
+    monkeypatch.setattr(Path, "exists", fake_exists)
     original_rename = Path.rename
     armed = {"value": True}
 
@@ -2305,6 +2322,7 @@ async def test_rename_state_entry_restores_source_when_second_step_fails(
         PluginLifecycle._rename_state_entry(old_path, new_path)
 
     assert old_path.read_text(encoding="utf-8") == '{"old": true}'
+    assert [entry.name for entry in tmp_path.iterdir()] == ["OldName_config.json"]
     assert not (tmp_path / "OldName_config.json.case-rename").exists()
 
 
@@ -2589,9 +2607,11 @@ async def test_plugin_rename_restores_partially_renamed_files_on_failure(
 
     assert len(calls) == 2
     assert (config_path / "OldName_config.json").is_file()
-    assert not (config_path / "oldname_config.json").exists()
+    assert [entry.name for entry in config_path.iterdir()] == ["OldName_config.json"]
     assert (tmp_path / "plugins" / "plugin_data" / "OldName").is_dir()
-    assert not (tmp_path / "plugins" / "plugin_data" / "oldname").exists()
+    assert [
+        entry.name for entry in (tmp_path / "plugins" / "plugin_data").iterdir()
+    ] == ["OldName"]
 
 
 @pytest.mark.asyncio
@@ -2663,10 +2683,12 @@ async def test_plugin_rename_rollback_restores_mutated_state_contents(
     await undo()
 
     assert old_config.read_text(encoding="utf-8") == '{"self_id": "old", "value": 1}'
-    assert not (config_path / "oldname_config.json").exists()
+    assert [entry.name for entry in config_path.iterdir()] == ["OldName_config.json"]
     assert (old_data / "state.txt").read_text(encoding="utf-8") == "original"
     assert not (old_data / "extra.txt").exists()
-    assert not (tmp_path / "plugins" / "plugin_data" / "oldname").exists()
+    assert [
+        entry.name for entry in (tmp_path / "plugins" / "plugin_data").iterdir()
+    ] == ["OldName"]
     assert not list(system_tmp.iterdir())
 
 

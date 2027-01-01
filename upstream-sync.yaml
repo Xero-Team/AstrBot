@@ -5,29 +5,33 @@ upstream:
   branch: master
 
 last_synced:
-  commit: aed203f9b78455a7048807688ce552d7353fd42e
-  synced_at_utc: 2026-12-30T22:19:05Z
+  commit: 41835b120a26d9927dd8aa849dd380e1d2649e3a
+  synced_at_utc: 2027-01-01T00:14:33Z
   sync_method: adapt
   source_pr: >-
-    12297, 12283, 11999
+    12303, 12263, 12242, 12322
   note: >-
-    Reviewed 4 commits from 7718dd0f797b7eac5e9e962885cd7a029b19d7cc
-    (aed203f9b78455a7048807688ce552d7353fd42e, oldest first): 3 adapt, 1 skip.
-    Absorbed the Dashboard version-marker semver-plus-commit-SHA output with
-    build-metadata-tolerant Dashboard version comparison, tool-result pairing
-    for empty tool results plus an empty or failed notice for background wakes,
-    and skipping automatic knowledge-base retrieval for cron wakeups in
-    standard mode with bilingual documentation. Skipped #12272 because the
-    fork removed Core self-update, the Dashboard update service, and its tests;
-    the remaining version-compatibility helper already handles prefixed and
-    unprefixed versions. Kept the fork Python 3.15+, no-legacy, source-build
-    Compose, in-app /help/ docs, security, and Dashboard protocol invariants.
-    Each decision has an independent per-commit review recorded in
-    upstream-decisions.jsonl, and the strict audit of this interval reports
-    four complete records with zero errors or warnings. The fork version
-    remains 4.30.5, and changelogs/v4.30.5.md records the absorbed changes,
-    fork adaptations, and the skipped item. An independent window review
-    passed on branch head 1361f399defe7db9163542a2769850c0f99d725e; that
-    terminal metadata commit is exempt from the follow_up_commits rule under
-    the 2026-12-30 maintainer policy decision because a commit cannot record
-    its own object name in the ledger it carries.
+    Reviewed 8 commits from aed203f9b78455a7048807688ce552d7353fd42e
+    (41835b120a26d9927dd8aa849dd380e1d2649e3a, oldest first): 4 adapt,
+    3 revisit, 1 skip. Absorbed the Dashboard system-settings save bar with
+    dirty tracking, callback validation, discard, leave warning, and
+    startup-snapshot restart status; aiocqhttp JSON-card string encoding for
+    messages and forwards; job-timezone resolution for one-shot cron reminders;
+    and subagent/handoff image URL workspace authorization that drops caller
+    image_urls_prepared bypasses. Deferred #12280 (QQ official migration to
+    qq-bot-python-sdk: dependency decision, deferred #9809 button framework,
+    removed MessageSesion alias, fork delivery-receipt contract, exception
+    redaction), #12312 (absent SDK bridge subsystem), and #11965 (absent native
+    subagent runtime). Skipped #12334 because the fork owns AGENTS.md,
+    CONTRIBUTING.md, and the typed PR templates and keeps its coverage gates
+    and PR workflow. Kept Python 3.15+, no-legacy, source-build Compose,
+    in-app /help/ docs, security, and Dashboard protocol invariants. Each
+    decision has an independent per-commit review in upstream-decisions.jsonl,
+    and the strict audit of this interval reports eight complete records with
+    zero errors or warnings. The fork version remains 4.30.5, and
+    changelogs/v4.30.5.md records the absorbed changes, fork adaptations,
+    skipped item, and deferred items. An independent window review passed on
+    branch head 2e44222d43b38397b48ac9aeedde11a4bbdbd148; that terminal
+    metadata commit is exempt from the follow_up_commits rule under the
+    2026-12-30 maintainer policy decision because a commit cannot record its
+    own object name in the ledger it carries.

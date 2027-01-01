@@ -47,10 +47,7 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools import (
     LocalPythonTool,
     ShellSessionTool,
 )
-from astrbot.core.astr_agent_runtime.tools.message_tools import (
-    SendMessageToUserTool,
-    file_send_allowed_roots,
-)
+from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
 from astrbot.core.astr_main_agent_resources import (
     BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
 )
@@ -351,13 +348,13 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
     ) -> list[str]:
         extensionless_local_roots = (get_astrbot_temp_path(),)
         event = getattr(run_context.context, "event", None)
-        allowed_roots = file_send_allowed_roots(
+        resolver = SendMessageToUserTool()
+        allowed_roots = resolver.allowed_roots_for_umo(
             getattr(event, "unified_msg_origin", None)
         )
         raw_args = normalize_and_dedupe_strings(
             cls._collect_image_urls_from_args(image_urls_raw)
         )
-        resolver = SendMessageToUserTool()
         sanitized: list[str] = []
         dropped_count = 0
 

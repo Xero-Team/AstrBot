@@ -116,6 +116,11 @@ async def _authorize_cross_session_send(
 @builtin_tool(required_actions=("agent.manage",))
 @dataclass
 class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
+    @staticmethod
+    def allowed_roots_for_umo(umo: str | None) -> tuple[Path, ...]:
+        """Return trusted outbound file roots for one unified message origin."""
+        return file_send_allowed_roots(umo)
+
     name: str = "send_message_to_user"
     description: str = (
         "Send message to the user. "

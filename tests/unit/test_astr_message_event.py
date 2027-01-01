@@ -824,7 +824,7 @@ def test_untrack_temporary_local_file_keeps_path_after_cleanup(
     assert kept.exists()
 
 
-def test_event_registers_owned_media_paths_from_adapter_declarations(
+def test_event_does_not_own_declared_paths_without_media_validation(
     platform_meta,
     astrbot_message,
     tmp_path,
@@ -842,8 +842,8 @@ def test_event_registers_owned_media_paths_from_adapter_declarations(
         session_id="session123",
     )
 
-    assert event._media.resolve_owned_path(temp_media) == temp_media.resolve()
-    assert event._media.resolve_owned_path(attachment) == attachment.resolve()
+    assert not event._media.owns_path(temp_media)
+    assert not event._media.owns_path(attachment)
 
     event.cleanup_temporary_local_files()
     assert not event._media.owns_path(temp_media)

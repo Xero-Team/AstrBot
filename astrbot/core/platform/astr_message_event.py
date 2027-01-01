@@ -240,10 +240,6 @@ class AstrMessageEvent:
         self._temporary_local_files: list[str] = []
         """Temporary local files created during this event and safe to delete when it finishes."""
         self._media = EventMediaStore()
-        for attr in ("temporary_file_paths", "attachment_file_paths"):
-            for path in getattr(message_obj, attr, None) or ():
-                if isinstance(path, str) and path:
-                    self._media.register_owned_path(path)
         self._background_tasks: set[asyncio.Task] = set()
         """Tasks retained by this event until its owning platform binds them."""
         self._metrics: MetricsSink | None = None

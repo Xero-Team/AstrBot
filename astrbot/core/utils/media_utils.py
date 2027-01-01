@@ -1095,6 +1095,22 @@ class EventMediaStore:
             resolved, identity = entry
             self._owned_paths[str(resolved)] = identity
 
+    def unregister_owned_path(self, path: str | Path) -> None:
+        """Remove a previously registered event-owned media path.
+
+        Args:
+            path: Local path to stop owning.
+        """
+        entry = self._resolve_safe_local_entry(path)
+        if entry is not None:
+            self._owned_paths.pop(str(entry[0]), None)
+            return
+        try:
+            candidate = Path(path).resolve(strict=False)
+        except OSError, ValueError, RuntimeError:
+            return
+        self._owned_paths.pop(str(candidate), None)
+
     def resolve_owned_path(self, path: str | Path) -> Path | None:
         """Return the resolved path when it belongs to this event's media.
 

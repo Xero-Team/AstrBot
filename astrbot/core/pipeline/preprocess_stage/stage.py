@@ -172,6 +172,7 @@ class PreProcessStage(Stage):
         media_ref = component.url or component.file
         image_path: str | None = None
         materialized = False
+        media_store = getattr(event, "_media", None)
         try:
             original_path = await component.convert_to_file_path()
             if isinstance(component, Record):
@@ -198,7 +199,6 @@ class PreProcessStage(Stage):
                 source_blocked = (
                     bool(raw_source) and not source_is_external and source_path is None
                 )
-                media_store = getattr(event, "_media", None)
                 adapter_declared = (
                     is_local_file
                     and not source_blocked
@@ -225,6 +225,8 @@ class PreProcessStage(Stage):
                         )
                         is not None
                     )
+                    if not adapter_declared and media_store is not None:
+                        media_store.unregister_owned_path(image_path)
                 if (
                     is_local_file
                     and media_store is not None
@@ -241,8 +243,11 @@ class PreProcessStage(Stage):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            if isinstance(component, Image) and image_path and not materialized:
-                event.untrack_temporary_local_file(image_path)
+            if isinstance(component, Image) and image_path:
+                if media_store is not None:
+                    media_store.unregister_owned_path(image_path)
+                if not materialized:
+                    event.untrack_temporary_local_file(image_path)
             prefix = " in reply chain" if is_reply else ""
             if isinstance(component, Image):
                 logger.warning(

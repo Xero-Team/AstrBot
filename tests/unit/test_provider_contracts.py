@@ -10,7 +10,6 @@ from astrbot.core.provider.provider import (
     EmbeddingProvider,
     RerankProvider,
     STTProvider,
-    TTSProvider,
 )
 from astrbot.core.provider.sources import openai_embedding_source
 from astrbot.core.provider.sources.nvidia_embedding_source import (
@@ -68,26 +67,6 @@ class _ProgressFailingEmbeddingProvider(EmbeddingProvider):
     async def get_embeddings(self, texts: list[str]) -> list[list[float]]:
         self.calls += 1
         return [[float(len(text))] for text in texts]
-
-
-class _FileTTSProvider(TTSProvider):
-    def __init__(self, output_path: Path) -> None:
-        super().__init__({"type": "test"}, {})
-        self.output_path = output_path
-
-    async def get_audio(self, text: str) -> str:
-        self.output_path.write_bytes(text.encode())
-        return str(self.output_path)
-
-
-class _BlockingAudioQueue:
-    def __init__(self) -> None:
-        self.put_started = asyncio.Event()
-        self.release = asyncio.Event()
-
-    async def put(self, _item: object) -> None:
-        self.put_started.set()
-        await self.release.wait()
 
 
 class _RecordingSTTProvider(STTProvider):
@@ -228,46 +207,6 @@ async def test_embedding_batch_does_not_retry_progress_callback_failures() -> No
         )
 
     assert provider.calls == 1
-
-
-@pytest.mark.asyncio
-async def test_default_tts_stream_cancellation_removes_generated_audio(
-    tmp_path: Path,
-) -> None:
-    output_path = tmp_path / "generated.wav"
-    provider = _FileTTSProvider(output_path)
-    text_queue: asyncio.Queue[str | None] = asyncio.Queue()
-    await text_queue.put("hello")
-    await text_queue.put(None)
-    audio_queue = _BlockingAudioQueue()
-
-    task = asyncio.create_task(provider.get_audio_stream(text_queue, audio_queue))
-    await asyncio.wait_for(audio_queue.put_started.wait(), timeout=1)
-    task.cancel()
-
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    assert not output_path.exists()
-
-
-@pytest.mark.asyncio
-async def test_default_tts_stream_outputs_accumulated_audio_and_cleans_up(
-    tmp_path: Path,
-) -> None:
-    output_path = tmp_path / "generated.wav"
-    provider = _FileTTSProvider(output_path)
-    text_queue: asyncio.Queue[str | None] = asyncio.Queue()
-    audio_queue: asyncio.Queue[bytes | tuple[str, bytes] | None] = asyncio.Queue()
-    await text_queue.put("hello ")
-    await text_queue.put("world")
-    await text_queue.put(None)
-
-    await provider.get_audio_stream(text_queue, audio_queue)
-
-    assert await audio_queue.get() == ("hello world", b"hello world")
-    assert await audio_queue.get() is None
-    assert not output_path.exists()
 
 
 @pytest.mark.asyncio

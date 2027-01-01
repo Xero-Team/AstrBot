@@ -86,9 +86,6 @@ class GenieTTSProvider(TTSProvider):
             logger.error("Genie TTS initialization failed: %s", safe_error("", exc))
             raise RuntimeError(_INITIALIZATION_ERROR) from None
 
-    def support_stream(self) -> bool:
-        return True
-
     @staticmethod
     def _remove_audio(path: Path) -> None:
         try:
@@ -156,48 +153,3 @@ class GenieTTSProvider(TTSProvider):
 
         assert path is not None
         return str(path)
-
-    async def get_audio_stream(
-        self,
-        text_queue: asyncio.Queue[str | None],
-        audio_queue: asyncio.Queue[bytes | tuple[str, bytes] | None],
-    ) -> None:
-        while True:
-            text = await text_queue.get()
-            if text is None:
-                await audio_queue.put(None)
-                break
-
-            path: Path | None = None
-            try:
-                path = self._new_audio_path()
-                await self._generate_audio(text, path)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                if path is not None:
-                    self._remove_audio(path)
-                logger.error(
-                    "Genie TTS stream generation failed: %s",
-                    safe_error("", exc),
-                )
-                continue
-
-            assert path is not None
-            try:
-                if self._has_audio(path):
-                    audio_data = path.read_bytes()
-
-                    # Put (text, bytes) into queue so frontend can display text
-                    await audio_queue.put((text, audio_data))
-                else:
-                    logger.error("Genie TTS stream generation did not produce audio.")
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.error(
-                    "Genie TTS stream generation failed: %s",
-                    safe_error("", exc),
-                )
-            finally:
-                self._remove_audio(path)

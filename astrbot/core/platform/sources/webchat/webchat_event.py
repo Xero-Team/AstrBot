@@ -1,6 +1,5 @@
 from pathlib import Path
 
-from astrbot.core.message.components import Json, Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.send_result import PlatformSendResult
@@ -78,33 +77,6 @@ class WebChatMessageEvent(AstrMessageEvent):
         message_id = self.message_obj.message_id
         request_id = str(message_id)
         async for chain in generator:
-            if chain.type == "audio_chunk":
-                audio_b64 = ""
-                text = None
-
-                if chain.chain and isinstance(chain.chain[0], Plain):
-                    audio_b64 = chain.chain[0].text
-
-                if len(chain.chain) > 1 and isinstance(chain.chain[1], Json):
-                    text = chain.chain[1].data.get("text")
-
-                payload = {
-                    "type": "audio_chunk",
-                    "data": audio_b64,
-                    "streaming": True,
-                    "message_id": message_id,
-                }
-                if text:
-                    payload["text"] = text
-
-                accepted = await self._webchat_queue_manager.put_back_queue(
-                    request_id,
-                    payload,
-                )
-                if not accepted:
-                    return
-                continue
-
             result = await emit_webchat_response(
                 self._webchat_queue_manager,
                 message_id,

@@ -1732,6 +1732,19 @@ class LarkPlatformAdapter(Platform):
             # AstrBot 的事件循环和可取消关闭流程共存；这里直接调用私有方法
             # 并用 tests/unit/platform/test_lark_adapter.py 的契约测试锁定。
             await self.client._connect()
+            # _connect() 只建立连接并把收包循环放进后台任务，立即返回；
+            # start() 还会启动心跳并阻塞在 _select() 上。这里补上同一份心跳，
+            # 并等待 terminate() 的关闭信号，否则 run() 提前返回会被
+            # PlatformManager 记为 STOPPED，而连接仍在收发消息。
+            ping_task = create_tracked_task(
+                self._background_tasks,
+                self.client._ping_loop(),
+                name="lark:socket-ping",
+            )
+            try:
+                await self._shutdown_event.wait()
+            finally:
+                ping_task.cancel()
 
     async def webhook_callback(self, request: Any) -> Any:
         """统一 Webhook 回调入口"""

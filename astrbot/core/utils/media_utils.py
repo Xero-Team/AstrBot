@@ -917,11 +917,37 @@ class EventMediaStore:
         self._owned_paths: set[str] = set()
 
     @staticmethod
-    def _normalized_path(path: str | Path) -> str | None:
+    def resolve_safe_local_file(path: str | Path) -> Path | None:
+        """Resolve a local media file that may be registered as event-owned.
+
+        Symbolic links, non-regular files, and multiply-linked files are
+        rejected so an owned path cannot alias content outside the event's
+        own media.
+
+        Args:
+            path: Candidate local media path or file URI.
+
+        Returns:
+            The resolved path for a safe regular file, otherwise None.
+        """
         try:
-            return str(Path(file_uri_to_path(str(path))).resolve(strict=False))
+            candidate = Path(file_uri_to_path(str(path)))
+            info = candidate.lstat()
         except OSError, ValueError, RuntimeError:
             return None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            return None
+        if info.st_nlink > 1:
+            return None
+        try:
+            return candidate.resolve(strict=False)
+        except OSError, ValueError, RuntimeError:
+            return None
+
+    @staticmethod
+    def _normalized_path(path: str | Path) -> str | None:
+        resolved = EventMediaStore.resolve_safe_local_file(path)
+        return str(resolved) if resolved is not None else None
 
     def register_owned_path(self, path: str | Path) -> None:
         """Record a local inbound file that belongs to this event.

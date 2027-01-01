@@ -8,6 +8,7 @@ from astrbot.core.message.components import Image, Plain, Record, Reply
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.media_utils import (
+    EventMediaStore,
     describe_media_ref,
     detect_image_mime_type_async,
     ensure_wav,
@@ -154,11 +155,36 @@ class PreProcessStage(Stage):
             else:
                 image_path = original_path
                 is_local_file = Path(image_path).is_file()
+                raw_source = (
+                    media_ref
+                    or getattr(component, "url", None)
+                    or getattr(component, "file", None)
+                    or ""
+                )
+                source_is_external = raw_source.startswith(
+                    ("http://", "https://", "data:", "base64://")
+                )
+                source_path = (
+                    EventMediaStore.resolve_safe_local_file(raw_source)
+                    if raw_source and not source_is_external
+                    else None
+                )
+                source_blocked = (
+                    bool(raw_source) and not source_is_external and source_path is None
+                )
                 media_store = getattr(event, "_media", None)
-                if is_local_file and media_store is not None:
-                    media_store.register_owned_path(image_path)
+                if is_local_file and media_store is not None and not source_blocked:
+                    owned_path = (
+                        source_path
+                        if source_path is not None
+                        else EventMediaStore.resolve_safe_local_file(image_path)
+                    )
+                    if owned_path is not None:
+                        media_store.register_owned_path(owned_path)
                 materialized = (
-                    not self._is_existing_local_image_ref(media_ref) and is_local_file
+                    not self._is_existing_local_image_ref(media_ref)
+                    and is_local_file
+                    and not source_blocked
                 )
                 if materialized:
                     self._track_temp_media(event, image_path)

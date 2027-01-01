@@ -864,6 +864,27 @@ def test_track_temporary_local_file_registers_event_media_ownership(
     assert not astr_message_event._media.owns_path(media)
 
 
+def test_event_media_store_rejects_linked_owned_paths(
+    astr_message_event,
+    tmp_path,
+):
+    target = tmp_path / "outside.png"
+    target.write_bytes(b"image")
+    hardlink = tmp_path / "hardlink.png"
+    hardlink.hardlink_to(target)
+    astr_message_event.track_temporary_local_file(str(hardlink))
+    assert not astr_message_event._media.owns_path(hardlink)
+
+    symlink = tmp_path / "symlink.png"
+    try:
+        symlink.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"Symbolic links are unavailable: {exc}")
+    astr_message_event.track_temporary_local_file(str(symlink))
+    assert not astr_message_event._media.owns_path(symlink)
+    assert not astr_message_event._media.owns_path(target)
+
+
 class TestSetResult:
     """Tests for set_result method."""
 

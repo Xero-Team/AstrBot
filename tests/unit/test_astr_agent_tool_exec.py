@@ -108,6 +108,52 @@ def _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root) -> None:
     )
 
 
+async def _run_preprocess_for_components(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    components: list[object],
+):
+    from astrbot.core.pipeline.preprocess_stage import stage as preprocess_stage
+    from astrbot.core.pipeline.preprocess_stage.stage import PreProcessStage
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
+    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+    from astrbot.core.platform.message_type import MessageType
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.utils import media_utils
+
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir(exist_ok=True)
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_root))
+    monkeypatch.setattr(
+        preprocess_stage, "get_astrbot_temp_path", lambda: str(temp_root)
+    )
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.self_id = "bot"
+    message.session_id = "user"
+    message.message_id = "1"
+    message.sender = MessageMember("user", "user")
+    message.message = components
+    message.message_str = "photo"
+    event = AstrMessageEvent(
+        "photo",
+        message,
+        PlatformMetadata(name="test", description="test", id="test"),
+        "user",
+    )
+    stage = PreProcessStage()
+    stage.config = {}
+    stage.platform_settings = {}
+    stage.stt_settings = {"enable": False}
+    stage.ctx = SimpleNamespace(
+        execution_context=SimpleNamespace(get_using_stt_provider=lambda _umo: None)
+    )
+    await stage.process(event)
+    return event
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["poll", "write", "write_line", "interrupt"])
 @pytest.mark.parametrize(
@@ -707,52 +753,42 @@ async def test_collect_handoff_image_urls_keeps_deferred_adapter_download(
 ):
     from PIL import Image as PILImage
 
-    from astrbot.core.pipeline.preprocess_stage import stage as preprocess_stage
-    from astrbot.core.pipeline.preprocess_stage.stage import PreProcessStage
-    from astrbot.core.platform.astr_message_event import AstrMessageEvent
-    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
-    from astrbot.core.platform.message_type import MessageType
-    from astrbot.core.platform.platform_metadata import PlatformMetadata
-    from astrbot.core.utils import media_utils
-
-    temp_root = tmp_path / "temp"
-    temp_root.mkdir()
-    downloaded = temp_root / "line_photo.png"
+    downloaded = tmp_path / "temp" / "line_photo.png"
+    downloaded.parent.mkdir()
     PILImage.new("RGB", (2, 2), (255, 0, 0)).save(downloaded)
-    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_root))
-    monkeypatch.setattr(
-        preprocess_stage, "get_astrbot_temp_path", lambda: str(temp_root)
-    )
-    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
-
     image = Image(file="")
 
     async def _resolve_image_source():
         return str(downloaded)
 
     image.set_source_resolver(_resolve_image_source)
-    message = AstrBotMessage()
-    message.type = MessageType.FRIEND_MESSAGE
-    message.self_id = "bot"
-    message.session_id = "user"
-    message.message_id = "1"
-    message.sender = MessageMember("user", "user")
-    message.message = [image]
-    message.message_str = "photo"
-    event = AstrMessageEvent(
-        "photo",
-        message,
-        PlatformMetadata(name="test", description="test", id="test"),
-        "user",
+    event = await _run_preprocess_for_components(tmp_path, monkeypatch, [image])
+
+    run_context = _build_run_context(event=event)
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
     )
-    stage = PreProcessStage()
-    stage.config = {}
-    stage.platform_settings = {}
-    stage.stt_settings = {"enable": False}
-    stage.ctx = SimpleNamespace(
-        execution_context=SimpleNamespace(get_using_stt_provider=lambda _umo: None)
-    )
-    await stage.process(event)
+
+    assert image_urls == [str(downloaded.resolve())]
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_keeps_deferred_file_uri_source(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from PIL import Image as PILImage
+
+    downloaded = tmp_path / "deferred_photo.png"
+    PILImage.new("RGB", (2, 2), (255, 0, 0)).save(downloaded)
+    image = Image(file="")
+
+    async def _resolve_image_source():
+        return downloaded.as_uri()
+
+    image.set_source_resolver(_resolve_image_source)
+    event = await _run_preprocess_for_components(tmp_path, monkeypatch, [image])
 
     run_context = _build_run_context(event=event)
     image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
@@ -772,51 +808,14 @@ async def test_collect_handoff_image_urls_keeps_existing_local_event_image(
 ):
     from PIL import Image as PILImage
 
-    from astrbot.core.pipeline.preprocess_stage import stage as preprocess_stage
-    from astrbot.core.pipeline.preprocess_stage.stage import PreProcessStage
-    from astrbot.core.platform.astr_message_event import AstrMessageEvent
-    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
-    from astrbot.core.platform.message_type import MessageType
-    from astrbot.core.platform.platform_metadata import PlatformMetadata
-    from astrbot.core.utils import media_utils
-
-    temp_root = tmp_path / "temp"
-    temp_root.mkdir()
     downloaded = tmp_path / "local_photo.png"
     PILImage.new("RGB", (2, 2), (0, 255, 0)).save(downloaded)
-    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_root))
-    monkeypatch.setattr(
-        preprocess_stage, "get_astrbot_temp_path", lambda: str(temp_root)
-    )
-    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
-
     image = (
         Image.fromFileSystem(downloaded)
         if reference == "file_uri"
         else Image(file=str(downloaded), url=str(downloaded))
     )
-    message = AstrBotMessage()
-    message.type = MessageType.FRIEND_MESSAGE
-    message.self_id = "bot"
-    message.session_id = "user"
-    message.message_id = "1"
-    message.sender = MessageMember("user", "user")
-    message.message = [image]
-    message.message_str = "photo"
-    event = AstrMessageEvent(
-        "photo",
-        message,
-        PlatformMetadata(name="test", description="test", id="test"),
-        "user",
-    )
-    stage = PreProcessStage()
-    stage.config = {}
-    stage.platform_settings = {}
-    stage.stt_settings = {"enable": False}
-    stage.ctx = SimpleNamespace(
-        execution_context=SimpleNamespace(get_using_stt_provider=lambda _umo: None)
-    )
-    await stage.process(event)
+    event = await _run_preprocess_for_components(tmp_path, monkeypatch, [image])
 
     run_context = _build_run_context(event=event)
     image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
@@ -825,6 +824,39 @@ async def test_collect_handoff_image_urls_keeps_existing_local_event_image(
     )
 
     assert image_urls == [str(downloaded.resolve())]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])
+async def test_collect_handoff_image_urls_drops_linked_event_image(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    link_kind: str,
+):
+    from PIL import Image as PILImage
+
+    target = tmp_path / "target_photo.png"
+    PILImage.new("RGB", (2, 2), (0, 0, 255)).save(target)
+    linked = tmp_path / "linked_photo.png"
+    if link_kind == "symlink":
+        try:
+            linked.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(f"Symbolic links are unavailable: {exc}")
+    else:
+        linked.hardlink_to(target)
+    image = Image(file=str(linked), url=str(linked))
+    event = await _run_preprocess_for_components(tmp_path, monkeypatch, [image])
+
+    run_context = _build_run_context(event=event)
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == []
+    assert not event._media.owns_path(target)
+    assert not event._media.owns_path(linked)
 
 
 @pytest.mark.asyncio

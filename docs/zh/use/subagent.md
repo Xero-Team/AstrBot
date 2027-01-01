@@ -15,7 +15,7 @@
 3. 子 Agent 使用自己的系统提示词、开场对话、模型和工具集运行。
 4. 同步任务的结果会返回主 Agent，由主 Agent 继续对话；后台任务完成后会重新唤醒主 Agent，以便通知用户。
 
-handoff 的图片输入会校验来源：支持可识别的图片 URL、`base64://` 引用，以及当前事件自己的入站媒体文件（适配器下载或预处理生成的文件、WebChat 持久附件等）。属于其他会话的共享临时目录或 `data/attachments` 文件、以及凭据文件会被丢弃，不会传给子 Agent；其余合法图片仍会正常传递。
+handoff 的图片输入会校验来源：支持可识别的图片 URL、`base64://` 引用，以及当前事件自己的入站媒体文件（适配器下载或预处理生成的文件、WebChat 持久附件等）。属于其他会话的共享临时目录或 `data/attachments` 文件、符号链接与硬链接文件、以及凭据文件会被丢弃，不会传给子 Agent；其余合法图片仍会正常传递。
 
 ![Handoff 流程](https://files.astrbot.app/docs/source/images/subagent/1.png)
 

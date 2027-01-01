@@ -65,7 +65,11 @@ class CronService:
                     if zone is not None:
                         deadline = deadline.replace(tzinfo=zone)
                     else:
-                        deadline = DateTrigger(run_date=deadline).run_date
+                        # DateTrigger stamps the scheduler's local zone onto a
+                        # naive timestamp; run_date is set even though typed optional.
+                        scheduled = DateTrigger(run_date=deadline).run_date
+                        if scheduled is not None:
+                            deadline = scheduled
                     normalized = True
                 # JavaScript Date cannot parse historical offsets with seconds.
                 offset = deadline.utcoffset()

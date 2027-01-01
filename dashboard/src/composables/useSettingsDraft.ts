@@ -12,7 +12,18 @@ function getPath(source: unknown, path: string): unknown {
   return current;
 }
 
-function equalValue(left: unknown, right: unknown): boolean {
+const REDACTED_SECRET_PLACEHOLDER = '__ASTRBOT_REDACTED__';
+
+function equalValue(
+  left: unknown,
+  right: unknown,
+  allowRedactedRight = false,
+): boolean {
+  if (allowRedactedRight && right === REDACTED_SECRET_PLACEHOLDER) {
+    // Dashboard responses never return stored secrets, so a submitted secret
+    // counts as applied whenever the server reports the redaction marker.
+    return typeof left === 'string' && left.length > 0;
+  }
   if (left === right) return true;
   if (
     typeof left !== 'object' ||
@@ -27,7 +38,9 @@ function equalValue(left: unknown, right: unknown): boolean {
       Array.isArray(left) &&
       Array.isArray(right) &&
       left.length === right.length &&
-      left.every((item, index) => equalValue(item, right[index]))
+      left.every((item, index) =>
+        equalValue(item, right[index], allowRedactedRight),
+      )
     );
   }
   const leftRecord = left as Record<string, unknown>;
@@ -36,7 +49,8 @@ function equalValue(left: unknown, right: unknown): boolean {
   if (leftKeys.length !== Object.keys(rightRecord).length) return false;
   return leftKeys.every(
     (key) =>
-      key in rightRecord && equalValue(leftRecord[key], rightRecord[key]),
+      key in rightRecord &&
+      equalValue(leftRecord[key], rightRecord[key], allowRedactedRight),
   );
 }
 
@@ -49,11 +63,16 @@ export function useSettingsDraft(fieldKeys: Ref<string[]>) {
   const changes = (
     current: Record<string, unknown>,
     base: Record<string, unknown>,
+    allowRedactedBase = false,
   ): string[] =>
     fieldKeys.value.filter((key) => {
       // Secret and recovery code rotations belong to the same control as the switch.
       const path = key === 'dashboard.totp.enable' ? 'dashboard.totp' : key;
-      return !equalValue(getPath(current, path), getPath(base, path));
+      return !equalValue(
+        getPath(current, path),
+        getPath(base, path),
+        allowRedactedBase,
+      );
     });
 
   const modifiedKeys = computed(
@@ -64,7 +83,9 @@ export function useSettingsDraft(fieldKeys: Ref<string[]>) {
     submitted: Record<string, unknown>,
     current: Record<string, unknown>,
   ): boolean {
-    const different = new Set(changes(submitted, current));
+    // `current` is a server response: its stored secrets are redacted, so only
+    // the submitted-versus-observed comparison tolerates the placeholder.
+    const different = new Set(changes(submitted, current, true));
     return changes(submitted, saved.value).every((key) => !different.has(key));
   }
 

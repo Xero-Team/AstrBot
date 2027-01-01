@@ -77,3 +77,58 @@ it('detects nested list changes as unsaved edits', () => {
   settings.discard();
   expect(settings.modifiedKeys.value.size).toBe(0);
 });
+
+it('confirms a committed save when the server response redacts stored secrets', () => {
+  const redacted = {
+    timezone: 'Asia/Shanghai',
+    dashboard: {
+      totp: {
+        enable: true,
+        secret: '__ASTRBOT_REDACTED__',
+        recovery_code_hash: '__ASTRBOT_REDACTED__',
+      },
+    },
+  };
+  const settings = useSettingsDraft(ref(['timezone', 'dashboard.totp.enable']));
+  settings.load({
+    timezone: 'UTC',
+    dashboard: {
+      totp: { enable: false, secret: '', recovery_code_hash: '' },
+    },
+  });
+  settings.draft.value.timezone = 'Asia/Shanghai';
+  settings.draft.value.dashboard = {
+    totp: {
+      enable: true,
+      secret: 'new-secret',
+      recovery_code_hash: 'new-recovery-hash',
+    },
+  };
+  const submitted = settings.snapshot();
+
+  expect(settings.wasApplied(submitted, redacted)).toBe(true);
+  expect(
+    settings.wasApplied(submitted, { ...redacted, timezone: 'Europe/Berlin' }),
+  ).toBe(false);
+});
+
+it('still treats a rotated stored secret as a change against the saved config', () => {
+  const settings = useSettingsDraft(ref(['dashboard.totp.enable']));
+  settings.load({
+    dashboard: {
+      totp: {
+        enable: true,
+        secret: '__ASTRBOT_REDACTED__',
+        recovery_code_hash: '__ASTRBOT_REDACTED__',
+      },
+    },
+  });
+  settings.draft.value.dashboard = {
+    totp: {
+      enable: true,
+      secret: 'rotated-secret',
+      recovery_code_hash: '__ASTRBOT_REDACTED__',
+    },
+  };
+  expect([...settings.modifiedKeys.value]).toEqual(['dashboard.totp.enable']);
+});

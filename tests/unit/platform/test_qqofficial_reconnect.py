@@ -2,7 +2,6 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
-import botpy.errors
 import pytest
 import pytest_asyncio
 
@@ -29,35 +28,65 @@ async def adapter(event_queue):
 async def test_qq_login_recovers_after_transient_and_empty_responses(
     adapter, monkeypatch
 ):
-    user = {"id": "123", "username": "test"}
-    gateway = {"session_start_limit": {"max_concurrency": 1}}
-    client = adapter.client
-    monkeypatch.setattr(qq, "LOGIN_RETRY_DELAY", 0)
-    monkeypatch.setattr(
-        client.http,
-        "login",
-        AsyncMock(
-            side_effect=[
-                aiohttp.ClientConnectionError("DNS failure"),
-                TimeoutError(),
-                None,
-                user,
-                user,
-            ]
-        ),
-    )
-    monkeypatch.setattr(
-        client.api, "get_ws_url", AsyncMock(side_effect=[None, gateway])
-    )
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from qqbot import EventType, TransportError, WebSocketOptions
 
-    async def ready(_token):
-        assert client.robot.id == 123
+    async def socket(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"op": 10, "d": {"heartbeat_interval": 60000}})
+        login = await ws.receive_json()
+        assert login["op"] == 2
+        assert login["d"]["intents"] == int(adapter.intents)
         assert adapter.status == PlatformStatus.ERROR
         assert len(adapter.errors) == 1
-        await client.on_ready()
+        await ws.send_json(
+            {
+                "op": 0,
+                "t": "READY",
+                "s": 1,
+                "d": {"session_id": "s", "user": {"id": "123"}},
+            }
+        )
+        await ws.receive()
+        return ws
 
-    monkeypatch.setattr(client, "_bot_init", ready)
-    await asyncio.wait_for(adapter.run(), timeout=1)
+    app = web.Application()
+    app.router.add_get("/", socket)
+    async with TestServer(app) as server:
+        await adapter.client.close()
+        client = qq.QQOfficialClient(
+            "123", "dummy", adapter, base_url=str(server.make_url("/"))
+        )
+        adapter.client = client
+        gateway = {"url": str(server.make_url("/").with_scheme("ws"))}
+        monkeypatch.setattr(
+            client.gateway,
+            "bot",
+            AsyncMock(
+                side_effect=[
+                    TransportError("DNS failure"),
+                    TransportError("Timeout"),
+                    {},
+                    gateway,
+                ]
+            ),
+        )
+        monkeypatch.setattr(client, "get_access_token", AsyncMock(return_value="token"))
+        monkeypatch.setattr(
+            qq,
+            "WebSocketOptions",
+            lambda **kw: WebSocketOptions(initial_backoff=0.01, **kw),
+        )
+
+        @client.on(EventType.READY)
+        async def ready(event):
+            assert event.raw_data["user"]["id"] == "123"
+            client.stop()
+
+        await asyncio.wait_for(adapter.run(), timeout=2)
+        await adapter.terminate()
 
     assert adapter.status == PlatformStatus.RUNNING
     assert adapter.last_error is None
@@ -65,6 +94,8 @@ async def test_qq_login_recovers_after_transient_and_empty_responses(
 
 @pytest.mark.asyncio
 async def test_qq_login_records_redacted_transient_error(adapter, monkeypatch):
+    from qqbot import TransportError
+
     monkeypatch.setattr(qq, "LOGIN_RETRY_DELAY", 0)
     secret_url = "https://api.sgroup.qq.com/gateway/bot"
     secret_token = "QQBot secret-token-123"
@@ -73,7 +104,7 @@ async def test_qq_login_records_redacted_transient_error(adapter, monkeypatch):
         "start",
         AsyncMock(
             side_effect=[
-                botpy.errors.ServerError(f"{secret_url} authorization: {secret_token}"),
+                TransportError(f"{secret_url} authorization: {secret_token}"),
                 RuntimeError("non-retryable failure"),
             ]
         ),
@@ -101,14 +132,36 @@ async def test_qq_login_propagates_non_retryable_errors(adapter, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_qq_terminate_interrupts_login_retry(adapter, monkeypatch):
+@pytest.mark.parametrize("failure", ["timeout", "transport"])
+async def test_qq_terminate_interrupts_login_retry(adapter, monkeypatch, failure):
+    from qqbot import TransportError
+
     attempted = asyncio.Event()
 
-    async def start(**_kwargs):
+    async def start(*_args, **_kwargs):
         attempted.set()
-        raise TimeoutError
+        if failure == "timeout":
+            raise TimeoutError
+        raise TransportError("unavailable")
 
     monkeypatch.setattr(adapter.client, "start", start)
+    task = asyncio.create_task(adapter.run())
+    await asyncio.wait_for(attempted.wait(), timeout=1)
+    await adapter.terminate()
+    await asyncio.wait_for(task, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_qq_terminate_interrupts_sdk_gateway_discovery(adapter, monkeypatch):
+    from qqbot import TransportError
+
+    attempted = asyncio.Event()
+
+    async def discover():
+        attempted.set()
+        raise TransportError("unavailable")
+
+    monkeypatch.setattr(adapter.client.gateway, "bot", discover)
     task = asyncio.create_task(adapter.run())
     await asyncio.wait_for(attempted.wait(), timeout=1)
     await adapter.terminate()

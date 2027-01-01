@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from qqbot import Client, EventType
 
 from astrbot.core.platform.astrbot_message import AstrBotMessage
 from astrbot.core.platform.message_type import MessageType
@@ -33,12 +34,8 @@ class FakeRequest:
         return self._body
 
 
-class FakeBotpyClient:
-    api = None
-    http = None
-
-    def ws_dispatch(self, *_args, **_kwargs) -> None:
-        return None
+def _recording_client(secret: str = "test-secret") -> Client:
+    return Client("123", secret)
 
 
 def test_qq_webhook_signature_verification_accepts_valid_signature():
@@ -263,18 +260,25 @@ async def test_qq_webhook_callback_rejects_oversized_signature_timestamp() -> No
 
 
 @pytest.mark.asyncio
-async def test_qq_webhook_callback_lazily_creates_botpy_connection():
+async def test_qq_webhook_callback_dispatches_through_supplied_sdk_client():
     secret = "test-secret"
     timestamp = _now_ts()
+    received = []
+    client = _recording_client(secret)
+
+    @client.on(EventType.MESSAGE_CREATE)
+    async def handler(event):
+        received.append(event)
+
     body = json.dumps(
-        {"op": 0, "t": "UNKNOWN_EVENT", "id": "event-id", "d": {"id": "message-id"}},
+        {"op": 0, "t": "MESSAGE_CREATE", "id": "event-id", "d": {"id": "message-id"}},
         separators=(",", ":"),
     ).encode("utf-8")
     signature = _sign_qq_webhook_payload(secret, timestamp, body)
     webhook = QQOfficialWebhook(
         {"appid": "123", "secret": secret},
         asyncio.Queue(),
-        FakeBotpyClient(),
+        client,
     )
 
     result = await webhook.handle_callback(
@@ -288,11 +292,9 @@ async def test_qq_webhook_callback_lazily_creates_botpy_connection():
     )
 
     assert result == {"opcode": 12}
-    assert webhook._connection is not None
-    assert webhook.http._token is not None
-    assert webhook.http._token.app_id == "123"
-    assert webhook.client.api is webhook.api
-    assert webhook.client.http is webhook.http
+    assert webhook.client is client
+    assert [event.raw_data["id"] for event in received] == ["message-id"]
+    await client.close()
 
 
 @pytest.mark.asyncio
@@ -300,6 +302,12 @@ async def test_qq_webhook_callback_deduplicates_retried_dispatch_event():
     secret = "test-secret"
     timestamp = _now_ts()
     dispatched: list[dict] = []
+    client = _recording_client(secret)
+
+    @client.on(EventType.MESSAGE_CREATE)
+    async def handler(event):
+        dispatched.append(event.raw)
+
     body = json.dumps(
         {"op": 0, "t": "MESSAGE_CREATE", "id": "event-id", "d": {"id": "message-id"}},
         separators=(",", ":"),
@@ -308,10 +316,7 @@ async def test_qq_webhook_callback_deduplicates_retried_dispatch_event():
     webhook = QQOfficialWebhook(
         {"appid": "123", "secret": secret},
         asyncio.Queue(),
-        FakeBotpyClient(),
-    )
-    webhook._connection = SimpleNamespace(
-        parser={"message_create": lambda msg: dispatched.append(msg)}
+        client,
     )
 
     headers = {
@@ -328,6 +333,7 @@ async def test_qq_webhook_callback_deduplicates_retried_dispatch_event():
     assert second == {"opcode": 12}
     assert third == {"opcode": 12}
     assert dispatched == [json.loads(body.decode("utf-8"))]
+    await client.close()
 
 
 @pytest.mark.asyncio
@@ -347,13 +353,16 @@ async def test_qq_webhook_callback_caches_extra_data_for_known_dispatch_event():
     }
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     signature = _sign_qq_webhook_payload(secret, timestamp, body)
+    client = _recording_client(secret)
+
+    @client.on(EventType.MESSAGE_CREATE)
+    async def handler(event):
+        dispatched.append(event.raw)
+
     webhook = QQOfficialWebhook(
         {"appid": "123", "secret": secret},
         asyncio.Queue(),
-        FakeBotpyClient(),
-    )
-    webhook._connection = SimpleNamespace(
-        parser={"message_create": lambda msg: dispatched.append(msg)}
+        client,
     )
 
     result = await webhook.handle_callback(
@@ -373,6 +382,7 @@ async def test_qq_webhook_callback_caches_extra_data_for_known_dispatch_event():
         "message_scene": "friend",
     }
     assert webhook.pop_extra_data("message-id") == {}
+    await client.close()
 
 
 @pytest.mark.asyncio
@@ -391,12 +401,12 @@ async def test_qq_webhook_callback_clears_cached_extra_data_for_unknown_parser_e
     }
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     signature = _sign_qq_webhook_payload(secret, timestamp, body)
+    client = _recording_client(secret)
     webhook = QQOfficialWebhook(
         {"appid": "123", "secret": secret},
         asyncio.Queue(),
-        FakeBotpyClient(),
+        client,
     )
-    webhook._connection = SimpleNamespace(parser={})
 
     result = await webhook.handle_callback(
         FakeRequest(
@@ -410,6 +420,7 @@ async def test_qq_webhook_callback_clears_cached_extra_data_for_unknown_parser_e
 
     assert result == {"opcode": 12}
     assert webhook.pop_extra_data("message-id") == {}
+    await client.close()
 
 
 @pytest.mark.asyncio

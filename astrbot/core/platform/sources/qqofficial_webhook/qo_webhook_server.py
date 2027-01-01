@@ -1,23 +1,15 @@
 import asyncio
 import json
-import logging
 import re
 import time
 from binascii import Error as BinasciiError
-from typing import cast
 
-from botpy import BotAPI, BotHttp, BotWebSocket, Client, ConnectionSession, Token
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from qqbot import Client, EventType, ProtocolError, parse_event
 
 from astrbot import logger
 from astrbot.core.platform.webhook_server import FastAPIWebhookServer
-
-from ..qqofficial.qqofficial_platform_adapter import _ensure_group_message_create_parser
-
-# remove logger handler
-for handler in logging.root.handlers[:]:
-    logging.root.removeHandler(handler)
 
 _SIGNATURE_HEADER = "X-Signature-Ed25519"
 _SIGNATURE_TIMESTAMP_HEADER = "X-Signature-Timestamp"
@@ -91,7 +83,7 @@ def _verify_qq_webhook_signature(
 
 class QQOfficialWebhook:
     def __init__(
-        self, config: dict, event_queue: asyncio.Queue, botpy_client: Client
+        self, config: dict, event_queue: asyncio.Queue, client: Client
     ) -> None:
         self.appid = config["appid"]
         self.secret = config["secret"]
@@ -102,25 +94,15 @@ class QQOfficialWebhook:
         if isinstance(self.port, str):
             self.port = int(self.port)
 
-        self.http: BotHttp = BotHttp(
-            timeout=300,
-            is_sandbox=self.is_sandbox,
-            app_id=self.appid,
-            secret=self.secret,
-        )
-        self.api: BotAPI = BotAPI(http=self.http)
-        self.token = Token(self.appid, self.secret)
-
         self.server = FastAPIWebhookServer("qq-official-webhook")
         self.server.add_url_rule(
             "/astrbot-qo-webhook/callback",
             view_func=self.callback,
             methods=["POST"],
         )
-        self.client = botpy_client
+        self.client = client
         self.event_queue = event_queue
         self.shutdown_event = asyncio.Event()
-        self._connection: ConnectionSession | None = None
 
         # Cache for extra fields extracted from raw webhook payloads, keyed by message id
         self._extra_data_cache: dict[str, dict] = {}
@@ -131,30 +113,8 @@ class QQOfficialWebhook:
 
     async def initialize(self) -> None:
         logger.info("正在登录到 QQ 官方机器人...")
-        self.user = await self.http.login(self.token)
-        logger.info(f"已登录 QQ 官方机器人账号: {self.user}")
-        # 直接注入到 botpy 的 Client，移花接木！
-        self.client.api = self.api
-        self.client.http = self.http
-        self._setup_connection()
-
-    def _setup_connection(self) -> None:
-        if self._connection is not None:
-            return
-        _ensure_group_message_create_parser()
-        self.client.api = self.api
-        self.client.http = self.http
-
-        async def bot_connect() -> None:
-            pass
-
-        self._connection = ConnectionSession(
-            max_async=1,
-            connect=bot_connect,
-            dispatch=self.client.ws_dispatch,
-            loop=asyncio.get_running_loop(),
-            api=self.api,
-        )
+        self.user = await self.client.users.me()
+        logger.info("已登录 QQ 官方机器人账号: %s", self.appid)
 
     async def webhook_validation(self, validation_payload: dict) -> dict:
         event_ts = validation_payload.get("event_ts")
@@ -274,17 +234,7 @@ class QQOfficialWebhook:
                 return {"opcode": 12}
             self._seen_event_ids[event_id] = now
 
-        if event and opcode == BotWebSocket.WS_DISPATCH_EVENT:
-            event = msg["t"].lower()
-            if self._connection is None:
-                logger.warning(
-                    "qq_official_webhook botpy connection is not initialized; "
-                    "creating parser connection lazily.",
-                )
-                self._setup_connection()
-            connection = cast(ConnectionSession, self._connection)
-
-            # Extract extra fields from raw payload before botpy parses and discards them
+        if event and type(opcode) is int and opcode == 0:
             if data:
                 msg_id = data.get("id")
                 if msg_id:
@@ -303,13 +253,22 @@ class QQOfficialWebhook:
                                 next(iter(self._extra_data_cache))
                             )
             try:
-                func = connection.parser[event]
-            except KeyError:
-                logger.error("_parser unknown event %s.", event)
+                parsed = parse_event(msg, client=self.client)
+            except ProtocolError, KeyError, TypeError, ValueError:
+                parsed = None
+            if parsed is None or parsed.name not in EventType:
+                logger.error("_parser unknown event %s.", str(event).lower())
                 if data:
                     self._extra_data_cache.pop(data.get("id", ""), None)
             else:
-                func(msg)
+                try:
+                    # dispatch() would re-parse the signed payload we already decoded.
+                    await self.client._deliver(parsed)
+                except Exception:
+                    logger.exception(
+                        "qq_official_webhook failed to deliver event %s",
+                        str(event).lower(),
+                    )
 
         return {"opcode": 12}
 

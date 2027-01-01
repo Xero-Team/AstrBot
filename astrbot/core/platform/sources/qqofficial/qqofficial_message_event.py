@@ -1,34 +1,28 @@
 import asyncio
 import base64
 import copy
-import json
-import logging
 import os
-import random
 import re
-from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
-from urllib.parse import quote
 
-import aiofiles
-import botpy.errors
-import botpy.message
-import botpy.types.message
-from botpy import Client
-from botpy.http import Route
-from botpy.types import message
-from botpy.types.message import MarkdownPayload, Media
-from tenacity import (
-    before_sleep_log,
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
+from qqbot import (
+    APIError,
+    C2CMessage,
+    ChannelMessage,
+    Client,
+    DirectMessage,
+    GroupMessage,
+    Interaction,
 )
+from qqbot.types import Markdown, MessageReceipt, UploadedFile
 
 from astrbot import logger
 from astrbot.core.message.components import (
+    ActionRow,
+    Button,
     File,
     Image,
     Mention,
@@ -44,107 +38,166 @@ from astrbot.core.platform.astr_message_event import (
     STREAMING_DELIVERY_ATTEMPTS_EXTRA,
     AstrMessageEvent,
 )
+from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.platform.send_result import DeliveryAttempt, PlatformSendResult
-from astrbot.core.platform.sources.qqofficial.qqofficial_chunked_upload import (
-    QQOFFICIAL_CHUNKED_UPLOAD_THRESHOLD,
-    QQOfficialChunkedUploader,
-)
+from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.media_utils import MediaResolver, file_uri_to_path, is_file_uri
 
 from .qqofficial_group_info import get_qq_group
 
-
-class APIReturnNoneError(Exception):
-    pass
-
-
-@dataclass(slots=True)
-class _QQOfficialMedia:
-    """Rich-media values extracted from one outgoing message chain."""
-
-    image_base64: str | None
-    image_path: str | None
-    record_file_path: str | None
-    video_file_source: str | None
-    file_source: str | None
-    file_name: str | None
-
-    def has_group_or_c2c_media(self) -> bool:
-        """Return whether this requires the v2 media upload API."""
-        return bool(
-            self.image_base64
-            or self.record_file_path
-            or self.video_file_source
-            or self.file_source
-        )
+_INLINE_LIMIT = 5 * 1024**2
+_SENTENCE_DELIMITER_PATTERN = re.compile(r"[。？！~…]+")
 
 
-def _patch_qq_botpy_formdata() -> None:
-    """Patch qq-botpy for aiohttp>=3.12 compatibility.
+class QQOfficialMediaSender:
+    """Share QQ chat uploads between event replies and session sends."""
 
-    qq-botpy 1.2.1 defines botpy.http._FormData._gen_form_data() and expects
-    aiohttp.FormData to have a private flag named _is_processed, which is no
-    longer present in newer aiohttp versions.
-    """
-
-    try:
-        from botpy.http import _FormData  # type: ignore
-
-        if not hasattr(_FormData, "_is_processed"):
-            setattr(_FormData, "_is_processed", False)
-    except Exception:
-        logger.debug("[QQOfficial] Skip botpy FormData patch.")
-
-
-_patch_qq_botpy_formdata()
-
-
-_IMAGE_UPLOAD_MAX_ATTEMPTS = 3
-
-
-def _qqofficial_retry(max_attempts: int = 5, *, log_retries: bool = True):
-    """Retry decorator for QQ Official API transient errors (HTTP 500/504)"""
-    return retry(
-        retry=retry_if_exception_type(
-            (
-                botpy.errors.ServerError,
-                botpy.errors.SequenceNumberError,
-                OSError,
-                asyncio.TimeoutError,
-                APIReturnNoneError,
-            )
-        ),
-        stop=stop_after_attempt(max_attempts),
-        wait=wait_exponential(multiplier=2, min=2, max=30),
-        before_sleep=(
-            before_sleep_log(logger, logging.WARNING) if log_retries else None
-        ),
-        reraise=True,
-    )
-
-
-_QQOFFICIAL_SEND_API_ERRORS = (
-    botpy.errors.ForbiddenError,
-    botpy.errors.MethodNotAllowedError,
-    botpy.errors.NotFoundError,
-    botpy.errors.SequenceNumberError,
-    botpy.errors.ServerError,
-)
-
-
-class _UserInfoRoute(Route):
-    # Scope the current production API domain to the new user lookup.
-    DOMAIN = "api.bot.qq.com"
-
-
-class QQOfficialMessageEvent(AstrMessageEvent):
-    MARKDOWN_NOT_ALLOWED_ERROR = "不允许发送原生 markdown"
     IMAGE_FILE_TYPE = 1
     VIDEO_FILE_TYPE = 2
     VOICE_FILE_TYPE = 3
     FILE_FILE_TYPE = 4
-    STREAM_MARKDOWN_NEWLINE_ERROR = "流式消息md分片需要\\n结束"
+
+    def __init__(self, bot: Client) -> None:
+        self.bot = bot
+        self._bot = bot
+
+    async def upload_group_and_c2c_image(
+        self,
+        image_base64: str,
+        file_type: int,
+        *,
+        openid: str | None = None,
+        group_openid: str | None = None,
+    ) -> UploadedFile:
+        """Send inline images and use chunked upload above the QQ inline limit."""
+        if bool(group_openid) == bool(openid):
+            raise ValueError("Specify one user or group")
+        upload = (
+            self.bot.files.upload_group if group_openid else self.bot.files.upload_c2c
+        )
+        target = group_openid or openid
+        assert target is not None
+        data = await asyncio.to_thread(base64.b64decode, image_base64, validate=True)
+        ext = (
+            "png"
+            if data.startswith(b"\x89PNG")
+            else "gif"
+            if data.startswith(b"GIF8")
+            else "webp"
+            if data[8:12] == b"WEBP"
+            else "jpg"
+        )
+        name = f"image.{ext}"
+        if len(data) <= _INLINE_LIMIT:
+            return await upload(
+                target, file_type, file_data=image_base64, file_name=name
+            )
+        with TemporaryDirectory(dir=get_astrbot_temp_path()) as directory:
+            path = Path(directory) / name
+            await asyncio.to_thread(path.write_bytes, data)
+            return await upload(target, file_type, path=path)
+
+    async def upload_group_and_c2c_media(
+        self,
+        file_source: str,
+        file_type: int,
+        srv_send_msg: bool = False,
+        file_name: str | None = None,
+        *,
+        openid: str | None = None,
+        group_openid: str | None = None,
+    ) -> UploadedFile:
+        """Let the SDK upload a local file or a publicly reachable URL."""
+        if bool(group_openid) == bool(openid):
+            raise ValueError("Specify one user or group")
+        upload = (
+            self.bot.files.upload_group if group_openid else self.bot.files.upload_c2c
+        )
+        target = group_openid or openid
+        assert target is not None
+        if file_source.startswith(("https://", "http://")):
+            return await upload(
+                target,
+                file_type,
+                url=file_source,
+                file_name=file_name,
+                srv_send_msg=srv_send_msg,
+            )
+        path = Path(file_source)
+        size = (await asyncio.to_thread(path.stat)).st_size
+        if size <= _INLINE_LIMIT:
+            return await upload(
+                target,
+                file_type,
+                file_data=await asyncio.to_thread(path.read_bytes),
+                file_name=file_name or path.name,
+                srv_send_msg=srv_send_msg,
+            )
+        return await upload(
+            target,
+            file_type,
+            path=path,
+            file_name=file_name or path.name,
+            srv_send_msg=srv_send_msg,
+        )
+
+    async def attach_media(
+        self,
+        payload: dict[str, Any],
+        text: str,
+        *,
+        image: str | None,
+        voice: str | None,
+        video: str | None,
+        file: str | None,
+        filename: str | None,
+        openid: str | None = None,
+        group_openid: str | None = None,
+    ) -> None:
+        """Upload the one attachment in a split chat message and keep its caption."""
+        if image:
+            media = await self.upload_group_and_c2c_image(
+                image,
+                self.IMAGE_FILE_TYPE,
+                openid=openid,
+                group_openid=group_openid,
+            )
+        elif voice:
+            media = await self.upload_group_and_c2c_media(
+                voice,
+                self.VOICE_FILE_TYPE,
+                openid=openid,
+                group_openid=group_openid,
+            )
+        elif video:
+            media = await self.upload_group_and_c2c_media(
+                video,
+                self.VIDEO_FILE_TYPE,
+                openid=openid,
+                group_openid=group_openid,
+            )
+        elif file:
+            media = await self.upload_group_and_c2c_media(
+                file,
+                self.FILE_FILE_TYPE,
+                file_name=filename,
+                openid=openid,
+                group_openid=group_openid,
+            )
+        else:
+            return
+        payload.pop("markdown", None)
+        payload.update(media=media, msg_type=7, content=text or None)
+
+
+class QQOfficialMessageEvent(AstrMessageEvent, QQOfficialMediaSender):
+    MARKDOWN_NOT_ALLOWED_ERROR = 40034012
+    STREAM_MARKDOWN_NEWLINE_ERROR = 40034017
+    KEYBOARD_MAX_ROWS = 5
+    KEYBOARD_MAX_BUTTONS_PER_ROW = 5
+    KEYBOARD_LABEL_MAX_CHARS = 10
+    KEYBOARD_ACTION_DATA_MAX_BYTES = 1024
 
     def __init__(
         self,
@@ -155,19 +208,28 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         bot: Client,
     ) -> None:
         # Streaming support depends on the message source, not just the adapter.
-        is_c2c = isinstance(message_obj.raw_message, botpy.message.C2CMessage)
+        is_c2c = isinstance(message_obj.raw_message, C2CMessage)
         platform_meta = copy.copy(platform_meta)
         platform_meta.support_streaming_message = is_c2c
         super().__init__(message_str, message_obj, platform_meta, session_id)
         # Flush pending C2C text before a potentially long tool call.
         self.requires_stream_break_on_tool_start = is_c2c
-        self._bot = bot
+        QQOfficialMediaSender.__init__(self, bot)
+        self._reply_numbers = count(1)
         self.send_buffer = None
         source = getattr(message_obj, "raw_message", None)
-        if isinstance(source, (botpy.message.C2CMessage, botpy.message.GroupMessage)):
+        if isinstance(source, (C2CMessage, GroupMessage)):
+            if source.author.union_openid:
+                self.set_extra("union_openid", source.author.union_openid)
+            if source.message_scene:
+                self.set_extra("message_scene", source.message_scene)
             avatar = getattr(source.author, "avatar", None)
             if isinstance(avatar, str) and avatar.strip():
                 self.set_extra("sender_avatar", avatar)
+        if isinstance(source, GroupMessage):
+            nickname = getattr(source.author, "member_nickname", None)
+            if isinstance(nickname, str) and nickname.strip():
+                self._sender_group_nickname = nickname
 
     def get_sender_group_nickname(self) -> str | None:
         """Get the sender's nickname in the current QQ group.
@@ -176,7 +238,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             The nickname supplied by the group event, or None if unavailable.
         """
         source = getattr(self.message_obj, "raw_message", None)
-        if isinstance(source, botpy.message.GroupMessage):
+        if isinstance(source, GroupMessage):
             nickname = getattr(source.author, "member_nickname", None)
             if isinstance(nickname, str) and nickname.strip():
                 return nickname
@@ -194,14 +256,9 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         if not user_openid.strip():
             return None
 
-        route = _UserInfoRoute(
-            "GET",
-            "/v2/users/{user_openid}/info",
-            user_openid=quote(user_openid, safe=""),
-        )
         try:
             response = await asyncio.wait_for(
-                self._bot.api._http.request(route),
+                self.bot.users.get(user_openid),
                 timeout=3,
             )
         except Exception as exc:
@@ -210,18 +267,11 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             )
             return None
 
-        # qq-botpy returns text when the JSON content type includes a charset.
-        if isinstance(response, str):
-            try:
-                response = json.loads(response)
-            except json.JSONDecodeError:
-                return None
-
         if isinstance(response, dict) and any(
             field in response
             for field in ("username", "avatar", "allow_proactive_msg", "union_openid")
         ):
-            return response
+            return dict(response)
         return None
 
     async def get_group(self, group_id: str | None = None, **kwargs) -> Group | None:
@@ -246,15 +296,17 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         if not target_id:
             return None
 
-        group = Group.from_inbound(self.message_obj.group, target_id)
+        group = self.message_obj.group
+        if group is None or group.group_id != target_id:
+            group = Group(group_id=target_id)
         source = self.message_obj.raw_message
 
-        if isinstance(source, botpy.message.GroupMessage):
-            return await get_qq_group(self._bot, group)
+        if isinstance(source, GroupMessage):
+            return await get_qq_group(self.bot, group)
 
-        if isinstance(source, botpy.message.Message):
+        if isinstance(source, ChannelMessage):
             try:
-                channel = await self._bot.api.get_channel(target_id)
+                channel = await self.bot.channels.get(target_id)
                 if not isinstance(channel, dict):
                     logger.warning(
                         "[QQOfficial] Channel API returned an invalid response for %s",
@@ -265,7 +317,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 group.group_name = channel.get("name") or group.group_name
                 guild_id = channel.get("guild_id") or getattr(source, "guild_id", None)
                 if guild_id:
-                    guild = await self._bot.api.get_guild(str(guild_id))
+                    guild = await self.bot.guilds.get(str(guild_id))
                     if isinstance(guild, dict):
                         group.group_avatar = guild.get("icon") or group.group_avatar
                         group.group_owner = guild.get("owner_id") or group.group_owner
@@ -359,11 +411,11 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 the accumulated buffer.
         """
         source = self.message_obj.raw_message
-        if not isinstance(source, botpy.message.C2CMessage):
+        if not isinstance(source, C2CMessage):
             return await self.send_non_streaming_response(
                 generator,
                 use_fallback=use_fallback,
-                sentence_delimiter_pattern=re.compile(r"[。？！~…]+"),
+                sentence_delimiter_pattern=_SENTENCE_DELIMITER_PATTERN,
             )
 
         # QQ C2C 流式协议：开始/中间分片使用 state=1，结束分片使用 state=10
@@ -409,6 +461,26 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                         "reset": False,
                     }
                     last_edit_time = 0
+                    continue
+
+                # Buttons and rich media go to the ordinary endpoint. Never use
+                # its message ID to continue a stream (including after a tool).
+                is_text = all(isinstance(component, Plain) for component in chain.chain)
+                if not is_text:
+                    if (self.send_buffer and self.send_buffer.chain) or (
+                        stream_payload.get("id") is not None
+                    ):
+                        segment_ret = await self._close_stream_segment(stream_payload)
+                        _record_segment(segment_ret)
+                    stream_payload = {
+                        "state": 1,
+                        "id": None,
+                        "index": 0,
+                        "reset": False,
+                    }
+                    last_edit_time = 0
+                    ordinary_ret = await self.send(chain)
+                    _record_segment(ordinary_ret)
                     continue
 
                 # Keep an owned copy: a reused stream delta must not mutate
@@ -500,11 +572,13 @@ class QQOfficialMessageEvent(AstrMessageEvent):
 
     @staticmethod
     def _extract_response_message_id(ret) -> str | None:
-        """兼容 qq-botpy 返回 Message 对象或 dict 两种形态。"""
+        """兼容 SDK 返回 dict、对象或 PlatformSendResult 等形态。"""
         if ret is None:
             return None
+        if isinstance(ret, PlatformSendResult):
+            return ret.message_id
         if isinstance(ret, dict):
-            ret_id = ret.get("id")
+            ret_id = ret.get("id") or ret.get("message_id")
         else:
             ret_id = getattr(ret, "message_id", None)
             if ret_id is None:
@@ -561,35 +635,51 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             payload: dict = {
                 "content": plain_text,
                 "msg_type": 0,
-                "msg_id": self.message_obj.message_id,
             }
         else:
             payload = {
-                "markdown": MarkdownPayload(content=plain_text) if plain_text else None,
+                "markdown": Markdown(content=plain_text) if plain_text else None,
                 "msg_type": 2,
-                "msg_id": self.message_obj.message_id,
             }
-        if not isinstance(source, botpy.message.Message | botpy.message.DirectMessage):
-            payload["msg_seq"] = random.randint(1, 10000)  # noqa: S311  # non-cryptographic jitter/identifier selection
+        if isinstance(source, Interaction):
+            if source.event_id:
+                payload["event_id"] = source.event_id
+        elif message_id := getattr(self.message_obj, "message_id", None):
+            payload["msg_id"] = message_id
+        if not isinstance(source, ChannelMessage | DirectMessage) and not (
+            isinstance(source, Interaction) and source.scene == "guild"
+        ):
+            payload["msg_seq"] = next(self._reply_numbers)
         return payload
 
     @staticmethod
     def _media_upload_target(source: object) -> dict[str, str]:
         """Select the v2 upload target for group and C2C messages."""
-        if isinstance(source, botpy.message.GroupMessage):
+        if isinstance(source, GroupMessage):
             if not source.group_openid:
                 raise ValueError("[QQOfficial] Group reply has no group_openid.")
             return {"group_openid": source.group_openid}
-        if isinstance(source, botpy.message.C2CMessage):
-            if not source.author.user_openid:
+        if isinstance(source, Interaction):
+            if source.scene == "group":
+                if not source.group_openid:
+                    raise ValueError("[QQOfficial] Group reply has no group_openid.")
+                return {"group_openid": source.group_openid}
+            if not source.user_openid:
                 raise ValueError("[QQOfficial] C2C reply has no user_openid.")
-            return {"openid": source.author.user_openid}
+            return {"openid": source.user_openid}
+        if isinstance(source, C2CMessage):
+            openid = source.author.user_openid or source.sender_id
+            if not openid:
+                raise ValueError("[QQOfficial] C2C reply has no user_openid.")
+            return {"openid": openid}
         raise ValueError(
             f"[QQOfficial] Unsupported message source type: {type(source).__name__}"
         )
 
     @staticmethod
-    def _write_media_payload(payload: dict, media: Media, plain_text: str) -> None:
+    def _write_media_payload(
+        payload: dict, media: UploadedFile | dict | Any, plain_text: str
+    ) -> None:
         """Make an uploaded v2 media item the message payload body."""
         payload["media"] = media
         payload["msg_type"] = 7
@@ -600,29 +690,37 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         self,
         payload: dict,
         plain_text: str,
-        media: _QQOfficialMedia,
+        media_values: tuple[Any, ...],
         upload_target: dict[str, str],
     ) -> None:
         """Upload rich media in the established image-to-file priority order."""
-        if media.image_base64:
+        (
+            image_base64,
+            _image_path,
+            record_file_path,
+            video_file_source,
+            file_source,
+            file_name,
+        ) = media_values
+        if image_base64:
             if group_openid := upload_target.get("group_openid"):
                 uploaded = await self.upload_group_and_c2c_image(
-                    media.image_base64,
+                    image_base64,
                     self.IMAGE_FILE_TYPE,
                     group_openid=group_openid,
                 )
             else:
                 uploaded = await self.upload_group_and_c2c_image(
-                    media.image_base64,
+                    image_base64,
                     self.IMAGE_FILE_TYPE,
                     openid=upload_target["openid"],
                 )
             self._write_media_payload(payload, uploaded, plain_text)
 
-        for source, file_type, file_name in (
-            (media.record_file_path, self.VOICE_FILE_TYPE, None),
-            (media.video_file_source, self.VIDEO_FILE_TYPE, None),
-            (media.file_source, self.FILE_FILE_TYPE, media.file_name),
+        for source, file_type, file_name_value in (
+            (record_file_path, self.VOICE_FILE_TYPE, None),
+            (video_file_source, self.VIDEO_FILE_TYPE, None),
+            (file_source, self.FILE_FILE_TYPE, file_name),
         ):
             if not source:
                 continue
@@ -630,14 +728,14 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 uploaded = await self.upload_group_and_c2c_media(
                     source,
                     file_type,
-                    file_name=file_name,
+                    file_name=file_name_value,
                     group_openid=group_openid,
                 )
             else:
                 uploaded = await self.upload_group_and_c2c_media(
                     source,
                     file_type,
-                    file_name=file_name,
+                    file_name=file_name_value,
                     openid=upload_target["openid"],
                 )
             if uploaded:
@@ -685,10 +783,7 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         source = self.message_obj.raw_message
         if not isinstance(
             source,
-            botpy.message.Message
-            | botpy.message.GroupMessage
-            | botpy.message.DirectMessage
-            | botpy.message.C2CMessage,
+            ChannelMessage | GroupMessage | DirectMessage | C2CMessage | Interaction,
         ):
             raise ValueError(
                 f"[QQOfficial] Cannot send reply: unsupported raw_message type {type(source).__name__}"
@@ -696,21 +791,40 @@ class QQOfficialMessageEvent(AstrMessageEvent):
 
         plain_text, *media_values = await QQOfficialMessageEvent._parse_to_qqofficial(
             message_to_send,
-            allow_at_everyone=isinstance(
-                source, botpy.message.GroupMessage | botpy.message.Message
-            ),
+            allow_at_everyone=isinstance(source, GroupMessage | ChannelMessage)
+            or (isinstance(source, Interaction) and source.scene in ("group", "guild")),
         )
-        media = _QQOfficialMedia(*media_values)
-        if media.record_file_path:
-            self.track_temporary_local_file(media.record_file_path)
+        keyboard = None
+        if any(isinstance(part, ActionRow) for part in message_to_send.chain):
+            keyboard = await asyncio.to_thread(
+                QQOfficialMessageEvent._parse_keyboard, message_to_send
+            )
+        if keyboard and not plain_text:
+            plain_text = next(
+                (
+                    row.fallback_text
+                    for row in message_to_send.chain
+                    if isinstance(row, ActionRow) and row.fallback_text
+                ),
+                "",
+            ) or " / ".join(
+                button.label
+                for row in message_to_send.chain
+                if isinstance(row, ActionRow)
+                for button in row.buttons
+            )
+        record_file_path = media_values[2]
+        if record_file_path:
+            self.track_temporary_local_file(record_file_path)
         if (
             not plain_text
-            and not media.image_path
-            and not media.has_group_or_c2c_media()
+            and not media_values[1]
+            and not _has_group_or_c2c_media(media_values)
+            and not keyboard
         ):
             return None
 
-        if stream and media.has_group_or_c2c_media():
+        if stream and _has_group_or_c2c_media(media_values):
             logger.debug("[QQOfficial] 检测到富媒体，降级为非流式发送。")
             stream = None
         if (
@@ -722,9 +836,10 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             plain_text += "\n"
 
         payload = self._build_base_payload(plain_text, source, message_to_send)
+        if keyboard:
+            payload["keyboard"] = keyboard
 
         # 出站引用回复：消息链里存在 Reply 组件时填 message_reference。
-        # 注意 botpy 在同时传 message_reference 与 file_image 时会主动去除前者（SDK 限制）。
         _reply_id = next(
             (
                 str(_component.id).strip()
@@ -737,28 +852,33 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             # 调用方已经给出 REFIDX_... 时直接使用（插件可借此引用任意消息）；
             # 否则回退到本条消息自身的 msg_idx。注意 message.id（ROBOT1.0_...）
             # 不可直接用作 message_reference.message_id。
-            _ref_idx = (
-                _reply_id
-                if _reply_id.startswith("REFIDX_")
-                else QQOfficialMessageEvent._extract_self_ref_idx(
-                    self.message_obj.raw_message
+            if isinstance(source, GroupMessage | C2CMessage):
+                _ref_idx = (
+                    _reply_id
+                    if _reply_id.startswith("REFIDX_")
+                    else QQOfficialMessageEvent._extract_self_ref_idx(
+                        self.message_obj.raw_message
+                    )
                 )
-            )
+            else:
+                _ref_idx = _reply_id
             if _ref_idx:
                 payload["message_reference"] = {"message_id": _ref_idx}
 
-        if isinstance(source, botpy.message.GroupMessage | botpy.message.C2CMessage):
+        if isinstance(source, GroupMessage | C2CMessage) or (
+            isinstance(source, Interaction) and source.scene in ("group", "c2c")
+        ):
             upload_target = self._media_upload_target(source)
             await self._apply_group_or_c2c_media(
                 payload,
                 plain_text,
-                media,
+                tuple(media_values),
                 upload_target,
             )
-            if isinstance(source, botpy.message.GroupMessage):
+            if "group_openid" in upload_target:
                 group_openid = upload_target["group_openid"]
                 ret = await self._send_with_markdown_fallback(
-                    send_func=lambda retry_payload: self._bot.api.post_group_message(
+                    send_func=lambda retry_payload: self.bot.messages.send_group(
                         group_openid=group_openid,
                         **retry_payload,
                     ),
@@ -767,23 +887,27 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                     stream=stream,
                 )
             else:
+                openid = upload_target["openid"]
                 ret = await self._send_c2c_payload(
-                    source.author.user_openid,
+                    openid,
                     payload,
                     plain_text,
                     stream,
                 )
                 logger.debug(f"Message sent to C2C: {ret}")
-        elif isinstance(source, botpy.message.Message):
+        elif isinstance(source, ChannelMessage) or (
+            isinstance(source, Interaction) and source.scene == "guild"
+        ):
             if not source.channel_id:
                 raise ValueError("[QQOfficial] Channel reply has no channel_id.")
-            if media.image_path:
-                payload["file_image"] = media.image_path
-            elif media.image_base64:
-                payload["file_image"] = media.image_base64
+            if media_values[1]:
+                payload["file_image"] = media_values[1]
+            elif media_values[0]:
+                payload["file_image"] = base64.b64decode(media_values[0])
             payload.pop("msg_type", None)
+            payload.pop("msg_seq", None)
             ret = await self._send_with_markdown_fallback(
-                send_func=lambda retry_payload: self._bot.api.post_message(
+                send_func=lambda retry_payload: self.bot.messages.send_channel(
                     channel_id=source.channel_id,
                     **retry_payload,
                 ),
@@ -794,13 +918,14 @@ class QQOfficialMessageEvent(AstrMessageEvent):
         else:
             if not getattr(source, "guild_id", None):
                 raise ValueError("[QQOfficial] Direct message reply has no guild_id.")
-            if media.image_path:
-                payload["file_image"] = media.image_path
-            elif media.image_base64:
-                payload["file_image"] = media.image_base64
+            if media_values[1]:
+                payload["file_image"] = media_values[1]
+            elif media_values[0]:
+                payload["file_image"] = base64.b64decode(media_values[0])
             payload.pop("msg_type", None)
+            payload.pop("msg_seq", None)
             ret = await self._send_with_markdown_fallback(
-                send_func=lambda retry_payload: self._bot.api.post_dms(
+                send_func=lambda retry_payload: self.bot.messages.send_dm(
                     guild_id=source.guild_id,
                     **retry_payload,
                 ),
@@ -837,26 +962,30 @@ class QQOfficialMessageEvent(AstrMessageEvent):
     ):
         try:
             return await send_func(payload)
-        except _QQOFFICIAL_SEND_API_ERRORS as err:
-            logger.info("[QQOfficial] 回复消息失败: %s, 尝试使用主动发送接口。", err)
-            if payload.get("msg_id"):
-                fallback_payload = payload.copy()
-                fallback_payload.pop("msg_id", None)
+        except APIError as err:
+            # Change the request only on explicit reference errors. Quota,
+            # rejection, timeouts and permission failures must propagate.
+            if (payload.get("msg_id") or payload.get("event_id")) and err.code in {
+                304026,
+                304027,
+                40034005,
+                40034025,
+                40034026,
+                40034036,
+            }:
+                proactive = payload.copy()
+                proactive.pop("msg_id", None)
+                proactive.pop("event_id", None)
                 try:
-                    ret = await send_func(fallback_payload)
-                    logger.info("[QQOfficial] 使用主动发送接口发送成功。")
-                    return ret
-                except _QQOFFICIAL_SEND_API_ERRORS as fallback_err:
-                    err = fallback_err
-                    payload = fallback_payload
+                    return await send_func(proactive)
+                except APIError as followup:
+                    # Further Markdown fallback must use the accepted reply mode.
+                    err = followup
+                    payload = proactive
 
-            if not isinstance(err, botpy.errors.ServerError):
-                raise
-
-            # QQ 流式 markdown 分片校验：内容必须以换行结尾。
-            # 某些边界场景服务端仍可能判定失败，这里做一次修正重试。
-            if stream and QQOfficialMessageEvent.STREAM_MARKDOWN_NEWLINE_ERROR in str(
-                err
+            if (
+                stream
+                and err.code == QQOfficialMessageEvent.STREAM_MARKDOWN_NEWLINE_ERROR
             ):
                 retry_payload = payload.copy()
 
@@ -876,7 +1005,8 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                 return await send_func(retry_payload)
 
             if (
-                QQOfficialMessageEvent.MARKDOWN_NOT_ALLOWED_ERROR not in str(err)
+                err.code
+                not in {50056, QQOfficialMessageEvent.MARKDOWN_NOT_ALLOWED_ERROR}
                 or not payload.get("markdown")
                 or not plain_text
             ):
@@ -896,243 +1026,124 @@ class QQOfficialMessageEvent(AstrMessageEvent):
                     fallback_payload["content"] = fallback_content + "\n"
             return await send_func(fallback_payload)
 
-    async def upload_group_and_c2c_image(
-        self,
-        image_base64: str,
-        file_type: int,
-        **kwargs,
-    ) -> botpy.types.message.Media:
-        payload = {
-            "file_data": image_base64,
-            "file_type": file_type,
-            "srv_send_msg": False,
-        }
-
-        @_qqofficial_retry(_IMAGE_UPLOAD_MAX_ATTEMPTS, log_retries=False)
-        async def _do_upload():
-            if "openid" in kwargs:
-                payload["openid"] = kwargs["openid"]
-                route = Route(
-                    "POST", "/v2/users/{openid}/files", openid=kwargs["openid"]
-                )
-            elif "group_openid" in kwargs:
-                payload["group_openid"] = kwargs["group_openid"]
-                route = Route(
-                    "POST",
-                    "/v2/groups/{group_openid}/files",
-                    group_openid=kwargs["group_openid"],
-                )
-            else:
-                raise ValueError("Invalid upload parameters")
-
-            result = await self._bot.api._http.request(route, json=payload)
-            if result is None:
-                err_msg = "上传图片API返回None，触发重试"
-                raise APIReturnNoneError(err_msg)
-            return result
-
-        try:
-            result = await _do_upload()
-        except APIReturnNoneError:
-            logger.warning(
-                "[QQOfficial] 上传图片失败：API 返回 None（共尝试 %s 次），"
-                "file_type=%s, target=%s, data_size=%s bytes",
-                _IMAGE_UPLOAD_MAX_ATTEMPTS,
-                file_type,
-                kwargs.get("group_openid") or kwargs.get("openid") or "-",
-                len(image_base64),
-            )
-            raise
-
-        if not isinstance(result, dict):
-            raise RuntimeError(
-                f"Failed to upload image, response is not dict: {result}"
-            )
-
-        return Media(
-            file_uuid=result["file_uuid"],
-            file_info=result["file_info"],
-            ttl=result.get("ttl", 0),
-        )
-
-    async def upload_group_and_c2c_media(
-        self,
-        file_source: str,
-        file_type: int,
-        srv_send_msg: bool = False,
-        file_name: str | None = None,
-        **kwargs,
-    ) -> Media:
-        """Upload media to a QQ group or C2C session.
-
-        Args:
-            file_source: Local file path or remote URL to upload.
-            file_type: QQ media type identifier.
-            srv_send_msg: Whether QQ should send the media immediately.
-            file_name: Optional display name for the uploaded file.
-            **kwargs: Recipient identifier as ``openid`` or ``group_openid``.
-
-        Returns:
-            Metadata for the uploaded media.
-
-        Raises:
-            ValueError: No supported recipient identifier was provided.
-            Exception: The upload request fails or returns an invalid response.
-        """
-        local_file = Path(file_source)
-        if (
-            local_file.is_file()
-            and local_file.stat().st_size > QQOFFICIAL_CHUNKED_UPLOAD_THRESHOLD
-        ):
-            openid = kwargs.get("openid")
-            group_openid = None if openid else kwargs.get("group_openid")
-            if not openid and not isinstance(group_openid, str):
-                raise ValueError("Invalid upload parameters")
-            uploader = QQOfficialChunkedUploader(self._bot.api._http)
-            if openid:
-                return await uploader.upload_c2c(
-                    file_path=local_file,
-                    file_type=file_type,
-                    file_name=file_name or local_file.name,
-                    user_openid=openid,
-                    srv_send_msg=srv_send_msg,
-                )
-            assert isinstance(group_openid, str)
-            return await uploader.upload_group(
-                file_path=local_file,
-                file_type=file_type,
-                file_name=file_name or local_file.name,
-                group_openid=group_openid,
-                srv_send_msg=srv_send_msg,
-            )
-
-        # 构建基础payload
-        payload: dict = {"file_type": file_type, "srv_send_msg": srv_send_msg}
-        if file_name:
-            payload["file_name"] = file_name
-
-        # 处理文件数据
-        if os.path.exists(file_source):
-            # 读取本地文件
-            async with aiofiles.open(file_source, "rb") as f:
-                file_content = await f.read()
-                # use base64 encode
-                payload["file_data"] = base64.b64encode(file_content).decode("utf-8")
-        else:
-            # 使用URL
-            payload["url"] = file_source
-
-        # 添加接收者信息和确定路由
-        if "openid" in kwargs:
-            payload["openid"] = kwargs["openid"]
-            route = Route("POST", "/v2/users/{openid}/files", openid=kwargs["openid"])
-        elif "group_openid" in kwargs:
-            payload["group_openid"] = kwargs["group_openid"]
-            route = Route(
-                "POST",
-                "/v2/groups/{group_openid}/files",
-                group_openid=kwargs["group_openid"],
-            )
-        else:
-            raise ValueError("Invalid upload parameters")
-
-        @_qqofficial_retry()
-        async def _do_upload():
-            result = await self._bot.api._http.request(route, json=payload)
-            if result is None:
-                err_msg = "上传文件API返回None，触发重试"
-                raise APIReturnNoneError(err_msg)
-            return result
-
-        try:
-            result = await _do_upload()
-        except APIReturnNoneError:
-            logger.warning("Media upload API returned None after 5 attempts.")
-            raise
-        except botpy.errors.ServerError, botpy.errors.SequenceNumberError:
-            logger.error("Media upload failed after 5 attempts.")
-            raise
-        except Exception as exc:
-            logger.error("Media upload request failed: %s", safe_error("", exc))
-            raise
-
-        if not isinstance(result, dict):
-            raise RuntimeError("Failed to upload media: invalid response.")
-
-        return Media(
-            file_uuid=result["file_uuid"],
-            file_info=result["file_info"],
-            ttl=result.get("ttl", 0),
-        )
-
     async def post_c2c_message(
         self,
         openid: str,
-        msg_type: int = 0,
-        content: str | None = None,
-        embed: message.Embed | None = None,
-        ark: message.Ark | None = None,  # noqa: V107  # included in locals() payload
-        message_reference: message.Reference | None = None,
-        media: message.Media | None = None,
-        msg_id: str | None = None,
-        msg_seq: int | None = 1,
-        event_id: str | None = None,
-        markdown: message.MarkdownPayload | None = None,
-        keyboard: message.Keyboard | None = None,
+        *,
         stream: dict | None = None,
-    ) -> message.Message:
-        """Send a C2C message via the QQ Official HTTP API with retries.
+        **payload: Any,
+    ) -> MessageReceipt:
+        """Route ordinary messages and incremental text to their respective APIs."""
+        if stream is None:
+            return await self.bot.messages.send_c2c(openid, **payload)
+        markdown = payload.get("markdown")
+        content_raw = (
+            markdown.get("content", "")
+            if isinstance(markdown, dict)
+            else markdown
+            if isinstance(markdown, str)
+            else payload.get("content") or ""
+        )
+        content_type = "markdown" if markdown else "text"
+        receipt = await self.bot.messages.send_stream(
+            openid,
+            cast(str, content_raw),
+            index=stream["index"],
+            input_state=stream["state"],
+            stream_msg_id=stream.get("id"),
+            content_type=cast(Any, stream.get("content_type", content_type)),
+            msg_id=payload.get("msg_id"),
+            event_id=payload.get("event_id"),
+            msg_seq=payload.get("msg_seq"),
+        )
+        stream.setdefault("content_type", content_type)
+        return receipt
+
+    @staticmethod
+    def _parse_keyboard(message_chain: MessageChain) -> dict | None:
+        """Convert portable action rows into a QQ inline keyboard.
+
+        Args:
+            message_chain: Portable message chain containing action rows.
+
+        Returns:
+            QQ keyboard payload, or None when no action rows are present.
 
         Raises:
-            APIReturnNoneError: If the API keeps returning ``None`` after retries.
-            RuntimeError: If the API returns invalid JSON or a non-dict response.
+            ValueError: The keyboard exceeds QQ limits or contains invalid data.
         """
-        payload = locals()
-        payload.pop("self", None)
-        if payload.get("msg_id") is None:
-            payload.pop("msg_id", None)
-        # QQ API does not accept stream.id=None; remove it when not yet assigned
-        if "stream" in payload and payload["stream"] is not None:
-            stream_data = dict(payload["stream"])
-            if stream_data.get("id") is None:
-                stream_data.pop("id", None)
-            payload["stream"] = stream_data
-        route = Route("POST", "/v2/users/{openid}/messages", openid=openid)
+        action_rows = [
+            component
+            for component in message_chain.chain
+            if isinstance(component, ActionRow) and component.buttons
+        ]
+        if not action_rows:
+            return None
+        if len(action_rows) > QQOfficialMessageEvent.KEYBOARD_MAX_ROWS:
+            raise ValueError("QQ inline keyboards support at most 5 rows.")
 
-        retry_times = 3
+        rows = []
+        button_ids: set[str] = set()
+        style_map = {
+            Button.Style.DEFAULT: 0,
+            Button.Style.PRIMARY: 3,
+            Button.Style.SUCCESS: 1,
+            Button.Style.DANGER: 0,
+        }
+        for row in action_rows:
+            if len(row.buttons) > QQOfficialMessageEvent.KEYBOARD_MAX_BUTTONS_PER_ROW:
+                raise ValueError("QQ inline keyboard rows support at most 5 buttons.")
+            buttons = []
+            for button in row.buttons:
+                if not button.id or button.id in button_ids:
+                    raise ValueError(
+                        "QQ inline keyboard button IDs must be non-empty and unique."
+                    )
+                if not button.label:
+                    raise ValueError(
+                        "QQ inline keyboard button labels cannot be empty."
+                    )
+                button_ids.add(button.id)
 
-        @_qqofficial_retry(retry_times)
-        async def _do_request():
-            result = await self._bot.api._http.request(route, json=payload)
-            if result is None:
-                err_msg = "发送消息API返回None，触发重试"
-                raise APIReturnNoneError(err_msg)
-            return result
+                if isinstance(button.action, Button.CallbackAction):
+                    action_type = 1
+                    action_data = encode_button_callback(
+                        button.id, button.action.data, expires_at=row.action_expires_at
+                    )
+                elif isinstance(button.action, Button.UrlAction):
+                    action_type = 0
+                    action_data = button.action.url
+                else:
+                    raise ValueError("Unsupported QQ inline keyboard button action.")
+                if (
+                    len(action_data.encode("utf-8"))
+                    > QQOfficialMessageEvent.KEYBOARD_ACTION_DATA_MAX_BYTES
+                ):
+                    raise ValueError(
+                        "QQ inline keyboard button action data exceeds 1024 bytes."
+                    )
 
-        try:
-            result = await _do_request()
-        except APIReturnNoneError:
-            logger.error(
-                "[QQOfficial] post_c2c_message failed: API returned None after %d attempts",
-                retry_times,
-            )
-            raise
-
-        if isinstance(result, str):
-            try:
-                result = json.loads(result)
-            except json.JSONDecodeError as exc:
-                raise RuntimeError(
-                    "[QQOfficial] post_c2c_message returned invalid JSON string"
-                ) from exc
-
-        if not isinstance(result, dict):
-            raise RuntimeError(
-                "[QQOfficial] post_c2c_message returned unexpected response type: "
-                f"{type(result).__name__}"
-            )
-
-        return message.Message(**result)
+                buttons.append(
+                    {
+                        "id": button.id,
+                        "render_data": {
+                            "label": button.label[
+                                : QQOfficialMessageEvent.KEYBOARD_LABEL_MAX_CHARS
+                            ],
+                            "visited_label": button.label[
+                                : QQOfficialMessageEvent.KEYBOARD_LABEL_MAX_CHARS
+                            ],
+                            "style": style_map[button.style],
+                        },
+                        "action": {
+                            "type": action_type,
+                            "permission": {"type": 2},
+                            "data": action_data,
+                        },
+                    }
+                )
+            rows.append({"buttons": buttons})
+        return {"content": {"rows": rows}}
 
     @staticmethod
     async def _parse_to_qqofficial(
@@ -1213,3 +1224,11 @@ class QQOfficialMessageEvent(AstrMessageEvent):
             file_source,
             file_name,
         )
+
+
+def _has_group_or_c2c_media(media_values: list[Any] | tuple[Any, ...]) -> bool:
+    """Return whether parsed media requires the v2 upload API."""
+    image_base64, _image_path, record_file_path, video_file_source, file_source, _ = (
+        media_values
+    )
+    return bool(image_base64 or record_file_path or video_file_source or file_source)

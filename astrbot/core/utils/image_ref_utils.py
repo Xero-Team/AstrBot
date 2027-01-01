@@ -91,6 +91,7 @@ def is_supported_image_ref(
     *,
     allow_extensionless_existing_local_file: bool = False,
     extensionless_local_roots: Sequence[str] | None = None,
+    extensionless_local_files: Sequence[str] | None = None,
 ) -> bool:
     if not image_ref:
         return False
@@ -107,11 +108,14 @@ def is_supported_image_ref(
         return True
     if not allow_extensionless_existing_local_file:
         return False
-    if not extensionless_local_roots:
+    if not extensionless_local_roots and not extensionless_local_files:
         return False
     # Keep support for extension-less temp files returned by image converters.
     return (
         ext == ""
         and os.path.exists(file_path)
-        and _is_path_within_roots(file_path, extensionless_local_roots)
+        and (
+            _is_path_within_roots(file_path, extensionless_local_roots or ())
+            or _is_path_within_roots(file_path, extensionless_local_files or ())
+        )
     )

@@ -21,15 +21,24 @@ from astrbot.core.tools.function_tool_manager import (
     FunctionToolManager,
 )
 from astrbot.core.utils.active_event_registry import ActiveEventRegistry
+from astrbot.core.utils.media_utils import EventMediaStore
 
 
 class _DummyEvent:
-    def __init__(self, message_components: list[object] | None = None) -> None:
+    def __init__(
+        self,
+        message_components: list[object] | None = None,
+        *,
+        owned_media_paths: list[str] | None = None,
+    ) -> None:
         self.unified_msg_origin = "webchat:FriendMessage:webchat!user!session"
         self.message_obj = SimpleNamespace(message=message_components or [])
         self.role = "member"
         self.extras: dict[str, object] = {}
         self._has_send_oper = False
+        self._media = EventMediaStore()
+        for path in owned_media_paths or ():
+            self._media.register_owned_path(path)
 
     def get_extra(self, key: str, default=None):
         return self.extras.get(key, default)
@@ -50,8 +59,15 @@ class _DummyTool:
         self.agent = SimpleNamespace(name="subagent")
 
 
-def _build_run_context(message_components: list[object] | None = None):
-    event = _DummyEvent(message_components=message_components)
+def _build_run_context(
+    message_components: list[object] | None = None,
+    *,
+    owned_media_paths: list[str] | None = None,
+):
+    event = _DummyEvent(
+        message_components=message_components,
+        owned_media_paths=owned_media_paths,
+    )
     event.subject = SimpleNamespace(id="im:test:bot:user", authenticated=True)
     event.resource = SimpleNamespace(config_id="default")
     event.auth_context = SimpleNamespace()
@@ -87,10 +103,6 @@ def _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root) -> None:
     monkeypatch.setattr(
         "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_temp_path",
         lambda: str(temp_root),
-    )
-    monkeypatch.setattr(
-        "astrbot.core.astr_agent_runtime.tool_executor.get_astrbot_data_path",
-        lambda: str(tmp_path / "data"),
     )
 
 
@@ -481,7 +493,10 @@ async def test_collect_handoff_image_urls_normalizes_filters_and_appends_event_i
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
     _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
 
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
+    run_context = _build_run_context(
+        [Image(file="file:///tmp/original.png")],
+        owned_media_paths=[str(event_image)],
+    )
     image_urls_input = (
         " HTTPS://example.com/a.png ",
         "/tmp/not_an_image.txt",
@@ -671,7 +686,10 @@ async def test_collect_handoff_image_urls_collects_event_image_when_args_is_none
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
     _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
 
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
+    run_context = _build_run_context(
+        [Image(file="file:///tmp/original.png")],
+        owned_media_paths=[str(event_image)],
+    )
     image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
         run_context,
         None,
@@ -722,13 +740,129 @@ async def test_collect_handoff_image_urls_allows_webchat_attachment_event_image(
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
     _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
 
-    run_context = _build_run_context([Image(file=str(attachment))])
+    run_context = _build_run_context(
+        [Image(file=str(attachment))],
+        owned_media_paths=[str(attachment)],
+    )
     image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
         run_context,
         [],
     )
 
     assert image_urls == [str(attachment.resolve())]
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_drops_other_session_shared_temp_image(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    temp_root = tmp_path / "temp"
+    other_session_image = (
+        temp_root / "webchat_FriendMessage_webchat_other_session" / "photo.png"
+    )
+    other_session_image.parent.mkdir(parents=True)
+    other_session_image.write_bytes(b"other-session")
+
+    async def _fake_convert_to_file_path(self):
+        return str(other_session_image)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context([Image(file=str(other_session_image))])
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == []
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_drops_attachment_owned_by_other_event(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    attachment = tmp_path / "data" / "attachments" / "other-user.png"
+    attachment.parent.mkdir(parents=True)
+    attachment.write_bytes(b"other-user")
+
+    async def _fake_convert_to_file_path(self):
+        return str(attachment)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context([Image(file=str(attachment))])
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == []
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_keeps_extensionless_owned_attachment(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    attachment = tmp_path / "data" / "attachments" / "upload"
+    attachment.parent.mkdir(parents=True)
+    attachment.write_bytes(b"upload")
+
+    async def _fake_convert_to_file_path(self):
+        return str(attachment)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context(
+        [Image(file=str(attachment))],
+        owned_media_paths=[str(attachment)],
+    )
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == [str(attachment.resolve())]
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_drops_owned_secret_file_and_keeps_images(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    secret = temp_root / "id_rsa"
+    secret.write_bytes(b"secret")
+    image = temp_root / "photo.png"
+    image.write_bytes(b"image")
+    converted_paths = iter([str(secret), str(image)])
+
+    async def _fake_convert_to_file_path(self):
+        return next(converted_paths)
+
+    monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context(
+        [Image(file=str(secret)), Image(file=str(image))],
+        owned_media_paths=[str(secret), str(image)],
+    )
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == [str(image.resolve())]
 
 
 @pytest.mark.asyncio
@@ -883,7 +1017,10 @@ async def test_collect_handoff_image_urls_keeps_extensionless_existing_event_fil
     monkeypatch.setattr(Image, "convert_to_file_path", _fake_convert_to_file_path)
     _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
 
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
+    run_context = _build_run_context(
+        [Image(file="file:///tmp/original.png")],
+        owned_media_paths=[str(event_image)],
+    )
     image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
         run_context,
         [],
@@ -908,7 +1045,10 @@ async def test_collect_handoff_image_urls_filters_extensionless_missing_event_fi
         "astrbot.core.utils.image_ref_utils.os.path.exists", lambda _: False
     )
 
-    run_context = _build_run_context([Image(file="file:///tmp/original.png")])
+    run_context = _build_run_context(
+        [Image(file="file:///tmp/original.png")],
+        owned_media_paths=["/tmp/astrbot-handoff-missing-image"],
+    )
     image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
         run_context,
         [],

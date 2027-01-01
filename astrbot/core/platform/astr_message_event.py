@@ -240,6 +240,10 @@ class AstrMessageEvent:
         self._temporary_local_files: list[str] = []
         """Temporary local files created during this event and safe to delete when it finishes."""
         self._media = EventMediaStore()
+        for attr in ("temporary_file_paths", "attachment_file_paths"):
+            for path in getattr(message_obj, attr, None) or ():
+                if isinstance(path, str) and path:
+                    self._media.register_owned_path(path)
         self._background_tasks: set[asyncio.Task] = set()
         """Tasks retained by this event until its owning platform binds them."""
         self._metrics: MetricsSink | None = None
@@ -492,6 +496,8 @@ class AstrMessageEvent:
     def track_temporary_local_file(self, path: str) -> None:
         if path and path not in self._temporary_local_files:
             self._temporary_local_files.append(path)
+        if path:
+            self._media.register_owned_path(path)
 
     def has_temporary_local_file(self, path: str) -> bool:
         return bool(path) and path in self._temporary_local_files
@@ -516,9 +522,10 @@ class AstrMessageEvent:
     def cleanup_temporary_local_files(self) -> None:
         if media := getattr(self, "_media", None):
             media.clear()
-        for path in getattr(self.message_obj, "temporary_file_paths", []):
-            self.track_temporary_local_file(path)
         paths = list(self._temporary_local_files)
+        for path in getattr(self.message_obj, "temporary_file_paths", []):
+            if path and path not in paths:
+                paths.append(path)
         self._temporary_local_files.clear()
         for path in paths:
             try:

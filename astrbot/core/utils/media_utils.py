@@ -910,10 +910,53 @@ class EventMedia:
 class EventMediaStore:
     """Index inbound media by source and resolved path within one event."""
 
-    __slots__ = ("_sources",)
+    __slots__ = ("_owned_paths", "_sources")
 
     def __init__(self) -> None:
         self._sources: dict[str, EventMedia] = {}
+        self._owned_paths: set[str] = set()
+
+    @staticmethod
+    def _normalized_path(path: str | Path) -> str | None:
+        try:
+            return str(Path(file_uri_to_path(str(path))).resolve(strict=False))
+        except OSError, ValueError, RuntimeError:
+            return None
+
+    def register_owned_path(self, path: str | Path) -> None:
+        """Record a local inbound file that belongs to this event.
+
+        Args:
+            path: Local path produced while resolving this event's media.
+        """
+        normalized = self._normalized_path(path)
+        if normalized is not None:
+            self._owned_paths.add(normalized)
+
+    def resolve_owned_path(self, path: str | Path) -> Path | None:
+        """Return the resolved path when it belongs to this event's media.
+
+        Args:
+            path: Candidate local path to authorize.
+
+        Returns:
+            The resolved path when registered as event-owned, otherwise None.
+        """
+        normalized = self._normalized_path(path)
+        if normalized is None or normalized not in self._owned_paths:
+            return None
+        return Path(normalized)
+
+    def owns_path(self, path: str | Path) -> bool:
+        """Return whether a local path was produced for this event's media.
+
+        Args:
+            path: Candidate local path to authorize.
+
+        Returns:
+            True when the resolved path is registered as event-owned.
+        """
+        return self.resolve_owned_path(path) is not None
 
     def register(self, source: str) -> EventMedia:
         """Register an input without accessing its contents.
@@ -956,6 +999,7 @@ class EventMediaStore:
     def clear(self) -> None:
         """Expire all entries, including aliases held by in-flight readers."""
         self._sources.clear()
+        self._owned_paths.clear()
 
 
 class MediaResolver:

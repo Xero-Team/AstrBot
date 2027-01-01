@@ -195,6 +195,44 @@ async def test_build_webchat_message_parts_preserves_payload_filename(tmp_path):
     ]
 
 
+@pytest.mark.asyncio
+async def test_webchat_convert_message_records_owned_attachment_paths(tmp_path):
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    attachments_dir = tmp_path / "attachments"
+    attachments_dir.mkdir()
+    attachment = attachments_dir / "upload"
+    attachment.write_bytes(b"upload")
+    adapter = WebChatAdapter.__new__(WebChatAdapter)
+    adapter.metadata = SimpleNamespace(id="webchat", name="webchat")
+    adapter._webchat_queue_manager = WebChatQueueManager()
+    adapter.attachments_dir = attachments_dir
+    adapter.database = None
+
+    message = await adapter.convert_message(
+        (
+            "admin",
+            "conv-1",
+            {
+                "message_id": "m1",
+                "message": [
+                    {
+                        "type": "image",
+                        "attachment_id": "attachment-1",
+                        "filename": "upload",
+                        "path": str(attachment),
+                    }
+                ],
+            },
+        )
+    )
+
+    assert getattr(message, "attachment_file_paths") == [str(attachment)]
+
+    event = adapter.create_event(message)
+    assert event._media.resolve_owned_path(attachment) == attachment.resolve()
+
+
 def test_webchat_create_event_does_not_promote_declared_username(tmp_path):
     from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
     from astrbot.core.platform.message_type import MessageType

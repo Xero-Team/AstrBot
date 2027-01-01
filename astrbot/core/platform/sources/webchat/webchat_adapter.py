@@ -244,6 +244,17 @@ class WebChatAdapter(Platform):
             message_parts,
             cid,
         )
+        if isinstance(message_parts, list):
+            attachment_paths = [
+                part["path"]
+                for part in message_parts
+                if isinstance(part, dict)
+                and part.get("attachment_id")
+                and isinstance(part.get("path"), str)
+                and part["path"]
+            ]
+            if attachment_paths:
+                setattr(abm, "attachment_file_paths", attachment_paths)
 
         logger.debug(f"WebChatAdapter: {abm.message}")
 

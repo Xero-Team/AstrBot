@@ -15,6 +15,8 @@ When orchestration is enabled:
 3. The SubAgent runs with its own system prompt, opening dialogue, model, and tool set.
 4. A synchronous result is returned to the main Agent so it can continue the conversation. A background handoff wakes the main Agent again after completion so the user can be notified.
 
+Handoff image inputs are validated by source: AstrBot accepts recognized image URLs, `base64://` references, and local files owned by the current event's inbound media (files downloaded or materialized by the adapter or preprocessing, WebChat persistent attachments, and similar). Files under the shared temp directory or `data/attachments` that belong to another session, and credential files, are dropped instead of being passed to the SubAgent; other valid images are still delivered.
+
 ![Handoff flow](https://files.astrbot.app/docs/source/images/subagent/1.png)
 
 > [!IMPORTANT]

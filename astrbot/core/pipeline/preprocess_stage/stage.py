@@ -159,6 +159,9 @@ class PreProcessStage(Stage):
                 )
                 if materialized:
                     self._track_temp_media(event, image_path)
+                    media_store = getattr(event, "_media", None)
+                    if media_store is not None:
+                        media_store.register_owned_path(image_path)
                     detected_mime_type = await detect_image_mime_type_async(
                         image_path,
                         default_mime_type=None,

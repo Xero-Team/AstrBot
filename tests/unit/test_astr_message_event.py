@@ -824,6 +824,46 @@ def test_untrack_temporary_local_file_keeps_path_after_cleanup(
     assert kept.exists()
 
 
+def test_event_registers_owned_media_paths_from_adapter_declarations(
+    platform_meta,
+    astrbot_message,
+    tmp_path,
+):
+    temp_media = tmp_path / "voice.amr"
+    temp_media.write_bytes(b"voice")
+    attachment = tmp_path / "upload"
+    attachment.write_bytes(b"upload")
+    astrbot_message.temporary_file_paths = [str(temp_media)]
+    astrbot_message.attachment_file_paths = [attachment.as_uri()]
+    event = ConcreteAstrMessageEvent(
+        message_str="Hello world",
+        message_obj=astrbot_message,
+        platform_meta=platform_meta,
+        session_id="session123",
+    )
+
+    assert event._media.resolve_owned_path(temp_media) == temp_media.resolve()
+    assert event._media.resolve_owned_path(attachment) == attachment.resolve()
+
+    event.cleanup_temporary_local_files()
+    assert not event._media.owns_path(temp_media)
+    assert not event._media.owns_path(attachment)
+
+
+def test_track_temporary_local_file_registers_event_media_ownership(
+    astr_message_event,
+    tmp_path,
+):
+    media = tmp_path / "image.png"
+    media.write_bytes(b"image")
+
+    astr_message_event.track_temporary_local_file(str(media))
+    assert astr_message_event._media.owns_path(media)
+
+    astr_message_event.cleanup_temporary_local_files()
+    assert not astr_message_event._media.owns_path(media)
+
+
 class TestSetResult:
     """Tests for set_result method."""
 

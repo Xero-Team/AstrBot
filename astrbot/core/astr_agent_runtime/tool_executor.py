@@ -75,10 +75,7 @@ from astrbot.core.tools.tool_tasks import (
     timeout_reminder,
     trim_pending_outputs,
 )
-from astrbot.core.utils.astrbot_path import (
-    get_astrbot_data_path,
-    get_astrbot_temp_path,
-)
+from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.async_generator import iterate_in_task
 from astrbot.core.utils.error_redaction import safe_error
 from astrbot.core.utils.history_saver import persist_agent_history
@@ -94,14 +91,6 @@ from astrbot.core.utils.string_utils import (
 )
 from astrbot.core.utils.task_utils import create_tracked_task
 from astrbot.core.utils.trace import trace_execution
-
-
-def _handoff_event_media_roots() -> tuple[Path, ...]:
-    """AstrBot-owned directories that may hold inbound event media."""
-    return (
-        Path(get_astrbot_temp_path()).resolve(strict=False),
-        (Path(get_astrbot_data_path()) / "attachments").resolve(strict=False),
-    )
 
 
 class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
@@ -242,6 +231,24 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         return urls
 
     @classmethod
+    def _event_owned_media_file(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+        candidate_path: str,
+    ) -> Path | None:
+        """Return the resolved path when the current event owns this media file.
+
+        Shared directories such as the AstrBot temp root or ``data/attachments``
+        hold files for every session, so event images are authorized per file
+        through media ownership recorded by adapters and preprocessing.
+        """
+        event = getattr(run_context.context, "event", None)
+        media_store = getattr(event, "_media", None)
+        if media_store is None:
+            return None
+        return media_store.resolve_owned_path(candidate_path)
+
+    @classmethod
     async def _resolve_handoff_local_image_path(
         cls,
         run_context: ContextWrapper[AstrAgentContext],
@@ -249,7 +256,8 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         *,
         resolver: SendMessageToUserTool,
         extensionless_local_roots: tuple[str, ...],
-        extra_allowed_roots: tuple[Path, ...] = (),
+        extensionless_local_files: tuple[str, ...] = (),
+        extra_allowed_files: tuple[Path, ...] = (),
     ) -> str | None:
         candidate_path = item
         try:
@@ -272,6 +280,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 candidate_path,
                 allow_extensionless_existing_local_file=True,
                 extensionless_local_roots=extensionless_local_roots,
+                extensionless_local_files=extensionless_local_files,
             ):
                 return None
 
@@ -279,7 +288,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 run_context,
                 candidate_path,
                 component_type="image",
-                extra_allowed_roots=extra_allowed_roots,
+                extra_allowed_files=extra_allowed_files,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             logger.warning(
@@ -330,14 +339,18 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         event_candidates = normalize_and_dedupe_strings(
             await cls._collect_image_urls_from_message(run_context)
         )
-        event_allowed_roots = _handoff_event_media_roots()
         for item in event_candidates:
+            owned_file = cls._event_owned_media_file(run_context, item)
+            if owned_file is None:
+                dropped_count += 1
+                continue
             resolved_path = await cls._resolve_handoff_local_image_path(
                 run_context,
                 item,
                 resolver=resolver,
                 extensionless_local_roots=extensionless_local_roots,
-                extra_allowed_roots=event_allowed_roots,
+                extensionless_local_files=(str(owned_file),),
+                extra_allowed_files=(owned_file,),
             )
             if resolved_path is None:
                 dropped_count += 1

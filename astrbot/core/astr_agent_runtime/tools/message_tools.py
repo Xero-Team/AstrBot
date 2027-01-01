@@ -51,10 +51,11 @@ def _can_send_local_file(
     local_path: Path,
     *,
     extra_allowed_roots: tuple[Path, ...] = (),
+    extra_allowed_files: tuple[Path, ...] = (),
 ) -> bool:
     umo = context.context.event.unified_msg_origin
     roots = _file_send_allowed_roots(umo) + extra_allowed_roots
-    if not _is_path_within(local_path, roots):
+    if not _is_path_within(local_path, roots) and local_path not in extra_allowed_files:
         return False
     try:
         reject_secret_path(local_path)
@@ -177,6 +178,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
         *,
         component_type: str = "file",
         extra_allowed_roots: tuple[Path, ...] = (),
+        extra_allowed_files: tuple[Path, ...] = (),
     ) -> tuple[str, bool]:
         path = str(path).strip()
         if not path:
@@ -206,17 +208,21 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                     context,
                     local_candidate,
                     extra_allowed_roots=extra_allowed_roots,
+                    extra_allowed_files=extra_allowed_files,
                 ):
                     return str(local_candidate), False
                 # This fork has no remote sandbox runtime, so every host path
                 # outside the allowed roots is denied here instead of falling
                 # through to a sandbox probe.
                 allowed = ", ".join(
-                    str(root)
-                    for root in _file_send_allowed_roots(
-                        context.context.event.unified_msg_origin
+                    str(path)
+                    for path in (
+                        _file_send_allowed_roots(
+                            context.context.event.unified_msg_origin
+                        )
+                        + extra_allowed_roots
+                        + extra_allowed_files
                     )
-                    + extra_allowed_roots
                 )
                 raise PermissionError(
                     "Local file send is restricted for this user. "

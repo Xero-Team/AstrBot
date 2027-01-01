@@ -63,11 +63,13 @@ def _build_run_context(
     message_components: list[object] | None = None,
     *,
     owned_media_paths: list[str] | None = None,
+    event: object | None = None,
 ):
-    event = _DummyEvent(
-        message_components=message_components,
-        owned_media_paths=owned_media_paths,
-    )
+    if event is None:
+        event = _DummyEvent(
+            message_components=message_components,
+            owned_media_paths=owned_media_paths,
+        )
     event.subject = SimpleNamespace(id="im:test:bot:user", authenticated=True)
     event.resource = SimpleNamespace(config_id="default")
     event.auth_context = SimpleNamespace()
@@ -696,6 +698,69 @@ async def test_collect_handoff_image_urls_collects_event_image_when_args_is_none
     )
 
     assert image_urls == [str(event_image.resolve())]
+
+
+@pytest.mark.asyncio
+async def test_collect_handoff_image_urls_keeps_deferred_adapter_download(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from PIL import Image as PILImage
+
+    from astrbot.core.pipeline.preprocess_stage import stage as preprocess_stage
+    from astrbot.core.pipeline.preprocess_stage.stage import PreProcessStage
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
+    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+    from astrbot.core.platform.message_type import MessageType
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.utils import media_utils
+
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    downloaded = temp_root / "line_photo.png"
+    PILImage.new("RGB", (2, 2), (255, 0, 0)).save(downloaded)
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_root))
+    monkeypatch.setattr(
+        preprocess_stage, "get_astrbot_temp_path", lambda: str(temp_root)
+    )
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    image = Image(file="")
+
+    async def _resolve_image_source():
+        return str(downloaded)
+
+    image.set_source_resolver(_resolve_image_source)
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.self_id = "bot"
+    message.session_id = "user"
+    message.message_id = "1"
+    message.sender = MessageMember("user", "user")
+    message.message = [image]
+    message.message_str = "photo"
+    event = AstrMessageEvent(
+        "photo",
+        message,
+        PlatformMetadata(name="test", description="test", id="test"),
+        "user",
+    )
+    stage = PreProcessStage()
+    stage.config = {}
+    stage.platform_settings = {}
+    stage.stt_settings = {"enable": False}
+    stage.ctx = SimpleNamespace(
+        execution_context=SimpleNamespace(get_using_stt_provider=lambda _umo: None)
+    )
+    await stage.process(event)
+
+    run_context = _build_run_context(event=event)
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == [str(downloaded.resolve())]
 
 
 @pytest.mark.asyncio

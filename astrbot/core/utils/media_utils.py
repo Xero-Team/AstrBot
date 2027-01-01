@@ -958,6 +958,14 @@ class EventMediaStore:
         """
         return self.resolve_owned_path(path) is not None
 
+    def owned_paths(self) -> tuple[Path, ...]:
+        """Return the local files registered as event-owned.
+
+        Returns:
+            Resolved paths currently owned by this event's media.
+        """
+        return tuple(Path(path) for path in self._owned_paths)
+
     def register(self, source: str) -> EventMedia:
         """Register an input without accessing its contents.
 

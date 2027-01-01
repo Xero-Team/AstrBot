@@ -68,6 +68,19 @@ def test_builtin_command_i18n_catalogs_share_keys():
     assert "provider.list.fail_code" in ZH_CATALOG["commands"]
 
 
+def test_builtin_command_handlers_have_description_keys():
+    from astrbot.builtin_stars.builtin_commands import main as builtin_commands_main
+    from astrbot.core.star.register.star_handler import (
+        collect_plugin_module_declarations,
+    )
+
+    declarations = collect_plugin_module_declarations(builtin_commands_main)
+    for declaration in declarations.handlers:
+        key = f"command.{declaration.handler_name}"
+        assert key in ZH_CATALOG["commands"], key
+        assert key in EN_CATALOG["commands"], key
+
+
 @pytest.mark.asyncio
 async def test_provider_reachability_marks_use_i18n():
     commands = ProviderCommands(

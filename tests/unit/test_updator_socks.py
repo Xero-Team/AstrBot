@@ -16,6 +16,7 @@ from astrbot.core.process_reboot import ProcessRebooter
 from astrbot.core.star.updator import PluginUpdator
 from astrbot.core.utils.outbound_http import PLUGIN_REPOSITORY
 from astrbot.core.zip_updator import RepoZipUpdator
+from tests.helpers.filesystem import is_case_insensitive_filesystem
 
 
 class _FakeJSONResponse:
@@ -574,6 +575,8 @@ async def test_plugin_updator_install_replaces_case_variant_on_case_sensitive_st
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    if is_case_insensitive_filesystem(tmp_path):
+        pytest.skip("requires a case-sensitive store")
     store = tmp_path / "plugins"
     variant_dir = store / "Plugin_Name"
     _write_case_variant_metadata(variant_dir, "Plugin_Name")
@@ -609,9 +612,16 @@ async def test_plugin_updator_install_rejects_ambiguous_case_variant_directories
 ) -> None:
     store = tmp_path / "plugins"
     _write_case_variant_metadata(store / "Plugin_Name", "Plugin_Name")
-    _write_case_variant_metadata(store / "PLUGIN_NAME", "PLUGIN_NAME")
     updator = PluginUpdator()
     updator.plugin_store_path = str(store)
+    original_listdir = os.listdir
+
+    def fake_listdir(path="."):
+        if os.path.normpath(str(path)) == str(store):
+            return ["Plugin_Name", "PLUGIN_NAME"]
+        return original_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", fake_listdir)
 
     async def fake_download(_target_path: str, *_args, **_kwargs) -> None:
         raise AssertionError("ambiguous store must be rejected before download")
@@ -621,10 +631,7 @@ async def test_plugin_updator_install_rejects_ambiguous_case_variant_directories
     with pytest.raises(Exception, match="多个大小写变体目录"):
         await updator.install("https://github.com/Owner/plugin-name")
 
-    assert sorted(entry.name for entry in store.iterdir()) == [
-        "PLUGIN_NAME",
-        "Plugin_Name",
-    ]
+    assert [entry.name for entry in store.iterdir()] == ["Plugin_Name"]
 
 
 @pytest.mark.asyncio

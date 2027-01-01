@@ -26,3 +26,31 @@ def test_get_system_config_includes_effective_server_time(tmp_path) -> None:
     assert result["server_utc_time"] == "2026-08-07T02:31:00+00:00"
     assert result["server_utc_offset_minutes"] == 480
     assert result["server_timezone"] == "Asia/Shanghai"
+
+
+def test_restart_hint_compares_saved_settings_with_service_startup(tmp_path) -> None:
+    current = AstrBotConfig(str(tmp_path / "settings.json"))
+    manager = SimpleNamespace(confs={"default": current})
+    service = ConfigProfileService(
+        config_manager=manager,
+        config_router=SimpleNamespace(),
+        core_control=SimpleNamespace(),
+        totp_runtime_state=SimpleNamespace(),
+    )
+
+    assert not service.get_system_config()["restart_required"]
+    current["dashboard"]["ssl"]["enable"] = True
+    current["log"]["level"] = "DEBUG"
+    assert service.get_system_config()["restart_required"]
+
+    restarted = ConfigProfileService(
+        config_manager=manager,
+        config_router=SimpleNamespace(),
+        core_control=SimpleNamespace(),
+        totp_runtime_state=SimpleNamespace(),
+    )
+    assert not restarted.get_system_config()["restart_required"]
+
+    current["dashboard"]["ssl"]["enable"] = False
+    current["log"]["level"] = "INFO"
+    assert not service.get_system_config()["restart_required"]

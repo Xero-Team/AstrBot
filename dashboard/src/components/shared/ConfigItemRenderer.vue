@@ -228,7 +228,9 @@
       density="compact"
       variant="outlined"
       class="config-field"
-      hide-details
+      :rules="itemMeta?.validationRules"
+      :validate-on="itemMeta?.validationRules ? 'blur' : undefined"
+      :hide-details="itemMeta?.validationRules ? 'auto' : true"
       :aria-label="fieldAriaLabel"
     ></v-text-field>
 
@@ -412,6 +414,7 @@ interface ConfigItemMeta {
   description?: string;
   hint?: string;
   file_types?: string[];
+  validationRules?: ((value: string) => boolean | string)[];
   [key: string]: unknown;
 }
 

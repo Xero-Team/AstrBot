@@ -1157,15 +1157,47 @@ async def test_lark_run_webhook_logs_when_server_missing_or_uuid_missing(monkeyp
 async def test_lark_run_socket_mode_refresh_failure_does_not_block_connect(monkeypatch):
     adapter = _adapter()
     adapter.connection_mode = "socket"
-    adapter.client = SimpleNamespace(_connect=AsyncMock())
+    adapter.client = SimpleNamespace(
+        _connect=AsyncMock(),
+        _ping_loop=AsyncMock(),
+    )
     adapter._refresh_bot_info = AsyncMock(side_effect=RuntimeError("bot info failed"))
     logger_error = MagicMock()
     monkeypatch.setattr(lark_adapter_module.logger, "error", logger_error)
 
-    await adapter.run()
+    run_task = asyncio.create_task(adapter.run())
+    await asyncio.sleep(0)
 
     adapter.client._connect.assert_awaited_once()
     logger_error.assert_called_once()
+
+    adapter._shutdown_event.set()
+    await asyncio.wait_for(run_task, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_lark_socket_mode_keeps_running_until_terminated():
+    adapter = _adapter()
+    adapter.connection_mode = "socket"
+    adapter.config = {"id": "lark-test", "lark_connection_mode": "socket"}
+    adapter.client = SimpleNamespace(
+        _connect=AsyncMock(),
+        _disconnect=AsyncMock(),
+        _ping_loop=AsyncMock(),
+    )
+    adapter._refresh_bot_info = AsyncMock()
+
+    run_task = asyncio.create_task(adapter.run())
+    await asyncio.sleep(0)
+    assert adapter.client._connect.await_count == 1
+    assert adapter.client._ping_loop.call_count == 1
+    assert run_task.done() is False
+
+    await adapter.terminate()
+    await asyncio.wait_for(run_task, timeout=1)
+
+    adapter.client._disconnect.assert_awaited_once()
+    assert adapter._shutdown_event.is_set()
 
 
 @pytest.mark.asyncio
@@ -2646,7 +2678,8 @@ def test_lark_socket_mode_private_lifecycle_contract():
 
     ``lark-oapi`` 1.10.0 exposes only a blocking ``start()`` that drives a
     module-level event loop, so AstrBot awaits ``_connect()``/``_disconnect()``
-    inside its own loop. This contract fails loudly if the SDK renames them.
+    inside its own loop and runs ``_ping_loop()`` as its own task. This contract
+    fails loudly if the SDK renames them.
     """
     import inspect
 
@@ -2654,6 +2687,7 @@ def test_lark_socket_mode_private_lifecycle_contract():
 
     assert inspect.iscoroutinefunction(lark.ws.Client._connect)
     assert inspect.iscoroutinefunction(lark.ws.Client._disconnect)
+    assert inspect.iscoroutinefunction(lark.ws.Client._ping_loop)
 
 
 @pytest.mark.asyncio

@@ -1159,6 +1159,7 @@ async def test_lark_run_socket_mode_refresh_failure_does_not_block_connect(monke
     adapter.connection_mode = "socket"
     adapter.client = SimpleNamespace(
         _connect=AsyncMock(),
+        _conn=object(),
         _ping_loop=AsyncMock(),
     )
     adapter._refresh_bot_info = AsyncMock(side_effect=RuntimeError("bot info failed"))
@@ -1169,6 +1170,7 @@ async def test_lark_run_socket_mode_refresh_failure_does_not_block_connect(monke
     await asyncio.sleep(0)
 
     adapter.client._connect.assert_awaited_once()
+    adapter.client._ping_loop.assert_called_once()
     logger_error.assert_called_once()
 
     adapter._shutdown_event.set()
@@ -1182,6 +1184,7 @@ async def test_lark_socket_mode_keeps_running_until_terminated():
     adapter.config = {"id": "lark-test", "lark_connection_mode": "socket"}
     adapter.client = SimpleNamespace(
         _connect=AsyncMock(),
+        _conn=object(),
         _disconnect=AsyncMock(),
         _ping_loop=AsyncMock(),
     )
@@ -1198,6 +1201,31 @@ async def test_lark_socket_mode_keeps_running_until_terminated():
 
     adapter.client._disconnect.assert_awaited_once()
     assert adapter._shutdown_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_lark_socket_mode_stops_when_connect_leaves_connection_unset(
+    monkeypatch,
+):
+    adapter = _adapter()
+    adapter.connection_mode = "socket"
+    adapter.config = {"id": "lark-test", "lark_connection_mode": "socket"}
+    adapter.client = SimpleNamespace(
+        _connect=AsyncMock(),
+        _conn=None,
+        _disconnect=AsyncMock(),
+        _ping_loop=AsyncMock(),
+    )
+    adapter._refresh_bot_info = AsyncMock()
+    logger_error = MagicMock()
+    monkeypatch.setattr(lark_adapter_module.logger, "error", logger_error)
+
+    await asyncio.wait_for(adapter.run(), timeout=1)
+
+    adapter.client._connect.assert_awaited_once()
+    adapter.client._ping_loop.assert_not_called()
+    assert adapter._shutdown_event.is_set() is False
+    assert any("长连接建立失败" in call.args[0] for call in logger_error.call_args_list)
 
 
 @pytest.mark.asyncio

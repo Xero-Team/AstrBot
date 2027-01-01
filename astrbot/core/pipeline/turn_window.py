@@ -297,6 +297,14 @@ class TurnWindowManager:
             )
         for path in window.temporary_files:
             flush.track_temporary_local_file(path)
+        media_store = getattr(flush, "_media", None)
+        if media_store is not None:
+            for fragment in window.fragments:
+                fragment_store = getattr(fragment, "_media", None)
+                if fragment_store is None:
+                    continue
+                for path in fragment_store.owned_paths():
+                    media_store.register_owned_path(path)
         window.temporary_files.clear()
         window.fragment_files.clear()
         flush.set_extra("should_run_command", False)

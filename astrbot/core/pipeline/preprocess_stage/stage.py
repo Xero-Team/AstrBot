@@ -8,6 +8,7 @@ from astrbot.core.message.components import Image, Plain, Record, Reply
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.media_utils import (
+    EventMediaStore,
     describe_media_ref,
     detect_image_mime_type_async,
     ensure_wav,
@@ -55,12 +56,18 @@ class PreProcessStage(Stage):
         self.platform_settings: dict = self.config.get("platform_settings", {})
 
     @staticmethod
-    def _track_temp_media(event: AstrMessageEvent, media_path: str) -> None:
+    def _track_temp_media(
+        event: AstrMessageEvent,
+        media_path: str,
+        *,
+        own_media: bool = True,
+    ) -> None:
         """Track a media file owned by the current event.
 
         Args:
             event: Message event whose lifecycle owns the temporary file.
             media_path: Local media path to track when it lives under AstrBot temp.
+            own_media: Whether tracking also registers the file as event-owned.
         """
 
         try:
@@ -69,7 +76,27 @@ class PreProcessStage(Stage):
             path.relative_to(temp_dir)
         except OSError, ValueError:
             return
-        event.track_temporary_local_file(str(path))
+        event.track_temporary_local_file(str(path), own_media=own_media)
+
+    @staticmethod
+    def _is_adapter_declared_media_path(
+        event: AstrMessageEvent,
+        media_path: str,
+    ) -> bool:
+        """Return whether an adapter declared this exact local media file."""
+        message_obj = getattr(event, "message_obj", None)
+        if message_obj is None:
+            return False
+        resolved = EventMediaStore.resolve_safe_local_file(media_path)
+        if resolved is None:
+            return False
+        for attr in ("temporary_file_paths", "attachment_file_paths"):
+            for declared in getattr(message_obj, attr, None) or ():
+                if not isinstance(declared, str) or not declared:
+                    continue
+                if EventMediaStore.resolve_safe_local_file(declared) == resolved:
+                    return True
+        return False
 
     @staticmethod
     def _is_existing_local_image_ref(media_ref: str | None) -> bool:
@@ -145,6 +172,7 @@ class PreProcessStage(Stage):
         media_ref = component.url or component.file
         image_path: str | None = None
         materialized = False
+        media_store = getattr(event, "_media", None)
         try:
             original_path = await component.convert_to_file_path()
             if isinstance(component, Record):
@@ -153,18 +181,58 @@ class PreProcessStage(Stage):
                 self._track_temp_media(event, media_path)
             else:
                 image_path = original_path
+                is_local_file = Path(image_path).is_file()
+                raw_source = (
+                    media_ref
+                    or getattr(component, "url", None)
+                    or getattr(component, "file", None)
+                    or ""
+                )
+                source_is_external = raw_source.startswith(
+                    ("http://", "https://", "data:", "base64://")
+                )
+                source_path = (
+                    EventMediaStore.resolve_safe_local_file(raw_source)
+                    if raw_source and not source_is_external
+                    else None
+                )
+                source_blocked = (
+                    bool(raw_source) and not source_is_external and source_path is None
+                )
+                adapter_declared = (
+                    is_local_file
+                    and not source_blocked
+                    and self._is_adapter_declared_media_path(event, image_path)
+                )
                 materialized = (
                     not self._is_existing_local_image_ref(media_ref)
-                    and Path(image_path).is_file()
+                    and is_local_file
+                    and not source_blocked
                 )
                 if materialized:
-                    self._track_temp_media(event, image_path)
+                    self._track_temp_media(event, image_path, own_media=False)
                     detected_mime_type = await detect_image_mime_type_async(
                         image_path,
                         default_mime_type=None,
                     )
                     if detected_mime_type is None:
                         raise ValueError("image content could not be identified")
+                elif adapter_declared:
+                    adapter_declared = (
+                        await detect_image_mime_type_async(
+                            image_path,
+                            default_mime_type=None,
+                        )
+                        is not None
+                    )
+                    if not adapter_declared and media_store is not None:
+                        media_store.unregister_owned_path(image_path)
+                if (
+                    is_local_file
+                    and media_store is not None
+                    and (materialized or adapter_declared)
+                ):
+                    media_store.register_owned_path(image_path)
                 media_path = original_path
                 event.untrack_temporary_local_file(media_path)
             component.file = media_path
@@ -175,8 +243,11 @@ class PreProcessStage(Stage):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            if isinstance(component, Image) and image_path and not materialized:
-                event.untrack_temporary_local_file(image_path)
+            if isinstance(component, Image) and image_path:
+                if media_store is not None:
+                    media_store.unregister_owned_path(image_path)
+                if not materialized:
+                    event.untrack_temporary_local_file(image_path)
             prefix = " in reply chain" if is_reply else ""
             if isinstance(component, Image):
                 logger.warning(

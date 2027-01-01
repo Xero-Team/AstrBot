@@ -1736,6 +1736,9 @@ class LarkPlatformAdapter(Platform):
             # start() 还会启动心跳并阻塞在 _select() 上。这里补上同一份心跳，
             # 并等待 terminate() 的关闭信号，否则 run() 提前返回会被
             # PlatformManager 记为 STOPPED，而连接仍在收发消息。
+            if getattr(self.client, "_conn", None) is None:
+                logger.error("[Lark] 长连接建立失败，适配器未进入运行状态")
+                return
             ping_task = create_tracked_task(
                 self._background_tasks,
                 self.client._ping_loop(),

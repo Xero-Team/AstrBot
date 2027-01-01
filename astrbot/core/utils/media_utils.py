@@ -897,6 +897,54 @@ async def _materialize_media_ref(
     return _LocalMediaFile(path=path, mime_type=_guess_mime_type(path))
 
 
+def _read_safe_regular_file(
+    path: Path,
+    *,
+    allowed_roots: tuple[Path, ...],
+    expected_identity: tuple[int, int] | None = None,
+) -> bytes | None:
+    """Open a validated regular file without following links and read it.
+
+    Args:
+        path: Absolute resolved path of a regular file.
+        allowed_roots: Trusted directories that must contain the file.
+        expected_identity: Optional ``(st_dev, st_ino)`` identity that the
+            opened descriptor must match.
+
+    Returns:
+        The file bytes when the descriptor passes all checks, otherwise None.
+    """
+    from astrbot.core.astr_agent_runtime.computer.local_file_security import (
+        open_file_in_allowed_roots,
+    )
+
+    try:
+        file_fd = open_file_in_allowed_roots(
+            str(path),
+            allowed_roots,
+            access="read",
+        )
+    except OSError, ValueError, RuntimeError:
+        return None
+    try:
+        opened = os.fstat(file_fd)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            return None
+        if (
+            expected_identity is not None
+            and (opened.st_dev, opened.st_ino) != expected_identity
+        ):
+            return None
+        with os.fdopen(file_fd, "rb") as file_obj:
+            file_fd = -1
+            return file_obj.read()
+    except OSError:
+        return None
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+
+
 @dataclass(slots=True, eq=False)
 class EventMedia:
     """Share a single input and its conversions for the lifetime of one event."""
@@ -910,10 +958,221 @@ class EventMedia:
 class EventMediaStore:
     """Index inbound media by source and resolved path within one event."""
 
-    __slots__ = ("_sources",)
+    __slots__ = ("_owned_paths", "_sources")
 
     def __init__(self) -> None:
         self._sources: dict[str, EventMedia] = {}
+        self._owned_paths: dict[str, tuple[int, int]] = {}
+
+    @staticmethod
+    def _is_link(path: Path, info: os.stat_result) -> bool:
+        if stat.S_ISLNK(info.st_mode):
+            return True
+        if os.name != "nt":
+            return False
+        try:
+            return path.is_junction()
+        except OSError, ValueError:
+            return True
+
+    @classmethod
+    def _resolve_safe_local_entry(
+        cls,
+        path: str | Path,
+    ) -> tuple[Path, tuple[int, int]] | None:
+        """Validate a local media path and capture its file identity.
+
+        Every ancestor must be a real directory rather than a symbolic link or
+        Windows junction, and the final component must be an unlinked regular
+        file. Rechecking the resolved path and comparing device/inode identity
+        prevents a swapped path from authorizing different content.
+
+        Args:
+            path: Candidate local media path or file URI.
+
+        Returns:
+            The resolved path and its ``(st_dev, st_ino)`` identity, otherwise
+            None.
+        """
+        try:
+            raw_path = file_uri_to_path(str(path))
+            if not raw_path:
+                return None
+            candidate = Path(raw_path)
+            if ".." in candidate.parts:
+                return None
+            if not candidate.is_absolute():
+                candidate = Path(os.path.abspath(candidate))
+            for ancestor in candidate.parents:
+                ancestor_info = ancestor.lstat()
+                if cls._is_link(ancestor, ancestor_info):
+                    return None
+                if not stat.S_ISDIR(ancestor_info.st_mode):
+                    return None
+            info = candidate.lstat()
+            if cls._is_link(candidate, info) or not stat.S_ISREG(info.st_mode):
+                return None
+            if info.st_nlink > 1:
+                return None
+            resolved = candidate.resolve(strict=False)
+            for ancestor in resolved.parents:
+                ancestor_info = ancestor.lstat()
+                if cls._is_link(ancestor, ancestor_info):
+                    return None
+                if not stat.S_ISDIR(ancestor_info.st_mode):
+                    return None
+            resolved_info = resolved.lstat()
+            if cls._is_link(resolved, resolved_info) or not stat.S_ISREG(
+                resolved_info.st_mode
+            ):
+                return None
+            if resolved_info.st_nlink > 1:
+                return None
+            identity = (info.st_dev, info.st_ino)
+            if (resolved_info.st_dev, resolved_info.st_ino) != identity:
+                return None
+        except OSError, ValueError, RuntimeError:
+            return None
+        return resolved, identity
+
+    @classmethod
+    def resolve_safe_local_file(cls, path: str | Path) -> Path | None:
+        """Resolve a local media file that may be registered as event-owned.
+
+        Symbolic links (including ancestor directory links and Windows
+        junctions), non-regular files, and multiply-linked files are rejected
+        so an owned path cannot alias content outside the event's own media.
+
+        Args:
+            path: Candidate local media path or file URI.
+
+        Returns:
+            The resolved path for a safe regular file, otherwise None.
+        """
+        entry = cls._resolve_safe_local_entry(path)
+        return entry[0] if entry is not None else None
+
+    @classmethod
+    def read_safe_local_file(
+        cls,
+        path: str | Path,
+        *,
+        allowed_roots: tuple[Path, ...],
+    ) -> bytes | None:
+        """Read a validated local media file through a checked descriptor.
+
+        The file is revalidated and opened without following links inside the
+        caller's allowed roots, then the opened descriptor's identity and link
+        count are checked against the resolved path snapshot before reading
+        bytes. This closes both the check-then-open window and reading a path
+        swapped to a different location after authorization.
+
+        Args:
+            path: Candidate local media path or file URI.
+            allowed_roots: Trusted directories that must contain the file.
+
+        Returns:
+            The complete file bytes for a safe regular file, otherwise None.
+        """
+        entry = cls._resolve_safe_local_entry(path)
+        if entry is None:
+            return None
+        resolved, identity = entry
+        return _read_safe_regular_file(
+            resolved,
+            allowed_roots=allowed_roots,
+            expected_identity=identity,
+        )
+
+    def register_owned_path(self, path: str | Path) -> None:
+        """Record a local inbound file that belongs to this event.
+
+        Args:
+            path: Local path produced while resolving this event's media.
+        """
+        entry = self._resolve_safe_local_entry(path)
+        if entry is not None:
+            resolved, identity = entry
+            self._owned_paths[str(resolved)] = identity
+
+    def unregister_owned_path(self, path: str | Path) -> None:
+        """Remove a previously registered event-owned media path.
+
+        Args:
+            path: Local path to stop owning.
+        """
+        entry = self._resolve_safe_local_entry(path)
+        if entry is not None:
+            self._owned_paths.pop(str(entry[0]), None)
+            return
+        try:
+            candidate = Path(path).resolve(strict=False)
+        except OSError, ValueError, RuntimeError:
+            return
+        self._owned_paths.pop(str(candidate), None)
+
+    def resolve_owned_path(self, path: str | Path) -> Path | None:
+        """Return the resolved path when it belongs to this event's media.
+
+        Args:
+            path: Candidate local path to authorize.
+
+        Returns:
+            The resolved path when registered as event-owned, otherwise None.
+        """
+        entry = self._resolve_safe_local_entry(path)
+        if entry is None:
+            return None
+        resolved, identity = entry
+        if self._owned_paths.get(str(resolved)) != identity:
+            return None
+        return resolved
+
+    def read_owned_file(self, path: str | Path) -> bytes | None:
+        """Read bytes from a file registered as this event's media.
+
+        The descriptor is opened without following links inside the registered
+        file's parent directory and validated against the registered file
+        identity and a single link count before returning bytes, so
+        authorization cannot be separated from the content read.
+
+        Args:
+            path: Candidate local path to authorize and read.
+
+        Returns:
+            The complete file bytes when the file is still event-owned,
+            otherwise None.
+        """
+        entry = self._resolve_safe_local_entry(path)
+        if entry is None:
+            return None
+        resolved, identity = entry
+        if self._owned_paths.get(str(resolved)) != identity:
+            return None
+        return _read_safe_regular_file(
+            resolved,
+            allowed_roots=(resolved.parent,),
+            expected_identity=identity,
+        )
+
+    def owns_path(self, path: str | Path) -> bool:
+        """Return whether a local path was produced for this event's media.
+
+        Args:
+            path: Candidate local path to authorize.
+
+        Returns:
+            True when the resolved path is registered as event-owned.
+        """
+        return self.resolve_owned_path(path) is not None
+
+    def owned_paths(self) -> tuple[Path, ...]:
+        """Return the local files registered as event-owned.
+
+        Returns:
+            Resolved paths currently owned by this event's media.
+        """
+        return tuple(Path(path) for path in self._owned_paths)
 
     def register(self, source: str) -> EventMedia:
         """Register an input without accessing its contents.
@@ -956,6 +1215,7 @@ class EventMediaStore:
     def clear(self) -> None:
         """Expire all entries, including aliases held by in-flight readers."""
         self._sources.clear()
+        self._owned_paths.clear()
 
 
 class MediaResolver:

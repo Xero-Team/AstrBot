@@ -2012,7 +2012,10 @@ class BotConfigService:
             event_bus := getattr(self.core_lifecycle, "event_bus", None)
         ):
             event_bus.stopped_platforms.discard(bot_id)
-        await self.platform_manager.load_platform(config)
+        committed_bot = self._find_bot(bot_id)
+        if committed_bot is None:
+            raise DashboardValidationError(f"Bot {bot_id} not found")
+        await self.platform_manager.load_platform(committed_bot)
 
     async def update_bot(self, bot_id: str, config: dict) -> None:
         config.pop("logo_token", None)
@@ -2036,7 +2039,10 @@ class BotConfigService:
                     is_core=True,
                 )
                 _require_config_save_commit(committed)
-                await self.platform_manager.reload(restored)
+                committed_bot = self._find_bot(bot_id)
+                if committed_bot is None:
+                    raise DashboardValidationError(f"Bot {bot_id} not found")
+                await self.platform_manager.reload(committed_bot)
                 return
         raise DashboardValidationError(f"Bot {bot_id} not found")
 

@@ -95,6 +95,26 @@ def test_forged_flush_is_stripped():
 
 
 @pytest.mark.asyncio
+async def test_flush_preserves_owned_media_from_all_fragments(tmp_path):
+    queued: list[AstrMessageEvent] = []
+    manager = TurnWindowManager(lambda event: queued.append(event) or True)
+    first_attachment = tmp_path / "first.png"
+    first_attachment.write_bytes(b"first")
+    first = _event("one", message_id="1")
+    first._media.register_owned_path(first_attachment)
+    second = _event("two", message_id="2")
+    manager.accept(first, wait_seconds=0.01, max_total_seconds=1)
+    manager.accept(second, wait_seconds=0.01, max_total_seconds=1)
+
+    await asyncio.sleep(0.05)
+
+    assert len(queued) == 1
+    assert queued[0]._media.resolve_owned_path(first_attachment) == (
+        first_attachment.resolve()
+    )
+
+
+@pytest.mark.asyncio
 async def test_cancel_does_not_leak_tasks():
     manager = TurnWindowManager(lambda event: True)
     event = _event("hello")

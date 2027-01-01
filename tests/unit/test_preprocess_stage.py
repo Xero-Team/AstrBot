@@ -23,6 +23,7 @@ class FakeEvent:
         self.unified_msg_origin = "test:session"
         self.temporary_local_files: list[str] = []
         self.reactions: list[str] = []
+        self._media = media_utils.EventMediaStore()
 
     def get_platform_name(self):
         return "test"
@@ -36,9 +37,11 @@ class FakeEvent:
     def set_extra(self, key: str, value) -> None:
         self._extras[key] = value
 
-    def track_temporary_local_file(self, path: str) -> None:
+    def track_temporary_local_file(self, path: str, *, own_media: bool = True) -> None:
         if path not in self.temporary_local_files:
             self.temporary_local_files.append(path)
+        if path and own_media:
+            self._media.register_owned_path(path)
 
     def untrack_temporary_local_file(self, path: str) -> None:
         if path in self.temporary_local_files:
@@ -195,9 +198,127 @@ async def test_preprocess_image_cleanup_removes_invalid_materialized_file(
     assert materialized
     assert image.file == reference
     assert event.temporary_local_files
+    assert not any(event._media.owns_path(path) for path in materialized)
     for path in list(event.temporary_local_files):
         Path(path).unlink(missing_ok=True)
     assert not [path for path in materialized if path.exists()]
+
+
+@pytest.mark.asyncio
+async def test_preprocess_owns_materialized_image_after_sniff(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from PIL import Image as PILImage
+
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_dir))
+    monkeypatch.setattr(
+        preprocess_stage,
+        "get_astrbot_temp_path",
+        lambda: str(temp_dir),
+    )
+    buffer = BytesIO()
+    PILImage.new("RGB", (2, 2), (255, 0, 0)).save(buffer, format="PNG")
+    reference = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    image = Image(file=reference)
+    event = FakeEvent([image])
+
+    await _stage().process(event)
+
+    assert Path(image.file).exists()
+    assert event._media.owns_path(image.file)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared", [False, True])
+async def test_preprocess_owns_existing_local_image_only_when_declared(
+    tmp_path,
+    monkeypatch,
+    declared: bool,
+):
+    from PIL import Image as PILImage
+
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_dir))
+    monkeypatch.setattr(
+        preprocess_stage,
+        "get_astrbot_temp_path",
+        lambda: str(temp_dir),
+    )
+    existing = tmp_path / "existing_photo.png"
+    PILImage.new("RGB", (2, 2), (0, 255, 0)).save(existing)
+    event = FakeEvent([Image.fromFileSystem(existing)])
+    if declared:
+        event.message_obj.temporary_file_paths = [str(existing)]
+
+    await _stage().process(event)
+
+    assert event._media.owns_path(existing) is declared
+
+
+@pytest.mark.asyncio
+async def test_preprocess_does_not_own_undeclared_arbitrary_local_image(
+    tmp_path,
+    monkeypatch,
+):
+    from PIL import Image as PILImage
+
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
+    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+    from astrbot.core.platform.message_type import MessageType
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_dir))
+    monkeypatch.setattr(
+        preprocess_stage,
+        "get_astrbot_temp_path",
+        lambda: str(temp_dir),
+    )
+    host_image = tmp_path / "credential.png"
+    PILImage.new("RGB", (2, 2), (0, 0, 0)).save(host_image)
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.self_id = "bot"
+    message.session_id = "user"
+    message.message_id = "1"
+    message.sender = MessageMember("user", "user")
+    message.message = [Image(file=str(host_image), url=str(host_image))]
+    message.message_str = "photo"
+    event = AstrMessageEvent(
+        "photo",
+        message,
+        PlatformMetadata(name="test", description="test", id="test"),
+        "user",
+    )
+
+    await _stage().process(event)
+
+    assert not event._media.owns_path(host_image)
+    assert event._media.owned_paths() == ()
+
+
+@pytest.mark.asyncio
+async def test_preprocess_does_not_own_invalid_declared_image(tmp_path, monkeypatch):
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_dir))
+    monkeypatch.setattr(
+        preprocess_stage,
+        "get_astrbot_temp_path",
+        lambda: str(temp_dir),
+    )
+    invalid = tmp_path / "declared.png"
+    invalid.write_bytes(b"not an image")
+    event = FakeEvent([Image.fromFileSystem(invalid)])
+    event.message_obj.temporary_file_paths = [str(invalid)]
+
+    await _stage().process(event)
+
+    assert not event._media.owns_path(invalid)
 
 
 @pytest.mark.asyncio

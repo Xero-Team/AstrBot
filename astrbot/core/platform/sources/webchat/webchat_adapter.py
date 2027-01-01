@@ -22,6 +22,8 @@ from astrbot.core.webchat.emitter import emit_webchat_response
 from astrbot.core.webchat.message_parts import (
     message_chain_to_storage_message_parts,
     parse_webchat_message_parts,
+    resolve_webchat_attachment_path,
+    webchat_attachment_roots,
 )
 from astrbot.core.webchat.queue_manager import WebChatQueueManager
 from astrbot.core.webchat.request_flags import resolve_webchat_request_flags
@@ -175,6 +177,16 @@ class WebChatAdapter(Platform):
             raise RuntimeError("WebChat storage was not injected")
         return await database.get_platform_message_history_by_id(message_id)
 
+    def _attachment_roots(self) -> tuple[Path, ...]:
+        """Return trusted directories that may contain WebChat attachments."""
+        attachments_dir = getattr(self, "attachments_dir", None)
+        if not attachments_dir:
+            return webchat_attachment_roots()
+        return (
+            Path(attachments_dir),
+            Path(getattr(self, "imgs_dir", attachments_dir)),
+        )
+
     async def _parse_message_parts(
         self,
         message_parts: list,
@@ -218,6 +230,7 @@ class WebChatAdapter(Platform):
             strict=False,
             include_empty_plain=True,
             verify_media_path_exists=False,
+            attachment_roots=self._attachment_roots(),
             reply_history_getter=get_reply_parts,
             current_depth=depth,
             max_reply_depth=max_depth,
@@ -244,6 +257,23 @@ class WebChatAdapter(Platform):
             message_parts,
             cid,
         )
+        if isinstance(message_parts, list):
+            attachment_roots = self._attachment_roots()
+            attachment_paths: list[str] = []
+            for part in message_parts:
+                if not isinstance(part, dict) or not part.get("attachment_id"):
+                    continue
+                raw_path = part.get("path")
+                if not isinstance(raw_path, str) or not raw_path:
+                    continue
+                resolved = resolve_webchat_attachment_path(
+                    raw_path,
+                    roots=attachment_roots,
+                )
+                if resolved is not None:
+                    attachment_paths.append(str(resolved))
+            if attachment_paths:
+                setattr(abm, "attachment_file_paths", attachment_paths)
 
         logger.debug(f"WebChatAdapter: {abm.message}")
 

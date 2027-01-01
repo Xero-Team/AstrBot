@@ -51,7 +51,6 @@ const {
   tools,
   toolsLoading,
   summary,
-  snackbar,
   toast,
   fetchCommands,
   fetchTools,
@@ -411,16 +410,6 @@ watch(viewMode, async (mode) => {
     :command="detailsDialog.command"
     @update:show="detailsDialog.show = $event"
   />
-
-  <!-- Snackbar -->
-  <v-snackbar
-    :timeout="2000"
-    elevation="4"
-    :color="snackbar.color"
-    v-model="snackbar.show"
-  >
-    {{ snackbar.message }}
-  </v-snackbar>
 </template>
 
 <style scoped>

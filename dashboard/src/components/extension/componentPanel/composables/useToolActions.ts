@@ -3,6 +3,7 @@
  */
 import { ref, computed, type Ref } from 'vue';
 import { toolApi } from '@/api/v1';
+import type { ToastColor } from '@/stores/toast';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import { normalizeTextInput } from '@/utils/inputValue';
 import type { ToolItem } from '@/domain/tools';
@@ -10,7 +11,7 @@ import type { ToolSummary } from '../types';
 
 export function useToolActions(
   tools: Ref<ToolItem[]>,
-  toast: (message: string, color?: string) => void,
+  toast: (message: string, color?: ToastColor) => void,
 ) {
   const toolSearch = ref('');
   const showBuiltinTools = ref(true);

@@ -25,7 +25,9 @@ import {
   ensurePlatformLogosLoaded,
   getPlatformIcon,
 } from '@/utils/platformUtils';
+import type { ToastColor } from '@/stores/toast';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { useToast } from '@/utils/toast';
 
 type UmoInfo = {
   umo?: string;
@@ -156,7 +158,6 @@ const editDialog = ref(false);
 const editedTitle = ref('');
 const editedConversation = ref<Conversation | null>(null);
 const actionLoading = ref(false);
-const snackbar = ref({ show: false, message: '', color: 'success' });
 let fetchTimer: number | null = null;
 
 const isDark = computed(() => customizerStore.isDark);
@@ -383,8 +384,10 @@ function formatTimestamp(timestamp?: number | string | null) {
   }).format(date);
 }
 
-function notify(message: string, color = 'success') {
-  snackbar.value = { show: true, message, color };
+const { toast } = useToast();
+
+function notify(message: string, color: ToastColor = 'success') {
+  toast(message, color);
 }
 
 async function fetchFilterOptions() {
@@ -1358,14 +1361,6 @@ function changePage(nextPage: number) {
       @save="saveTitle"
     />
 
-    <v-snackbar
-      v-model="snackbar.show"
-      :color="snackbar.color"
-      :timeout="3000"
-      location="top"
-    >
-      {{ snackbar.message }}
-    </v-snackbar>
     <DashboardStepUpDialog
       v-model="stepUpDialogOpen"
       :loading="stepUpLoading"

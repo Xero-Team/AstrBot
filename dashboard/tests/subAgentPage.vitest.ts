@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SubAgentPage from '@/views/SubAgentPage.vue';
+import { useToastStore } from '@/stores/toast';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const pageSource = readFileSync(
@@ -87,7 +88,7 @@ describe('SubAgentPage', () => {
     await flushPromises();
 
     expect(api.updateConfig).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain(
+    expect(useToastStore().current?.message).toContain(
       'Invalid SubAgent name: only lowercase letters/numbers/underscores, starting with a letter',
     );
 
@@ -126,9 +127,10 @@ describe('SubAgentPage', () => {
     const wrapper = mountWithVuetify(SubAgentPage);
     await flushPromises();
 
-    expect(document.body.textContent).toContain('Failed to load config');
-    expect(document.body.textContent).not.toContain('subagent-secret');
-    expect(document.body.textContent).not.toContain('internal.example');
+    const toastMessage = useToastStore().current?.message ?? '';
+    expect(toastMessage).toContain('Failed to load config');
+    expect(toastMessage).not.toContain('subagent-secret');
+    expect(toastMessage).not.toContain('internal.example');
 
     wrapper.unmount();
   });

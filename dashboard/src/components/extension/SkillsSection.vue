@@ -136,15 +136,6 @@
       @save="saveSkillFile"
       @close="closeSkillEditor"
     />
-
-    <v-snackbar
-      v-model="snackbar.show"
-      :timeout="3500"
-      :color="snackbar.color"
-      elevation="4"
-    >
-      {{ snackbar.message }}
-    </v-snackbar>
   </div>
 </template>
 
@@ -154,6 +145,7 @@ import type { SkillItemData } from '@/api/v1';
 import { skillApi } from '@/api/v1';
 import { useModuleI18n } from '@/i18n/composables';
 import { buildSearchQuery, matchesText } from '@/utils/pluginSearch';
+import { useToast } from '@/utils/toast';
 import SkillsLocalList from './SkillsLocalList.vue';
 import SkillsFabStack from './skills/SkillsFabStack.vue';
 import SkillListItem from './skills/SkillListItem.vue';
@@ -213,15 +205,7 @@ const selectedSkillNames = ref<string[]>([]);
 const batchDeleteTargets = ref<string[]>([]);
 const batchDeleteDialog = ref(false);
 const batchDeleting = ref(false);
-const snackbar = reactive<{
-  show: boolean;
-  message: string;
-  color: SnackbarColor;
-}>({
-  show: false,
-  message: '',
-  color: 'success',
-});
+const { toast } = useToast();
 
 const editorDialog = reactive<EditorDialogState>({
   show: false,
@@ -270,9 +254,7 @@ function normalizeSkillItem(value: unknown): SkillItem | null {
 }
 
 function showMessage(message: string, color: SnackbarColor = 'success') {
-  snackbar.message = message;
-  snackbar.color = color;
-  snackbar.show = true;
+  toast(message, color, { timeout: 3500 });
 }
 
 function normalizeSkillsPayload(payload: unknown) {

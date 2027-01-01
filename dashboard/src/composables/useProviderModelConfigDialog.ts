@@ -1,5 +1,6 @@
 import { computed, ref, type Ref } from 'vue';
 import { providerApi } from '@/api/v1';
+import type { ToastColor } from '@/stores/toast';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import {
   runProviderMutationWithStepUp,
@@ -34,7 +35,7 @@ interface UseProviderModelConfigDialogOptions {
   modelAlreadyConfigured?: (modelId: string) => boolean;
   loadConfig: () => Promise<void> | void;
   tm: (key: string, params?: Record<string, string | number>) => string;
-  showMessage: (message: string, color?: string) => void;
+  showMessage: (message: string, color?: ToastColor) => void;
   requestStepUp?: RequestDashboardStepUp;
 }
 

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
 import ConfigPage from '@/views/ConfigPage.vue';
 import PlatformPage from '@/views/PlatformPage.vue';
+import { useToastStore } from '@/stores/toast';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const testState = vi.hoisted(() => ({
@@ -402,11 +403,10 @@ describe('page smoke tests', () => {
 
     const wrapper = mountWithVuetify(ConfigPage);
     await flushPromises();
+    const addToast = vi.spyOn(useToastStore(), 'add');
     const vm = wrapper.vm as unknown as {
       config_data: Record<string, unknown>;
       selectedConfigID: string | null;
-      save_message: string;
-      save_message_snack: boolean;
       onConfigSelect: (value: string) => Promise<void>;
     };
     vm.config_data.btw = { enabled: true };
@@ -423,8 +423,7 @@ describe('page smoke tests', () => {
 
     expect(vm.selectedConfigID).toBe('second');
     expect((vm.config_data.provider as { model: string }).model).toBe('second');
-    expect(vm.save_message_snack).toBe(false);
-    expect(vm.save_message).not.toContain('Failed to save configuration');
+    expect(addToast).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 

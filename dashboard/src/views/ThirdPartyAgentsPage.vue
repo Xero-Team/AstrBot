@@ -63,10 +63,6 @@
       </v-btn>
     </FloatingActionStack>
 
-    <v-snackbar v-model="snackbar" :color="snackColor" :timeout="3000">
-      {{ snackMessage }}
-    </v-snackbar>
-
     <DashboardStepUpDialog
       v-model="stepUpOpen"
       :loading="stepUpLoading"
@@ -126,9 +122,6 @@ const {
   saving,
   twoFactorOpen,
   twoFactorError,
-  snackbar,
-  snackMessage,
-  snackColor,
   loadProfile,
   hasUnsavedChanges,
   saveProfile,

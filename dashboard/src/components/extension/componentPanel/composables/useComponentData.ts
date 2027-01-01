@@ -3,10 +3,12 @@
  */
 import { ref, reactive } from 'vue';
 import { commandApi, toolApi } from '@/api/v1';
+import type { ToastColor } from '@/stores/toast';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { useToast } from '@/utils/toast';
 import type { CommandItem } from '@/domain/commands';
 import type { ToolItem } from '@/domain/tools';
-import type { CommandSummary, SnackbarState } from '../types';
+import type { CommandSummary } from '../types';
 
 export function useComponentData() {
   const loading = ref(false);
@@ -18,19 +20,13 @@ export function useComponentData() {
     conflicts: 0,
   });
 
-  const snackbar = reactive<SnackbarState>({
-    show: false,
-    message: '',
-    color: 'success',
-  });
+  const { toast: showToast } = useToast();
 
   /**
    * 显示 Toast 消息
    */
-  const toast = (message: string, color: string = 'success') => {
-    snackbar.message = message;
-    snackbar.color = color;
-    snackbar.show = true;
+  const toast = (message: string, color: ToastColor = 'success') => {
+    showToast(message, color, { timeout: 2000 });
   };
 
   /**
@@ -77,7 +73,6 @@ export function useComponentData() {
     tools,
     toolsLoading,
     summary,
-    snackbar,
     toast,
     fetchCommands,
     fetchTools,

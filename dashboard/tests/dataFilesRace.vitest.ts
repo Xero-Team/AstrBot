@@ -78,9 +78,9 @@ describe('DataFilesPage selection races', () => {
     const wrapper = mountWithVuetify(DataFilesPage);
     await flushPromises();
 
-    await wrapper.find('button[aria-label="a.txt"]').trigger('click');
+    await wrapper.find('[role="button"][aria-label="a.txt"]').trigger('click');
     await flushPromises();
-    await wrapper.find('button[aria-label="b.txt"]').trigger('click');
+    await wrapper.find('[role="button"][aria-label="b.txt"]').trigger('click');
     await flushPromises();
 
     second.resolve({
@@ -131,9 +131,9 @@ describe('DataFilesPage stale failures', () => {
     const wrapper = mountWithVuetify(DataFilesPage);
     await flushPromises();
 
-    await wrapper.find('button[aria-label="a.txt"]').trigger('click');
+    await wrapper.find('[role="button"][aria-label="a.txt"]').trigger('click');
     await flushPromises();
-    await wrapper.find('button[aria-label="b.txt"]').trigger('click');
+    await wrapper.find('[role="button"][aria-label="b.txt"]').trigger('click');
     await flushPromises();
 
     expect(wrapper.find('.editor-value').text()).toBe('second file');
@@ -185,7 +185,9 @@ describe('DataFilesPage unmount races', () => {
       const wrapper = mountWithVuetify(DataFilesPage);
       await flushPromises();
 
-      await wrapper.find('button[aria-label="a.png"]').trigger('click');
+      await wrapper
+        .find('[role="button"][aria-label="a.png"]')
+        .trigger('click');
       await flushPromises();
       wrapper.unmount();
 

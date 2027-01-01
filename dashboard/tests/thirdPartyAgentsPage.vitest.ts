@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
 import DashboardTwoFactorDialog from '@/components/shared/DashboardTwoFactorDialog.vue';
 import ThirdPartyAgentsPage from '@/views/ThirdPartyAgentsPage.vue';
+import { useToastStore } from '@/stores/toast';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const testState = vi.hoisted(() => ({
@@ -308,7 +309,7 @@ describe('ThirdPartyAgentsPage', () => {
       await flushPromises();
 
       expect(testState.switchMock).not.toHaveBeenCalled();
-      expect(wrapper.text()).toContain(
+      expect(useToastStore().current?.message).toContain(
         'Could not save the third-party agent configuration',
       );
       expect(

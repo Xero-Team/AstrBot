@@ -8,118 +8,109 @@
   gets a page of its own under More Features.
 -->
 <template>
-  <div class="dashboard-page btw-page">
-    <v-container fluid class="dashboard-shell pa-4 pa-md-6">
-      <div class="dashboard-header">
-        <div class="dashboard-header-main">
-          <h1 class="dashboard-title">
-            {{ tm('btwPage.title') }}
-            <ConfigDocsLink docs="dev/astrbot-config.html" />
-          </h1>
-          <p class="dashboard-subtitle">{{ tm('btwPage.subtitle') }}</p>
-        </div>
-        <div class="dashboard-header-actions">
-          <v-btn
-            class="btw-page__save"
-            variant="tonal"
-            color="primary"
-            prepend-icon="mdi-content-save"
-            :loading="saving"
-            :disabled="!canSave"
-            @click="save()"
-          >
-            {{ saving ? tm('btwPage.saving') : tm('btwPage.save') }}
-          </v-btn>
-        </div>
+  <div class="btw-page page">
+    <header class="page-header">
+      <div class="page-header__copy">
+        <h1 class="page-header__title">
+          {{ tm('btwPage.title') }}
+          <ConfigDocsLink docs="dev/astrbot-config.html" />
+        </h1>
+        <p class="page-header__subtitle">{{ tm('btwPage.subtitle') }}</p>
+      </div>
+      <div class="page-header__actions">
+        <v-btn
+          class="btw-page__save"
+          variant="tonal"
+          color="primary"
+          prepend-icon="mdi-content-save"
+          :loading="saving"
+          :disabled="!canSave"
+          @click="save()"
+        >
+          {{ saving ? tm('btwPage.saving') : tm('btwPage.save') }}
+        </v-btn>
+      </div>
+    </header>
+
+    <v-card
+      v-if="loaded || scopeOptions.length > 1"
+      class="btw-page__scope"
+      rounded="md"
+      variant="outlined"
+    >
+      <v-select
+        :model-value="scope"
+        class="btw-page__scope-select"
+        :items="scopeOptions"
+        :label="tm('btwPage.appliesTo')"
+        :hint="tm('btwPage.appliesToHint')"
+        persistent-hint
+        density="compact"
+        variant="outlined"
+        @update:model-value="onScopeChange"
+      />
+    </v-card>
+
+    <v-alert
+      v-if="loadFailed"
+      class="mb-4"
+      density="compact"
+      variant="tonal"
+      type="error"
+    >
+      {{ tm('btwPage.loadError') }}
+      <template #append>
+        <v-btn size="small" variant="text" @click="reloadProfile">
+          {{ tm('btwPage.retry') }}
+        </v-btn>
+      </template>
+    </v-alert>
+
+    <v-skeleton-loader v-else-if="!loaded" type="article" />
+
+    <template v-else>
+      <div
+        v-if="hasUnsavedChanges"
+        class="unsaved-banner"
+        role="status"
+        aria-live="polite"
+      >
+        <v-icon size="18" color="warning">mdi-alert-circle-outline</v-icon>
+        <span class="unsaved-banner-text">
+          {{ tm('btwPage.unsavedNotice') }}
+        </span>
+        <v-btn
+          variant="text"
+          size="small"
+          :disabled="saving"
+          @click="discardChanges"
+        >
+          {{ tm('btwPage.discard') }}
+        </v-btn>
       </div>
 
-      <v-card
-        v-if="loaded || scopeOptions.length > 1"
-        class="btw-page__scope"
-        rounded="md"
-        variant="outlined"
-      >
-        <v-select
-          :model-value="scope"
-          class="btw-page__scope-select"
-          :items="scopeOptions"
-          :label="tm('btwPage.appliesTo')"
-          :hint="tm('btwPage.appliesToHint')"
-          persistent-hint
-          density="compact"
-          variant="outlined"
-          @update:model-value="onScopeChange"
-        />
-      </v-card>
-
+      <ConfigRevisionConflict v-if="revisionConflict" @reload="reloadProfile" />
       <v-alert
-        v-if="loadFailed"
-        class="mb-4"
+        v-for="error in validationErrors"
+        :key="error"
+        class="btw-page__validation mb-3"
         density="compact"
         variant="tonal"
         type="error"
       >
-        {{ tm('btwPage.loadError') }}
-        <template #append>
-          <v-btn size="small" variant="text" @click="reloadProfile">
-            {{ tm('btwPage.retry') }}
-          </v-btn>
-        </template>
+        {{ error }}
       </v-alert>
 
-      <v-skeleton-loader v-else-if="!loaded" type="article" />
-
-      <template v-else>
-        <div
-          v-if="hasUnsavedChanges"
-          class="unsaved-banner"
-          role="status"
-          aria-live="polite"
-        >
-          <v-icon size="18" color="warning">mdi-alert-circle-outline</v-icon>
-          <span class="unsaved-banner-text">
-            {{ tm('btwPage.unsavedNotice') }}
-          </span>
-          <v-btn
-            variant="text"
-            size="small"
-            :disabled="saving"
-            @click="discardChanges"
-          >
-            {{ tm('btwPage.discard') }}
-          </v-btn>
-        </div>
-
-        <ConfigRevisionConflict
-          v-if="revisionConflict"
-          @reload="reloadProfile"
-        />
-        <v-alert
-          v-for="error in validationErrors"
-          :key="error"
-          class="btw-page__validation mb-3"
-          density="compact"
-          variant="tonal"
-          type="error"
-        >
-          {{ error }}
-        </v-alert>
-
-        <AstrBotCoreConfigWrapper
-          v-if="hasBtwSections"
-          :key="configKey"
-          :metadata="btwSections"
-          :config-data="configData"
-        />
-        <v-alert v-else density="compact" variant="tonal" type="warning">
-          {{ tm('btwPage.metadataMissing') }}
-        </v-alert>
-      </template>
-    </v-container>
-
-    <v-snackbar v-model="snackbar" :color="snackColor" :timeout="3000">
-      {{ snackMessage }}
-    </v-snackbar>
+      <AstrBotCoreConfigWrapper
+        v-if="hasBtwSections"
+        :key="configKey"
+        :metadata="btwSections"
+        :config-data="configData"
+      />
+      <v-alert v-else density="compact" variant="tonal" type="warning">
+        {{ tm('btwPage.metadataMissing') }}
+      </v-alert>
+    </template>
 
     <DashboardStepUpDialog
       v-model="stepUpOpen"
@@ -205,9 +196,6 @@ const {
   saving,
   twoFactorOpen,
   twoFactorError,
-  snackbar,
-  snackMessage,
-  snackColor,
   loadProfile,
   hasUnsavedChanges,
   saveProfile,
@@ -487,8 +475,6 @@ onMounted(loadAll);
 </script>
 
 <style scoped>
-@import '@/styles/dashboard-shell.css';
-
 .btw-page__scope {
   max-width: 420px;
   padding: var(--astrbot-space-4);

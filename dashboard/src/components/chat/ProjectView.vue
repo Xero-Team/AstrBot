@@ -10,7 +10,7 @@
       </p>
     </div>
 
-    <v-card flat class="project-sessions-list">
+    <div class="project-sessions-list">
       <v-list v-if="sessions.length > 0">
         <v-list-item
           v-for="session in sessions"
@@ -56,21 +56,21 @@
           </template>
         </v-list-item>
       </v-list>
-      <div v-else class="no-sessions-in-project">
+      <div v-else class="empty-state">
         <v-icon
           icon="mdi-message-outline"
           size="large"
           color="on-surface-variant"
-        ></v-icon>
-        <p>{{ tm('project.noSessions') }}</p>
+        />
+        <span class="text-body-2">{{ tm('project.noSessions') }}</span>
       </div>
-    </v-card>
+    </div>
 
     <div class="project-input-slot">
       <slot></slot>
     </div>
 
-    <v-card flat class="project-workspace-card">
+    <v-card class="project-workspace-card">
       <div class="workspace-toolbar">
         <v-icon size="18">mdi-folder-open-outline</v-icon>
         <span class="workspace-title">{{ tm('workspace.title') }}</span>
@@ -85,10 +85,21 @@
           @click="loadWorkspace"
         />
       </div>
-      <v-list density="compact" class="workspace-list">
+      <div v-if="!workspaceEntries.length" class="empty-state">
+        <v-icon icon="mdi-folder-open-outline" size="28" />
+        <span class="text-body-2">{{ tm('workspace.empty') }}</span>
+      </div>
+      <v-list v-else density="compact" class="workspace-list">
         <v-list-item
           v-for="entry in workspaceEntries"
           :key="entry.path"
+          link
+          color="primary"
+          rounded="md"
+          :active="workspacePreview?.path === entry.path"
+          role="button"
+          tabindex="0"
+          :aria-label="entry.path"
           :title="entry.name"
           :subtitle="
             entry.type === 'file'
@@ -105,10 +116,6 @@
             }}</v-icon>
           </template>
         </v-list-item>
-        <v-list-item
-          v-if="!workspaceEntries.length"
-          :title="tm('workspace.empty')"
-        />
       </v-list>
       <SanitizedHtml
         v-if="
@@ -337,17 +344,11 @@ async function handleDeleteSession(session: Session) {
   width: 100%;
   max-width: 680px;
   overflow-y: auto;
-  background-color: transparent !important;
 }
 
 .project-session-item {
   margin-bottom: 8px;
-  border-radius: 12px !important;
   cursor: pointer;
-}
-
-.project-session-item:hover {
-  background-color: rgba(103, 58, 183, 0.05);
 }
 
 .project-session-item:hover .session-actions {
@@ -361,20 +362,6 @@ async function handleDeleteSession(session: Session) {
   opacity: 1;
 }
 
-.no-sessions-in-project {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px;
-  opacity: 0.6;
-}
-
-.no-sessions-in-project p {
-  margin-top: 12px;
-  font-size: 14px;
-}
-
 .fade-in {
   animation: fadeIn 0.3s ease-in-out;
 }
@@ -384,6 +371,7 @@ async function handleDeleteSession(session: Session) {
   width: 100%;
   max-width: 680px;
   margin-top: 16px;
+  overflow: hidden;
 }
 
 .workspace-toolbar {
@@ -391,6 +379,7 @@ async function handleDeleteSession(session: Session) {
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
+  border-bottom: 1px solid rgb(var(--v-theme-outline-variant));
 }
 
 .workspace-path {
@@ -409,12 +398,14 @@ async function handleDeleteSession(session: Session) {
   padding: 12px;
   white-space: pre-wrap;
   font-size: 12px;
-  background: rgba(0, 0, 0, 0.04);
+  border-top: 1px solid rgb(var(--v-theme-outline-variant));
+  background: rgb(var(--v-theme-surface-variant));
 }
 
 .workspace-binary {
   padding: 12px;
-  opacity: 0.7;
+  border-top: 1px solid rgb(var(--v-theme-outline-variant));
+  color: rgb(var(--v-theme-on-surface-variant));
 }
 
 @keyframes fadeIn {

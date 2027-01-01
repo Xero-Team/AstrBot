@@ -398,16 +398,6 @@
       </v-card>
     </v-dialog>
 
-    <!-- 消息提示 -->
-    <v-snackbar
-      :timeout="3000"
-      elevation="4"
-      :color="save_message_success"
-      v-model="save_message_snack"
-      location="top"
-    >
-      {{ save_message }}
-    </v-snackbar>
     <DashboardStepUpDialog
       v-model="stepUpDialogOpen"
       :loading="stepUpLoading"
@@ -436,6 +426,7 @@ import {
 } from '@/utils/confirmDialog';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import { buildSearchQuery, matchesText } from '@/utils/pluginSearch';
+import { useToast } from '@/utils/toast';
 
 type McpServerProvider = 'modelscope';
 type SnackbarColor = 'success' | 'error';
@@ -492,9 +483,7 @@ const serverDialogLoading = ref(false);
 const editingServer = ref<McpServerEditing | null>(null);
 const loading = ref(false);
 const mcpServerUpdateLoaders = reactive<Record<string, boolean>>({});
-const save_message_snack = ref(false);
-const save_message = ref('');
-const save_message_success = ref<SnackbarColor>('success');
+const { toast } = useToast();
 
 const filteredMcpServers = computed(() => {
   const query = buildSearchQuery(mcpSearch.value);
@@ -552,9 +541,7 @@ function normalizeMcpServer(value: unknown): McpServerItem | null {
 }
 
 function showMessage(message: string, color: SnackbarColor) {
-  save_message.value = message;
-  save_message_success.value = color;
-  save_message_snack.value = true;
+  toast(message, color, { timeout: 3000 });
 }
 
 function showSuccess(message: string) {

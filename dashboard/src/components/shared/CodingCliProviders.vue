@@ -361,10 +361,6 @@
       </v-card>
     </v-dialog>
 
-    <v-snackbar v-model="snackbar" :color="snackColor" :timeout="4000">
-      {{ snackMessage }}
-    </v-snackbar>
-
     <DashboardStepUpDialog
       v-model="stepUpOpen"
       :loading="stepUpLoading"
@@ -389,6 +385,7 @@ import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
 import { runMutationWithStepUp, stepUpHeaders } from '@/utils/stepUp';
+import { useToast } from '@/utils/toast';
 
 defineOptions({ name: 'CodingCliProviders' });
 
@@ -429,9 +426,7 @@ const clis = ref<CodingCliState[]>([]);
 const loaded = ref(false);
 const loadFailed = ref(false);
 const busy = ref('');
-const snackbar = ref(false);
-const snackMessage = ref('');
-const snackColor = ref<'success' | 'error'>('success');
+const { toast } = useToast();
 
 const formOpen = ref(false);
 const formEditing = ref(false);
@@ -478,9 +473,7 @@ function switchKey(cli: string, providerId: string) {
 }
 
 function showSnack(message: string, color: 'success' | 'error') {
-  snackMessage.value = message;
-  snackColor.value = color;
-  snackbar.value = true;
+  toast(message, color, { timeout: 4000 });
 }
 
 /** Whether this CLI's own file currently holds this provider. */

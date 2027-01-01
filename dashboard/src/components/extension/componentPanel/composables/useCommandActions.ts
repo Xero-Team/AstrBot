@@ -3,6 +3,7 @@
  */
 import { reactive } from 'vue';
 import { commandApi } from '@/api/v1';
+import type { ToastColor } from '@/stores/toast';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import type { CommandItem } from '@/domain/commands';
 import type {
@@ -13,7 +14,7 @@ import type {
 } from '../types';
 
 export function useCommandActions(
-  toast: (message: string, color?: string) => void,
+  toast: (message: string, color?: ToastColor) => void,
   fetchCommands: () => Promise<void>,
 ) {
   // 重命名对话框状态

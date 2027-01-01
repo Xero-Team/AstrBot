@@ -1,5 +1,6 @@
 import { ref, computed, onMounted, nextTick, watch } from 'vue';
 import { providerApi } from '@/api/v1';
+import type { ToastColor } from '@/stores/toast';
 import {
   getProviderDisplayName,
   getProviderIcon,
@@ -97,7 +98,7 @@ interface ConfigSchemaShape extends GenericObject {
 export interface UseProviderSourcesOptions {
   defaultTab?: string;
   tm: (key: string, params?: Record<string, unknown>) => string;
-  showMessage: (message: string, color?: string) => void;
+  showMessage: (message: string, color?: ToastColor) => void;
   requestStepUp?: (target: DashboardStepUpTarget) => Promise<string | null>;
 }
 

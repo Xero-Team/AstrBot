@@ -365,16 +365,6 @@
       @confirm="submitStepUp"
       @cancel="cancelStepUp"
     />
-
-    <v-snackbar
-      v-model="snackbar.show"
-      :timeout="3000"
-      :color="snackbar.color"
-      elevation="4"
-      location="top"
-    >
-      {{ snackbar.message }}
-    </v-snackbar>
   </div>
 </template>
 
@@ -397,6 +387,7 @@ import { mergeDynamicTranslations, useModuleI18n } from '@/i18n/composables';
 import { copyToClipboard } from '@/utils/clipboard';
 import { getPlatformIcon, setPlatformLogoTokens } from '@/utils/platformUtils';
 import { logger } from '@/utils/logger';
+import { useToast } from '@/utils/toast';
 
 const { tm } = useModuleI18n('features/platform');
 const {
@@ -467,12 +458,6 @@ interface PlatformConfigData {
   [key: string]: unknown;
 }
 
-interface SnackbarState {
-  show: boolean;
-  message: string;
-  color: string;
-}
-
 type TimestampValue = string | number;
 
 const configData = ref<PlatformConfigData>({});
@@ -495,11 +480,7 @@ const currentErrorPlatform = ref<PlatformStat | null>(null);
 const showQuickActionDialog = ref(false);
 const currentQuickActionPlatformId = ref('');
 const currentQuickActionSupportedActions = ref<string[]>([]);
-const snackbar = ref<SnackbarState>({
-  show: false,
-  message: '',
-  color: 'success',
-});
+const { toast } = useToast();
 let statsRefreshInterval: number | null = null;
 
 const platforms = computed<PlatformItem[]>(
@@ -741,11 +722,7 @@ async function copyWebhookUrl(webhookUuid: string): Promise<void> {
 }
 
 function showToast({ message, type }: ToastPayload): void {
-  snackbar.value = {
-    show: true,
-    message,
-    color: type === 'error' ? 'error' : 'success',
-  };
+  toast(message, type === 'error' ? 'error' : 'success');
 }
 
 function showSuccess(message: string): void {

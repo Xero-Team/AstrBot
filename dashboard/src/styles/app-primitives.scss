@@ -79,6 +79,24 @@
   flex-direction: column;
 }
 
+.unsaved-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--astrbot-space-2);
+  padding: var(--astrbot-space-3);
+  margin-bottom: var(--astrbot-space-4);
+  border: 1px solid rgb(var(--v-theme-warning));
+  border-radius: 8px;
+  background: rgb(var(--v-theme-surface-variant));
+  color: rgb(var(--v-theme-on-surface));
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.unsaved-banner-text {
+  flex: 1;
+}
+
 .page-section-title {
   margin: 0;
   color: rgb(var(--v-theme-on-surface));

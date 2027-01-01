@@ -15,9 +15,9 @@ The current WebUI exposes these Provider categories:
 | Chat Completion | OpenAI Chat Completions and compatible APIs, OpenAI Responses, Anthropic, Google Gemini, plus dedicated OpenCode Go Chat Completions, OpenCode Go Messages, OpenCode Go Responses, Kimi Code, MiniMax Token Plan, Xiaomi, xAI, Zhipu, LongCat, Groq, OpenRouter, and AIHubMix adapters. |
 | Speech to Text  | OpenAI Whisper API, self-hosted Whisper, SenseVoice, Mimo, and Xinference.                                                                                                                                                                                                              |
 | Text to Speech  | OpenAI, Mimo, Genie, Edge TTS, GPT-SoVITS, FishAudio, DashScope, Azure, MiniMax, Volcengine, Gemini, and ElevenLabs.                                                                                                                                                                    |
-| Embedding       | OpenAI, Gemini, NVIDIA, and Ollama.                                                                                                                                                                                                                                                     |
-| Rerank          | vLLM, Xinference, Alibaba Bailian, and NVIDIA.                                                                                                                                                                                                                                          |
-| Classifier      | JEV System One (`jev_systemone`) for typed `noul`, `choice`, and `score` decisions.                                                                                                                                                                                                     |
+| Embedding       | OpenAI, Gemini, NVIDIA, Ollama, and Alibaba Bailian (DashScope).                                                                                                                                                                                                                        |
+| Rerank          | vLLM, Xinference, Alibaba Bailian, NVIDIA, and HuggingFace TEI.                                                                                                                                                                                                                         |
+| Classifier      | TypeSafe / OpenRouter / Vercel / OpenCode Go / Custom System One (`jev_systemone`), plus OpenAI Decisions (`openai_decision`) and Gemini Decisions (`gemini_decision`) for typed `noul`, `choice`, and `score` decisions.                                                               |
 | Agent Runner    | Dify, Coze, Alibaba Bailian Applications, and DeerFlow; selected by a profile rather than invoked as a local model.                                                                                                                                                                     |
 
 Templates come from the current code registry and can change in later releases. Treat the list shown under **Providers → Add Provider Source** as authoritative for the running version.
@@ -48,24 +48,37 @@ The dialog header shows the selected provider's icon, name, and endpoint, with t
 
 ![Provider configuration in a narrow window (example data)](../use/images/provider-dialog-narrow-en.jpg)
 
-## JEV System One classifier
+## Classifiers
 
-Under **Providers → Classifier → Add Provider**, choose **JEV System One**
-(type `jev_systemone`).
-Set the HTTPS API base (default `https://api.typesafe.ai`), API key, model
-(`jev-latest` by default), and timeout in seconds. This is a standalone entry
-in `provider`, with capability `classifier`; it is not a chat model or Agent
+Under **Providers → Classifier → Add Provider**, choose **TypeSafe System One**,
+**OpenRouter System One**, **Vercel System One**, **OpenCode Go System One**,
+**Custom System One**, **OpenAI Decisions**, or **Gemini Decisions**. The first
+five templates share type `jev_systemone`; the last two use
+`openai_decision` and `gemini_decision`. This is a standalone entry in
+`provider`, with capability `classifier`; it is not a chat model or Agent
 Runner. The key list uses its first entry and accepts `$ENV_VAR` references.
 Explicit provider/global proxy settings apply; TLS verification stays enabled
 and redirects are refused. Testing connectivity makes a paid API request.
 
-The adapter implements [TypeSafe's System One API](https://docs.typesafe.ai/api):
+System One API addresses are normalized by endpoint: a base ending with `/` or
+already containing `/systemone` is kept without the trailing slash; otherwise
+`/systemone` is appended. Addresses with query strings are rejected. `timeout`
+is the per-request timeout, `total_timeout` covers waiting for a concurrency
+slot, retries, and backoff, and `max_concurrency` bounds concurrent requests
+(default 4). **Custom System One** requires an HTTPS API base and model ID.
+OpenAI Decisions and Gemini Decisions append `/decisions` to `api_base` while
+preserving query parameters, and use the same timeout and concurrency fields.
+
+The System One adapter implements [TypeSafe's System One API](https://docs.typesafe.ai/api):
 `noul` returns P(yes), `choice` returns a selected option and probability
 distribution, and `score` returns a weighted level and legend. Only `choice`
 and `score` have a separate `confidence` field. Results include the resolved
 model version and input/output token usage. Malformed answers fail validation;
 HTTP 429/529 retry at most twice with exponential backoff within the total
 timeout. Other HTTP failures do not retry, and error bodies are not exposed.
+OpenAI Decisions and Gemini Decisions likewise require `model` and input/output
+token usage in the response; missing fields or invalid answers are rejected,
+and Gemini safety or invalid-request errors are mapped to redacted messages.
 
 Adding a classifier does not enable automatic BTW routing. This is the R4
 experiment in [#272](https://github.com/Xero-Team/AstrBot/issues/272), pending
@@ -74,7 +87,7 @@ comparison under [#122](https://github.com/Xero-Team/AstrBot/issues/122).
 ## Choosing an API type
 
 - Use **OpenAI Chat Completions** or a matching preset when the service explicitly exposes a compatible Chat Completions endpoint.
-- Use **OpenAI Responses** when you need its remote state modes, background responses, or native Web Search. It is not an alias for Chat Completions.
+- Use **OpenAI Responses** when you need its remote state modes, background responses, or native Web Search. The **DeepSeek Responses** preset uses the same `openai_responses` adapter with the DeepSeek API base. It is not an alias for Chat Completions.
 - Use the dedicated **OpenCode Go Chat Completions**, **OpenCode Go Messages**, or **OpenCode Go Responses** types for OpenCode Go, matching the model's endpoint. Do not point official OpenAI, Anthropic, or OpenAI Responses sources at the OpenCode Go API base. See [Provider Configuration](./llm) for the protocol map.
 - Prefer native Anthropic and Gemini adapters to retain thinking, native search, image output, or safety settings. For Anthropic, set API Base to `https://api.anthropic.com` without `/v1`.
 - “OpenAI compatible” only means the request protocol is similar. It does not guarantee compatible tools, vision, audio, streaming usage, or reasoning fields. Test each required capability.

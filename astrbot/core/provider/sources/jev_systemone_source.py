@@ -1,10 +1,9 @@
 """TypeSafe System One HTTP adapter: https://docs.typesafe.ai/api."""
 
-import asyncio
-import math
-from urllib.parse import urlsplit
+from __future__ import annotations
 
-import aiohttp
+from collections.abc import Mapping
+from typing import Any
 
 from astrbot.core.config.default import JEV_SYSTEMONE_TEMPLATE
 from astrbot.core.typed_decision import (
@@ -12,14 +11,19 @@ from astrbot.core.typed_decision import (
     ClassifierQuestion,
     ClassifierResult,
 )
-from astrbot.core.utils.proxy_route import (
-    aiohttp_request_proxy,
-    create_aiohttp_session,
-)
 
 from ..entities import ProviderType
-from ..provider import ClassifierProvider
 from ..register import register_provider_adapter
+from .decision_common import (
+    ClassifierHttpProvider,
+    ClassifierHttpResponseError,
+    encode_json_body,
+    normalize_systemone_endpoint,
+)
+
+_DEFAULT_MODEL = "jev-latest"
+_DEFAULT_TIMEOUT = 2.0
+_DEFAULT_TOTAL_TIMEOUT = 5.0
 
 
 @register_provider_adapter(
@@ -29,92 +33,60 @@ from ..register import register_provider_adapter
     default_config_tmpl=JEV_SYSTEMONE_TEMPLATE,
     provider_display_name="JEV System One",
 )
-class JevSystemOneProvider(ClassifierProvider):
-    def __init__(self, provider_config: dict, provider_settings: dict) -> None:
-        super().__init__(provider_config, provider_settings)
-        base = str(provider_config.get("api_base", "https://api.typesafe.ai")).rstrip(
-            "/"
-        )
-        url = urlsplit(base)
-        if (
-            url.scheme != "https"
-            or not url.hostname
-            or url.username
-            or url.password
-            or url.query
-            or url.fragment
-        ):
-            raise ValueError(
-                "JEV requires an HTTPS API base without credentials or query"
-            )
-        self.url = f"{base}/v1/systemone"
-        self.timeout = float(provider_config.get("timeout", 20))
-        if not math.isfinite(self.timeout) or self.timeout <= 0:
-            raise ValueError("JEV timeout must be positive and finite")
-        self.set_model(provider_config.get("model") or "jev-latest")
-        keys = provider_config.get("key", [])
-        if (
-            not isinstance(keys, list)
-            or not keys
-            or not isinstance(keys[0], str)
-            or not keys[0].strip()
-        ):
-            raise ValueError("JEV requires an API key")
-        self.client = create_aiohttp_session(
-            headers={
-                **self.request_headers,
-                "Authorization": f"Bearer {keys[0]}",
-                "Content-Type": "application/json",
-            },
-            timeout=aiohttp.ClientTimeout(total=self.timeout),
+class JevSystemOneProvider(ClassifierHttpProvider):
+    """System One compatible classifier for structured decisions."""
+
+    vendor_name = "JEV"
+    log_tag = "JEV"
+    error_prefix = "JEV"
+    failure_message = "JEV evaluation failed"
+    timeout_message = "JEV evaluation timed out"
+    empty_questions_message = "JEV requires at least one typed question"
+    default_model = _DEFAULT_MODEL
+    default_timeout = _DEFAULT_TIMEOUT
+    default_total_timeout = _DEFAULT_TOTAL_TIMEOUT
+    auth_header = "Authorization"
+    auth_scheme = "Bearer "
+    expose_detailed_errors = False
+
+    def __init__(
+        self,
+        provider_config: dict[str, Any],
+        provider_settings: dict[str, Any],
+    ) -> None:
+        endpoint = normalize_systemone_endpoint(provider_config.get("api_base"))
+        super().__init__(
+            provider_config,
+            provider_settings,
+            endpoint=endpoint,
         )
 
-    async def evaluate(
-        self, state: ClassifierInput, questions: dict[str, ClassifierQuestion]
-    ) -> ClassifierResult:
-        if not questions:
-            raise ValueError("JEV requires at least one typed question")
+    def _prepare_request(
+        self,
+        state: ClassifierInput,
+        snapshot: dict[str, ClassifierQuestion],
+    ) -> tuple[bytes, object]:
         payload = {
             "state": state,
             "model": self.get_model(),
             "questions": {
                 name: question.model_dump(exclude_none=True)
-                for name, question in questions.items()
+                for name, question in snapshot.items()
             },
         }
-        try:
-            # Bound the whole operation, including backoff, not only each attempt.
-            async with asyncio.timeout(self.timeout):
-                for attempt in range(3):
-                    async with self.client.post(
-                        self.url,
-                        json=payload,
-                        proxy=aiohttp_request_proxy(self.get_network_route()),
-                        allow_redirects=False,
-                    ) as response:
-                        if response.status in (429, 529) and attempt < 2:
-                            retry = True
-                        elif response.status != 200:
-                            # Never include remote bodies, request headers or URLs.
-                            raise RuntimeError(
-                                f"JEV HTTP request failed ({response.status})"
-                            )
-                        else:
-                            result = ClassifierResult.model_validate(
-                                await response.json()
-                            )
-                            result.validate_questions(questions)
-                            return result
-                    if retry:
-                        await asyncio.sleep(0.5 * 2**attempt)
-        except asyncio.CancelledError:
-            raise
-        except TimeoutError:
-            raise TimeoutError("JEV evaluation timed out") from None
-        except Exception:
-            raise RuntimeError("JEV evaluation failed") from None
-        raise RuntimeError("JEV evaluation failed")
+        body = encode_json_body(
+            payload,
+            error_message="JEV request is not JSON serializable",
+        )
+        return body, snapshot
 
-    async def terminate(self) -> None:
-        """Close the HTTP session owned by this adapter."""
-        await self.client.close()
+    def _parse_response(
+        self,
+        body: object,
+        context: object,
+    ) -> ClassifierResult:
+        if not isinstance(body, Mapping):
+            raise ClassifierHttpResponseError(
+                "JEV endpoint returned an invalid response"
+            )
+        return ClassifierResult.model_validate(body)

@@ -1,6 +1,7 @@
 """Offline System One wire contracts from https://docs.typesafe.ai/api."""
 
 import asyncio
+import json
 from copy import deepcopy
 from unittest.mock import AsyncMock, MagicMock
 
@@ -77,7 +78,8 @@ async def test_connection_test_includes_boolean_criteria(provider):
 
     await instance.test()
 
-    question = client.post.call_args.kwargs["json"]["questions"]["test"]
+    payload = json.loads(client.post.call_args.kwargs["data"])
+    question = payload["questions"]["test"]
     assert question["type"] == "noul"
     assert question["criteria"] == {"true": "", "false": ""}
 
@@ -97,7 +99,10 @@ async def test_wire_contract_and_proxy_tls_defaults(provider):
     assert result.usage.input_tokens == 100
     kwargs = client.post.call_args.kwargs
     assert client.post.call_args.args == ("https://api.typesafe.ai/v1/systemone",)
-    assert kwargs["json"]["questions"]["team"]["criteria"] == {
+    payload = json.loads(kwargs["data"])
+    assert payload["model"] == "jev-latest"
+    assert payload["state"] == {"message": "help"}
+    assert payload["questions"]["team"]["criteria"] == {
         "billing": None,
         "sales": None,
     }
@@ -170,7 +175,7 @@ async def test_network_failure_timeout_and_cancellation(provider, error):
 @pytest.mark.asyncio
 async def test_total_timeout_includes_backoff(provider, monkeypatch):
     instance, client, _ = provider
-    instance.timeout = 0.01
+    instance.total_timeout = 0.01
     response(client, 429)
     with pytest.raises(TimeoutError, match="timed out"):
         await instance.evaluate("help", QUESTIONS)
@@ -219,8 +224,12 @@ async def test_malformed_remote_body_and_empty_questions(provider):
     "config",
     [
         {"api_base": "http://typesafe.ai"},
+        {"api_base": "https://api.typesafe.ai/systemone?query=1"},
         {"timeout": 0},
         {"timeout": float("nan")},
+        {"total_timeout": 0},
+        {"max_concurrency": 0},
+        {"max_concurrency": 1.5},
         {"key": []},
     ],
 )

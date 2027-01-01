@@ -726,7 +726,9 @@
               "enable": true,
               "mattermost_url": "https://chat.example.com",
               "mattermost_bot_token": "",
-              "mattermost_reconnect_delay": 5.0
+              "mattermost_reconnect_delay": 5.0,
+              "unified_webhook_mode": true,
+              "webhook_uuid": ""
             }
           },
           "items": {
@@ -1517,16 +1519,114 @@
         "provider": {
           "type": "list",
           "config_template": {
-            "jev_systemone": {
+            "TypeSafe System One": {
               "id": "jev_systemone",
               "provider": "typesafe",
               "type": "jev_systemone",
               "provider_type": "classifier",
               "enable": true,
-              "api_base": "https://api.typesafe.ai",
               "key": [],
+              "api_base": "https://api.typesafe.ai/v1/systemone",
               "model": "jev-latest",
-              "timeout": 20,
+              "timeout": 2,
+              "total_timeout": 5,
+              "max_concurrency": 4,
+              "proxy_mode": "inherit",
+              "proxy_url": "",
+              "custom_headers": {}
+            },
+            "OpenRouter System One": {
+              "id": "openrouter_decision",
+              "provider": "openrouter",
+              "type": "jev_systemone",
+              "provider_type": "classifier",
+              "enable": true,
+              "key": [],
+              "api_base": "https://openrouter.ai/api/v1/systemone",
+              "model": "jev-latest",
+              "timeout": 2,
+              "total_timeout": 5,
+              "max_concurrency": 4,
+              "proxy_mode": "inherit",
+              "proxy_url": "",
+              "custom_headers": {}
+            },
+            "Vercel System One": {
+              "id": "vercel_decision",
+              "provider": "vercel",
+              "type": "jev_systemone",
+              "provider_type": "classifier",
+              "enable": true,
+              "key": [],
+              "api_base": "https://ai-gateway.vercel.sh/typesafe/v1/systemone",
+              "model": "typesafe-ai/jev",
+              "timeout": 2,
+              "total_timeout": 5,
+              "max_concurrency": 4,
+              "proxy_mode": "inherit",
+              "proxy_url": "",
+              "custom_headers": {}
+            },
+            "OpenCode Go System One": {
+              "id": "opencode_go_decision",
+              "provider": "opencode",
+              "type": "jev_systemone",
+              "provider_type": "classifier",
+              "enable": true,
+              "key": [],
+              "api_base": "https://opencode.ai/inference/go/systemone/v1/systemone",
+              "model": "jev-1.14",
+              "timeout": 2,
+              "total_timeout": 5,
+              "max_concurrency": 4,
+              "proxy_mode": "inherit",
+              "proxy_url": "",
+              "custom_headers": {}
+            },
+            "Custom System One": {
+              "id": "custom_decision",
+              "provider": "custom",
+              "type": "jev_systemone",
+              "provider_type": "classifier",
+              "enable": true,
+              "key": [],
+              "api_base": "",
+              "model": "",
+              "timeout": 2,
+              "total_timeout": 5,
+              "max_concurrency": 4,
+              "proxy_mode": "inherit",
+              "proxy_url": "",
+              "custom_headers": {}
+            },
+            "OpenAI Decisions": {
+              "id": "openai_decision",
+              "provider": "openai",
+              "type": "openai_decision",
+              "provider_type": "classifier",
+              "enable": true,
+              "key": [],
+              "api_base": "https://api.openai.com/v1",
+              "model": "gpt-6-luna",
+              "timeout": 5,
+              "total_timeout": 10,
+              "max_concurrency": 4,
+              "proxy_mode": "inherit",
+              "proxy_url": "",
+              "custom_headers": {}
+            },
+            "Gemini Decisions": {
+              "id": "gemini_decision",
+              "provider": "google",
+              "type": "gemini_decision",
+              "provider_type": "classifier",
+              "enable": true,
+              "key": [],
+              "api_base": "https://generativelanguage.googleapis.com/v1beta",
+              "model": "gemini-decision-2",
+              "timeout": 5,
+              "total_timeout": 10,
+              "max_concurrency": 4,
               "proxy_mode": "inherit",
               "proxy_url": "",
               "custom_headers": {}
@@ -1785,6 +1885,31 @@
               "key": [],
               "api_base": "https://api.deepseek.com/v1",
               "timeout": 120,
+              "proxy_mode": "inherit",
+              "proxy_url": "",
+              "custom_headers": {}
+            },
+            "DeepSeek Responses": {
+              "id": "deepseek-responses",
+              "provider": "deepseek",
+              "type": "openai_responses",
+              "provider_type": "chat_completion",
+              "enable": true,
+              "key": [],
+              "api_base": "https://api.deepseek.com/v1",
+              "timeout": 120,
+              "responses_state_mode": "stateless",
+              "store": false,
+              "responses_background": false,
+              "responses_background_poll_interval": 1,
+              "responses_background_timeout": 600,
+              "web_search": {
+                "enable": false,
+                "search_context_size": "medium",
+                "allowed_domains": [],
+                "include_sources": true,
+                "include_raw_results": false
+              },
               "proxy_mode": "inherit",
               "proxy_url": "",
               "custom_headers": {}
@@ -2454,6 +2579,21 @@
               "proxy_mode": "inherit",
               "proxy_url": ""
             },
+            "DashScope Embedding": {
+              "id": "dashscope_embedding",
+              "type": "dashscope_embedding",
+              "provider": "dashscope",
+              "provider_type": "embedding",
+              "hint": "provider_group.provider.dashscope_embedding.hint",
+              "enable": true,
+              "embedding_api_key": "",
+              "embedding_api_base": "https://dashscope.aliyuncs.com/api/v1",
+              "embedding_model": "text-embedding-v4",
+              "embedding_dimensions": 1024,
+              "timeout": 60,
+              "proxy_mode": "inherit",
+              "proxy_url": ""
+            },
             "vLLM Rerank": {
               "id": "vllm_rerank",
               "type": "vllm_rerank",
@@ -2503,6 +2643,20 @@
               "nvidia_rerank_model_endpoint": "/reranking",
               "timeout": 20,
               "nvidia_rerank_truncate": ""
+            },
+            "TEI Rerank": {
+              "id": "tei_rerank",
+              "type": "tei_rerank",
+              "provider": "huggingface",
+              "provider_type": "rerank",
+              "enable": true,
+              "rerank_api_key": "",
+              "rerank_api_base": "http://127.0.0.1:8080",
+              "timeout": 20,
+              "tei_rerank_truncate": false,
+              "tei_rerank_truncation_direction": "Right",
+              "tei_rerank_raw_scores": false,
+              "tei_rerank_return_text": false
             },
             "Xinference STT": {
               "id": "xinference_stt",
@@ -2598,6 +2752,27 @@
               "type": "string",
               "hint": "当输入文本过长时，是否截断输入以适应模型的最大上下文长度。",
               "options": ["", "NONE", "END"]
+            },
+            "tei_rerank_truncate": {
+              "description": "截断超长文本",
+              "type": "bool",
+              "hint": "当输入超过模型最大上下文长度时，是否自动截断。启用后需配合 截断方向 使用。"
+            },
+            "tei_rerank_truncation_direction": {
+              "description": "截断方向",
+              "type": "string",
+              "options": ["left", "right"],
+              "hint": "选择从文本的左侧(left)还是右侧(right)开始截断。仅在 截断超长文本 为 True 时生效。"
+            },
+            "tei_rerank_raw_scores": {
+              "description": "返回原始分数",
+              "type": "bool",
+              "hint": "如果为 True，返回模型原始 logit 分数（可能为负值），不经过 sigmoid 归一化。默认 False。"
+            },
+            "tei_rerank_return_text": {
+              "description": "返回排序结果中的文档原文",
+              "type": "bool",
+              "hint": "如果为 True，每个排序结果将附带原始文本。默认 False 以减少网络传输。"
             },
             "modalities": {
               "description": "模型能力",
@@ -3275,6 +3450,22 @@
               "description": "超时时间",
               "type": "int",
               "hint": "超时时间，单位为秒。"
+            },
+            "total_timeout": {
+              "description": "总超时时间",
+              "type": "float",
+              "hint": "单次决策请求的总超时时间（秒），包含等待并发名额、重试与退避。",
+              "condition": {
+                "provider_type": "classifier"
+              }
+            },
+            "max_concurrency": {
+              "description": "最大并发数",
+              "type": "int",
+              "hint": "该提供商同时进行的决策请求上限；默认 4。",
+              "condition": {
+                "provider_type": "classifier"
+              }
             },
             "streaming_request": {
               "description": "流式请求",
@@ -6098,7 +6289,8 @@
     "wecom_ai_bot",
     "slack",
     "lark",
-    "line"
+    "line",
+    "mattermost"
   ],
   "jev_systemone_template": {
     "id": "jev_systemone",
@@ -6106,10 +6298,12 @@
     "type": "jev_systemone",
     "provider_type": "classifier",
     "enable": true,
-    "api_base": "https://api.typesafe.ai",
     "key": [],
+    "api_base": "https://api.typesafe.ai/v1/systemone",
     "model": "jev-latest",
-    "timeout": 20,
+    "timeout": 2,
+    "total_timeout": 5,
+    "max_concurrency": 4,
     "proxy_mode": "inherit",
     "proxy_url": "",
     "custom_headers": {}

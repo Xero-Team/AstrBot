@@ -1,9 +1,19 @@
-export type JevClassifierValidationKey = 'https' | 'key' | 'model' | 'timeout';
+export type JevClassifierValidationKey =
+  'https' | 'key' | 'model' | 'timeout' | 'totalTimeout' | 'maxConcurrency';
 
 type JevClassifierConfig = Record<string, unknown>;
 
+const CLASSIFIER_TYPES = new Set([
+  'jev_systemone',
+  'openai_decision',
+  'gemini_decision',
+]);
+
 export function isJevClassifierConfig(config: JevClassifierConfig): boolean {
-  return config.type === 'jev_systemone';
+  return (
+    config.provider_type === 'classifier' ||
+    CLASSIFIER_TYPES.has(String(config.type || ''))
+  );
 }
 
 export function validateJevClassifierConfig(
@@ -23,6 +33,20 @@ export function validateJevClassifierConfig(
 
   const timeout = Number(config.timeout);
   if (!Number.isFinite(timeout) || timeout <= 0) return 'timeout';
+
+  if (config.total_timeout !== undefined) {
+    const totalTimeout = Number(config.total_timeout);
+    if (!Number.isFinite(totalTimeout) || totalTimeout <= 0) {
+      return 'totalTimeout';
+    }
+  }
+
+  if (config.max_concurrency !== undefined) {
+    const maxConcurrency = Number(config.max_concurrency);
+    if (!Number.isInteger(maxConcurrency) || maxConcurrency <= 0) {
+      return 'maxConcurrency';
+    }
+  }
 
   return null;
 }

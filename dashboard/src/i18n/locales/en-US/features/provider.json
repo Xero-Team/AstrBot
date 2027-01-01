@@ -30,8 +30,15 @@
       "opencode_go_messages": "Dedicated OpenCode Go Messages adapter. Sends the AstrBot User-Agent and a hashed session header.",
       "opencode_go_responses": "Dedicated OpenCode Go Responses adapter. Sends the AstrBot User-Agent and a hashed session header.",
       "vllm_rerank": "Also supports Jina AI, Cohere, PPIO, and similar providers.",
+      "dashscope_embedding": "Alibaba Cloud Bailian native Embedding with text and multimodal models.",
+      "tei_rerank": "HuggingFace Text Embeddings Inference local rerank service.",
       "default": "",
-      "jev_systemone": "TypeSafe JEV typed decisions (noul, choice, score)."
+      "jev_systemone": "System One compatible typed decisions (noul, choice, score).",
+      "openai_decision": "OpenAI Decisions classifier API for predicate, choice, and score questions.",
+      "gemini_decision": "Gemini Decisions classifier API for noul, choice, and score questions."
+    },
+    "decisionHints": {
+      "customHeaders": "HTTP headers added by AstrBot to decision requests."
     }
   },
   "availability": {
@@ -177,10 +184,12 @@
   },
   "jevClassifier": {
     "validation": {
-      "https": "JEV API Base must use HTTPS.",
-      "key": "Enter a JEV API key or an environment-variable reference.",
-      "model": "Enter a JEV model ID, such as jev-latest.",
-      "timeout": "JEV timeout must be a positive number of seconds."
+      "https": "Classifier API Base must use HTTPS.",
+      "key": "Enter a classifier API key or an environment-variable reference.",
+      "model": "Enter a classifier model ID, such as jev-latest.",
+      "timeout": "Classifier timeout must be a positive number of seconds.",
+      "totalTimeout": "Classifier total timeout must be a positive number of seconds.",
+      "maxConcurrency": "Classifier max concurrency must be a positive integer."
     }
   }
 }

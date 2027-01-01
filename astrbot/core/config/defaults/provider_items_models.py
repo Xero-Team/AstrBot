@@ -273,6 +273,18 @@ PROVIDER_ITEMS_MODELS = {
         "type": "int",
         "hint": "超时时间，单位为秒。",
     },
+    "total_timeout": {
+        "description": "总超时时间",
+        "type": "float",
+        "hint": "单次决策请求的总超时时间（秒），包含等待并发名额、重试与退避。",
+        "condition": {"provider_type": "classifier"},
+    },
+    "max_concurrency": {
+        "description": "最大并发数",
+        "type": "int",
+        "hint": "该提供商同时进行的决策请求上限；默认 4。",
+        "condition": {"provider_type": "classifier"},
+    },
     "streaming_request": {
         "description": "流式请求",
         "type": "bool",

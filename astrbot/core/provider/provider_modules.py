@@ -2,6 +2,8 @@
 
 PROVIDER_MODULES = {
     "jev_systemone": "astrbot.core.provider.sources.jev_systemone_source",
+    "openai_decision": "astrbot.core.provider.sources.openai_decision_source",
+    "gemini_decision": "astrbot.core.provider.sources.gemini_decision_source",
     "openai_chat_completions": "astrbot.core.provider.sources.openai_chat_completions_source",
     "openai_responses": "astrbot.core.provider.sources.openai_responses_source",
     "longcat_chat_completion": "astrbot.core.provider.sources.longcat_source",
@@ -48,8 +50,10 @@ PROVIDER_MODULES = {
     "nvidia_embedding": "astrbot.core.provider.sources.nvidia_embedding_source",
     "ollama_embedding": "astrbot.core.provider.sources.ollama_embedding_source",
     "volcengine_embedding": "astrbot.core.provider.sources.volcengine_embedding_source",
+    "dashscope_embedding": "astrbot.core.provider.sources.dashscope_embedding_source",
     "vllm_rerank": "astrbot.core.provider.sources.vllm_rerank_source",
     "xinference_rerank": "astrbot.core.provider.sources.xinference_rerank_source",
     "bailian_rerank": "astrbot.core.provider.sources.bailian_rerank_source",
     "nvidia_rerank": "astrbot.core.provider.sources.nvidia_rerank_source",
+    "tei_rerank": "astrbot.core.provider.sources.tei_rerank_source",
 }

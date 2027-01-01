@@ -15,9 +15,9 @@ WebUI 当前提供以下 Provider 类别：
 | Chat Completion | OpenAI Chat Completions/兼容接口、OpenAI Responses、Anthropic、Google Gemini，以及 OpenCode Go Chat Completions、OpenCode Go Messages、OpenCode Go Responses、Kimi Code、MiniMax Token Plan、小米、xAI、智谱、LongCat、Groq、OpenRouter、AIHubMix 等专用适配器。 |
 | Speech to Text  | OpenAI Whisper API、自托管 Whisper、SenseVoice、Mimo、Xinference。                                                                                                                                                                                               |
 | Text to Speech  | OpenAI、Mimo、Genie、Edge TTS、GPT-SoVITS、FishAudio、DashScope、Azure、MiniMax、火山引擎、Gemini、ElevenLabs。                                                                                                                                                  |
-| Embedding       | OpenAI、Gemini、NVIDIA、Ollama。                                                                                                                                                                                                                                 |
-| Rerank          | vLLM、Xinference、阿里云百炼、NVIDIA。                                                                                                                                                                                                                           |
-| Classifier      | JEV System One（`jev_systemone`），提供类型化的 `noul`、`choice` 和 `score` 判定。                                                                                                                                                                               |
+| Embedding       | OpenAI、Gemini、NVIDIA、Ollama、阿里云百炼（DashScope）。                                                                                                                                                                                                        |
+| Rerank          | vLLM、Xinference、阿里云百炼、NVIDIA、HuggingFace TEI。                                                                                                                                                                                                          |
+| Classifier      | TypeSafe / OpenRouter / Vercel / OpenCode Go / Custom System One（`jev_systemone`）以及 OpenAI Decisions（`openai_decision`）、Gemini Decisions（`gemini_decision`），提供类型化的 `noul`、`choice` 和 `score` 判定。                                            |
 | Agent Runner    | Dify、Coze、阿里云百炼应用、DeerFlow；在配置档中选择，不作为本地模型调用。                                                                                                                                                                                       |
 
 模板列表来自当前代码注册表，后续版本可能变化；以 **提供商 → 新增 Provider 来源** 中实际显示的类型为准。
@@ -48,21 +48,31 @@ Provider 数据保存在配置档的两个数组中：
 
 ![窄窗口中的提供商配置弹窗（示例数据）](../use/images/provider-dialog-narrow-zh.jpg)
 
-## JEV System One 分类器
+## 分类器
 
-在 **模型提供商 → 分类器 → 添加提供商** 中选择 **JEV System One**
-（类型 `jev_systemone`）。
-填写 HTTPS API 地址（默认 `https://api.typesafe.ai`）、API Key、模型
-（默认 `jev-latest`）和超时秒数。这是 `provider` 中能力类型为
-`classifier` 的独立条目，不是对话模型或 Agent Runner。Key 列表使用首项，
-支持 `$ENV_VAR` 环境变量引用。遵循提供商和全局的显式代理设置，保持 TLS
-证书校验并拒绝重定向。测试连接会产生付费 API 请求。
+在 **模型提供商 → 分类器 → 添加提供商** 中选择 **TypeSafe System One**、
+**OpenRouter System One**、**Vercel System One**、**OpenCode Go System One**、
+**Custom System One**、**OpenAI Decisions** 或 **Gemini Decisions**。前五个
+模板共用类型 `jev_systemone`，后两个分别为 `openai_decision` 和
+`gemini_decision`。这是 `provider` 中能力类型为 `classifier` 的独立条目，
+不是对话模型或 Agent Runner。Key 列表使用首项，支持 `$ENV_VAR` 环境变量
+引用。遵循提供商和全局的显式代理设置，保持 TLS 证书校验并拒绝重定向。
+测试连接会产生付费 API 请求。
 
-适配器实现 [TypeSafe System One API](https://docs.typesafe.ai/api)：
+System One 的 API 地址按端点归一化：填写以 `/` 结尾或已包含 `/systemone`
+的地址时保留并去掉尾斜杠，否则自动追加 `/systemone`；拒绝包含查询参数的
+地址。`timeout` 是单次请求超时，`total_timeout` 覆盖等待并发名额、重试和
+退避，最长并发请求数由 `max_concurrency` 控制（默认 4）。`Custom System One`
+需要手动填写 HTTPS API 地址和模型 ID。OpenAI Decisions 与 Gemini Decisions
+会向 `api_base` 追加 `/decisions`（保留查询参数），并且同样使用上述字段。
+
+System One 适配器实现 [TypeSafe System One API](https://docs.typesafe.ai/api)：
 `noul` 返回 P(yes)，`choice` 返回选项和概率分布，`score` 返回加权分数与等级说明。
 只有 `choice` 和 `score` 含独立的 `confidence` 字段。结果保留实际模型版本和
 输入、输出 token 用量。畸形响应会被拒绝；HTTP 429/529 在总超时内以指数退避
-最多重试两次，其他 HTTP 错误不重试，不暴露远端错误正文。
+最多重试两次，其他 HTTP 错误不重试，不暴露远端错误正文。OpenAI Decisions
+与 Gemini Decisions 同样要求响应包含 `model` 和输入、输出 token 用量，缺失
+字段或答案不合规会被拒绝，Gemini 的安全或无效请求错误会映射为脱敏文案。
 
 添加分类器不会自动开启 BTW 路由。这是
 [#272](https://github.com/Xero-Team/AstrBot/issues/272) 的 R4 实验，仍需在
@@ -71,7 +81,7 @@ Provider 数据保存在配置档的两个数组中：
 ## 选择接口类型
 
 - 服务明确提供 OpenAI Chat Completions 兼容端点时，使用 **OpenAI Chat Completions** 或对应预设。
-- 需要 OpenAI Responses 的远端会话状态、后台响应或原生 Web Search 时，选择 **OpenAI Responses**；它不是 Chat Completions 的同义名称。
+- 需要 OpenAI Responses 的远端会话状态、后台响应或原生 Web Search 时，选择 **OpenAI Responses**；DeepSeek 的 Responses 接口可选择 **DeepSeek Responses** 预设（类型仍为 `openai_responses`）。它不是 Chat Completions 的同义名称。
 - 接入 OpenCode Go 时必须选择 **OpenCode Go Chat Completions**、**OpenCode Go Messages** 或 **OpenCode Go Responses** 专用类型，并与模型端点匹配；不要把官方 OpenAI / Anthropic / OpenAI Responses 来源指向 OpenCode Go 的 API Base。协议对照见 [Provider 配置](./llm)。
 - Anthropic 和 Gemini 应优先使用各自原生适配器，以保留 thinking、原生搜索、图片输出或安全设置。Anthropic 的 API Base 填 `https://api.anthropic.com`，不要带 `/v1`。
 - “OpenAI 兼容”只表示请求协议相近，不保证工具调用、视觉、音频、流式 usage 或 reasoning 字段都兼容。逐项测试实际模型能力。

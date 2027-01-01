@@ -30,8 +30,15 @@
       "opencode_go_messages": "OpenCode Go Messages 专用接入。发送 AstrBot User-Agent 和哈希后的会话头。",
       "opencode_go_responses": "OpenCode Go Responses 专用接入。发送 AstrBot User-Agent 和哈希后的会话头。",
       "vllm_rerank": "也支持 Jina AI, Cohere, PPIO 等提供商。",
+      "dashscope_embedding": "阿里云百炼原生 Embedding，支持文本与多模态向量模型。",
+      "tei_rerank": "HuggingFace Text Embeddings Inference 本地重排序服务。",
       "default": "",
-      "jev_systemone": "TypeSafe JEV 结构化判定（noul、choice、score）。"
+      "jev_systemone": "System One 兼容的结构化判定（noul、choice、score）。",
+      "openai_decision": "OpenAI Decisions 分类器接口，支持 predicate、choice 与 score 判定。",
+      "gemini_decision": "Gemini Decisions 分类器接口，支持 noul、choice 与 score 判定。"
+    },
+    "decisionHints": {
+      "customHeaders": "附加到 AstrBot 判断请求的 HTTP 请求头。"
     }
   },
   "availability": {
@@ -177,10 +184,12 @@
   },
   "jevClassifier": {
     "validation": {
-      "https": "JEV API Base 必须使用 HTTPS。",
-      "key": "请输入 JEV API Key 或环境变量引用。",
-      "model": "请输入 JEV 模型 ID，例如 jev-latest。",
-      "timeout": "JEV 超时必须是大于 0 的秒数。"
+      "https": "分类器 API Base 必须使用 HTTPS。",
+      "key": "请输入分类器 API Key 或环境变量引用。",
+      "model": "请输入分类器模型 ID，例如 jev-latest。",
+      "timeout": "分类器超时必须是大于 0 的秒数。",
+      "totalTimeout": "分类器总超时必须是大于 0 的秒数。",
+      "maxConcurrency": "分类器最大并发数必须是大于 0 的整数。"
     }
   }
 }

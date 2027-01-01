@@ -346,13 +346,16 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 continue
             resolved_path = await cls._resolve_handoff_local_image_path(
                 run_context,
-                item,
+                str(owned_file),
                 resolver=resolver,
                 extensionless_local_roots=extensionless_local_roots,
                 extensionless_local_files=(str(owned_file),),
                 extra_allowed_files=(owned_file,),
             )
-            if resolved_path is None:
+            if (
+                resolved_path is None
+                or cls._event_owned_media_file(run_context, resolved_path) != owned_file
+            ):
                 dropped_count += 1
                 continue
             sanitized.append(resolved_path)

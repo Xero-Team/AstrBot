@@ -885,6 +885,55 @@ def test_event_media_store_rejects_linked_owned_paths(
     assert not astr_message_event._media.owns_path(target)
 
 
+def test_event_media_store_rejects_parent_directory_symlink(
+    astr_message_event,
+    tmp_path,
+):
+    target_dir = tmp_path / "target_dir"
+    target_dir.mkdir()
+    target = target_dir / "image.png"
+    target.write_bytes(b"image")
+    link_dir = tmp_path / "link_dir"
+    try:
+        link_dir.symlink_to(target_dir, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"Symbolic links are unavailable: {exc}")
+
+    linked = link_dir / "image.png"
+    astr_message_event.track_temporary_local_file(str(linked))
+    assert not astr_message_event._media.owns_path(linked)
+    assert not astr_message_event._media.owns_path(target)
+
+    registered_dir = tmp_path / "registered_dir"
+    registered_dir.mkdir()
+    registered = registered_dir / "image.png"
+    registered.write_bytes(b"registered")
+    astr_message_event.track_temporary_local_file(str(registered))
+    assert astr_message_event._media.owns_path(registered)
+
+    moved_dir = tmp_path / "moved_dir"
+    registered_dir.rename(moved_dir)
+    registered_dir.symlink_to(moved_dir, target_is_directory=True)
+    assert not astr_message_event._media.owns_path(registered)
+
+
+def test_event_media_store_rejects_replaced_owned_file(
+    astr_message_event,
+    tmp_path,
+):
+    media = tmp_path / "image.png"
+    media.write_bytes(b"first")
+    astr_message_event.track_temporary_local_file(str(media))
+    assert astr_message_event._media.owns_path(media)
+
+    replacement = tmp_path / "replacement.png"
+    replacement.write_bytes(b"second")
+    media.unlink()
+    replacement.replace(media)
+
+    assert not astr_message_event._media.owns_path(media)
+
+
 class TestSetResult:
     """Tests for set_result method."""
 

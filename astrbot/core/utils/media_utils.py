@@ -914,15 +914,86 @@ class EventMediaStore:
 
     def __init__(self) -> None:
         self._sources: dict[str, EventMedia] = {}
-        self._owned_paths: set[str] = set()
+        self._owned_paths: dict[str, tuple[int, int]] = {}
 
     @staticmethod
-    def resolve_safe_local_file(path: str | Path) -> Path | None:
+    def _is_link(path: Path, info: os.stat_result) -> bool:
+        if stat.S_ISLNK(info.st_mode):
+            return True
+        if os.name != "nt":
+            return False
+        try:
+            return path.is_junction()
+        except OSError, ValueError:
+            return True
+
+    @classmethod
+    def _resolve_safe_local_entry(
+        cls,
+        path: str | Path,
+    ) -> tuple[Path, tuple[int, int]] | None:
+        """Validate a local media path and capture its file identity.
+
+        Every ancestor must be a real directory rather than a symbolic link or
+        Windows junction, and the final component must be an unlinked regular
+        file. Rechecking the resolved path and comparing device/inode identity
+        prevents a swapped path from authorizing different content.
+
+        Args:
+            path: Candidate local media path or file URI.
+
+        Returns:
+            The resolved path and its ``(st_dev, st_ino)`` identity, otherwise
+            None.
+        """
+        try:
+            raw_path = file_uri_to_path(str(path))
+            if not raw_path:
+                return None
+            candidate = Path(raw_path)
+            if ".." in candidate.parts:
+                return None
+            if not candidate.is_absolute():
+                candidate = Path(os.path.abspath(candidate))
+            for ancestor in candidate.parents:
+                ancestor_info = ancestor.lstat()
+                if cls._is_link(ancestor, ancestor_info):
+                    return None
+                if not stat.S_ISDIR(ancestor_info.st_mode):
+                    return None
+            info = candidate.lstat()
+            if cls._is_link(candidate, info) or not stat.S_ISREG(info.st_mode):
+                return None
+            if info.st_nlink > 1:
+                return None
+            resolved = candidate.resolve(strict=False)
+            for ancestor in resolved.parents:
+                ancestor_info = ancestor.lstat()
+                if cls._is_link(ancestor, ancestor_info):
+                    return None
+                if not stat.S_ISDIR(ancestor_info.st_mode):
+                    return None
+            resolved_info = resolved.lstat()
+            if cls._is_link(resolved, resolved_info) or not stat.S_ISREG(
+                resolved_info.st_mode
+            ):
+                return None
+            if resolved_info.st_nlink > 1:
+                return None
+            identity = (info.st_dev, info.st_ino)
+            if (resolved_info.st_dev, resolved_info.st_ino) != identity:
+                return None
+        except OSError, ValueError, RuntimeError:
+            return None
+        return resolved, identity
+
+    @classmethod
+    def resolve_safe_local_file(cls, path: str | Path) -> Path | None:
         """Resolve a local media file that may be registered as event-owned.
 
-        Symbolic links, non-regular files, and multiply-linked files are
-        rejected so an owned path cannot alias content outside the event's
-        own media.
+        Symbolic links (including ancestor directory links and Windows
+        junctions), non-regular files, and multiply-linked files are rejected
+        so an owned path cannot alias content outside the event's own media.
 
         Args:
             path: Candidate local media path or file URI.
@@ -930,24 +1001,8 @@ class EventMediaStore:
         Returns:
             The resolved path for a safe regular file, otherwise None.
         """
-        try:
-            candidate = Path(file_uri_to_path(str(path)))
-            info = candidate.lstat()
-        except OSError, ValueError, RuntimeError:
-            return None
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-            return None
-        if info.st_nlink > 1:
-            return None
-        try:
-            return candidate.resolve(strict=False)
-        except OSError, ValueError, RuntimeError:
-            return None
-
-    @staticmethod
-    def _normalized_path(path: str | Path) -> str | None:
-        resolved = EventMediaStore.resolve_safe_local_file(path)
-        return str(resolved) if resolved is not None else None
+        entry = cls._resolve_safe_local_entry(path)
+        return entry[0] if entry is not None else None
 
     def register_owned_path(self, path: str | Path) -> None:
         """Record a local inbound file that belongs to this event.
@@ -955,9 +1010,10 @@ class EventMediaStore:
         Args:
             path: Local path produced while resolving this event's media.
         """
-        normalized = self._normalized_path(path)
-        if normalized is not None:
-            self._owned_paths.add(normalized)
+        entry = self._resolve_safe_local_entry(path)
+        if entry is not None:
+            resolved, identity = entry
+            self._owned_paths[str(resolved)] = identity
 
     def resolve_owned_path(self, path: str | Path) -> Path | None:
         """Return the resolved path when it belongs to this event's media.
@@ -968,10 +1024,13 @@ class EventMediaStore:
         Returns:
             The resolved path when registered as event-owned, otherwise None.
         """
-        normalized = self._normalized_path(path)
-        if normalized is None or normalized not in self._owned_paths:
+        entry = self._resolve_safe_local_entry(path)
+        if entry is None:
             return None
-        return Path(normalized)
+        resolved, identity = entry
+        if self._owned_paths.get(str(resolved)) != identity:
+            return None
+        return resolved
 
     def owns_path(self, path: str | Path) -> bool:
         """Return whether a local path was produced for this event's media.

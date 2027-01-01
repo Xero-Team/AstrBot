@@ -827,7 +827,7 @@ async def test_collect_handoff_image_urls_keeps_existing_local_event_image(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])
+@pytest.mark.parametrize("link_kind", ["symlink", "hardlink", "parent_symlink"])
 async def test_collect_handoff_image_urls_drops_linked_event_image(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
@@ -835,16 +835,26 @@ async def test_collect_handoff_image_urls_drops_linked_event_image(
 ):
     from PIL import Image as PILImage
 
-    target = tmp_path / "target_photo.png"
+    target_dir = tmp_path / "target_dir"
+    target_dir.mkdir()
+    target = target_dir / "target_photo.png"
     PILImage.new("RGB", (2, 2), (0, 0, 255)).save(target)
-    linked = tmp_path / "linked_photo.png"
-    if link_kind == "symlink":
+    if link_kind == "parent_symlink":
+        link_dir = tmp_path / "link_dir"
         try:
-            linked.symlink_to(target)
+            link_dir.symlink_to(target_dir, target_is_directory=True)
         except OSError as exc:
             pytest.skip(f"Symbolic links are unavailable: {exc}")
+        linked = link_dir / target.name
     else:
-        linked.hardlink_to(target)
+        linked = tmp_path / "linked_photo.png"
+        if link_kind == "symlink":
+            try:
+                linked.symlink_to(target)
+            except OSError as exc:
+                pytest.skip(f"Symbolic links are unavailable: {exc}")
+        else:
+            linked.hardlink_to(target)
     image = Image(file=str(linked), url=str(linked))
     event = await _run_preprocess_for_components(tmp_path, monkeypatch, [image])
 

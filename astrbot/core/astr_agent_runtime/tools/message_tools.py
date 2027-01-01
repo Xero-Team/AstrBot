@@ -33,7 +33,8 @@ from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 
 
-def _file_send_allowed_roots(umo: str | None) -> tuple[Path, ...]:
+def file_send_allowed_roots(umo: str | None) -> tuple[Path, ...]:
+    """Return trusted roots for outbound local file paths in one session."""
     roots = []
     if umo:
         roots.append(workspace_root(umo))
@@ -54,7 +55,7 @@ def _can_send_local_file(
     extra_allowed_files: tuple[Path, ...] = (),
 ) -> bool:
     umo = context.context.event.unified_msg_origin
-    roots = _file_send_allowed_roots(umo) + extra_allowed_roots
+    roots = file_send_allowed_roots(umo) + extra_allowed_roots
     if not _is_path_within(local_path, roots) and local_path not in extra_allowed_files:
         return False
     try:
@@ -217,7 +218,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                 allowed = ", ".join(
                     str(path)
                     for path in (
-                        _file_send_allowed_roots(
+                        file_send_allowed_roots(
                             context.context.event.unified_msg_origin
                         )
                         + extra_allowed_roots

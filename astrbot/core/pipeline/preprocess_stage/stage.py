@@ -56,12 +56,18 @@ class PreProcessStage(Stage):
         self.platform_settings: dict = self.config.get("platform_settings", {})
 
     @staticmethod
-    def _track_temp_media(event: AstrMessageEvent, media_path: str) -> None:
+    def _track_temp_media(
+        event: AstrMessageEvent,
+        media_path: str,
+        *,
+        own_media: bool = True,
+    ) -> None:
         """Track a media file owned by the current event.
 
         Args:
             event: Message event whose lifecycle owns the temporary file.
             media_path: Local media path to track when it lives under AstrBot temp.
+            own_media: Whether tracking also registers the file as event-owned.
         """
 
         try:
@@ -70,7 +76,27 @@ class PreProcessStage(Stage):
             path.relative_to(temp_dir)
         except OSError, ValueError:
             return
-        event.track_temporary_local_file(str(path))
+        event.track_temporary_local_file(str(path), own_media=own_media)
+
+    @staticmethod
+    def _is_adapter_declared_media_path(
+        event: AstrMessageEvent,
+        media_path: str,
+    ) -> bool:
+        """Return whether an adapter declared this exact local media file."""
+        message_obj = getattr(event, "message_obj", None)
+        if message_obj is None:
+            return False
+        resolved = EventMediaStore.resolve_safe_local_file(media_path)
+        if resolved is None:
+            return False
+        for attr in ("temporary_file_paths", "attachment_file_paths"):
+            for declared in getattr(message_obj, attr, None) or ():
+                if not isinstance(declared, str) or not declared:
+                    continue
+                if EventMediaStore.resolve_safe_local_file(declared) == resolved:
+                    return True
+        return False
 
     @staticmethod
     def _is_existing_local_image_ref(media_ref: str | None) -> bool:
@@ -173,27 +199,38 @@ class PreProcessStage(Stage):
                     bool(raw_source) and not source_is_external and source_path is None
                 )
                 media_store = getattr(event, "_media", None)
-                if is_local_file and media_store is not None and not source_blocked:
-                    owned_path = (
-                        source_path
-                        if source_path is not None
-                        else EventMediaStore.resolve_safe_local_file(image_path)
-                    )
-                    if owned_path is not None:
-                        media_store.register_owned_path(owned_path)
+                adapter_declared = (
+                    is_local_file
+                    and not source_blocked
+                    and self._is_adapter_declared_media_path(event, image_path)
+                )
                 materialized = (
                     not self._is_existing_local_image_ref(media_ref)
                     and is_local_file
                     and not source_blocked
                 )
                 if materialized:
-                    self._track_temp_media(event, image_path)
+                    self._track_temp_media(event, image_path, own_media=False)
                     detected_mime_type = await detect_image_mime_type_async(
                         image_path,
                         default_mime_type=None,
                     )
                     if detected_mime_type is None:
                         raise ValueError("image content could not be identified")
+                elif adapter_declared:
+                    adapter_declared = (
+                        await detect_image_mime_type_async(
+                            image_path,
+                            default_mime_type=None,
+                        )
+                        is not None
+                    )
+                if (
+                    is_local_file
+                    and media_store is not None
+                    and (materialized or adapter_declared)
+                ):
+                    media_store.register_owned_path(image_path)
                 media_path = original_path
                 event.untrack_temporary_local_file(media_path)
             component.file = media_path

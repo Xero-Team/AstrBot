@@ -127,6 +127,8 @@ async def _run_preprocess_for_components(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     components: list[object],
+    *,
+    temporary_file_paths: list[str] | None = None,
 ):
     from astrbot.core.pipeline.preprocess_stage import stage as preprocess_stage
     from astrbot.core.pipeline.preprocess_stage.stage import PreProcessStage
@@ -152,6 +154,8 @@ async def _run_preprocess_for_components(
     message.sender = MessageMember("user", "user")
     message.message = components
     message.message_str = "photo"
+    if temporary_file_paths is not None:
+        message.temporary_file_paths = temporary_file_paths
     event = AstrMessageEvent(
         "photo",
         message,
@@ -696,6 +700,51 @@ async def test_collect_handoff_image_urls_enforces_local_authorization(
 
 
 @pytest.mark.asyncio
+async def test_collect_handoff_image_urls_drops_temp_root_symlink_to_host_file(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from PIL import Image as PILImage
+
+    temp_root = tmp_path / "temp"
+    allowed_dir = temp_root / "webchat_FriendMessage_webchat_user_session"
+    allowed_dir.mkdir(parents=True)
+    host_photo = tmp_path / "host_photo.png"
+    PILImage.new("RGB", (2, 2), (0, 255, 0)).save(host_photo)
+    linked = allowed_dir / "linked_photo.png"
+    try:
+        linked.symlink_to(host_photo)
+    except OSError as exc:
+        pytest.skip(f"Symbolic links are unavailable: {exc}")
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    run_context = _build_run_context([])
+    result = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [str(linked)],
+    )
+
+    assert result == []
+
+
+def test_event_media_store_read_safe_local_file_enforces_allowed_roots(tmp_path):
+    allowed_dir = tmp_path / "allowed"
+    allowed_dir.mkdir()
+    allowed = allowed_dir / "photo.png"
+    allowed.write_bytes(b"allowed")
+    host = tmp_path / "host.png"
+    host.write_bytes(b"host")
+
+    assert (
+        EventMediaStore.read_safe_local_file(allowed, allowed_roots=(allowed_dir,))
+        == b"allowed"
+    )
+    assert (
+        EventMediaStore.read_safe_local_file(host, allowed_roots=(allowed_dir,)) is None
+    )
+
+
+@pytest.mark.asyncio
 async def test_handoff_execute_strips_caller_image_urls_prepared(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
@@ -830,6 +879,39 @@ async def test_collect_handoff_image_urls_keeps_existing_local_event_image(
         if reference == "file_uri"
         else Image(file=str(downloaded), url=str(downloaded))
     )
+    event = await _run_preprocess_for_components(
+        tmp_path,
+        monkeypatch,
+        [image],
+        temporary_file_paths=[str(downloaded)],
+    )
+
+    run_context = _build_run_context(event=event)
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert event._media.owns_path(downloaded)
+    assert image_urls == [_expected_handoff_data_url(downloaded)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reference", ["path", "file_uri"])
+async def test_collect_handoff_image_urls_drops_undeclared_existing_local_event_image(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    reference: str,
+):
+    from PIL import Image as PILImage
+
+    existing = tmp_path / "host_photo.png"
+    PILImage.new("RGB", (2, 2), (0, 255, 0)).save(existing)
+    image = (
+        Image.fromFileSystem(existing)
+        if reference == "file_uri"
+        else Image(file=str(existing), url=str(existing))
+    )
     event = await _run_preprocess_for_components(tmp_path, monkeypatch, [image])
 
     run_context = _build_run_context(event=event)
@@ -838,7 +920,8 @@ async def test_collect_handoff_image_urls_keeps_existing_local_event_image(
         [],
     )
 
-    assert image_urls == [_expected_handoff_data_url(downloaded)]
+    assert not event._media.owns_path(existing)
+    assert image_urls == []
 
 
 @pytest.mark.asyncio

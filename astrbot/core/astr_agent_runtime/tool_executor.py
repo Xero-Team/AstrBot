@@ -47,7 +47,10 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools import (
     LocalPythonTool,
     ShellSessionTool,
 )
-from astrbot.core.astr_agent_runtime.tools.message_tools import SendMessageToUserTool
+from astrbot.core.astr_agent_runtime.tools.message_tools import (
+    SendMessageToUserTool,
+    file_send_allowed_roots,
+)
 from astrbot.core.astr_main_agent_resources import (
     BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT,
 )
@@ -347,6 +350,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         image_urls_raw: T.Any,
     ) -> list[str]:
         extensionless_local_roots = (get_astrbot_temp_path(),)
+        event = getattr(run_context.context, "event", None)
+        allowed_roots = file_send_allowed_roots(
+            getattr(event, "unified_msg_origin", None)
+        )
         raw_args = normalize_and_dedupe_strings(
             cls._collect_image_urls_from_args(image_urls_raw)
         )
@@ -379,6 +386,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             media_bytes = await asyncio.to_thread(
                 EventMediaStore.read_safe_local_file,
                 resolved_path,
+                allowed_roots=allowed_roots,
             )
             if media_bytes is None:
                 dropped_count += 1

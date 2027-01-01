@@ -60,7 +60,8 @@ class FakeEvent:
     def set_result(self, result: MessageEventResult) -> None:
         self.result_history.append(result)
 
-    def track_temporary_local_file(self, path: str) -> None:
+    def track_temporary_local_file(self, path: str, *, own_media: bool = True) -> None:
+        del own_media
         if path not in self.temporary_local_files:
             self.temporary_local_files.append(path)
 

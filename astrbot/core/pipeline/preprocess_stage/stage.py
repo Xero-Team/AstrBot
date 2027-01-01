@@ -153,15 +153,15 @@ class PreProcessStage(Stage):
                 self._track_temp_media(event, media_path)
             else:
                 image_path = original_path
+                is_local_file = Path(image_path).is_file()
+                media_store = getattr(event, "_media", None)
+                if is_local_file and media_store is not None:
+                    media_store.register_owned_path(image_path)
                 materialized = (
-                    not self._is_existing_local_image_ref(media_ref)
-                    and Path(image_path).is_file()
+                    not self._is_existing_local_image_ref(media_ref) and is_local_file
                 )
                 if materialized:
                     self._track_temp_media(event, image_path)
-                    media_store = getattr(event, "_media", None)
-                    if media_store is not None:
-                        media_store.register_owned_path(image_path)
                     detected_mime_type = await detect_image_mime_type_async(
                         image_path,
                         default_mime_type=None,

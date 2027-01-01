@@ -764,6 +764,70 @@ async def test_collect_handoff_image_urls_keeps_deferred_adapter_download(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reference", ["path", "file_uri"])
+async def test_collect_handoff_image_urls_keeps_existing_local_event_image(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    reference: str,
+):
+    from PIL import Image as PILImage
+
+    from astrbot.core.pipeline.preprocess_stage import stage as preprocess_stage
+    from astrbot.core.pipeline.preprocess_stage.stage import PreProcessStage
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
+    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+    from astrbot.core.platform.message_type import MessageType
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.utils import media_utils
+
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    downloaded = tmp_path / "local_photo.png"
+    PILImage.new("RGB", (2, 2), (0, 255, 0)).save(downloaded)
+    monkeypatch.setattr(media_utils, "get_astrbot_temp_path", lambda: str(temp_root))
+    monkeypatch.setattr(
+        preprocess_stage, "get_astrbot_temp_path", lambda: str(temp_root)
+    )
+    _patch_handoff_media_roots(monkeypatch, tmp_path, temp_root)
+
+    image = (
+        Image.fromFileSystem(downloaded)
+        if reference == "file_uri"
+        else Image(file=str(downloaded), url=str(downloaded))
+    )
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.self_id = "bot"
+    message.session_id = "user"
+    message.message_id = "1"
+    message.sender = MessageMember("user", "user")
+    message.message = [image]
+    message.message_str = "photo"
+    event = AstrMessageEvent(
+        "photo",
+        message,
+        PlatformMetadata(name="test", description="test", id="test"),
+        "user",
+    )
+    stage = PreProcessStage()
+    stage.config = {}
+    stage.platform_settings = {}
+    stage.stt_settings = {"enable": False}
+    stage.ctx = SimpleNamespace(
+        execution_context=SimpleNamespace(get_using_stt_provider=lambda _umo: None)
+    )
+    await stage.process(event)
+
+    run_context = _build_run_context(event=event)
+    image_urls = await FunctionToolExecutor._collect_handoff_image_urls(
+        run_context,
+        [],
+    )
+
+    assert image_urls == [str(downloaded.resolve())]
+
+
+@pytest.mark.asyncio
 async def test_collect_handoff_image_urls_drops_unauthorized_event_image(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,

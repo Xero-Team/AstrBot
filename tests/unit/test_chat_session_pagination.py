@@ -163,7 +163,9 @@ async def test_get_session_returns_session_metadata(temp_db: SQLiteDatabase):
     assert result["session"]["session_id"] == "session-1"
     assert result["session"]["display_name"] == "Session title"
     assert result["session"]["platform_id"] == "webchat"
-    assert result["session"]["created_at"].startswith("2026-")
+    created_at = datetime.fromisoformat(result["session"]["created_at"])
+    assert created_at.tzinfo == UTC
+    assert created_at <= datetime.now(UTC)
     assert result["page"] == 1
     assert result["page_size"] == 50
 

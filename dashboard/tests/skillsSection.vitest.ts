@@ -333,6 +333,52 @@ describe('SkillsSection editor dialog behavior', () => {
     expect(useToastStore().current?.message).toBe('SKILL.md: disk full');
     wrapper.unmount();
   });
+
+  it('opens skill file entries with Enter and Space from the keyboard', async () => {
+    const entries = [
+      { name: 'SKILL.md', path: 'SKILL.md', type: 'file', editable: true },
+      { name: 'notes', path: 'notes', type: 'directory', editable: false },
+    ];
+    const wrapper = mountWithVuetify(SkillEditorDialog, {
+      props: {
+        show: true,
+        fullscreen: false,
+        skillName: 'local-one',
+        currentDir: '',
+        entries,
+        filePath: '',
+        content: '',
+        fileEditable: false,
+        fileDirty: false,
+        loadingFiles: false,
+        loadingFile: false,
+        saving: false,
+        error: '',
+      },
+      global: {
+        stubs: { VueMonacoEditor: { template: '<div />' } },
+      },
+    });
+    await flushPromises();
+
+    const file = document.body.querySelector(
+      '[role="button"][aria-label="SKILL.md"]',
+    );
+    expect(file).toBeTruthy();
+    file!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    expect(wrapper.emitted('openEntry')?.[0]?.[0]).toMatchObject({
+      path: 'SKILL.md',
+    });
+    file!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+    );
+    expect(wrapper.emitted('openEntry')?.[1]?.[0]).toMatchObject({
+      path: 'SKILL.md',
+    });
+    wrapper.unmount();
+  });
 });
 
 describe('SkillsSection batch delete behavior', () => {

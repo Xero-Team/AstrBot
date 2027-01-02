@@ -424,7 +424,7 @@ function toast(
   message: string,
   color: 'success' | 'error' | 'warning' = 'success',
 ) {
-  showToast(message, color);
+  showToast(message, color, { timeout: 2600 });
 }
 
 function parseTimeValue(value: unknown): number {

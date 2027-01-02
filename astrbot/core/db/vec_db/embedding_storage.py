@@ -354,9 +354,10 @@ class EmbeddingStorage:
             RuntimeError: If FAISS fails to serialize the index.
 
         Notes:
-            A directory fsync failure after ``os.replace`` is logged instead of
-            raised: the replacement is already committed on disk, so callers
-            must not roll back memory or document rows for it.
+            A directory fsync failure or a temporary-file cleanup failure after
+            ``os.replace`` is logged instead of raised: the replacement is
+            already committed on disk, so callers must not roll back memory or
+            document rows for it.
         """
         import faiss
 
@@ -430,8 +431,20 @@ class EmbeddingStorage:
                             os.close(dir_fd)
         finally:
             for tmp_path in (bridge_tmp, sibling_tmp):
-                if tmp_path is not None:
+                if tmp_path is None:
+                    continue
+                try:
                     tmp_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    # Cleanup also runs once ``os.replace`` has committed the new
+                    # index; a leftover temporary file must not turn that
+                    # committed replacement into a failure that rolls back the
+                    # in-memory index or document rows.
+                    logger.warning(
+                        "Failed to remove temporary index file %s: %s",
+                        tmp_path,
+                        exc,
+                    )
 
     def _save_index_sync(self) -> None:
         with self._lock:

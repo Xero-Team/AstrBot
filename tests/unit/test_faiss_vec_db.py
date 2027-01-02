@@ -218,6 +218,77 @@ def test_embedding_storage_write_index_is_atomic_on_failure(
     assert [p.name for p in tmp_path.iterdir()] == ["index.faiss"]
 
 
+def test_embedding_storage_write_index_ignores_bridge_temp_cleanup_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A committed index replacement survives an undeletable bridge temp file."""
+    import faiss
+
+    import astrbot.core.db.vec_db.embedding_storage as embedding_storage
+
+    index_path = tmp_path / "index.faiss"
+    bridge_path = tmp_path / "bridge.faiss"
+    index = faiss.IndexIDMap(faiss.IndexFlatL2(2))
+    index.add_with_ids(
+        np.array([[1.0, 0.0]], dtype=np.float32),
+        np.array([7], dtype=np.int64),
+    )
+
+    monkeypatch.setattr(embedding_storage, "_needs_bridge", lambda _path: True)
+    monkeypatch.setattr(
+        embedding_storage, "_make_temp_file", lambda _prefix: str(bridge_path)
+    )
+    original_unlink = Path.unlink
+
+    def failing_bridge_unlink(self, missing_ok=False):
+        if self == bridge_path:
+            raise OSError("bridge temp file is locked")
+        return original_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", failing_bridge_unlink)
+
+    EmbeddingStorage._write_index(index, index_path)
+
+    assert faiss.read_index(str(index_path)).ntotal == 1
+    assert bridge_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_insert_keeps_document_and_vector_when_bridge_cleanup_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """FaissVecDB.insert commits both stores when bridge-temp cleanup fails."""
+    import astrbot.core.db.vec_db.embedding_storage as embedding_storage
+
+    vec_db = FaissVecDB(
+        doc_store_path=str(tmp_path / "bridge_cleanup.db"),
+        index_store_path=str(tmp_path / "bridge_cleanup.faiss"),
+        embedding_provider=DelayedEmbeddingProvider(),
+    )
+    await vec_db.initialize()
+    try:
+        bridge_path = tmp_path / "bridge.faiss"
+        monkeypatch.setattr(embedding_storage, "_needs_bridge", lambda _path: True)
+        monkeypatch.setattr(
+            embedding_storage, "_make_temp_file", lambda _prefix: str(bridge_path)
+        )
+        original_unlink = Path.unlink
+
+        def failing_bridge_unlink(self, missing_ok=False):
+            if self == bridge_path:
+                raise OSError("bridge temp file is locked")
+            return original_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", failing_bridge_unlink)
+
+        await vec_db.insert("chunk-1", {"kb_id": "kb1"}, id="bridge-doc-1")
+
+        assert await vec_db.count_documents() == 1
+        assert vec_db.embedding_storage.index.ntotal == 1
+    finally:
+        await vec_db.close()
+
+
 @pytest.mark.asyncio
 async def test_embedding_storage_does_not_block_event_loop_during_slow_faiss_io(
     tmp_path: Path, monkeypatch

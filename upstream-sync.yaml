@@ -5,33 +5,42 @@ upstream:
   branch: master
 
 last_synced:
-  commit: 41835b120a26d9927dd8aa849dd380e1d2649e3a
-  synced_at_utc: 2027-01-01T00:14:33Z
+  commit: 3a87894c7fa182707f201cc06f733ad09ef05793
+  synced_at_utc: 2027-01-02T19:18:40Z
   sync_method: adapt
   source_pr: >-
-    12303, 12263, 12242, 12322
+    12336, 12307, 12335, 11426, 12344, 12345, 10633, 12340, 12248, 11873,
+    12347
   note: >-
-    Reviewed 8 commits from aed203f9b78455a7048807688ce552d7353fd42e
-    (41835b120a26d9927dd8aa849dd380e1d2649e3a, oldest first): 4 adapt,
-    3 revisit, 1 skip. Absorbed the Dashboard system-settings save bar with
-    dirty tracking, callback validation, discard, leave warning, and
-    startup-snapshot restart status; aiocqhttp JSON-card string encoding for
-    messages and forwards; job-timezone resolution for one-shot cron reminders;
-    and subagent/handoff image URL workspace authorization that drops caller
-    image_urls_prepared bypasses. Deferred #12280 (QQ official migration to
-    qq-bot-python-sdk: dependency decision, deferred #9809 button framework,
-    removed MessageSesion alias, fork delivery-receipt contract, exception
-    redaction), #12312 (absent SDK bridge subsystem), and #11965 (absent native
-    subagent runtime). Skipped #12334 because the fork owns AGENTS.md,
-    CONTRIBUTING.md, and the typed PR templates and keeps its coverage gates
-    and PR workflow. Kept Python 3.15+, no-legacy, source-build Compose,
-    in-app /help/ docs, security, and Dashboard protocol invariants. Each
-    decision has an independent per-commit review in upstream-decisions.jsonl,
-    and the strict audit of this interval reports eight complete records with
-    zero errors or warnings. The fork version remains 4.30.5, and
-    changelogs/v4.30.5.md records the absorbed changes, fork adaptations,
-    skipped item, and deferred items. An independent window review passed on
-    branch head 2e44222d43b38397b48ac9aeedde11a4bbdbd148; that terminal
-    metadata commit is exempt from the follow_up_commits rule under the
-    2026-12-30 maintainer policy decision because a commit cannot record its
-    own object name in the ledger it carries.
+    Reviewed 11 commits from 41835b120a26d9927dd8aa849dd380e1d2649e3a
+    (3a87894c7fa182707f201cc06f733ad09ef05793, oldest first): 3 adapt,
+    2 revisit, 6 skip. Absorbed the FAISS vector-store rework that offloads
+    index I/O off the event loop, writes the index atomically, and avoids
+    retrieval truncation, together with four appended review-fix commits that
+    normalize exact vectors, roll back single-insert vectors, re-normalize
+    delete recovery, and discard or keep the committed index on cleanup/fsync
+    failure; QQ Official bot-mention wakeups in guild channels; and a tool
+    result emitted when an executor yields nothing. Deferred #12335 (SDK
+    permission metadata in the plugin detail page) and #11873 (OpenAI Realtime
+    TTS provider). #11873 received four fix rounds; the sync branch was then
+    rebuilt without its five integration commits under the recorded 2027-01-02
+    maintainer policy decision because the final review still found import-time
+    websocket logger configuration; the rebuilt commits for #11426, #12344,
+    and #10633 keep the same patch, author, author date, and message as the
+    reviewed commits and renumbered only because the #11873 tree was removed.
+    Skipped #12336 because the fork owns AGENTS.md, CONTRIBUTING.md, and the
+    typed PR templates and keeps its own AI test policy; #12307 because it only
+    prunes and parameterizes 17 test files whose fork copies diverged; #12345,
+    #12340, and #12347 because they edit bundled spreadsheet skill scripts the
+    fork no longer ships (path removed in fork); and #12248 because its 207
+    docs paths document the absent SDK Bridge runtime and SDK guide tree against
+    a diverged VitePress layout.
+    Each decision has an independent per-commit review in
+    upstream-decisions.jsonl, and the strict audit of this interval reports
+    eleven complete records with zero errors or warnings. The fork version
+    remains 4.30.5, and changelogs/v4.30.5.md records the absorbed changes,
+    fork adaptations, skipped items, and deferred items. An independent window
+    review passed on branch head ce4c456b5b43742beca7d441e92b6f9dfe14efcf;
+    that terminal metadata commit is exempt from the follow_up_commits rule
+    under the 2026-12-30 maintainer policy decision because a commit cannot
+    record its own object name in the ledger it carries.

@@ -42,13 +42,14 @@ def verify_button_trigger_id(
     public_key: ec.EllipticCurvePublicKey,
     *,
     now: float | None = None,
-) -> tuple[str, str] | None:
+) -> tuple[str, str | None] | None:
     """Verify a Mattermost-signed button trigger and return its actor and channel.
 
     Mattermost signs the ``trigger_id`` it sends to integrations with the server
     asymmetric signing key published as ``AsymmetricSigningPublicKey`` in the
-    client config. The signed payload is
-    ``{client_trigger_id}:{user_id}:{timestamp_ms}:{channel_id}:``.
+    client config. Mattermost 12 signs
+    ``{client_trigger_id}:{user_id}:{timestamp_ms}:{channel_id}:`` while the
+    11.x line signs ``{client_trigger_id}:{user_id}:{timestamp_ms}:``.
 
     Args:
         trigger_id: Signed ``trigger_id`` from a post action request.
@@ -56,19 +57,20 @@ def verify_button_trigger_id(
         now: Current UNIX timestamp in seconds; defaults to ``time.time()``.
 
     Returns:
-        The signed ``(user_id, channel_id)`` pair, or ``None`` when the trigger
-        is malformed, expired, or not signed by the server key.
+        The signed actor and, for Mattermost 12 and newer, the signed channel;
+        ``None`` when the trigger is malformed, expired, or not signed by the
+        server key.
     """
     try:
         decoded = base64.b64decode(trigger_id, validate=True).decode("utf-8")
     except ValueError:
         return None
     parts = decoded.split(":")
-    if len(parts) < 5:
+    if len(parts) not in {4, 5}:
         return None
     user_id = parts[1]
-    channel_id = parts[3]
-    if not user_id or not channel_id:
+    channel_id = parts[3] if len(parts) == 5 else None
+    if not user_id or channel_id == "":
         return None
     signed_data = (":".join(parts[:-1]) + ":").encode("utf-8")
     try:
@@ -426,15 +428,17 @@ class MattermostClient:
         expected = self._sign_button_context(channel_id, callback_token)
         return hmac.compare_digest(expected, signature)
 
-    async def verify_button_trigger(self, trigger_id: str) -> tuple[str, str] | None:
+    async def verify_button_trigger(
+        self, trigger_id: str
+    ) -> tuple[str, str | None] | None:
         """Verify a server-signed button trigger and return its actor and channel.
 
         Args:
             trigger_id: Signed ``trigger_id`` from a post action request.
 
         Returns:
-            The signed ``(user_id, channel_id)`` pair, or ``None`` when the
-            trigger cannot be verified.
+            The signed actor and, for Mattermost 12 and newer, the signed
+            channel; ``None`` when the trigger cannot be verified.
 
         Raises:
             RuntimeError: If the Mattermost client config cannot be fetched.

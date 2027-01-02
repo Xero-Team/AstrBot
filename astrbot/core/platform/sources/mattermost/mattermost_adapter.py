@@ -391,7 +391,10 @@ class MattermostPlatformAdapter(Platform):
                 "Mattermost rejected button interaction with an unverified trigger."
             )
             return None
-        if signed_identity != (user_id, channel_id):
+        signed_user_id, signed_channel_id = signed_identity
+        if signed_user_id != user_id or (
+            signed_channel_id is not None and signed_channel_id != channel_id
+        ):
             logger.warning(
                 "Mattermost rejected button interaction whose signed trigger does "
                 "not match its actor or signed channel."

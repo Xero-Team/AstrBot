@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import time
 import uuid
 from pathlib import Path
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 
 import astrbot.api.message_components as Comp
 from astrbot.api.event import MessageChain
@@ -845,19 +846,24 @@ _TRIGGER_SIGNING_KEY = ec.generate_private_key(ec.SECP256R1())
 
 def _sign_mattermost_trigger(
     user_id: str,
-    channel_id: str,
+    channel_id: str = "",
     *,
     timestamp_ms: int | None = None,
     private_key: ec.EllipticCurvePrivateKey | None = None,
+    include_channel: bool = True,
 ) -> str:
     signed_ms = int(time.time() * 1000) if timestamp_ms is None else timestamp_ms
-    data = f"{uuid.uuid4().hex}:{user_id}:{signed_ms}:{channel_id}:"
+    fields = [uuid.uuid4().hex, user_id, str(signed_ms)]
+    if include_channel:
+        fields.append(channel_id)
+    data = ":".join(fields) + ":"
+    # Mattermost signs the SHA-256 digest of the trigger payload.
     signature = (private_key or _TRIGGER_SIGNING_KEY).sign(
-        data.encode("utf-8"),
-        ec.ECDSA(hashes.SHA256()),
+        hashlib.sha256(data.encode("utf-8")).digest(),
+        ec.ECDSA(utils.Prehashed(hashes.SHA256())),
     )
-    payload = data + base64.b64encode(signature).decode("ascii")
-    return base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    payload = (data + base64.b64encode(signature).decode("ascii")).encode("utf-8")
+    return base64.b64encode(payload).decode("ascii")
 
 
 def _mattermost_callback_payload(
@@ -1039,6 +1045,29 @@ async def test_mattermost_button_interaction_rejects_missing_trigger_signing_key
         is None
     )
     adapter.client.get_user.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mattermost_button_interaction_accepts_mattermost_11_trigger_format():
+    adapter = _build_adapter()
+    _mock_mattermost_callback_client(adapter)
+    payload = _mattermost_callback_payload(adapter)
+    payload["trigger_id"] = _sign_mattermost_trigger(
+        "user-1",
+        include_channel=False,
+    )
+
+    result = await adapter.convert_button_interaction(payload)
+
+    assert result is not None
+    assert result.sender.user_id == "user-1"
+
+    stolen = _mattermost_callback_payload(adapter)
+    stolen["trigger_id"] = _sign_mattermost_trigger(
+        "user-2",
+        include_channel=False,
+    )
+    assert await adapter.convert_button_interaction(stolen) is None
 
 
 @pytest.mark.asyncio

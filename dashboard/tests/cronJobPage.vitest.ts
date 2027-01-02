@@ -120,6 +120,26 @@ describe('CronJobPage', () => {
     wrapper.unmount();
   });
 
+  it('keeps the supported-platforms button outside a paragraph element', async () => {
+    const wrapper = mountWithVuetify(CronJobPage, {
+      global: {
+        stubs: {
+          VListItem: listItemStub,
+          VListItemTitle: { template: '<span><slot /></span>' },
+        },
+      },
+    });
+    await flushPromises();
+
+    expect(wrapper.find('p .supported-platform-link').exists()).toBe(false);
+    expect(
+      wrapper
+        .find('div.page-header__subtitle .supported-platform-link')
+        .exists(),
+    ).toBe(true);
+    wrapper.unmount();
+  });
+
   it('shows load failures through the shared toast with the 2600ms duration', async () => {
     api.list.mockResolvedValueOnce({
       data: { status: 'error', message: 'cannot load jobs' },

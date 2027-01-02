@@ -7,7 +7,7 @@
             {{ tm('page.title') }}
             <ConfigDocsLink docs="use/proactive-agent.html" />
           </h1>
-          <p class="page-header__subtitle">
+          <div class="page-header__subtitle">
             {{ tm('page.subtitle') }}
             <v-btn
               variant="text"
@@ -18,7 +18,7 @@
             >
               {{ tm('page.proactive.link') }}
             </v-btn>
-          </p>
+          </div>
         </div>
 
         <div class="page-header__actions">

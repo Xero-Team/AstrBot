@@ -319,6 +319,55 @@ async def test_single_insert_rolls_back_doc_and_vector_on_save_failure(
         await vec_db.close()
 
 
+@pytest.mark.asyncio
+async def test_single_insert_cancellation_rolls_back_document_and_vector(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Cancelling FaissVecDB.insert mid-persistence removes both stores' rows."""
+    import threading
+
+    import faiss
+
+    vec_db = FaissVecDB(
+        doc_store_path=str(tmp_path / "cancel_insert.db"),
+        index_store_path=str(tmp_path / "cancel_insert.faiss"),
+        embedding_provider=DelayedEmbeddingProvider(),
+    )
+    await vec_db.initialize()
+    try:
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = threading.Event()
+        original_write = faiss.write_index
+        block_next_write = True
+
+        def blocking_write(index, path):
+            nonlocal block_next_write
+            if block_next_write:
+                block_next_write = False
+                loop.call_soon_threadsafe(entered.set)
+                release.wait(timeout=5.0)
+            return original_write(index, path)
+
+        monkeypatch.setattr(faiss, "write_index", blocking_write)
+
+        task = asyncio.create_task(
+            vec_db.insert("chunk-1", {"kb_id": "kb1"}, id="cancel-doc-1")
+        )
+        await asyncio.wait_for(entered.wait(), timeout=5.0)
+        task.cancel()
+        await asyncio.sleep(0.02)
+        release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert await vec_db.count_documents() == 0
+        assert vec_db.embedding_storage.index.ntotal == 0
+    finally:
+        await vec_db.close()
+
+
 def test_embedding_storage_write_index_preserves_mode_and_posix_acl(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -526,6 +575,42 @@ async def test_migration_write_runtime_error_keeps_in_memory_normalized_index(
 
     storage = EmbeddingStorage(2, str(index_path))
     await storage.initialize()
+
+    distances, indices = await storage.search(
+        np.array([1.0, 0.0], dtype=np.float32), k=2
+    )
+    sims = np.clip(1.0 - (distances[0] / 2.0), -1.0, 1.0)
+    assert list(indices[0]) == [101, 202]
+    assert sims[0] == pytest.approx(1.0, abs=1e-5)
+    assert sims[1] == pytest.approx(0.0, abs=1e-5)
+
+
+@pytest.mark.asyncio
+async def test_delete_recovery_after_failed_migration_keeps_normalized_ranking(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Delete-save recovery reloads and re-normalizes a legacy on-disk index."""
+    import faiss
+
+    index_path = tmp_path / "legacy_delete_recovery.faiss"
+    legacy_index = faiss.IndexIDMap(faiss.IndexFlatL2(2))
+    legacy_index.add_with_ids(
+        np.array([[10.0, 0.0], [0.0, 0.2]], dtype=np.float32),
+        np.array([101, 202], dtype=np.int64),
+    )
+    faiss.write_index(legacy_index, str(index_path))
+
+    def failing_write(_index, _path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(faiss, "write_index", failing_write)
+
+    storage = EmbeddingStorage(2, str(index_path))
+    await storage.initialize()
+
+    # Persisting the migration already failed, and now the delete save fails too.
+    with pytest.raises(OSError, match="disk full"):
+        await storage.delete([101])
 
     distances, indices = await storage.search(
         np.array([1.0, 0.0], dtype=np.float32), k=2

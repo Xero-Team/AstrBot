@@ -105,22 +105,20 @@ class FaissVecDB:
                 str_id, content, metadata
             )
 
-            # 插入向量到 FAISS；失败时撤销文档行，避免留下无向量文档。
+            # 插入向量到 FAISS；失败时撤销文档行和向量，避免留下无向量文档
+            # 或孤立向量。
             try:
                 await self.embedding_storage.insert(vector, int_id)
             except BaseException:
                 try:
                     await _await_uninterruptible(
-                        self.document_storage.delete_document_by_doc_id(str_id)
+                        self._rollback_partial_insert(
+                            ids=[str_id],
+                            int_ids=[int_id],
+                        )
                     )
                 except asyncio.CancelledError:
                     pass
-                except Exception as rollback_exc:
-                    logger.warning(
-                        "Failed to roll back document storage entry %s: %s",
-                        str_id,
-                        rollback_exc,
-                    )
                 raise
             return int_id
 

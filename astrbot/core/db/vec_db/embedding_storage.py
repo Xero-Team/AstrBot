@@ -518,8 +518,10 @@ class EmbeddingStorage:
             except Exception:
                 if self._resolved_path is not None and self._resolved_path.exists():
                     try:
-                        self._index = self._read_index(str(self._resolved_path))
-                        self._last_disk_state = self._read_disk_state()
+                        self._load_from_disk_sync(
+                            self._resolved_path,
+                            self._read_disk_state(),
+                        )
                     except Exception as reload_exc:
                         logger.warning(
                             "Failed to reload FAISS index after delete save error %s: %s",

@@ -322,6 +322,18 @@ A fix after a review is an appended commit, never a rewritten one. Keep the same
 (or `follow_up_commits` when it serves several decisions) so the ledger and
 Git history stay append-only.
 
+Maintainer policy decision (2027-01-02): a never-pushed sync branch may be
+rebuilt to drop a deferred (`revisit`) decision, because removing reviewed
+integration commits from a published branch would rewrite history after review.
+For such an authorized rebuild, the rebuilt commits must keep the same patch,
+author, author date, and commit message as the reviewed commits; the maintainer
+decision must be recorded in the affected records' `notes` and in
+`upstream-sync.yaml`; and the rebuilt SHAs become the active
+`integration_commits`. Pre-rebuild SHAs that remain only in superseded ledger
+revisions are an `authorized-rebuild-superseded` exception for the review gate,
+not an unreachable-SHA error. A later rebuild needs a new maintainer decision
+and fresh independent review.
+
 ### Asynchronous Codex review in a worktree
 
 Codex reviews can run detached in a reusable review worktree so the actor can

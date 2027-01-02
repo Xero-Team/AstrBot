@@ -352,6 +352,11 @@ class EmbeddingStorage:
         Raises:
             OSError: If writing, syncing, or replacing the index file fails.
             RuntimeError: If FAISS fails to serialize the index.
+
+        Notes:
+            A directory fsync failure after ``os.replace`` is logged instead of
+            raised: the replacement is already committed on disk, so callers
+            must not roll back memory or document rows for it.
         """
         import faiss
 
@@ -401,13 +406,28 @@ class EmbeddingStorage:
                 dir_fd: int | None = None
                 try:
                     dir_fd = os.open(target_path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                except OSError:
-                    dir_fd = None
+                except OSError as exc:
+                    logger.debug(
+                        "Cannot open index directory for fsync %s: %s",
+                        target_path.parent,
+                        exc,
+                    )
                 if dir_fd is not None:
                     try:
                         os.fsync(dir_fd)
+                    except OSError as exc:
+                        # The new index already replaced the old target, so a
+                        # directory fsync failure only weakens crash durability.
+                        # Raising here would make callers roll back memory and
+                        # document rows while disk keeps the committed index.
+                        logger.warning(
+                            "Failed to fsync index directory after replace %s: %s",
+                            target_path.parent,
+                            exc,
+                        )
                     finally:
-                        os.close(dir_fd)
+                        with suppress(OSError):
+                            os.close(dir_fd)
         finally:
             for tmp_path in (bridge_tmp, sibling_tmp):
                 if tmp_path is not None:

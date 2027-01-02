@@ -13,6 +13,9 @@ import uuid
 
 import numpy as np
 
+from astrbot import logger
+
+from .embedding_storage import _normalize_vectors
 from .faiss import FaissVecDB
 
 
@@ -42,6 +45,25 @@ class ExactEmbeddingStorage:
             raise ValueError("Exact index dimension does not match the provider")
         self._ids = [int(item) for item in ids]
         self._vectors = vectors
+        self._migrate_unnormalized_vectors()
+
+    def _migrate_unnormalized_vectors(self) -> None:
+        """Normalize a legacy non-unit ``.npz`` index in place on load."""
+        if len(self._vectors) == 0:
+            return
+        norms = np.linalg.norm(self._vectors, axis=1)
+        nonzero = (norms > 0) & np.isfinite(norms)
+        if not np.any(nonzero) or not np.any(np.abs(norms[nonzero] - 1.0) > 1e-3):
+            return
+        self._vectors = _normalize_vectors(self._vectors)
+        try:
+            self._save()
+        except OSError as exc:
+            logger.warning(
+                "Failed to persist migrated L2-normalized exact index %s: %s",
+                self.path,
+                exc,
+            )
 
     def _save(self) -> None:
         if not self.path:
@@ -80,13 +102,13 @@ class ExactEmbeddingStorage:
     async def insert(self, vector: np.ndarray, id: int) -> None:
         matrix = np.asarray(vector, dtype=np.float32).reshape(1, -1)
         self._validate(matrix)
-        self._append(matrix, [id])
+        self._append(_normalize_vectors(matrix), [id])
         self._save()
 
     async def insert_batch(self, vectors: np.ndarray, ids: list[int]) -> None:
         matrix = np.asarray(vectors, dtype=np.float32)
         self._validate(matrix)
-        self._append(matrix, ids)
+        self._append(_normalize_vectors(matrix), ids)
         self._save()
 
     async def search(self, vector: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
@@ -99,9 +121,11 @@ class ExactEmbeddingStorage:
             empty = np.full((1, max(k, 0)), -1, dtype=np.int64)
             return np.full((1, max(k, 0)), np.inf, dtype=np.float32), empty
 
-        # Squared L2 distances keep the shared ``retrieve()`` normalization
-        # (``1 - distance / 2``) consistent with the FAISS backend.
-        distances = np.square(self._vectors - query).sum(axis=1)
+        # Stored and query vectors follow the shared L2-normalized contract, so
+        # squared L2 distances keep ``retrieve()`` (``1 - distance / 2``)
+        # consistent with the FAISS backend.
+        normalized_query = _normalize_vectors(query.reshape(1, -1))[0]
+        distances = np.square(self._vectors - normalized_query).sum(axis=1)
         order = np.argsort(distances, kind="stable")[:k]
         indices = np.array([[self._ids[i] for i in order]], dtype=np.int64)
         return distances[order].reshape(1, -1).astype(np.float32), indices

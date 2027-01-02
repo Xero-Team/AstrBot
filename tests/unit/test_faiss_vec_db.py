@@ -10,6 +10,7 @@ pytest.importorskip("faiss")
 
 from astrbot.core.db.vec_db.document_storage import DocumentStorage
 from astrbot.core.db.vec_db.embedding_storage import EmbeddingStorage
+from astrbot.core.db.vec_db.exact import ExactEmbeddingStorage
 from astrbot.core.db.vec_db.faiss import FaissVecDB
 from astrbot.core.exceptions import KnowledgeBaseUploadError
 from astrbot.core.provider.provider import EmbeddingProvider
@@ -533,3 +534,90 @@ async def test_migration_write_runtime_error_keeps_in_memory_normalized_index(
     assert list(indices[0]) == [101, 202]
     assert sims[0] == pytest.approx(1.0, abs=1e-5)
     assert sims[1] == pytest.approx(0.0, abs=1e-5)
+
+
+@pytest.mark.asyncio
+async def test_exact_backend_matches_faiss_for_unnormalized_vectors(
+    tmp_path: Path,
+) -> None:
+    """Exact and FAISS backends share one normalized retrieval contract."""
+    vectors = np.array([[10.0, 0.0], [0.0, 0.2]], dtype=np.float32)
+    query = np.array([1.0, 0.0], dtype=np.float32)
+
+    faiss_storage = EmbeddingStorage(2, str(tmp_path / "parity.faiss"))
+    exact_storage = ExactEmbeddingStorage(2)
+    await faiss_storage.insert_batch(vectors, [10, 20])
+    await exact_storage.insert_batch(vectors, [10, 20])
+
+    faiss_d, faiss_i = await faiss_storage.search(query, k=2)
+    exact_d, exact_i = await exact_storage.search(query, k=2)
+    faiss_sims = np.clip(1.0 - (faiss_d[0] / 2.0), -1.0, 1.0)
+    exact_sims = np.clip(1.0 - (exact_d[0] / 2.0), -1.0, 1.0)
+
+    assert list(faiss_i[0]) == [10, 20]
+    assert list(exact_i[0]) == [10, 20]
+    assert exact_sims == pytest.approx(faiss_sims, abs=1e-5)
+    assert faiss_sims[0] == pytest.approx(1.0, abs=1e-5)
+    assert faiss_sims[1] == pytest.approx(0.0, abs=1e-5)
+
+
+def test_exact_backend_migrates_legacy_unnormalized_npz_on_load(tmp_path: Path) -> None:
+    """A legacy raw-vector .npz index is normalized and rewritten on load."""
+    index_path = tmp_path / "legacy.npz"
+    np.savez(
+        index_path,
+        ids=np.array([10, 20], dtype=np.int64),
+        vectors=np.array([[10.0, 0.0], [0.0, 0.2]], dtype=np.float32),
+    )
+
+    storage = ExactEmbeddingStorage(2, str(index_path))
+    asyncio.run(storage.initialize())
+
+    assert np.allclose(np.linalg.norm(storage._vectors, axis=1), 1.0, atol=1e-5)
+    reloaded = ExactEmbeddingStorage(2, str(index_path))
+    assert np.allclose(np.linalg.norm(reloaded._vectors, axis=1), 1.0, atol=1e-5)
+    distances, indices = asyncio.run(
+        reloaded.search(np.array([1.0, 0.0], dtype=np.float32), k=2)
+    )
+    assert list(indices[0]) == [10, 20]
+    assert float(distances[0][0]) == pytest.approx(0.0, abs=1e-5)
+
+
+@pytest.mark.asyncio
+async def test_directory_fsync_failure_after_replace_keeps_stores_consistent(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A post-replace directory fsync error must not roll back committed state."""
+    import stat
+
+    vec_db = FaissVecDB(
+        doc_store_path=str(tmp_path / "fsync_docs.db"),
+        index_store_path=str(tmp_path / "fsync_vec.faiss"),
+        embedding_provider=DelayedEmbeddingProvider(),
+    )
+    await vec_db.initialize()
+    try:
+        original_fsync = os.fsync
+        dir_fsync_calls = 0
+
+        def failing_dir_fsync(fd: int) -> None:
+            nonlocal dir_fsync_calls
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                dir_fsync_calls += 1
+                raise OSError("directory fsync failed")
+            original_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", failing_dir_fsync)
+
+        int_id = await vec_db.insert("chunk-1", {"kb_id": "kb1"}, id="fsync-doc-1")
+
+        assert dir_fsync_calls >= 1
+        assert await vec_db.count_documents() == 1
+        assert vec_db.embedding_storage.index.ntotal == 1
+        reloaded = EmbeddingStorage(1, str(tmp_path / "fsync_vec.faiss"))
+        await reloaded.initialize()
+        assert reloaded.index.ntotal == 1
+        _, indices = await reloaded.search(np.array([1.0], dtype=np.float32), k=1)
+        assert int(indices[0][0]) == int_id
+    finally:
+        await vec_db.close()

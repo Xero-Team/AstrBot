@@ -116,6 +116,23 @@ async def test_revision_four_adds_umo_senders_to_an_existing_store(tmp_path):
         await db.close()
 
 
+async def test_revision_eleven_adds_button_callbacks_to_an_existing_store(tmp_path):
+    path = tmp_path / "revision-10.db"
+    engine = create_sqlite_async_engine(str(path))
+    try:
+        await run_migrations(engine, "main", MIGRATIONS[:10])
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("DROP TABLE IF EXISTS button_callbacks")
+        assert await run_migrations(engine, "main", MIGRATIONS) == len(MIGRATIONS) - 10
+        async with engine.connect() as conn:
+            tables = await conn.run_sync(
+                lambda sync_conn: sa_inspect(sync_conn).get_table_names()
+            )
+        assert "button_callbacks" in tables
+    finally:
+        await dispose_async_engine(engine, None)
+
+
 async def test_revision_seven_adds_task_files_to_an_existing_store(tmp_path):
     path = tmp_path / "revision-6.db"
     engine = create_sqlite_async_engine(str(path))

@@ -6,6 +6,8 @@ from typing import Protocol, cast
 
 from astrbot import logger
 from astrbot.core.log import log_context
+from astrbot.core.message.components import Json, UIInteraction
+from astrbot.core.message.interactive_ui import view_store
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
@@ -157,6 +159,31 @@ class PipelineScheduler:
             )
             self.ctx.execution_context.active_event_registry.unregister(event)
 
+    async def _settle_ui_interaction(self, event: AstrMessageEvent) -> None:
+        """Finish an unanswered view action with a safe failure receipt.
+
+        Args:
+            event: Event that may still carry an unacknowledged interaction.
+        """
+        get_ui_interaction = getattr(event, "get_ui_interaction", None)
+        if not callable(get_ui_interaction):
+            return
+        interaction = get_ui_interaction()
+        if not isinstance(interaction, UIInteraction):
+            return
+        if event.get_extra("ui_action_acknowledged"):
+            return
+        receipt = await asyncio.to_thread(
+            view_store.finish,
+            interaction.view.id,
+            interaction.interaction_id,
+            error={
+                "code": "ACTION_FAILED",
+                "message": "The action was not completed.",
+            },
+        )
+        await event.send(MessageChain(chain=[Json(receipt)], type="ui_action_result"))
+
     async def _process_stages(self, event: AstrMessageEvent, from_stage=0) -> None:
         """依次执行各个阶段
 
@@ -225,6 +252,7 @@ class PipelineScheduler:
                     unwinding = True
                     raise
                 finally:
+                    await self._settle_ui_interaction(event)
                     # Only adapters whose send implementation accepts ``None`` set
                     # ``requires_empty_completion``. The base event contract
                     # deliberately remains message-only. Coalesced fragments skip

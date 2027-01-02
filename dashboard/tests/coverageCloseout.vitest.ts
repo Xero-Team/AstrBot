@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises } from '@vue/test-utils';
 import { defineComponent, ref } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useToastStore } from '@/stores/toast';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 vi.mock('@/router', () => ({
@@ -837,12 +838,17 @@ describe('coverage closeout', () => {
     api.toolApi.list.mockResolvedValue({
       data: { status: 'error', message: 'tools-fail' },
     });
+    const addToast = vi.spyOn(useToastStore(), 'add');
     const data = useComponentData();
     await data.fetchTools('err');
-    expect(data.snackbar.message).toBe('tools-fail');
+    expect(addToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'tools-fail', color: 'error' }),
+    );
     api.toolApi.list.mockRejectedValue(new Error('tools-boom'));
     await data.fetchTools('err');
-    expect(data.snackbar.message).toBe('tools-boom');
+    expect(addToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'tools-boom', color: 'error' }),
+    );
 
     const writable = {
       name: 'y',

@@ -47,6 +47,12 @@ from astrbot.core.platform import (
     PlatformMetadata,
 )
 from astrbot.core.platform.astr_message_event import MessageSession
+from astrbot.core.platform.button_interaction import (
+    BUTTON_ACTION_EXPIRED_MESSAGE,
+    BUTTON_CALLBACK_PREFIX,
+    ButtonActionExpiredError,
+    decode_button_callback_async,
+)
 from astrbot.core.platform.contracts.onebot import OneBotActionValidationError
 from astrbot.core.platform.contracts.telegram import (
     TELEGRAM_CALLBACK_DATA_LIMIT,
@@ -895,6 +901,9 @@ class TelegramPlatformAdapter(Platform):
 
         data = getattr(query, "data", None)
         token = str(data) if isinstance(data, str) else ""
+        if token.startswith(BUTTON_CALLBACK_PREFIX):
+            await self._handle_portable_button_callback(update, context, query, token)
+            return
         self._prune_callback_bindings()
         binding = self._callback_bindings.get(token)
         if binding is None or not token.startswith(TELEGRAM_CALLBACK_PREFIX):
@@ -1014,6 +1023,94 @@ class TelegramPlatformAdapter(Platform):
         event.set_extra("explicit_surface", True)
         event.set_platform_member_role(role, source="callback")
         self.commit_event(event)
+
+    async def _handle_portable_button_callback(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        query: object,
+        token: str,
+    ) -> None:
+        """Dispatch a portable button callback as a normalized button event."""
+        try:
+            action_id, data = await decode_button_callback_async(token)
+        except ButtonActionExpiredError:
+            await self._answer_callback(
+                callback_id=str(getattr(query, "id", "")),
+                text=BUTTON_ACTION_EXPIRED_MESSAGE,
+                show_alert=True,
+            )
+            return
+        except ValueError:
+            await self._ack_callback(query, text="This action is no longer available.")
+            return
+        await self._ack_callback(query)
+
+        source_message = getattr(query, "message", None)
+        actor = getattr(query, "from_user", None)
+        chat = getattr(source_message, "chat", None) or getattr(
+            update, "effective_chat", None
+        )
+        if chat is None or actor is None:
+            logger.warning(
+                "Received a Telegram button callback without a chat or sender."
+            )
+            return
+        raw_thread_id = (
+            getattr(source_message, "message_thread_id", None)
+            if source_message is not None
+            and getattr(source_message, "is_topic_message", False) is True
+            else None
+        )
+        is_forum = getattr(chat, "is_forum", False) is True
+        business_connection_id = (
+            getattr(source_message, "business_connection_id", None)
+            if source_message is not None
+            else None
+        )
+        chat_id = str(chat.id)
+        abm = AstrBotMessage()
+        if getattr(chat, "type", None) == ChatType.PRIVATE:
+            abm.type = MessageType.FRIEND_MESSAGE
+            abm.session_id = format_telegram_target(
+                chat_id, raw_thread_id, business_connection_id
+            )
+        else:
+            abm.type = MessageType.GROUP_MESSAGE
+            thread_id = normalize_telegram_thread_id(raw_thread_id, is_forum=is_forum)
+            group_id = f"{chat_id}#{thread_id}" if thread_id is not None else chat_id
+            abm.session_id = group_id if thread_id is not None else chat_id
+            abm.group = Group(
+                group_id=group_id,
+                group_name=getattr(chat, "title", None),
+            )
+        raw_source_id = (
+            getattr(source_message, "message_id", None)
+            if source_message is not None
+            else None
+        )
+        abm.message_id = str(getattr(query, "id", ""))
+        abm.self_id = str(getattr(context.bot, "id", self.client.id))
+        abm.sender = MessageMember(
+            str(getattr(actor, "id", "")),
+            getattr(actor, "username", None)
+            or getattr(actor, "full_name", None)
+            or "Unknown",
+        )
+        abm.raw_message = update
+        abm.message_str = action_id
+        abm.message = [
+            Comp.ButtonInteraction(
+                action_id=action_id,
+                data=data,
+                interaction_id=str(getattr(query, "id", "")),
+                source_message_id=(
+                    str(raw_source_id) if raw_source_id is not None else None
+                ),
+                callback_data=token,
+            )
+        ]
+        await self.handle_msg(abm)
 
     @override
     def meta(self) -> PlatformMetadata:

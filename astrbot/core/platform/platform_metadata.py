@@ -37,3 +37,6 @@ class PlatformMetadata:
 
     参考 https://github.com/AstrBotDevs/AstrBot/pull/5045
     """
+
+    support_ui_interaction: bool = False
+    """平台是否支持交互式消息视图及其交互回调"""

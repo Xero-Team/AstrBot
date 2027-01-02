@@ -400,7 +400,6 @@ class RespondStage(Stage):
                         if chain.type not in {
                             "break",
                             "reasoning",
-                            "audio_chunk",
                             "tool_call",
                             "agent_stats",
                         }:

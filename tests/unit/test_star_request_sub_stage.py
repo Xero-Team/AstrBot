@@ -58,6 +58,9 @@ class FakeEvent:
     def get_extra(self, key: str):
         return self._extras.get(key)
 
+    def get_ui_interaction(self):
+        return None
+
     def is_stopped(self) -> bool:
         return self._stopped
 

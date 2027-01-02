@@ -428,39 +428,6 @@ async def test_genie_tts_hides_sdk_failure_and_removes_partial_audio(
 
 
 @pytest.mark.asyncio
-async def test_genie_tts_stream_hides_failure_and_removes_partial_audio(
-    monkeypatch,
-    tmp_path: Path,
-    caplog,
-) -> None:
-    class _FailingGenie:
-        def tts(self, **kwargs: object) -> None:
-            Path(str(kwargs["save_path"])).write_bytes(b"partial wav")
-            raise RuntimeError(_SENSITIVE_ERROR)
-
-    real_loop = asyncio.get_running_loop()
-    monkeypatch.setattr(genie_tts, "genie", _FailingGenie())
-    monkeypatch.setattr(genie_tts, "get_astrbot_temp_path", lambda: tmp_path)
-    monkeypatch.setattr(
-        genie_tts.asyncio,
-        "get_running_loop",
-        lambda: _ImmediateExecutorLoop(real_loop),
-    )
-    text_queue: asyncio.Queue[str | None] = asyncio.Queue()
-    audio_queue: asyncio.Queue[bytes | tuple[str, bytes] | None] = asyncio.Queue()
-    await text_queue.put("hello")
-    await text_queue.put(None)
-
-    with caplog.at_level(logging.DEBUG, logger="astrbot"):
-        await _genie_provider().get_audio_stream(text_queue, audio_queue)
-
-    assert await audio_queue.get() is None
-    assert not list(tmp_path.glob("genie_tts_*.wav"))
-    for sensitive_value in _SENSITIVE_VALUES:
-        assert sensitive_value not in caplog.text
-
-
-@pytest.mark.asyncio
 async def test_genie_tts_cancellation_cleans_up_after_worker_finishes(
     monkeypatch,
     tmp_path: Path,

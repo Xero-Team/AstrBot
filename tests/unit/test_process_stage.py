@@ -117,6 +117,9 @@ class FakeEvent:
     def get_extra(self, key: str, default=None):
         return self._extras.get(key, default)
 
+    def get_ui_interaction(self):
+        return None
+
     def set_extra(self, key: str, value) -> None:
         self._extras[key] = value
 

@@ -1,4 +1,5 @@
 import { ref, type Ref } from 'vue';
+import type { ToastColor } from '@/stores/toast';
 
 interface ManualModelDialogOptions {
   selectedProviderSource: Ref<{ id?: string } | null>;
@@ -6,7 +7,7 @@ interface ManualModelDialogOptions {
   modelAlreadyConfigured: (modelId: string) => boolean;
   openModelAddDialog: (modelId: string) => void;
   tm: (key: string, params?: Record<string, string | number>) => string;
-  showMessage: (message: string, color?: string) => void;
+  showMessage: (message: string, color?: ToastColor) => void;
 }
 
 export function useManualModelDialog(options: ManualModelDialogOptions) {

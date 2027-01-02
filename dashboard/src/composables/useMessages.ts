@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, provide, reactive, ref } from 'vue';
 import { chatApi, fileApi } from '@/api/v1';
 import { fetchWithAuth } from '@/api/http';
 import { useI18n } from '@/i18n/composables';
@@ -12,6 +12,7 @@ import type {
   MessagePart,
 } from '@/domain/chat';
 import { webchatProtocols } from '@/utils/webchatProtocol';
+import { streamViewAction, viewActionKey } from '@/utils/chatViews';
 import { buildChatRequestFlags } from './chatRequestFlags';
 import { createStreamPayloadHandlers } from './chatStreamPayload';
 import { readSseStream } from './chatStreamReader';
@@ -31,7 +32,7 @@ import {
   mergeHistoryRecords,
   normalizeBranchGroup,
 } from './messageHistory';
-import { appendError } from './messageRecordMutations';
+import { appendError, isRecord } from './messageRecordMutations';
 import type {
   ActiveChatRun,
   ActiveConnection,
@@ -39,6 +40,7 @@ import type {
   CreateLocalExchangeOptions,
   HistoryPaginationState,
   ResumeStreamOptions,
+  SendButtonInteractionOptions,
   SendMessageStreamOptions,
   UseMessagesOptions,
 } from './messagesTypes';
@@ -146,6 +148,55 @@ export function useMessages(options: UseMessagesOptions) {
       normalizeHistoryRecord,
       clearWebChatStepUpTokens,
     });
+
+  provide(viewActionKey, (viewId, input, signal) => {
+    const sessionId = options.currentSessionId.value;
+    if (!sessionId) {
+      return Promise.reject(new Error('No active chat session.'));
+    }
+    if (!messagesBySession.get(sessionId)) {
+      messagesBySession.set(sessionId, []);
+    }
+    const messageId = input.interaction_id;
+    const botRecord = reactive<ChatRecord>({
+      id: `local-view-${messageId}`,
+      created_at: new Date().toISOString(),
+      content: { type: 'bot', message: [], reasoning: '', isLoading: true },
+    });
+    const connection: ActiveConnection = {
+      sessionId,
+      messageId,
+      transport: 'sse',
+      botRecord,
+      botVisible: false,
+    };
+    let messageSaved = false;
+    return streamViewAction(
+      viewId,
+      input,
+      (payload) => {
+        if (payload.type === 'run_started') {
+          const data = isRecord(payload.data) ? payload.data : {};
+          connection.runId =
+            typeof data.run_id === 'string'
+              ? data.run_id
+              : connection.messageId;
+          return;
+        }
+        if (payload.type === 'message_saved') messageSaved = true;
+        processStreamPayload(botRecord, payload, undefined, connection);
+        if (connection.botVisible) {
+          activeConnections[messageId] = connection;
+          options.onStreamUpdate?.(sessionId);
+        }
+      },
+      () => {
+        delete activeConnections[messageId];
+        if (messageSaved) void options.onSessionsChanged?.();
+      },
+      signal,
+    );
+  });
 
   onBeforeUnmount(() => {
     disposed = true;
@@ -576,6 +627,46 @@ export function useMessages(options: UseMessagesOptions) {
       options.webchatStepUpTokens.value = null;
     }
     return tokens;
+  }
+
+  function sendButtonInteraction({
+    sessionId,
+    sourceMessageId,
+    callbackData,
+  }: SendButtonInteractionOptions) {
+    if (!sessionId || !callbackData) return;
+    const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+    if (!messagesBySession.get(sessionId)) {
+      messagesBySession.set(sessionId, []);
+    }
+    const botRecord = reactive<ChatRecord>({
+      id: `local-button-bot-${messageId}`,
+      created_at: new Date().toISOString(),
+      content: {
+        type: 'bot',
+        message: [],
+        reasoning: '',
+        isLoading: true,
+      },
+    });
+    startSseStream(
+      sessionId,
+      messageId,
+      [
+        {
+          type: 'button_interaction',
+          callback_data: callbackData,
+          source_message_id: sourceMessageId,
+        },
+      ],
+      botRecord,
+      undefined,
+      true,
+      true,
+      '',
+      '',
+      true,
+    );
   }
 
   function clearWebChatStepUpTokens() {
@@ -1896,6 +1987,7 @@ export function useMessages(options: UseMessagesOptions) {
     branchLabels,
     setBranchSelection,
     sendMessageStream,
+    sendButtonInteraction,
     editMessage,
     continueEditedMessage,
     regenerateMessage,

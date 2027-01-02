@@ -1,6 +1,7 @@
 from .star_handler import (
     register_after_message_sent,
     register_agent,
+    register_button_action,
     register_callback,
     register_command,
     register_command_group,
@@ -28,6 +29,7 @@ from .star_handler import (
     register_platform_notice,
     register_regex,
     register_telegram_callback,
+    register_ui_action,
 )
 
 __all__ = [
@@ -56,8 +58,10 @@ __all__ = [
     "register_platform_adapter_type",
     "register_platform_notice",
     "register_regex",
+    "register_button_action",
     "register_callback",
     "register_telegram_callback",
+    "register_ui_action",
     "register_on_using_llm_tool",
     "register_on_llm_tool_respond",
 ]

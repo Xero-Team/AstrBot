@@ -226,6 +226,7 @@ async def plugin_api(tmp_path: Path):
     file_tickets = PluginFileTicketService(registry, JWT_SECRET)
     dashboard = PluginDashboardService(registry, page_sessions, file_tickets)
     auth = SimpleNamespace(discard_totp_rotation=AsyncMock())
+    chat_view_sessions = SimpleNamespace(revoke_by_auth_session_id=AsyncMock())
     authorization = _AuthorizationServiceStub()
     app = FastAPI()
     app.state.dashboard_token_validator = validator
@@ -235,6 +236,7 @@ async def plugin_api(tmp_path: Path):
         plugin_dashboard=dashboard,
         plugin_page_sessions=page_sessions,
         plugin_file_tickets=file_tickets,
+        chat_view_sessions=chat_view_sessions,
         auth=auth,
     )
     app.state.runtime = SimpleNamespace(
@@ -282,6 +284,7 @@ async def plugin_api(tmp_path: Path):
         snapshot=snapshot,
         page_sessions=page_sessions,
         file_tickets=file_tickets,
+        chat_view_sessions=chat_view_sessions,
         auth=auth,
         authorization=authorization,
     )
@@ -616,6 +619,7 @@ async def test_cookie_csrf_and_logout_revoke_current_sid(plugin_api):
     assert logout.status_code == 200
     auth = plugin_api.auth.discard_totp_rotation
     auth.assert_awaited_once()
+    plugin_api.chat_view_sessions.revoke_by_auth_session_id.assert_awaited_once()
     shell = await plugin_api.client.get(session["iframe_url"])
     assert shell.status_code in {401, 404}
 

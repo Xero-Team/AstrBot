@@ -5,6 +5,7 @@ import { useCommonStore } from '@/stores/common';
 import { usePluginSources } from './usePluginSources';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import { logger } from '@/utils/logger';
+import { useToast } from '@/utils/toast';
 import { getValidHashTab, replaceTabRoute } from '@/utils/hashRouteTabs';
 import { usePluginI18n } from '@/utils/pluginI18n';
 import {
@@ -55,16 +56,15 @@ export const useExtensionPage = () => {
     return token;
   };
 
-  const snack_message = ref('');
-  const snack_show = ref(false);
-  const snack_success = ref<ToastColor>('success');
+  const toastApi = useToast();
   const toast = (message: unknown, success: ToastColor, _duration?: number) => {
-    snack_message.value =
+    toastApi.toast(
       typeof message === 'string'
         ? message
-        : resolveErrorMessage(message, String(message ?? ''));
-    snack_show.value = true;
-    snack_success.value = success;
+        : resolveErrorMessage(message, String(message ?? '')),
+      success,
+      { timeout: _duration ?? 2000 },
+    );
   };
 
   const fileInput = ref<HTMLInputElement | null>(null);
@@ -409,9 +409,6 @@ export const useExtensionPage = () => {
     extractTabFromHash,
     syncTabFromHash,
     extension_data: installedPlugins.extension_data,
-    snack_message,
-    snack_show,
-    snack_success,
     configDialog: pluginConfig.configDialog,
     configLoading: pluginConfig.configLoading,
     configLoadError: pluginConfig.configLoadError,

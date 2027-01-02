@@ -201,7 +201,7 @@
                     </div>
                     <AstrBotConfig
                       :iterable="newSelectedProviderConfig"
-                      :metadata="configSchema"
+                      :metadata="legacyConfigSchema"
                       metadata-key="provider"
                       :is-editing="updatingMode"
                     />
@@ -246,15 +246,6 @@
       @confirm="submitStepUp"
       @cancel="cancelStepUp"
     />
-
-    <v-snackbar
-      v-model="snackbar.show"
-      :color="snackbar.color"
-      :timeout="3000"
-      location="top"
-    >
-      {{ snackbar.message }}
-    </v-snackbar>
   </div>
 </template>
 
@@ -274,9 +265,11 @@ import { useProviderModelConfigDialog } from '@/composables/useProviderModelConf
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { useManualModelDialog } from '@/composables/useManualModelDialog';
 import { useProviderSources } from '@/composables/useProviderSources';
+import type { ToastColor } from '@/stores/toast';
 import { runProviderMutationWithStepUp } from '@/utils/stepUp';
 import { resolveErrorMessage } from '@/utils/errorUtils';
 import { validateJevClassifierConfig } from '@/utils/jevClassifierConfig';
+import { useToast } from '@/utils/toast';
 
 const props = defineProps({
   embedded: {
@@ -328,14 +321,10 @@ const {
   cancelStepUp,
 } = useDashboardStepUp();
 
-const snackbar = ref({
-  show: false,
-  message: '',
-  color: 'success',
-});
+const { toast } = useToast();
 
-function showMessage(message: string, color = 'success') {
-  snackbar.value = { show: true, message, color };
+function showMessage(message: string, color: ToastColor = 'success') {
+  toast(message, color, { timeout: 3000 });
 }
 
 const {
@@ -396,6 +385,32 @@ const updatingMode = ref(false);
 const loading = ref(false);
 const isLegacyProviderModified = ref(false);
 let suppressLegacyProviderWatch = false;
+
+const classifierProviderTypes = new Set([
+  'jev_systemone',
+  'openai_decision',
+  'gemini_decision',
+]);
+
+const legacyConfigSchema = computed(() => {
+  const schema = JSON.parse(JSON.stringify(configSchema.value || {}));
+  const providerType = String(
+    newSelectedProviderConfig.value.type ??
+      selectedLegacyProvider.value?.type ??
+      '',
+  );
+  if (!classifierProviderTypes.has(providerType)) return schema;
+  const items = schema.provider?.items;
+  if (!items) return schema;
+  for (const field of ['total_timeout', 'max_concurrency']) {
+    if (items[field]) delete items[field].condition;
+  }
+  if (items.model) delete items.model.hint;
+  if (items.custom_headers) {
+    items.custom_headers.hint = tm('providers.decisionHints.customHeaders');
+  }
+  return schema;
+});
 
 const displayedLegacyProviders = computed(() => [
   ...unref(filteredProviders),

@@ -17,6 +17,11 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from astrbot import logger
 from astrbot.core.agent.message import get_checkpoint_id, is_checkpoint_message
 from astrbot.core.db.sqlite import SQLiteDatabase
+from astrbot.core.message.interactive_ui import (
+    ViewError,
+    resolve_view_spec,
+    view_store,
+)
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.active_event_registry import ActiveEventControl
 from astrbot.core.utils.astrbot_path import (
@@ -31,6 +36,7 @@ from astrbot.core.utils.media_utils import (
     detect_image_mime_type_async,
 )
 from astrbot.core.webchat.message_parts import (
+    bind_view_message_parts,
     build_webchat_message_parts,
     create_attachment_part_from_existing_file,
     resolve_webchat_attachment_path,
@@ -60,9 +66,11 @@ from astrbot.dashboard.services.chunked_upload_service import (
 from astrbot.dashboard.upload_utils import UploadLimitError, save_upload_to_path
 
 if TYPE_CHECKING:
+    from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
     from astrbot.core.conversation_mgr import ConversationManager
     from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
     from astrbot.core.provider.manager import ProviderManager
+    from astrbot.core.star.star import PluginRegistry, StarMetadata
     from astrbot.core.umop_config_router import UmopConfigRouter
     from astrbot.core.utils.shared_preferences import SharedPreferences
 
@@ -534,6 +542,8 @@ class ChatService:
         active_event_control: ActiveEventControl,
         provider_manager: ProviderManager,
         authorization: object | None = None,
+        config_manager: AstrBotConfigManager | None = None,
+        plugins: PluginRegistry | None = None,
     ) -> None:
         self.db = db
         self.preferences = preferences
@@ -541,6 +551,8 @@ class ChatService:
         self.active_event_control = active_event_control
         self.provider_manager = provider_manager
         self.authorization = authorization
+        self.config_manager = config_manager
+        self.plugins = plugins
         self.attachments_dir = os.path.join(get_astrbot_data_path(), "attachments")
         self.webchat_img_dir = os.path.join(get_astrbot_data_path(), "webchat", "imgs")
         os.makedirs(self.attachments_dir, exist_ok=True)
@@ -552,6 +564,102 @@ class ChatService:
         self.platform_history_mgr = platform_message_history_manager
         self.umop_config_router = umop_config_router
         self.chat_run_states: dict[str, ChatRunState] = {}
+
+    async def get_chat_view(self, username: str, view_id: str):
+        """Authorize a live view against its source message and session owner.
+
+        Args:
+            username: Authenticated Dashboard user.
+            view_id: Requested card instance.
+
+        Returns:
+            The persisted record, owning plugin, and validated declaration.
+
+        Raises:
+            ViewError: If the view, its source message, or plugin is unavailable.
+        """
+        record = await asyncio.to_thread(view_store.get, view_id)
+        if record["platform_id"] != "webchat" or record["owner"] != username:
+            raise ViewError("FORBIDDEN", "This view is not accessible.")
+        if record["history_platform_id"] == "webchat_thread":
+            session = await self.db.get_webchat_thread_by_id(record["session_id"])
+        else:
+            session = await self.db.get_platform_session_by_id(record["session_id"])
+        if not session or session.creator != username:
+            raise ViewError(
+                "VIEW_UNAVAILABLE", "The source conversation is unavailable."
+            )
+        if record["message_id"]:
+            try:
+                message_id = int(record["message_id"])
+            except TypeError, ValueError:
+                raise ViewError(
+                    "VIEW_UNAVAILABLE", "The source message is unavailable."
+                ) from None
+            message = await self.db.get_platform_message_history_by_id(message_id)
+            if (
+                not message
+                or message.user_id != record["session_id"]
+                or message.platform_id != record["history_platform_id"]
+            ):
+                raise ViewError(
+                    "VIEW_UNAVAILABLE", "The source message is unavailable."
+                )
+            content = message.content if isinstance(message.content, dict) else {}
+            parts = content.get("message", [])
+            if not isinstance(parts, list) or not any(
+                isinstance(part, dict)
+                and part.get("type") == "view"
+                and part.get("id") == view_id
+                for part in parts
+            ):
+                raise ViewError("VIEW_UNAVAILABLE", "The source card was removed.")
+        elif record["run_id"] not in self.chat_run_states:
+            raise ViewError("VIEW_UNAVAILABLE", "The source message is unavailable.")
+        plugin, spec = resolve_view_spec(
+            record["module"],
+            record["name"],
+            record["version"],
+            plugins=self.plugins,
+        )
+        unified_msg_origin = self._view_session_umo(record, session)
+        if not await self._is_plugin_enabled_for_session(plugin, unified_msg_origin):
+            raise ViewError("FORBIDDEN", "This view is not accessible.")
+        return record, plugin, spec
+
+    @staticmethod
+    def _view_session_umo(record: dict, session) -> str:
+        """Return the session's unified message origin for plugin scoping."""
+        if record["history_platform_id"] == "webchat_thread":
+            return build_thread_unified_msg_origin(
+                getattr(session, "creator", None) or record["owner"],
+                record["session_id"],
+            )
+        return build_webchat_unified_msg_origin(session)
+
+    async def _is_plugin_enabled_for_session(
+        self,
+        plugin: StarMetadata,
+        umo: str,
+    ) -> bool:
+        """Check global and per-session plugin enablement for one session."""
+        if self.plugins is not None and plugin.name:
+            from astrbot.core.star.session_plugin_manager import SessionPluginManager
+
+            if not getattr(plugin, "reserved", False):
+                manager = SessionPluginManager(self.preferences, self.plugins)
+                if not await manager.is_plugin_enabled_for_session(
+                    umo,
+                    plugin.name,
+                ):
+                    return False
+        if self.config_manager is not None:
+            raw = self.config_manager.get_conf(umo).get("plugin_set", ["*"])
+            if isinstance(raw, list) and raw != ["*"]:
+                allowed = {str(name) for name in raw if str(name).strip()}
+                if plugin.name not in allowed:
+                    return False
+        return True
 
     async def build_user_message_parts(self, message: str | list) -> list[dict]:
         return await build_webchat_message_parts(
@@ -905,6 +1013,11 @@ class ChatService:
                 remove_input_queue=True,
             )
             await self.conv_mgr.delete_conversations_by_user_id(unified_msg_origin)
+            await asyncio.to_thread(
+                view_store.delete_session,
+                "webchat_thread",
+                thread_id,
+            )
             await self.platform_history_mgr.delete(
                 platform_id="webchat_thread",
                 user_id=thread_id,
@@ -1361,6 +1474,16 @@ class ChatService:
         reply.record = record
         if record is None:
             return
+        if record.id is not None:
+            await asyncio.to_thread(
+                bind_view_message_parts,
+                parts,
+                view_store=view_store,
+                message_id=str(record.id),
+                platform_id=run.platform_history_id,
+                session_id=run.run.session_id,
+                history_platform_id=run.platform_history_id,
+            )
         self._publish_chat_run(
             run,
             {
@@ -1454,6 +1577,10 @@ class ChatService:
             attachment_saved_payload = await self._store_chat_run_attachment(
                 reply, msg_type, result_text
             )
+        elif msg_type == "actionrow" and isinstance(result_text, dict):
+            reply.add_part({"type": "actionrow", **result_text})
+        elif msg_type == "view" and isinstance(result_text, dict):
+            reply.add_part({"type": "view", **result_text})
         elif msg_type == "follow_up_captured" and isinstance(result_text, dict):
             target_turn_id = result_text.pop("_target_turn_id", None)
             if target_turn_id and run.user_message_created_at is not None:
@@ -1552,6 +1679,8 @@ class ChatService:
         *,
         api_key_principal: dict[str, object] | None = None,
         dashboard_principal: dict[str, object] | None = None,
+        ui_interaction=None,
+        ui_plugin_module: str | None = None,
     ) -> AsyncIterator[str]:
         reserved_message_id = post_data.get("message_id")
         reservation_token = post_data.get("_reserved_message_id")
@@ -1561,6 +1690,8 @@ class ChatService:
                 post_data,
                 api_key_principal=api_key_principal,
                 dashboard_principal=dashboard_principal,
+                ui_interaction=ui_interaction,
+                ui_plugin_module=ui_plugin_module,
             )
         except BaseException:
             if isinstance(reserved_message_id, str) and isinstance(
@@ -1579,6 +1710,8 @@ class ChatService:
         *,
         api_key_principal: dict[str, object] | None = None,
         dashboard_principal: dict[str, object] | None = None,
+        ui_interaction=None,
+        ui_plugin_module: str | None = None,
     ) -> AsyncIterator[str]:
         if "message" not in post_data and "files" not in post_data:
             raise ChatServiceError("Missing key: message or files")
@@ -1686,6 +1819,9 @@ class ChatService:
                 queue_payload["_api_key_principal"] = dict(api_key_principal)
             if isinstance(dashboard_principal, dict):
                 queue_payload["_dashboard_principal"] = dict(dashboard_principal)
+            if ui_interaction is not None:
+                queue_payload["_ui_interaction"] = ui_interaction
+                queue_payload["_ui_plugin_module"] = ui_plugin_module
             await self.webchat_run_coordinator.dispatch(
                 webchat_run,
                 queue_payload,
@@ -1787,6 +1923,11 @@ class ChatService:
                 safe_error("", exc),
             )
 
+        await asyncio.to_thread(
+            view_store.delete_session,
+            session.platform_id,
+            session_id,
+        )
         await self.db.delete_platform_session(session_id)
 
     async def delete_webchat_session(self, username: str, session_id: str) -> None:
@@ -2291,9 +2432,16 @@ class ChatService:
         if thread.creator != username:
             raise ChatServiceError("Permission denied")
 
+        message = data.get("message", [])
+        is_button_interaction = (
+            isinstance(message, list)
+            and len(message) == 1
+            and isinstance(message[0], dict)
+            and message[0].get("type") == "button_interaction"
+        )
         payload = {
             "session_id": thread.thread_id,
-            "message": data.get("message", []),
+            "message": message,
             "flags": resolve_webchat_request_flags(data),
             "selected_provider": data.get("selected_provider"),
             "selected_model": data.get("selected_model"),
@@ -2301,6 +2449,8 @@ class ChatService:
             "_platform_history_id": "webchat_thread",
             "_thread_selected_text": thread.selected_text,
         }
+        if is_button_interaction:
+            payload["_skip_user_history"] = True
         raw_tokens = data.get(
             "_webchat_step_up_tokens",
             data.get("webchat_step_up_tokens"),

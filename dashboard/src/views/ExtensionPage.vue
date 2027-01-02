@@ -37,9 +37,6 @@ const {
   activeTab,
   extractTabFromHash,
   extension_data,
-  snack_message,
-  snack_show,
-  snack_success,
   configDialog,
   configLoading,
   configLoadError,
@@ -501,16 +498,6 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-actions>
     </v-card>
   </v-dialog>
-
-  <v-snackbar
-    v-model="snack_show"
-    :timeout="2000"
-    elevation="4"
-    :color="snack_success"
-    location="bottom center"
-  >
-    {{ snack_message }}
-  </v-snackbar>
 
   <ReadmeDialog
     v-model:show="readmeDialog.show"

@@ -87,20 +87,11 @@
       @confirm="submitStepUp"
       @cancel="cancelStepUp"
     />
-
-    <v-snackbar
-      v-model="snackbar.show"
-      :color="snackbar.color"
-      :timeout="3000"
-      location="top"
-    >
-      {{ snackbar.message }}
-    </v-snackbar>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import { useModuleI18n } from '@/i18n/composables';
 import ProviderChatCompletionBody from '@/components/provider/ProviderChatCompletionBody.vue';
 import ProviderEditDialog from '@/components/provider/ProviderEditDialog.vue';
@@ -111,6 +102,8 @@ import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { useManualModelDialog } from '@/composables/useManualModelDialog';
 import { useProviderModelConfigDialog } from '@/composables/useProviderModelConfigDialog';
 import { useProviderSources } from '@/composables/useProviderSources';
+import type { ToastColor } from '@/stores/toast';
+import { useToast } from '@/utils/toast';
 
 const props = defineProps({
   showBorder: {
@@ -131,14 +124,10 @@ const {
   cancelStepUp,
 } = useDashboardStepUp();
 
-const snackbar = ref({
-  show: false,
-  message: '',
-  color: 'success',
-});
+const { toast } = useToast();
 
-function showMessage(message: string, color = 'success') {
-  snackbar.value = { show: true, message, color };
+function showMessage(message: string, color: ToastColor = 'success') {
+  toast(message, color, { timeout: 3000 });
 }
 
 const {

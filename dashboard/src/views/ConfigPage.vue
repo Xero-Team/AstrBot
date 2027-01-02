@@ -302,15 +302,6 @@
       </v-card>
     </v-dialog>
 
-    <v-snackbar
-      v-model="save_message_snack"
-      :timeout="3000"
-      elevation="4"
-      :color="save_message_success"
-    >
-      {{ save_message }}
-    </v-snackbar>
-
     <DashboardTwoFactorDialog
       v-if="configSavePendingPostData"
       v-model="configSave2faDialogVisible"
@@ -403,6 +394,7 @@ import {
   stepUpHeaders,
 } from '@/utils/stepUp';
 import { normalizeTextInput } from '@/utils/inputValue';
+import { useToast } from '@/utils/toast';
 
 defineOptions({
   name: 'ConfigPage',
@@ -410,7 +402,6 @@ defineOptions({
 
 type ConfigType = 'normal' | 'system';
 type ConfigFormMode = 'create' | 'edit' | 'copy';
-type SnackbarColor = '' | 'success' | 'error' | 'warning';
 type UnsavedDialogResult = boolean | 'close';
 
 interface ConfigInfoItem {
@@ -488,9 +479,6 @@ let loadSequence = 0;
 let configListId = 0;
 let codeEditorLoadId: number | null = null;
 const metadata = ref<OpenConfig>({});
-const save_message_snack = ref(false);
-const save_message = ref('');
-const save_message_success = ref<SnackbarColor>('');
 const configContentKey = ref(0);
 const lastSavedConfigSnapshot = ref('');
 const configSave2faDialogVisible = ref(false);
@@ -677,10 +665,10 @@ function extractErrorMessage(error: unknown): string | null {
   return getString(data?.message);
 }
 
-function showSnack(message: string, color: SnackbarColor) {
-  save_message.value = message;
-  save_message_success.value = color;
-  save_message_snack.value = true;
+const { toast } = useToast();
+
+function showSnack(message: string, color: 'success' | 'error' | 'warning') {
+  toast(message, color, { timeout: 3000 });
 }
 
 function createUnsavedChangesDialogOptions(

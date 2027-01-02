@@ -1,5 +1,5 @@
 <template>
-  <div class="data-files-page">
+  <div class="data-files-page page">
     <div class="data-files-header page-header">
       <div class="page-header__copy">
         <h1 class="page-header__title">{{ t('core.navigation.dataFiles') }}</h1>
@@ -14,8 +14,7 @@
           :label="tm('search')"
           prepend-inner-icon="mdi-magnify"
           density="compact"
-          variant="solo-filled"
-          flat
+          variant="outlined"
           hide-details
           single-line
           clearable
@@ -56,70 +55,101 @@
 
     <v-card class="data-files-card" variant="outlined">
       <aside class="data-files-tree" :aria-label="tm('tree')">
-        <div class="tree-title">
-          <v-icon icon="mdi-folder-open-outline" size="18" /> data/
+        <div class="data-files-tree__header">
+          <v-icon icon="mdi-folder-open-outline" size="18" />
+          <span>data/</span>
         </div>
-        <v-progress-linear v-if="treeLoading" indeterminate height="2" />
-        <v-alert v-if="treeError" type="error" density="compact" class="ma-2">{{
-          treeError
-        }}</v-alert>
-        <div
-          v-if="!treeLoading && !rootEntries.length"
-          class="pa-4 text-medium-emphasis"
+        <v-progress-linear
+          v-if="treeLoading"
+          indeterminate
+          height="2"
+          color="primary"
+        />
+        <v-alert
+          v-if="treeError"
+          type="error"
+          variant="tonal"
+          density="compact"
+          class="ma-2"
+          >{{ treeError }}</v-alert
         >
-          {{ tm('empty') }}
+        <div v-if="!treeLoading && !rootEntries.length" class="empty-state">
+          <v-icon icon="mdi-folder-open-outline" size="28" />
+          <span class="text-body-2">{{ tm('empty') }}</span>
         </div>
-        <template v-for="entry in visibleEntries" :key="entry.path">
-          <button
-            class="tree-entry"
-            :class="{ active: selectedPath === entry.path }"
-            type="button"
+        <v-list v-else density="compact" nav bg-color="transparent">
+          <v-list-item
+            v-for="entry in visibleEntries"
+            :key="entry.path"
+            link
+            color="primary"
+            rounded="md"
+            :active="selectedPath === entry.path"
+            role="button"
+            tabindex="0"
             :aria-label="entry.path"
-            :data-depth="Math.min(entryDepth(entry), 12)"
+            :style="{
+              paddingLeft: `${12 + Math.min(entryDepth(entry), 12) * 16}px`,
+            }"
             @click="activateEntry(entry)"
           >
-            <v-icon :icon="iconFor(entry)" size="18" class="mr-1" />
-            <span class="text-truncate">{{ entry.name }}</span>
-            <v-icon
-              v-if="entry.protected"
-              icon="mdi-shield-outline"
-              size="14"
-              class="ml-auto"
-            />
-            <v-icon
-              v-else-if="!entry.writable && entry.type === 'file'"
-              icon="mdi-lock-outline"
-              size="14"
-              class="ml-auto"
-            />
-          </button>
-        </template>
+            <template #prepend>
+              <v-icon :icon="iconFor(entry)" size="18" />
+            </template>
+            <v-list-item-title class="text-truncate">{{
+              entry.name
+            }}</v-list-item-title>
+            <template
+              v-if="
+                entry.protected || (!entry.writable && entry.type === 'file')
+              "
+              #append
+            >
+              <v-icon
+                :icon="
+                  entry.protected ? 'mdi-shield-outline' : 'mdi-lock-outline'
+                "
+                size="14"
+              />
+            </template>
+          </v-list-item>
+        </v-list>
         <div v-if="searchResults.length" class="search-results">
-          <div class="text-caption text-medium-emphasis px-3 pt-3">
+          <v-divider />
+          <div class="search-results__title text-caption text-medium-emphasis">
             {{ tm('search') }}
           </div>
-          <button
-            v-for="entry in searchResults"
-            :key="entry.path"
-            type="button"
-            class="tree-entry"
-            @click="openEntry(entry)"
-          >
-            <v-icon :icon="iconFor(entry)" size="18" class="mr-1" />{{
-              entry.path
-            }}
-          </button>
+          <v-list density="compact" nav bg-color="transparent">
+            <v-list-item
+              v-for="entry in searchResults"
+              :key="entry.path"
+              link
+              rounded="md"
+              role="button"
+              tabindex="0"
+              :aria-label="entry.path"
+              @click="openEntry(entry)"
+            >
+              <template #prepend>
+                <v-icon :icon="iconFor(entry)" size="18" />
+              </template>
+              <v-list-item-title class="text-truncate">{{
+                entry.path
+              }}</v-list-item-title>
+            </v-list-item>
+          </v-list>
         </div>
       </aside>
 
-      <main class="data-files-editor">
-        <div v-if="!selectedEntry" class="empty-editor text-medium-emphasis">
-          {{ tm('empty') }}
+      <section class="data-files-editor">
+        <div v-if="!selectedEntry" class="empty-state editor-state">
+          <v-icon icon="mdi-file-document-outline" size="32" />
+          <span class="text-body-2">{{ tm('empty') }}</span>
         </div>
         <template v-else>
           <div class="editor-toolbar">
             <span
-              class="text-body-2 text-truncate"
+              class="editor-toolbar__path text-body-2 text-truncate"
               :title="selectedEntry.path"
               >{{ selectedEntry.path }}</span
             >
@@ -163,6 +193,7 @@
               v-if="dirty && selectedEntry.writable"
               size="small"
               color="primary"
+              variant="tonal"
               :loading="saving"
               @click="save"
               >{{ tm('save') }}</v-btn
@@ -171,8 +202,9 @@
           <v-alert
             v-if="editorError"
             type="error"
+            variant="tonal"
             density="compact"
-            class="ma-2"
+            class="editor-alert ma-2"
             >{{ editorError }}</v-alert
           >
           <div
@@ -189,12 +221,13 @@
           </div>
           <div
             v-else-if="isTextEntry(selectedEntry) && content !== null"
-            class="editor-loading text-medium-emphasis"
+            class="empty-state editor-state"
           >
-            {{ tm('loading') }}
+            <v-progress-circular indeterminate color="primary" size="24" />
+            <span class="text-body-2">{{ tm('loading') }}</span>
           </div>
-          <div v-else class="binary-state pa-6">
-            <v-icon :icon="iconFor(selectedEntry)" size="48" class="mb-3" />
+          <div v-else class="empty-state editor-state">
+            <v-icon :icon="iconFor(selectedEntry)" size="48" />
             <img
               v-if="previewKind === 'image' && previewUrl"
               :src="previewUrl"
@@ -207,19 +240,17 @@
               controls
               class="binary-preview-audio"
             />
-            <div class="text-title-small">
+            <div class="text-title-small text-high-emphasis">
               {{
                 selectedEntry.category === 'database'
                   ? tm('database')
                   : tm('binary')
               }}
             </div>
-            <div class="text-body-2 text-medium-emphasis">
-              {{ selectedEntry.size }} bytes
-            </div>
+            <div class="text-body-2">{{ selectedEntry.size }} bytes</div>
           </div>
         </template>
-      </main>
+      </section>
     </v-card>
 
     <v-dialog
@@ -227,25 +258,27 @@
       max-width="460"
       :aria-label="createType === 'file' ? tm('newFile') : tm('newDirectory')"
     >
-      <v-card>
-        <v-card-title>{{
+      <v-card class="app-dialog">
+        <v-card-title class="app-dialog__title">{{
           createType === 'file' ? tm('newFile') : tm('newDirectory')
         }}</v-card-title>
-        <v-card-text
-          ><v-text-field
+        <v-card-text>
+          <v-text-field
             v-model="createPath"
             :label="tm('path')"
             autofocus
             @keyup.enter="createEntry"
-        /></v-card-text>
-        <v-card-actions
-          ><v-spacer /><v-btn variant="text" @click="createDialog = false">{{
+          />
+        </v-card-text>
+        <v-card-actions class="px-4 pb-4">
+          <v-spacer />
+          <v-btn variant="text" @click="createDialog = false">{{
             tm('reload')
-          }}</v-btn
-          ><v-btn color="primary" @click="createEntry">{{
+          }}</v-btn>
+          <v-btn color="primary" variant="tonal" @click="createEntry">{{
             tm('save')
-          }}</v-btn></v-card-actions
-        >
+          }}</v-btn>
+        </v-card-actions>
       </v-card>
     </v-dialog>
     <v-dialog
@@ -253,25 +286,28 @@
       max-width="420"
       :aria-label="tm('conflict')"
     >
-      <v-card
-        ><v-card-title>{{ tm('conflict') }}</v-card-title
-        ><v-card-text>{{
+      <v-card class="app-dialog">
+        <v-card-title class="app-dialog__title">{{
+          tm('conflict')
+        }}</v-card-title>
+        <v-card-text>{{
           tm(conflictOpen ? 'conflict' : 'unsaved')
-        }}</v-card-text
-        ><v-card-actions
-          ><v-spacer /><v-btn variant="text" @click="keepLocal">{{
-            tm('keepLocal')
-          }}</v-btn
-          ><v-btn color="primary" @click="confirmLeave">{{
+        }}</v-card-text>
+        <v-card-actions class="px-4 pb-4">
+          <v-spacer />
+          <v-btn variant="text" @click="keepLocal">{{ tm('keepLocal') }}</v-btn>
+          <v-btn color="primary" variant="tonal" @click="confirmLeave">{{
             tm('reload')
-          }}</v-btn></v-card-actions
-        ></v-card
-      >
+          }}</v-btn>
+        </v-card-actions>
+      </v-card>
     </v-dialog>
     <v-dialog v-model="deleteDialog" max-width="420" :aria-label="tm('delete')">
-      <v-card
-        ><v-card-title>{{ tm('delete') }}</v-card-title
-        ><v-card-text>
+      <v-card class="app-dialog">
+        <v-card-title class="app-dialog__title">{{
+          tm('delete')
+        }}</v-card-title>
+        <v-card-text>
           <div>{{ selectedEntry?.path }}</div>
           <v-checkbox
             v-if="selectedEntry?.type === 'directory'"
@@ -279,39 +315,43 @@
             :label="tm('recursiveDelete')"
             density="compact"
             hide-details
-          /> </v-card-text
-        ><v-card-actions
-          ><v-spacer /><v-btn variant="text" @click="deleteDialog = false">{{
+          />
+        </v-card-text>
+        <v-card-actions class="px-4 pb-4">
+          <v-spacer />
+          <v-btn variant="text" @click="deleteDialog = false">{{
             tm('keepLocal')
-          }}</v-btn
-          ><v-btn color="error" @click="deleteEntry">{{
+          }}</v-btn>
+          <v-btn color="error" variant="tonal" @click="deleteEntry">{{
             tm('delete')
-          }}</v-btn></v-card-actions
-        ></v-card
-      >
+          }}</v-btn>
+        </v-card-actions>
+      </v-card>
     </v-dialog>
     <v-dialog v-model="renameDialog" max-width="460" :aria-label="tm('rename')">
-      <v-card
-        ><v-card-title>{{ tm('rename') }}</v-card-title
-        ><v-card-text
-          ><v-text-field
+      <v-card class="app-dialog">
+        <v-card-title class="app-dialog__title">{{
+          tm('rename')
+        }}</v-card-title>
+        <v-card-text>
+          <v-text-field
             v-model="renamePath"
             :label="tm('path')"
             autofocus
-            @keyup.enter="renameEntry" /></v-card-text
-        ><v-card-actions
-          ><v-spacer /><v-btn variant="text" @click="renameDialog = false">{{
+            @keyup.enter="renameEntry"
+          />
+        </v-card-text>
+        <v-card-actions class="px-4 pb-4">
+          <v-spacer />
+          <v-btn variant="text" @click="renameDialog = false">{{
             tm('keepLocal')
-          }}</v-btn
-          ><v-btn color="primary" @click="renameEntry">{{
+          }}</v-btn>
+          <v-btn color="primary" variant="tonal" @click="renameEntry">{{
             tm('save')
-          }}</v-btn></v-card-actions
-        ></v-card
-      >
+          }}</v-btn>
+        </v-card-actions>
+      </v-card>
     </v-dialog>
-    <v-snackbar v-model="toastOpen" :color="toastColor">{{
-      toastMessage
-    }}</v-snackbar>
     <DashboardStepUpDialog
       v-model="stepUpDialogOpen"
       :loading="stepUpLoading"
@@ -344,12 +384,14 @@ import { useCustomizerStore } from '@/stores/customizer';
 import DashboardStepUpDialog from '@/components/shared/DashboardStepUpDialog.vue';
 import { useDashboardStepUp } from '@/composables/useDashboardStepUp';
 import { stepUpHeaders } from '@/utils/stepUp';
+import { useToast } from '@/utils/toast';
 
 const { t } = useI18n();
 const { tm } = useModuleI18n('features/data-files');
 const route = useRoute();
 const router = useRouter();
 const customizer = useCustomizerStore();
+const toast = useToast();
 const rootEntries = ref<DataFileEntry[]>([]);
 const entriesByDir = ref<Record<string, DataFileEntry[]>>({});
 const expandedPaths = ref(new Set<string>());
@@ -378,9 +420,6 @@ const renameDialog = ref(false);
 const renamePath = ref('');
 const pendingEntry = ref<DataFileEntry | null>(null);
 const pendingRoute = ref<RouteLocationRaw | null>(null);
-const toastOpen = ref(false);
-const toastMessage = ref('');
-const toastColor = ref<'success' | 'error'>('success');
 const previewUrl = ref('');
 const previewKind = ref<'image' | 'audio' | null>(null);
 const {
@@ -607,9 +646,7 @@ function keepLocal() {
 function applySaveSuccess(nextEtag: string) {
   etag.value = nextEtag;
   dirty.value = false;
-  toastMessage.value = tm('saved');
-  toastColor.value = 'success';
-  toastOpen.value = true;
+  toast.success(tm('saved'));
 }
 function markSaveConflict() {
   pendingEntry.value = selectedEntry.value;
@@ -887,15 +924,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.data-files-page {
-  max-width: 1600px;
-  margin: 0 auto;
-  padding: 24px;
-  width: 100%;
-}
-.data-files-header {
-  margin-bottom: 18px;
-}
 .data-files-card {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
@@ -906,72 +934,23 @@ onBeforeUnmount(() => {
 }
 .data-files-tree {
   min-height: 0;
-  border-right: 1px solid rgba(var(--v-theme-on-surface), 0.12);
+  border-right: 1px solid rgb(var(--v-theme-outline-variant));
   overflow-y: auto;
 }
-.tree-title {
-  padding: 12px 14px;
-  font-weight: 600;
+.data-files-tree__header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
+  padding: 12px 14px;
+  font-weight: 600;
+  background: rgb(var(--v-theme-surface));
+  border-bottom: 1px solid rgb(var(--v-theme-outline-variant));
 }
-.tree-entry {
-  width: 100%;
-  min-height: 36px;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 5px 12px;
-  text-align: left;
-  color: inherit;
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-.tree-entry[data-depth='1'] {
-  padding-left: 28px;
-}
-.tree-entry[data-depth='2'] {
-  padding-left: 44px;
-}
-.tree-entry[data-depth='3'] {
-  padding-left: 60px;
-}
-.tree-entry[data-depth='4'] {
-  padding-left: 76px;
-}
-.tree-entry[data-depth='5'] {
-  padding-left: 92px;
-}
-.tree-entry[data-depth='6'] {
-  padding-left: 108px;
-}
-.tree-entry[data-depth='7'] {
-  padding-left: 124px;
-}
-.tree-entry[data-depth='8'] {
-  padding-left: 140px;
-}
-.tree-entry[data-depth='9'] {
-  padding-left: 156px;
-}
-.tree-entry[data-depth='10'] {
-  padding-left: 172px;
-}
-.tree-entry[data-depth='11'] {
-  padding-left: 188px;
-}
-.tree-entry[data-depth='12'] {
-  padding-left: 204px;
-}
-.tree-entry:hover,
-.tree-entry:focus-visible {
-  background: rgba(var(--v-theme-on-surface), 0.06);
-  outline: none;
-}
-.tree-entry.active {
-  background: rgba(var(--v-theme-primary), 0.12);
+.search-results__title {
+  padding: 12px 16px 4px;
 }
 .data-files-editor {
   min-width: 0;
@@ -981,30 +960,27 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .editor-toolbar {
+  flex: 0 0 auto;
   min-height: 48px;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
-  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.12);
+  border-bottom: 1px solid rgb(var(--v-theme-outline-variant));
+}
+.editor-toolbar__path {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.editor-alert {
+  flex: 0 0 auto;
 }
 .editor-container {
   flex: 1;
   min-height: 0;
 }
-.editor-loading {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  place-items: center;
-}
-.editor-container :deep(.monaco-editor) {
-  border-radius: 10px;
-}
-.empty-editor,
-.binary-state {
+.editor-state {
   margin: auto;
-  text-align: center;
 }
 .binary-preview-image {
   display: block;
@@ -1019,9 +995,6 @@ onBeforeUnmount(() => {
   margin: 0 auto 16px;
 }
 @media (max-width: 768px) {
-  .data-files-page {
-    padding: 16px;
-  }
   .data-files-header {
     flex-wrap: wrap;
   }
@@ -1034,7 +1007,7 @@ onBeforeUnmount(() => {
   .data-files-tree {
     max-height: none;
     border-right: 0;
-    border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.12);
+    border-bottom: 1px solid rgb(var(--v-theme-outline-variant));
   }
 }
 </style>

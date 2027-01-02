@@ -1,235 +1,222 @@
 <template>
-  <div class="dashboard-page cron-page" :class="{ 'is-dark': isDark }">
-    <v-container fluid class="dashboard-shell cron-shell pa-4 pa-md-6">
-      <div class="cron-detail-width">
-        <div class="cron-header mb-4 pb-4">
-          <div class="cron-header-copy">
-            <h1 class="dashboard-title">
-              {{ tm('page.title') }}
-              <ConfigDocsLink docs="use/proactive-agent.html" />
-            </h1>
-            <div class="dashboard-subtitle">
-              {{ tm('page.subtitle') }}
-              <v-btn
-                variant="text"
-                color="primary"
-                density="compact"
-                class="supported-platform-link"
-                @click="platformDialog = true"
-              >
-                {{ tm('page.proactive.link') }}
-              </v-btn>
-            </div>
-          </div>
-
-          <div class="cron-header-actions">
+  <div class="cron-page page">
+    <div class="cron-detail-width">
+      <header class="page-header">
+        <div class="page-header__copy">
+          <h1 class="page-header__title">
+            {{ tm('page.title') }}
+            <ConfigDocsLink docs="use/proactive-agent.html" />
+          </h1>
+          <div class="page-header__subtitle">
+            {{ tm('page.subtitle') }}
             <v-btn
               variant="text"
               color="primary"
-              :loading="loading"
-              prepend-icon="mdi-refresh"
-              @click="loadJobs"
+              density="compact"
+              class="supported-platform-link"
+              @click="platformDialog = true"
             >
-              {{ tm('actions.refresh') }}
-            </v-btn>
-            <v-btn
-              variant="tonal"
-              color="primary"
-              prepend-icon="mdi-plus"
-              @click="openCreate"
-            >
-              {{ tm('actions.create') }}
+              {{ tm('page.proactive.link') }}
             </v-btn>
           </div>
         </div>
 
-        <section class="task-surface">
-          <v-progress-linear
-            v-if="loading && !jobs.length"
-            indeterminate
+        <div class="page-header__actions">
+          <v-btn
+            variant="text"
             color="primary"
-          />
+            :loading="loading"
+            prepend-icon="mdi-refresh"
+            @click="loadJobs"
+          >
+            {{ tm('actions.refresh') }}
+          </v-btn>
+          <v-btn
+            variant="tonal"
+            color="primary"
+            prepend-icon="mdi-plus"
+            @click="openCreate"
+          >
+            {{ tm('actions.create') }}
+          </v-btn>
+        </div>
+      </header>
 
-          <div v-else-if="!jobs.length" class="text-center pa-8">
-            <v-icon size="64" color="on-surface-variant">
-              mdi-calendar-blank-outline
-            </v-icon>
-            <p class="text-medium-emphasis mt-4">{{ tm('table.empty') }}</p>
+      <section class="cron-jobs">
+        <v-progress-linear
+          v-if="loading && !jobs.length"
+          indeterminate
+          color="primary"
+        />
+
+        <div v-else-if="!jobs.length" class="empty-state">
+          <v-icon size="64" color="on-surface-variant">
+            mdi-calendar-blank-outline
+          </v-icon>
+          <span class="text-body-2">{{ tm('table.empty') }}</span>
+        </div>
+
+        <template v-else>
+          <div class="inline-control-row task-filter-bar">
+            <v-text-field
+              v-model="taskSearch"
+              :label="tm('filters.search')"
+              prepend-inner-icon="mdi-magnify"
+              variant="outlined"
+              density="compact"
+              class="control-search"
+              clearable
+              hide-details
+            />
+            <v-autocomplete
+              v-model="selectedUmoFilter"
+              :items="jobUmoFilterOptions"
+              item-title="label"
+              item-value="value"
+              :label="tm('filters.umo')"
+              prepend-inner-icon="mdi-send-outline"
+              variant="outlined"
+              density="compact"
+              class="cron-umo-filter"
+              clearable
+              hide-details
+              :no-data-text="tm('filters.noUmos')"
+            />
           </div>
 
-          <template v-else>
-            <div class="task-filter-bar">
-              <v-text-field
-                v-model="taskSearch"
-                :label="tm('filters.search')"
-                prepend-inner-icon="mdi-magnify"
-                variant="solo-filled"
-                density="compact"
-                class="cron-search"
-                clearable
-                hide-details
-              />
-              <v-autocomplete
-                v-model="selectedUmoFilter"
-                :items="jobUmoFilterOptions"
-                item-title="label"
-                item-value="value"
-                :label="tm('filters.umo')"
-                prepend-inner-icon="mdi-send-outline"
-                variant="solo-filled"
-                density="compact"
-                class="cron-umo-filter"
-                clearable
-                hide-details
-                :no-data-text="tm('filters.noUmos')"
-              />
-            </div>
+          <div v-if="!sortedJobs.length" class="empty-state">
+            <v-icon size="64" color="on-surface-variant">
+              mdi-file-search-outline
+            </v-icon>
+            <span class="text-body-2">{{ tm('filters.noMatches') }}</span>
+          </div>
 
-            <div v-if="!sortedJobs.length" class="text-center pa-8">
-              <v-icon size="64" color="on-surface-variant">
-                mdi-file-search-outline
-              </v-icon>
-              <p class="text-medium-emphasis mt-4">
-                {{ tm('filters.noMatches') }}
-              </p>
-            </div>
+          <div v-else class="task-list pb-3">
+            <OutlinedActionListItem
+              v-for="item in sortedJobs"
+              :key="item.job_id"
+              :title="item.name || tm('table.notAvailable')"
+              clickable
+              @click="openEdit(item)"
+            >
+              <template #title-extra>
+                <v-chip
+                  size="x-small"
+                  :color="item.run_once ? 'warning' : 'primary'"
+                  variant="tonal"
+                >
+                  {{ scheduleProductLabel(item) }}
+                </v-chip>
+              </template>
 
-            <div v-else class="task-list pb-3">
-              <OutlinedActionListItem
-                v-for="item in sortedJobs"
-                :key="item.job_id"
-                :title="item.name || tm('table.notAvailable')"
-                clickable
-                @click="openEdit(item)"
-              >
-                <template #title-extra>
-                  <v-chip
-                    size="x-small"
-                    :color="item.run_once ? 'warning' : 'primary'"
-                    variant="tonal"
+              <div class="task-description text-body-2 text-medium-emphasis">
+                {{ taskPreview(item) }}
+              </div>
+
+              <div class="task-meta text-caption text-medium-emphasis">
+                <span class="task-meta-item">
+                  <v-icon size="small" class="me-1">mdi-send-outline</v-icon>
+                  {{ deliveryTargetText(item) }}
+                </span>
+                <v-tooltip :text="lastRunTooltipText(item)" location="top">
+                  <template #activator="{ props }">
+                    <span v-bind="props" class="task-meta-item">
+                      <v-icon size="small" class="me-1">
+                        mdi-clock-time-four-outline
+                      </v-icon>
+                      {{ nextRunText(item) }}
+                    </span>
+                  </template>
+                </v-tooltip>
+              </div>
+
+              <template #actions>
+                <StyledMenu location="bottom end" offset="8">
+                  <template #activator="{ props: menuProps }">
+                    <v-btn
+                      v-bind="menuProps"
+                      icon="mdi-dots-horizontal"
+                      variant="text"
+                      size="small"
+                      class="list-action-icon-btn"
+                      :title="tm('actions.more')"
+                      @click.stop
+                    />
+                  </template>
+                  <v-list-item
+                    class="styled-menu-item"
+                    prepend-icon="mdi-pencil-outline"
+                    @click.stop="openEdit(item)"
                   >
-                    {{ scheduleProductLabel(item) }}
-                  </v-chip>
-                </template>
+                    <v-list-item-title>
+                      {{ tm('actions.edit') }}
+                    </v-list-item-title>
+                  </v-list-item>
+                  <v-list-item
+                    class="styled-menu-item"
+                    prepend-icon="mdi-play-circle-outline"
+                    :disabled="runningJobIds.has(item.job_id)"
+                    @click.stop="runJobNow(item)"
+                  >
+                    <v-list-item-title>
+                      {{ tm('actions.runNow') }}
+                    </v-list-item-title>
+                  </v-list-item>
+                  <v-list-item
+                    class="styled-menu-item"
+                    prepend-icon="mdi-delete-outline"
+                    @click.stop="deleteJob(item)"
+                  >
+                    <v-list-item-title class="text-error">
+                      {{ tm('actions.delete') }}
+                    </v-list-item-title>
+                  </v-list-item>
+                </StyledMenu>
+              </template>
 
-                <div class="task-description text-body-2 text-medium-emphasis">
-                  {{ taskPreview(item) }}
-                </div>
+              <template #control>
+                <v-switch
+                  v-model="item.enabled"
+                  inset
+                  density="compact"
+                  hide-details
+                  color="primary"
+                  :aria-label="tm('form.enabled')"
+                  @click.stop
+                  @change="toggleJob(item)"
+                />
+              </template>
+            </OutlinedActionListItem>
+          </div>
+        </template>
+      </section>
 
-                <div class="task-meta text-caption text-medium-emphasis">
-                  <span class="task-meta-item">
-                    <v-icon size="small" class="me-1">mdi-send-outline</v-icon>
-                    {{ deliveryTargetText(item) }}
-                  </span>
-                  <v-tooltip :text="lastRunTooltipText(item)" location="top">
-                    <template #activator="{ props }">
-                      <span v-bind="props" class="task-meta-item">
-                        <v-icon size="small" class="me-1">
-                          mdi-clock-time-four-outline
-                        </v-icon>
-                        {{ nextRunText(item) }}
-                      </span>
-                    </template>
-                  </v-tooltip>
-                </div>
+      <CronPlatformDialog
+        v-model="platformDialog"
+        :platforms="proactivePlatforms"
+      />
 
-                <template #actions>
-                  <StyledMenu location="bottom end" offset="8">
-                    <template #activator="{ props: menuProps }">
-                      <v-btn
-                        v-bind="menuProps"
-                        icon="mdi-dots-horizontal"
-                        variant="text"
-                        size="small"
-                        class="list-action-icon-btn"
-                        :title="tm('actions.more')"
-                        @click.stop
-                      />
-                    </template>
-                    <v-list-item
-                      class="styled-menu-item"
-                      prepend-icon="mdi-pencil-outline"
-                      @click.stop="openEdit(item)"
-                    >
-                      <v-list-item-title>
-                        {{ tm('actions.edit') }}
-                      </v-list-item-title>
-                    </v-list-item>
-                    <v-list-item
-                      class="styled-menu-item"
-                      prepend-icon="mdi-play-circle-outline"
-                      :disabled="runningJobIds.has(item.job_id)"
-                      @click.stop="runJobNow(item)"
-                    >
-                      <v-list-item-title>
-                        {{ tm('actions.runNow') }}
-                      </v-list-item-title>
-                    </v-list-item>
-                    <v-list-item
-                      class="styled-menu-item"
-                      prepend-icon="mdi-delete-outline"
-                      @click.stop="deleteJob(item)"
-                    >
-                      <v-list-item-title class="text-error">
-                        {{ tm('actions.delete') }}
-                      </v-list-item-title>
-                    </v-list-item>
-                  </StyledMenu>
-                </template>
-
-                <template #control>
-                  <v-switch
-                    v-model="item.enabled"
-                    inset
-                    density="compact"
-                    hide-details
-                    color="primary"
-                    :aria-label="tm('form.enabled')"
-                    @click.stop
-                    @change="toggleJob(item)"
-                  />
-                </template>
-              </OutlinedActionListItem>
-            </div>
-          </template>
-        </section>
-
-        <CronPlatformDialog
-          v-model="platformDialog"
-          :platforms="proactivePlatforms"
-        />
-
-        <v-snackbar
-          v-model="snackbar.show"
-          :color="snackbar.color"
-          timeout="2600"
-        >
-          {{ snackbar.message }}
-        </v-snackbar>
-
-        <CronEditorDialog
-          v-model="createDialog"
-          :job="newJob"
-          :title="dialogTitle"
-          :submit-text="dialogSubmitText"
-          :schedule-mode-options="scheduleModeOptions"
-          :interval-unit-options="intervalUnitOptions"
-          :weekday-options="weekdayOptions"
-          :available-umos="availableUmos"
-          :loading-umos="loadingUmos"
-          :creating="creating"
-          :umo-info-map="availableUmoInfoMap"
-          @save="submitJob"
-          @load-umos="loadUmos()"
-        />
-      </div>
-    </v-container>
+      <CronEditorDialog
+        v-model="createDialog"
+        :job="newJob"
+        :title="dialogTitle"
+        :submit-text="dialogSubmitText"
+        :schedule-mode-options="scheduleModeOptions"
+        :interval-unit-options="intervalUnitOptions"
+        :weekday-options="weekdayOptions"
+        :available-umos="availableUmos"
+        :loading-umos="loadingUmos"
+        :creating="creating"
+        :umo-info-map="availableUmoInfoMap"
+        @save="submitJob"
+        @load-umos="loadUmos()"
+      />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { useTheme } from 'vuetify';
 import { botApi, cronApi, sessionApi } from '@/api/v1';
 import { useModuleI18n } from '@/i18n/composables';
 import CronEditorDialog from '@/components/cron/CronEditorDialog.vue';
@@ -238,11 +225,9 @@ import ConfigDocsLink from '@/components/shared/ConfigDocsLink.vue';
 import OutlinedActionListItem from '@/components/shared/OutlinedActionListItem.vue';
 import StyledMenu from '@/components/shared/StyledMenu.vue';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { useToast } from '@/utils/toast';
 
 const { tm } = useModuleI18n('features/cron');
-const theme = useTheme();
-
-const isDark = computed(() => theme.global.current.value.dark);
 const loading = ref(false);
 const taskSearch = ref('');
 const selectedUmoFilter = ref<string | null>(null);
@@ -348,8 +333,6 @@ const newJob = ref<CronJobFormState>({
   enabled: true,
 });
 
-const snackbar = ref({ show: false, message: '', color: 'success' });
-
 const jobUmoFilterOptions = computed(() => [
   ...(jobs.value.some((job) => !getJobSession(job))
     ? [
@@ -435,11 +418,13 @@ const weekdayOptions = computed(() => [
   { label: tm('form.weekdays.saturday'), value: 6 },
 ]);
 
+const { toast: showToast } = useToast();
+
 function toast(
   message: string,
   color: 'success' | 'error' | 'warning' = 'success',
 ) {
-  snackbar.value = { show: true, message, color };
+  showToast(message, color, { timeout: 2600 });
 }
 
 function parseTimeValue(value: unknown): number {
@@ -1122,64 +1107,23 @@ onMounted(() => {
 </script>
 
 <style scoped>
-@import '@/styles/dashboard-shell.css';
-
-.cron-page {
-  padding-bottom: 40px;
-  background: transparent;
-}
-
-.cron-shell {
-  max-width: none;
-}
-
 .cron-detail-width {
   width: 100%;
   max-width: 1040px;
   margin: 0 auto;
 }
 
-.cron-header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 24px;
-}
-
-.cron-header-copy {
-  min-width: 0;
-}
-
-.cron-header-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.task-surface {
+.cron-jobs {
   min-width: 0;
 }
 
 .task-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: center;
   margin-bottom: 14px;
-}
-
-.cron-search,
-.cron-umo-filter {
-  flex: 0 1 auto;
-}
-
-.cron-search {
-  width: 260px;
 }
 
 .cron-umo-filter {
   width: 300px;
+  max-width: 100%;
 }
 
 .supported-platform-link {
@@ -1228,15 +1172,6 @@ onMounted(() => {
 }
 
 @media (max-width: 900px) {
-  .cron-header {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .cron-header-actions {
-    justify-content: flex-start;
-  }
-
   .task-filter-bar {
     align-items: stretch;
   }

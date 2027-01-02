@@ -10,7 +10,15 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from astrbot import logger
-from astrbot.core.message.components import File, Image, Json, Plain, Record
+from astrbot.core.message.components import (
+    ActionRow,
+    File,
+    Image,
+    InteractiveView,
+    Json,
+    Plain,
+    Record,
+)
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.media_utils import (
     MEDIA_MIME_EXTENSIONS,
@@ -18,7 +26,41 @@ from astrbot.core.utils.media_utils import (
     detect_image_mime_type_async,
 )
 
+from .message_parts import serialize_action_row_for_webchat, serialize_view_for_webchat
 from .queue_manager import WebChatQueueManager
+
+
+def _merge_llm_sources(data: object) -> list[dict]:
+    """Deduplicate LLM citation metadata by URL, filling missing fields."""
+    raw_sources = data if isinstance(data, dict) else {}
+    used: list[dict] = []
+    used_by_url: dict[str, dict] = {}
+    for item in [
+        *(raw_sources.get("citations", []) or []),
+        *(raw_sources.get("sources", []) or []),
+    ]:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        candidate = {
+            "url": url,
+            "title": item.get("title"),
+            "snippet": item.get("snippet"),
+            "start_index": item.get("start_index"),
+            "end_index": item.get("end_index"),
+            "source_type": item.get("source_type"),
+        }
+        existing = used_by_url.get(url)
+        if existing is None:
+            used_by_url[url] = candidate
+            used.append(candidate)
+            continue
+        for key, value in candidate.items():
+            if existing.get(key) is None and value is not None:
+                existing[key] = value
+    return used
 
 
 async def emit_webchat_response(
@@ -102,40 +144,26 @@ async def emit_webchat_response(
                 if not accepted:
                     return None
                 continue
+            if message.type == "ui_action_result":
+                accepted = await queue_manager.put_back_queue(
+                    request_id,
+                    {
+                        "type": "ui_action_result",
+                        "data": comp.data,
+                        "streaming": streaming,
+                        "chain_type": message.type,
+                        "message_id": message_id,
+                    },
+                )
+                if not accepted:
+                    return None
+                continue
             if message.type == "llm_sources":
-                raw_sources = comp.data if isinstance(comp.data, dict) else {}
-                used: list[dict] = []
-                used_by_url: dict[str, dict] = {}
-                for item in [
-                    *(raw_sources.get("citations", []) or []),
-                    *(raw_sources.get("sources", []) or []),
-                ]:
-                    if not isinstance(item, dict):
-                        continue
-                    url = item.get("url")
-                    if not isinstance(url, str) or not url:
-                        continue
-                    candidate = {
-                        "url": url,
-                        "title": item.get("title"),
-                        "snippet": item.get("snippet"),
-                        "start_index": item.get("start_index"),
-                        "end_index": item.get("end_index"),
-                        "source_type": item.get("source_type"),
-                    }
-                    existing = used_by_url.get(url)
-                    if existing is None:
-                        used_by_url[url] = candidate
-                        used.append(candidate)
-                        continue
-                    for key, value in candidate.items():
-                        if existing.get(key) is None and value is not None:
-                            existing[key] = value
                 accepted = await queue_manager.put_back_queue(
                     request_id,
                     {
                         "type": "refs",
-                        "data": {"used": used},
+                        "data": {"used": _merge_llm_sources(comp.data)},
                         "streaming": streaming,
                         "chain_type": message.type,
                         "message_id": message_id,
@@ -149,6 +177,33 @@ async def emit_webchat_response(
                 {
                     "type": "plain",
                     "data": json.dumps(comp.data, ensure_ascii=False),
+                    "streaming": streaming,
+                    "chain_type": message.type,
+                    "message_id": message_id,
+                },
+            )
+            if not accepted:
+                return None
+        elif isinstance(comp, ActionRow):
+            accepted = await queue_manager.put_back_queue(
+                request_id,
+                {
+                    "type": "actionrow",
+                    "data": serialize_action_row_for_webchat(comp),
+                    "streaming": streaming,
+                    "chain_type": message.type,
+                    "message_id": message_id,
+                },
+            )
+            if not accepted:
+                return None
+        elif isinstance(comp, InteractiveView):
+            part = serialize_view_for_webchat(comp)
+            accepted = await queue_manager.put_back_queue(
+                request_id,
+                {
+                    "type": part.pop("type"),
+                    "data": part,
                     "streaming": streaming,
                     "chain_type": message.type,
                     "message_id": message_id,

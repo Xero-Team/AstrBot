@@ -1,7 +1,7 @@
 import { ref, computed, onMounted, nextTick, watch } from 'vue';
 import { providerApi } from '@/api/v1';
+import type { ToastColor } from '@/stores/toast';
 import {
-  getProviderDisplayName,
   getProviderIcon,
   isMonochromeProviderIcon,
 } from '@/utils/providerUtils';
@@ -97,7 +97,7 @@ interface ConfigSchemaShape extends GenericObject {
 export interface UseProviderSourcesOptions {
   defaultTab?: string;
   tm: (key: string, params?: Record<string, unknown>) => string;
-  showMessage: (message: string, color?: string) => void;
+  showMessage: (message: string, color?: ToastColor) => void;
   requestStepUp?: (target: DashboardStepUpTarget) => Promise<string | null>;
 }
 
@@ -187,6 +187,11 @@ export function useProviderSources(options: UseProviderSourcesOptions) {
       icon: 'mdi-volume-high',
     },
     {
+      value: 'classifier',
+      label: tm('providers.tabs.classifier'),
+      icon: 'mdi-scale-balance',
+    },
+    {
       value: 'embedding',
       label: tm('providers.tabs.embedding'),
       icon: 'mdi-code-json',
@@ -195,11 +200,6 @@ export function useProviderSources(options: UseProviderSourcesOptions) {
       value: 'rerank',
       label: tm('providers.tabs.rerank'),
       icon: 'mdi-compare-vertical',
-    },
-    {
-      value: 'classifier',
-      label: tm('providers.tabs.classifier'),
-      icon: 'mdi-code-json',
     },
   ]);
 
@@ -224,7 +224,7 @@ export function useProviderSources(options: UseProviderSourcesOptions) {
       if (template.provider_type === selectedProviderType.value) {
         types.push({
           value: templateName,
-          label: getProviderDisplayName(template.type, templateName),
+          label: templateName,
           icon: getProviderIcon(template.provider || ''),
           isMonochrome: isMonochromeProviderIcon(template.provider || ''),
         });

@@ -12,7 +12,7 @@ import re
 import secrets
 import stat
 import unicodedata
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PureWindowsPath
@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from astrbot.core.message.interactive_ui_types import ViewSpec
 
 from .dashboard_extension_types import (
     DashboardExtensionManifest,
@@ -99,6 +101,7 @@ _ALLOWED_METADATA_FIELDS = frozenset(
         "requires",
         "dashboard",
         "authorization",
+        "views",
     }
 )
 
@@ -519,16 +522,33 @@ def _hash_open_file(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
-def _build_page_manifest(
+def build_bundle_assets(
     plugin_root: Path,
-    page: _PageDeclaration,
-) -> DashboardPageManifest:
+    *,
+    module: str,
+    styles: Sequence[str],
+    assets_manifest: str,
+) -> Mapping[str, DashboardPageAsset]:
+    """Validate one Protocol v1 frontend bundle and return its verified assets.
+
+    Args:
+        plugin_root: Resolved root directory of the declaring plugin.
+        module: Bundle entry module path, relative to ``plugin_root``.
+        styles: Bundle stylesheet paths, relative to ``plugin_root``.
+        assets_manifest: Content-addressed manifest path.
+
+    Returns:
+        Verified assets keyed by their plugin-relative path.
+
+    Raises:
+        DashboardExtensionError: If the bundle violates the Protocol v1 rules.
+    """
     _validate_relative_file(
         plugin_root,
-        page.module,
+        module,
         expected_suffixes=frozenset({".js", ".mjs"}),
     )
-    for style in page.styles:
+    for style in styles:
         _validate_relative_file(
             plugin_root,
             style,
@@ -536,7 +556,7 @@ def _build_page_manifest(
         )
     declaration, _resolved_manifest = _read_assets_manifest(
         plugin_root,
-        page.assets_manifest,
+        assets_manifest,
     )
     assets: dict[str, DashboardPageAsset] = {}
     collision_keys: dict[str, str] = {}
@@ -561,7 +581,7 @@ def _build_page_manifest(
             )
         total_bytes += actual_size
         if total_bytes > MAX_PAGE_TOTAL_BYTES:
-            raise DashboardExtensionError("Page assets exceed the 32 MiB total limit")
+            raise DashboardExtensionError("Bundle assets exceed the 32 MiB total limit")
         content_type = mimetypes.guess_type(resolved.name)[0]
         if content_type is None:
             raise DashboardExtensionError(
@@ -575,19 +595,67 @@ def _build_page_manifest(
             content_type=content_type,
         )
 
-    required_assets = {page.module, *page.styles}
+    required_assets = {module, *styles}
     missing_assets = sorted(required_assets.difference(assets))
     if missing_assets:
         raise DashboardExtensionError(
             f"module/styles missing from assets_manifest: {missing_assets}"
         )
-    if Path(page.module).suffix.lower() not in {".js", ".mjs"}:
-        raise DashboardExtensionError("Dashboard Page module must be .js or .mjs")
-    if any(Path(style).suffix.lower() != ".css" for style in page.styles):
-        raise DashboardExtensionError("Dashboard Page styles must be .css files")
-    if len(page.styles) != len(set(page.styles)):
-        raise DashboardExtensionError("Dashboard Page styles contain duplicates")
+    if Path(module).suffix.lower() not in {".js", ".mjs"}:
+        raise DashboardExtensionError("Bundle module must be .js or .mjs")
+    if any(Path(style).suffix.lower() != ".css" for style in styles):
+        raise DashboardExtensionError("Bundle styles must be .css files")
+    if len(styles) != len(set(styles)):
+        raise DashboardExtensionError("Bundle styles contain duplicates")
+    return MappingProxyType(assets)
 
+
+def load_view_specs(metadata: Mapping[str, Any], plugin_root: Path) -> list[ViewSpec]:
+    """Validate the ``views`` section of a plugin manifest.
+
+    Args:
+        metadata: Parsed ``metadata.yaml`` mapping.
+        plugin_root: Resolved root directory of the plugin package.
+
+    Returns:
+        Declared view specifications in declaration order.
+
+    Raises:
+        ValueError: If a declaration is malformed, repeated, or its frontend
+            bundle violates Protocol v1 asset rules.
+    """
+    raw = metadata.get("views")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("views must be a list")
+    specs: list[ViewSpec] = []
+    names: set[str] = set()
+    for item in raw:
+        spec = ViewSpec.model_validate(item)
+        if spec.name in names:
+            raise ValueError(f"duplicate view name: {spec.name!r}")
+        names.add(spec.name)
+        build_bundle_assets(
+            plugin_root,
+            module=spec.module,
+            styles=spec.styles,
+            assets_manifest=spec.assets_manifest,
+        )
+        specs.append(spec)
+    return specs
+
+
+def _build_page_manifest(
+    plugin_root: Path,
+    page: _PageDeclaration,
+) -> DashboardPageManifest:
+    assets = build_bundle_assets(
+        plugin_root,
+        module=page.module,
+        styles=page.styles,
+        assets_manifest=page.assets_manifest,
+    )
     return DashboardPageManifest(
         id=page.id,
         title=page.title,
@@ -596,7 +664,7 @@ def _build_page_manifest(
         styles=tuple(page.styles),
         icon=page.icon,
         actions=tuple(page.actions),
-        assets=MappingProxyType(assets),
+        assets=assets,
     )
 
 

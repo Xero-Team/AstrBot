@@ -60,6 +60,7 @@ from astrbot.core.content_moderation import (
 from astrbot.core.conversation_mgr import load_sanitized_history
 from astrbot.core.cron.events import CronMessageEvent
 from astrbot.core.message.components import Image
+from astrbot.core.message.interactive_ui import ViewResult, emit_view
 from astrbot.core.message.message_event_result import (
     MessageChain,
     MessageEventResult,
@@ -1334,6 +1335,39 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             return getattr(tool, "run"), "run"
         raise ValueError("Tool must have a valid handler or override 'run' method.")
 
+    @staticmethod
+    async def _forward_local_tool_view(
+        event: T.Any,
+        tool: FunctionTool,
+        awaitable: T.Any,
+        output: T.Any,
+    ) -> T.Any:
+        """Send a view returned by a local tool and keep its text result.
+
+        Args:
+            event: Event that owns the tool call.
+            tool: Tool declaration carrying the owning plugin module.
+            awaitable: Resolved callable, used when the tool has no module path.
+            output: Raw tool output.
+
+        Returns:
+            The original output, or the fallback text of an emitted view.
+
+        Raises:
+            ValueError: If a tool tries to update an existing UI action.
+        """
+        if not isinstance(output, ViewResult):
+            return output
+        if output.name is None:
+            raise ValueError("Tools must create named views, not update a UI action.")
+        await emit_view(
+            event,
+            tool.handler_module_path
+            or getattr(awaitable, "func", awaitable).__module__,
+            output,
+        )
+        return output.text
+
     @classmethod
     async def _execute_local(
         cls,
@@ -1415,6 +1449,9 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                                 resp = await anext(wrapper)
                             except StopAsyncIteration:
                                 break
+                            resp = await cls._forward_local_tool_view(
+                                event, tool, awaitable, resp
+                            )
                             outputs.append(
                                 await cls._normalize_local_output(resp, run_context)
                             )

@@ -47,6 +47,7 @@ NON_JSON_SUCCESS_MEDIA = {
     ("post", "/api/v1/chat/threads/{thread_id}/messages"): frozenset(
         {"text/event-stream"}
     ),
+    ("post", "/api/v1/chat/views/{view_id}/actions"): frozenset({"text/event-stream"}),
     ("get", "/api/v1/logs/live"): frozenset({"text/event-stream"}),
     ("get", "/api/v1/logs/export"): frozenset({"application/zip"}),
     ("get", "/api/v1/appearance/wallpapers/{wallpaper_id}"): frozenset(

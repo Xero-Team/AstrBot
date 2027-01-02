@@ -13,6 +13,7 @@ from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.message.message_event_result import MessageEventResult
 from astrbot.core.tools.function_tool_manager import PY_TO_JSON_TYPE, SUPPORTED_TYPES
 
+from ..filter.button_action import ButtonActionFilter
 from ..filter.callback import CallbackFilter
 from ..filter.command import CommandFilter
 from ..filter.command_group import CommandGroupFilter
@@ -26,6 +27,7 @@ from ..filter.platform_adapter_type import (
 from ..filter.platform_notice import PlatformNoticeFilter
 from ..filter.regex import RegexFilter
 from ..filter.telegram_callback import TelegramCallbackFilter
+from ..filter.ui_action import UIActionFilter
 from ..star_handler import EventType, HandlerDeclaration
 
 _HANDLER_DECLARATION_ATTR = "__astrbot_handler_declaration__"
@@ -311,6 +313,50 @@ def register_regex(regex: str | re.Pattern, **kwargs):
             **kwargs,
         )
         handler_md.event_filters.append(RegexFilter(regex))
+        return awaitable
+
+    return decorator
+
+
+def register_button_action(action_id: str | None = None, **kwargs):
+    """Register a handler for portable button interactions.
+
+    Args:
+        action_id: Optional action ID to match. ``None`` matches every button.
+        **kwargs: Handler metadata passed to the common registrar.
+
+    Returns:
+        A decorator for an adapter message event handler.
+    """
+
+    def decorator(awaitable):
+        handler_md = get_handler_declaration(
+            awaitable,
+            EventType.AdapterMessageEvent,
+            **kwargs,
+        )
+        handler_md.event_filters.append(ButtonActionFilter(action_id))
+        return awaitable
+
+    return decorator
+
+
+def register_ui_action(action_id: str | None = None, **kwargs):
+    """Register a handler for the owning plugin's chat view actions.
+
+    Args:
+        action_id: Action to match, or None for all of this plugin's actions.
+        **kwargs: Standard handler metadata, including priority.
+
+    Returns:
+        A decorator using the existing adapter message event pipeline.
+    """
+
+    def decorator(awaitable):
+        metadata = get_handler_declaration(
+            awaitable, EventType.AdapterMessageEvent, **kwargs
+        )
+        metadata.event_filters.append(UIActionFilter(action_id))
         return awaitable
 
     return decorator

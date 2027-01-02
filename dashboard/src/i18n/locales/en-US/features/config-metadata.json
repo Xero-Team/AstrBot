@@ -1891,6 +1891,22 @@
         "description": "Text Truncation Strategy",
         "hint": "Whether to truncate the input to fit the model's maximum context length when the input text is too long."
       },
+      "tei_rerank_truncate": {
+        "description": "Truncate Long Text",
+        "hint": "Whether to automatically truncate input when it exceeds the model's maximum context length. Requires Truncation Direction when enabled."
+      },
+      "tei_rerank_truncation_direction": {
+        "description": "Truncation Direction",
+        "hint": "Choose to truncate from the left or right side of the text. Only takes effect when Truncate Long Text is True."
+      },
+      "tei_rerank_raw_scores": {
+        "description": "Return Raw Scores",
+        "hint": "If True, returns raw model logit scores (which may be negative) without sigmoid normalization. Default is False."
+      },
+      "tei_rerank_return_text": {
+        "description": "Return Document Text in Results",
+        "hint": "If True, each result will include the original document text. Default is False to reduce network overhead."
+      },
       "launch_model_if_not_running": {
         "description": "Auto-start model if not running",
         "hint": "If the model is not running in Xinference, attempt to start it automatically. Recommended to disable in production."
@@ -2106,6 +2122,9 @@
       "volcengine_embedding": {
         "hint": "Volcengine Embedding. Default API Base is https://ark.cn-beijing.volces.com/api/v3; Agent Plan uses https://ark.cn-beijing.volces.com/api/plan/v3."
       },
+      "dashscope_embedding": {
+        "hint": "DashScope Embedding. Default API base is https://dashscope.aliyuncs.com/api/v1."
+      },
       "volcengine_cluster": {
         "description": "Volcengine cluster",
         "hint": "For voice cloning models, choose volcano_icl or volcano_icl_concurr; default is volcano_tts."
@@ -2298,6 +2317,14 @@
       "timeout": {
         "description": "Timeout",
         "hint": "Timeout in seconds."
+      },
+      "total_timeout": {
+        "description": "Total timeout",
+        "hint": "Total timeout in seconds for a single decision request, including waiting for a concurrency slot, retries, and backoff."
+      },
+      "max_concurrency": {
+        "description": "Max concurrency",
+        "hint": "Maximum number of concurrent decision requests for this provider; defaults to 4."
       },
       "streaming_request": {
         "description": "Streaming request",

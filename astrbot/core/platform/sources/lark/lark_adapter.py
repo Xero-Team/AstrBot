@@ -47,6 +47,7 @@ from astrbot.core.platform import (
     PlatformMetadata,
 )
 from astrbot.core.platform.astr_message_event import MessageSession
+from astrbot.core.platform.button_interaction import decode_button_callback
 from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.error_redaction import safe_error
@@ -683,6 +684,13 @@ class LarkPlatformAdapter(Platform):
         action = getattr(data, "action", None)
         operator = getattr(data, "operator", None)
         context = getattr(data, "context", None)
+        value = getattr(action, "value", None)
+        if (
+            isinstance(value, dict)
+            and isinstance(value.get("astrbot_callback"), str)
+            and await self._commit_portable_button_action(event, data, value)
+        ):
+            return
         operator_id = str(getattr(operator, "open_id", "") or "")
         chat_id = str(getattr(context, "open_chat_id", "") or "")
         message_id = str(getattr(context, "open_message_id", "") or "")
@@ -718,6 +726,95 @@ class LarkPlatformAdapter(Platform):
                 "lark_card_action_delivery_type": getattr(data, "delivery_type", None),
             },
         )
+
+    async def _commit_portable_button_action(
+        self,
+        event: object,
+        data: object,
+        value: dict,
+    ) -> bool:
+        """Commit an AstrBot portable button callback as a button interaction.
+
+        Args:
+            event: Raw Lark card action event carrying the header metadata.
+            data: Parsed card action callback payload.
+            value: Decoded card action ``value`` object containing the token.
+
+        Returns:
+            Whether the callback was recognized as an AstrBot button action.
+        """
+        header = getattr(event, "header", None)
+        event_id = str(getattr(header, "event_id", "") or "")
+        if event_id and self._is_duplicate_event(event_id):
+            logger.debug(f"[Lark] Ignored duplicate card callback: {event_id}")
+            return True
+
+        payload = value.get("astrbot_callback")
+        if not isinstance(payload, str):
+            logger.debug("[Lark] Ignored an invalid AstrBot card callback payload.")
+            return True
+        try:
+            action_id, callback_data = decode_button_callback(
+                payload, allow_expired=True
+            )
+        except ValueError:
+            logger.debug("[Lark] Ignored an invalid AstrBot card callback payload.")
+            return True
+
+        operator = getattr(data, "operator", None)
+        context = getattr(data, "context", None)
+        sender_id = str(getattr(operator, "open_id", "") or "")
+        source_message_id = str(getattr(context, "open_message_id", "") or "")
+        chat_id = str(getattr(context, "open_chat_id", "") or "")
+        if not sender_id:
+            logger.debug("[Lark] Ignored a card callback without an operator open_id.")
+            return True
+
+        message_type_value = value.get("astrbot_message_type")
+        try:
+            message_type = MessageType(message_type_value)
+        except TypeError, ValueError:
+            message_type = (
+                MessageType.GROUP_MESSAGE if chat_id else MessageType.FRIEND_MESSAGE
+            )
+
+        abm = AstrBotMessage()
+        create_time = str(getattr(header, "create_time", "") or "")
+        if create_time:
+            try:
+                raw_timestamp = int(create_time)
+                while raw_timestamp > 10_000_000_000:
+                    raw_timestamp //= 1000
+                abm.timestamp = raw_timestamp
+            except ValueError:
+                abm.timestamp = int(time.time())
+        else:
+            abm.timestamp = int(time.time())
+        abm.type = message_type
+        abm.self_id = self.bot_open_id or self.bot_name
+        abm.message_id = source_message_id or event_id or uuid4().hex
+        abm.message_str = action_id
+        abm.raw_message = data
+        abm.sender = MessageMember(user_id=sender_id, nickname=sender_id[:8])
+        if message_type == MessageType.GROUP_MESSAGE and chat_id:
+            abm.group_id = chat_id
+            abm.group = Group(group_id=chat_id)
+            abm.session_id = chat_id
+        else:
+            abm.session_id = sender_id
+            if chat_id:
+                await self._remember_private_chat_route(sender_id, chat_id)
+        abm.message = [
+            Comp.ButtonInteraction(
+                action_id=action_id,
+                data=callback_data,
+                interaction_id=event_id,
+                source_message_id=source_message_id or None,
+                callback_data=payload,
+            )
+        ]
+        await self.handle_msg(abm)
+        return True
 
     def handle_card_action_event(self, event: object) -> P2CardActionTriggerResponse:
         data = self._event_payload(event)
@@ -1392,6 +1489,7 @@ class LarkPlatformAdapter(Platform):
                 self.lark_api,
                 receive_id=receive_id,
                 receive_id_type=id_type,
+                message_type=session.message_type.value,
                 fallback_chat_id=fallback_chat_id,
             )
 

@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SessionManagementPage from '@/views/SessionManagementPage.vue';
+import { useToastStore } from '@/stores/toast';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const api = vi.hoisted(() => ({
@@ -141,9 +142,10 @@ describe('SessionManagementPage', () => {
     });
     await flushPromises();
 
-    expect(document.body.textContent).toContain('Failed to load data');
-    expect(document.body.textContent).not.toContain('session-secret');
-    expect(document.body.textContent).not.toContain('internal.example');
+    const toastMessage = useToastStore().current?.message ?? '';
+    expect(toastMessage).toContain('Failed to load data');
+    expect(toastMessage).not.toContain('session-secret');
+    expect(toastMessage).not.toContain('internal.example');
 
     wrapper.unmount();
   });
@@ -162,7 +164,7 @@ describe('SessionManagementPage', () => {
     });
     await flushPromises();
 
-    expect(document.body.textContent).toContain(
+    expect(useToastStore().current?.message).toContain(
       'A custom group must contain at least one session',
     );
 
@@ -222,7 +224,7 @@ describe('SessionManagementPage', () => {
     await findSaveButton(wrapper).trigger('click');
     await flushPromises();
     expect(api.upsertRule).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain('No changes to save');
+    expect(useToastStore().current?.message).toContain('No changes to save');
 
     setSenderLlmMode(wrapper, 'true');
     await wrapper.vm.$nextTick();
@@ -365,7 +367,7 @@ describe('SessionManagementPage', () => {
     await flushPromises();
 
     expect(api.upsertRule).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain('No changes to save');
+    expect(useToastStore().current?.message).toContain('No changes to save');
 
     wrapper.unmount();
   });

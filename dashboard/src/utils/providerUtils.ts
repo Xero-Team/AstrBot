@@ -138,6 +138,18 @@ const PROVIDER_ICONS: Record<string, string> = {
     '@/assets/images/provider_logos/typesafe.svg',
     import.meta.url,
   ).href,
+  vercel: new URL('@/assets/images/provider_logos/vercel.svg', import.meta.url)
+    .href,
+  custom: new URL('@/assets/images/provider_logos/custom.svg', import.meta.url)
+    .href,
+  opencode: new URL(
+    '@/assets/images/provider_logos/opencode.svg',
+    import.meta.url,
+  ).href,
+  huggingface: new URL(
+    '@/assets/images/provider_logos/huggingface.svg',
+    import.meta.url,
+  ).href,
 };
 
 interface ProviderDescriptionTemplate {
@@ -181,7 +193,10 @@ const MONOCHROME_PROVIDER_ICONS = new Set([
   'xiaomi-token-plan',
   'openrouter',
   'opencode-go',
+  'opencode',
   'typesafe',
+  'vercel',
+  'custom',
   'microsoft',
   'fishaudio',
   'vllm',
@@ -203,6 +218,12 @@ export function getProviderDescription(
 
   if (type === 'jev_systemone') {
     return tm('providers.description.jev_systemone');
+  }
+  if (type === 'openai_decision') {
+    return tm('providers.description.openai_decision');
+  }
+  if (type === 'gemini_decision') {
+    return tm('providers.description.gemini_decision');
   }
 
   if (type === 'openai_chat_completions') {
@@ -228,6 +249,12 @@ export function getProviderDescription(
   }
   if (name === 'vLLM Rerank') {
     return tm('providers.description.vllm_rerank', { type });
+  }
+  if (type === 'dashscope_embedding') {
+    return tm('providers.description.dashscope_embedding');
+  }
+  if (type === 'tei_rerank') {
+    return tm('providers.description.tei_rerank');
   }
   return tm('providers.description.default', { type });
 }

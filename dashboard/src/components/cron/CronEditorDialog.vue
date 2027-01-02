@@ -1,11 +1,9 @@
 <template>
   <v-dialog v-model="modelValue" max-width="620" scrollable :aria-label="title">
-    <v-card class="dashboard-dialog-card cron-dialog__card">
-      <v-card-title class="text-headline-small pt-5 px-5">{{
-        title
-      }}</v-card-title>
-      <v-card-text class="px-5 pb-2 cron-dialog__content">
-        <div class="dashboard-form-grid dashboard-form-grid--single">
+    <v-card class="app-dialog cron-dialog__card">
+      <v-card-title class="app-dialog__title">{{ title }}</v-card-title>
+      <v-card-text class="cron-dialog__content">
+        <div class="cron-form-grid">
           <v-text-field
             v-model="job.name"
             :label="tm('form.name')"
@@ -189,7 +187,7 @@
           </v-autocomplete>
         </div>
       </v-card-text>
-      <v-card-actions class="justify-end px-5 pb-5 cron-dialog__actions">
+      <v-card-actions class="justify-end px-4 pb-4 cron-dialog__actions">
         <v-btn variant="text" @click="modelValue = false">{{
           tm('actions.cancel')
         }}</v-btn>
@@ -339,6 +337,11 @@ function resolveUmoSlotValue(item: unknown): string {
   display: flex;
   flex-direction: column;
   max-height: min(88dvh, 960px);
+}
+
+.cron-form-grid {
+  display: grid;
+  gap: var(--astrbot-space-4);
 }
 
 .cron-dialog__content {

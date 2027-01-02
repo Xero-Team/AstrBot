@@ -322,17 +322,6 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
-
-    <!-- 消息提示 -->
-    <v-snackbar
-      v-model="showMessage"
-      :timeout="3000"
-      elevation="4"
-      :color="messageType"
-      location="top"
-    >
-      {{ message }}
-    </v-snackbar>
   </div>
 </template>
 
@@ -342,6 +331,7 @@ import { useModuleI18n } from '@/i18n/composables';
 import { usePromptStore } from '@/stores/promptStore';
 import { promptApi } from '@/api/v1';
 import { resolveErrorMessage } from '@/utils/errorUtils';
+import { useToast } from '@/utils/toast';
 import { storeToRefs } from 'pinia';
 
 import FolderTree from './FolderTree.vue';
@@ -361,7 +351,6 @@ import type { Folder, FolderTreeNode } from '@/components/folder/types';
 import type { Prompt as StorePrompt } from '@/stores/promptStore';
 
 type MoveDialogType = 'prompt' | 'folder';
-type SnackbarType = 'success' | 'error';
 
 const { tm } = useModuleI18n('features/prompt');
 const confirmDialog = useConfirmDialog();
@@ -390,10 +379,6 @@ const deleteLoading = ref(false);
 const showMoveDialog = ref(false);
 const moveDialogType = ref<MoveDialogType>('prompt');
 const moveDialogItem = ref<StorePrompt | Folder | null>(null);
-
-const showMessage = ref(false);
-const message = ref('');
-const messageType = ref<SnackbarType>('success');
 
 const showSkeleton = ref(false);
 const skeletonTimer = ref<ReturnType<typeof setTimeout> | null>(null);
@@ -700,16 +685,14 @@ async function submitDeleteFolder() {
   }
 }
 
+const { success: showSuccessToast, error: showErrorToast } = useToast();
+
 function showSuccess(successMessage: string) {
-  message.value = successMessage;
-  messageType.value = 'success';
-  showMessage.value = true;
+  showSuccessToast(successMessage);
 }
 
 function showError(errorMessage: string) {
-  message.value = errorMessage;
-  messageType.value = 'error';
-  showMessage.value = true;
+  showErrorToast(errorMessage);
 }
 </script>
 

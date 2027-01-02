@@ -14,12 +14,17 @@ from astrbot.core.db.po.auth import (
     DashboardTrustedDevice,
     PermissionUsage,
 )
+from astrbot.core.db.po.button_callbacks import ButtonCallbackRecord
 from astrbot.core.db.po.commands import CommandConfig, CommandConflict
 from astrbot.core.db.po.conversations import (
     ConversationCompressionSnapshot,
     ConversationV2,
 )
 from astrbot.core.db.po.cron import CronJob
+from astrbot.core.db.po.interactive_views import (
+    InteractiveViewActionRecord,
+    InteractiveViewRecord,
+)
 from astrbot.core.db.po.knowledge_base import KnowledgeBaseTask
 from astrbot.core.db.po.memory import (
     MemoryEpisode,
@@ -51,6 +56,7 @@ TABLE_MODELS: tuple[type, ...] = (
     AuthPolicyOverride,
     AuthRoleBinding,
     AuthStepUpCredential,
+    ButtonCallbackRecord,
     ChatRequestStat,
     ChatUIProject,
     CommandConfig,
@@ -62,6 +68,8 @@ TABLE_MODELS: tuple[type, ...] = (
     DashboardAccount,
     DashboardExternalIdentity,
     DashboardTrustedDevice,
+    InteractiveViewActionRecord,
+    InteractiveViewRecord,
     KnowledgeBaseTask,
     MemoryEpisode,
     MemoryFact,

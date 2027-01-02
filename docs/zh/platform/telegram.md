@@ -52,6 +52,14 @@ async def ask(self, event: AstrMessageEvent):
 回调处理器可以通过 `client.callbacks.answer("请注意", show_alert=True)`
 显示弹窗提示。
 
+通用的 `ActionRow` 与 `Button` 组件也会渲染为 Telegram 内联键盘。回调按钮使用
+跨平台通用的一次性不透明 token，由 `@filter.button_action(...)` 通过
+`event.get_button_interaction()` 处理；URL 按钮则直接打开链接。当按钮行附加在
+分多条发送的回复上时，内联键盘会落在最后一条实际发送的消息上。过期的通用回调
+会通过包含中英双语提示的弹窗应答，不会进入插件处理器。上面的
+`self.context.telegram` 专用流程仍保留一次性 token、TTL、防重放以及按用户或
+角色限制的语义；两类回调共用同一个 `callback_query` 处理器。
+
 ## 更新接入范围
 
 每次启动或重建轮询客户端时，AstrBot 都显式订阅 `message`、`channel_post`、`business_message` 和 `callback_query`，不继承 Telegram 服务端残留的订阅选择。

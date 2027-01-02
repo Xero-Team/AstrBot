@@ -213,6 +213,7 @@
               @open-reasoning="openReasoningPanel"
               @open-refs="openRefsSidebar"
               @select-branch="setBranchSelection"
+              @button-click="handleButtonClick"
               @configure-models="openProviderWorkspace()"
             />
           </div>
@@ -455,6 +456,7 @@ const {
   branchLabels,
   setBranchSelection,
   sendMessageStream,
+  sendButtonInteraction,
   editMessage,
   continueEditedMessage,
   regenerateMessage,
@@ -530,6 +532,18 @@ const {
     respond({ action: 'accept', content });
   },
 });
+
+function handleButtonClick(payload: {
+  message: ChatRecord;
+  callbackData: string;
+}) {
+  if (!currSessionId.value) return;
+  sendButtonInteraction({
+    sessionId: currSessionId.value,
+    sourceMessageId: payload.message.id,
+    callbackData: payload.callbackData,
+  });
+}
 
 const { selectedTokenProviderId, tokenUsageIndicator, loadTokenProviders } =
   useTokenUsage({ tm, activeMessages, isUserMessage });

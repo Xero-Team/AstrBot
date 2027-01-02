@@ -1,9 +1,17 @@
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from astrbot.core.auth.models import WEBCHAT_INSTANCE_TOOL_ACTIONS
+from astrbot.core.message.components import UIInteraction, ViewContext
+from astrbot.core.message.interactive_ui import (
+    VIEW_ERROR_MESSAGES,
+    ViewActionRequest,
+    ViewError,
+    view_store,
+)
 from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import error, ok
 from astrbot.dashboard.schemas import (
@@ -20,8 +28,12 @@ from astrbot.dashboard.services.chat_service import (
     ChatService,
     ChatServiceError,
 )
+from astrbot.dashboard.services.chat_view_session_service import (
+    CHAT_VIEW_SESSION_COOKIE_NAME,
+    ChatViewSessionService,
+)
 
-from .auth import AuthContext, require_scope
+from .auth import AuthContext, require_scope, use_secure_dashboard_cookie
 from .error_handling import service_error_response
 
 router = APIRouter(tags=["Chat"])
@@ -35,6 +47,10 @@ _SSE_RESPONSE: dict[int | str, dict[str, Any]] = {
 
 async def get_service(request: Request) -> ChatService:
     return request.app.state.services.chat
+
+
+async def get_view_session_service(request: Request) -> ChatViewSessionService:
+    return request.app.state.services.chat_view_sessions
 
 
 async def require_chat_scope(request: Request) -> AuthContext:
@@ -233,6 +249,208 @@ async def get_shared_conversation(
         return ok(await service.get_shared_transcript(token))
     except ChatServiceError:
         return JSONResponse(error("Share not found"), status_code=404)
+
+
+def _view_error_response(
+    exc: ViewError,
+    *,
+    snapshot: dict[str, Any] | None = None,
+):
+    payload: dict[str, Any] = {
+        "code": exc.code,
+        "message": VIEW_ERROR_MESSAGES.get(
+            exc.code,
+            "The view request could not be completed.",
+        ),
+    }
+    if snapshot is not None:
+        payload["snapshot"] = snapshot
+    if exc.code in {
+        "REVISION_CONFLICT",
+        "ACTION_IN_PROGRESS",
+        "ACTION_OUTCOME_UNKNOWN",
+    }:
+        status_code = 409
+    elif exc.code in {"VIEW_UNAVAILABLE", "ACTION_NOT_FOUND"}:
+        status_code = 404
+    elif exc.code == "INVALID_INPUT":
+        status_code = 422
+    else:
+        status_code = 403
+    return JSONResponse(payload, status_code=status_code)
+
+
+@router.get("/chat/views/{view_id}")
+async def get_chat_view(
+    view_id: str,
+    request: Request,
+    auth: AuthContext = Depends(require_chat_scope),
+    service: ChatService = Depends(get_service),
+    sessions: ChatViewSessionService = Depends(get_view_session_service),
+):
+    """Return an authorized card snapshot and a sandboxed host session."""
+    try:
+        record, plugin, spec = await service.get_chat_view(auth.username, view_id)
+        created = await sessions.create_session(
+            username=auth.username,
+            auth_session_id=auth.sid,
+            view_id=view_id,
+            module=record["module"],
+            name=spec.name,
+            version=spec.version,
+        )
+    except ViewError as exc:
+        return _view_error_response(exc)
+    response = JSONResponse(
+        ok(
+            {
+                "id": view_id,
+                "name": spec.name,
+                "title": spec.title,
+                "description": spec.description,
+                "target": spec.target,
+                "data": record["data"],
+                "revision": record["revision"],
+                "text": record["text"],
+                "actions": spec.actions,
+                "plugin": {
+                    "name": plugin.name,
+                    "display_name": plugin.display_name or plugin.name,
+                },
+                "session": created.data,
+            }
+        )
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(
+        CHAT_VIEW_SESSION_COOKIE_NAME,
+        created.cookie_secret,
+        max_age=created.cookie_max_age,
+        httponly=True,
+        samesite="strict",
+        secure=use_secure_dashboard_cookie(request),
+        path=created.cookie_path,
+    )
+    return response
+
+
+@router.post("/chat/views/{view_id}/actions", responses=_SSE_RESPONSE)
+async def run_chat_view_action(
+    view_id: str,
+    payload: ViewActionRequest,
+    auth: AuthContext = Depends(require_chat_scope),
+    service: ChatService = Depends(get_service),
+):
+    """Submit an authenticated view action to the message pipeline."""
+    try:
+        record, _, spec = await service.get_chat_view(auth.username, view_id)
+        if payload.action_id not in spec.actions:
+            raise ViewError(
+                "ACTION_NOT_ALLOWED",
+                "This action is not declared by the view.",
+            )
+        previous = await asyncio.to_thread(view_store.begin, view_id, payload)
+        if previous is not None:
+            return JSONResponse(previous)
+        record = await asyncio.to_thread(view_store.get, view_id)
+        interaction = UIInteraction(
+            action_id=payload.action_id,
+            interaction_id=payload.interaction_id,
+            data=payload.data,
+            source_message_id=record["message_id"],
+            view=ViewContext(
+                **{
+                    key: record[key]
+                    for key in ("id", "name", "version", "revision", "data")
+                }
+            ),
+        )
+        post_data: dict[str, Any] = {
+            "session_id": record["session_id"],
+            "message": [{"type": "plain", "text": payload.action_id}],
+            "_skip_user_history": True,
+            "_platform_history_id": record["history_platform_id"],
+        }
+        if record["history_platform_id"] == "webchat_thread":
+            thread = await service.db.get_webchat_thread_by_id(record["session_id"])
+            if thread is not None:
+                post_data["_thread_selected_text"] = thread.selected_text
+        api_key_principal: dict[str, object] | None = None
+        dashboard_principal: dict[str, object] | None = None
+        if auth.via == "api_key":
+            api_key_principal = {
+                "key_id": auth.api_key_id,
+                "scopes": auth.scopes,
+            }
+        elif auth.account_id and auth.sid:
+            dashboard_principal = {
+                "account_id": auth.account_id,
+                "sid": auth.sid,
+                "username": auth.username,
+                "auth_strength": auth.auth_strength,
+            }
+        try:
+            stream = await service.build_chat_stream(
+                auth.username,
+                post_data,
+                api_key_principal=api_key_principal,
+                dashboard_principal=dashboard_principal,
+                ui_interaction=interaction,
+                ui_plugin_module=record["module"],
+            )
+        except asyncio.CancelledError, Exception:
+            await asyncio.to_thread(
+                view_store.finish,
+                view_id,
+                payload.interaction_id,
+                error={
+                    "code": "ACTION_FAILED",
+                    "message": "The action could not be dispatched.",
+                },
+            )
+            raise
+        return StreamingResponse(
+            stream,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Transfer-Encoding": "chunked",
+                "Connection": "keep-alive",
+            },
+        )
+    except ViewError as exc:
+        snapshot = None
+        if exc.code == "REVISION_CONFLICT":
+            try:
+                current = await asyncio.to_thread(view_store.get, view_id)
+                snapshot = {
+                    "data": current["data"],
+                    "revision": current["revision"],
+                }
+            except ViewError:
+                snapshot = None
+        return _view_error_response(exc, snapshot=snapshot)
+
+
+@router.get("/chat/views/{view_id}/actions/{interaction_id}")
+async def get_chat_view_action(
+    view_id: str,
+    interaction_id: str,
+    auth: AuthContext = Depends(require_chat_scope),
+    service: ChatService = Depends(get_service),
+):
+    """Read an accepted view action without executing plugin code again."""
+    try:
+        await service.get_chat_view(auth.username, view_id)
+        return JSONResponse(
+            await asyncio.to_thread(
+                view_store.action_outcome,
+                view_id,
+                interaction_id,
+            )
+        )
+    except ViewError as exc:
+        return _view_error_response(exc)
 
 
 @router.get("/chat/features")

@@ -906,6 +906,7 @@ async def logout(request: Request):
         services = request.app.state.services
         await services.plugin_page_sessions.revoke_by_auth_session_id(principal.sid)
         await services.plugin_file_tickets.revoke_by_auth_session_id(principal.sid)
+        await services.chat_view_sessions.revoke_by_auth_session_id(principal.sid)
         await services.auth.discard_totp_rotation(
             f"dashboard-account:{principal.account_id}",
         )

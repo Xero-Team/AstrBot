@@ -5,11 +5,11 @@
     scrollable
     :aria-label="tm('platformDialog.title')"
   >
-    <v-card class="dashboard-dialog-card platform-dialog__card">
-      <v-card-title class="text-headline-small pt-5 px-5">
+    <v-card class="app-dialog platform-dialog__card">
+      <v-card-title class="app-dialog__title">
         {{ tm('platformDialog.title') }}
       </v-card-title>
-      <v-card-text class="px-5 pb-2 platform-dialog__content">
+      <v-card-text class="platform-dialog__content">
         <p class="platform-dialog-description">
           {{ tm('platformDialog.description') }}
         </p>
@@ -25,11 +25,11 @@
             <div class="platform-id">{{ platform.id }}</div>
           </div>
         </div>
-        <div v-else class="dashboard-empty platform-dialog-empty">
+        <div v-else class="empty-state platform-dialog-empty">
           {{ tm('page.proactive.unsupported') }}
         </div>
       </v-card-text>
-      <v-card-actions class="justify-end px-5 pb-5 platform-dialog__actions">
+      <v-card-actions class="justify-end px-4 pb-4 platform-dialog__actions">
         <v-btn variant="text" @click="modelValue = false">
           {{ tm('actions.close') }}
         </v-btn>
@@ -58,7 +58,7 @@ const { tm } = useModuleI18n('features/cron');
 <style scoped>
 .platform-dialog-description {
   margin: 0 0 16px;
-  color: var(--dashboard-muted);
+  color: rgb(var(--v-theme-on-surface-variant));
   font-size: 14px;
   line-height: 1.7;
 }
@@ -77,13 +77,13 @@ const { tm } = useModuleI18n('features/cron');
   gap: 12px;
   align-items: center;
   padding: 10px 12px;
-  border: 1px solid var(--dashboard-border);
+  border: 1px solid rgb(var(--v-theme-outline-variant));
   border-radius: 8px;
 }
 
 .platform-name {
   min-width: 0;
-  color: var(--dashboard-text);
+  color: rgb(var(--v-theme-on-surface));
   font-size: 14px;
   font-weight: 600;
   overflow: hidden;
@@ -92,7 +92,7 @@ const { tm } = useModuleI18n('features/cron');
 }
 
 .platform-id {
-  color: var(--dashboard-muted);
+  color: rgb(var(--v-theme-on-surface-variant));
   font-size: 12px;
 }
 

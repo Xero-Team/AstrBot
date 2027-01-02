@@ -1,13 +1,22 @@
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import mimetypes
+import time
 from pathlib import Path
 from typing import Any
 
 import aiohttp
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from astrbot import logger
 from astrbot.core.message.components import (
+    ActionRow,
+    Button,
     File,
     Image,
     Mention,
@@ -18,15 +27,80 @@ from astrbot.core.message.components import (
     Video,
 )
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.media_utils import detect_image_mime_type_async
 
+# Mattermost bounds integration requests with OutgoingIntegrationRequestsTimeout,
+# which defaults to 15 seconds. Allow clock skew and slower deliveries here while
+# still rejecting old triggers; callers also reject reused trigger IDs.
+_BUTTON_TRIGGER_MAX_AGE_SECONDS = 300.0
+
+
+def verify_button_trigger_id(
+    trigger_id: str,
+    public_key: ec.EllipticCurvePublicKey,
+    *,
+    now: float | None = None,
+) -> tuple[str, str | None] | None:
+    """Verify a Mattermost-signed button trigger and return its actor and channel.
+
+    Mattermost signs the ``trigger_id`` it sends to integrations with the server
+    asymmetric signing key published as ``AsymmetricSigningPublicKey`` in the
+    client config. Mattermost 12 signs
+    ``{client_trigger_id}:{user_id}:{timestamp_ms}:{channel_id}:`` while the
+    11.x line signs ``{client_trigger_id}:{user_id}:{timestamp_ms}:``.
+
+    Args:
+        trigger_id: Signed ``trigger_id`` from a post action request.
+        public_key: Mattermost server signing public key.
+        now: Current UNIX timestamp in seconds; defaults to ``time.time()``.
+
+    Returns:
+        The signed actor and, for Mattermost 12 and newer, the signed channel;
+        ``None`` when the trigger is malformed, expired, or not signed by the
+        server key.
+    """
+    try:
+        decoded = base64.b64decode(trigger_id, validate=True).decode("utf-8")
+    except ValueError:
+        return None
+    parts = decoded.split(":")
+    if len(parts) not in {4, 5}:
+        return None
+    user_id = parts[1]
+    channel_id = parts[3] if len(parts) == 5 else None
+    if not user_id or channel_id == "":
+        return None
+    signed_data = (":".join(parts[:-1]) + ":").encode("utf-8")
+    try:
+        timestamp_ms = int(parts[2])
+        signature = base64.b64decode(parts[-1], validate=True)
+    except ValueError:
+        return None
+    current = time.time() if now is None else now
+    if abs(current - timestamp_ms / 1000) > _BUTTON_TRIGGER_MAX_AGE_SECONDS:
+        return None
+    try:
+        public_key.verify(signature, signed_data, ec.ECDSA(hashes.SHA256()))
+    except InvalidSignature, ValueError:
+        return None
+    return user_id, channel_id
+
 
 class MattermostClient:
-    def __init__(self, base_url: str, token: str) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        action_callback_url: str = "",
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
+        self.action_callback_url = action_callback_url
         self._session: aiohttp.ClientSession | None = None
+        self._button_trigger_public_key: ec.EllipticCurvePublicKey | None = None
+        self._button_trigger_key_fetched = False
 
     async def ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -81,6 +155,19 @@ class MattermostClient:
 
     async def get_channel(self, channel_id: str) -> dict[str, Any]:
         return await self.get_json(f"channels/{channel_id}")
+
+    async def get_user(self, user_id: str) -> dict[str, Any]:
+        return await self.get_json(f"users/{user_id}")
+
+    async def get_post(self, post_id: str) -> dict[str, Any]:
+        return await self.get_json(f"posts/{post_id}")
+
+    async def get_channel_member(
+        self,
+        channel_id: str,
+        user_id: str,
+    ) -> dict[str, Any]:
+        return await self.get_json(f"channels/{channel_id}/members/{user_id}")
 
     async def get_channel_stats(self, channel_id: str) -> dict[str, Any]:
         """Gets aggregate statistics for a channel.
@@ -213,6 +300,7 @@ class MattermostClient:
         *,
         file_ids: list[str] | None = None,
         root_id: str | None = None,
+        props: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "channel_id": channel_id,
@@ -222,6 +310,8 @@ class MattermostClient:
             payload["file_ids"] = file_ids
         if root_id:
             payload["root_id"] = root_id
+        if props:
+            payload["props"] = props
         return await self.post_json("posts", payload)
 
     async def ws_connect(self) -> aiohttp.ClientWebSocketResponse:
@@ -239,9 +329,10 @@ class MattermostClient:
     ) -> dict[str, Any]:
         text_parts: list[str] = []
         file_ids: list[str] = []
+        attachments: list[dict[str, Any]] = []
         root_id: str | None = None
 
-        for segment in message_chain.chain:
+        for row_index, segment in enumerate(message_chain.chain):
             if isinstance(segment, Plain):
                 text_parts.append(segment.text)
             elif isinstance(segment, MentionAll):
@@ -289,6 +380,10 @@ class MattermostClient:
                         mimetypes.guess_type(filename)[0] or "application/octet-stream",
                     )
                 )
+            elif isinstance(segment, ActionRow):
+                attachments.append(
+                    self._build_action_row_attachment(segment, row_index, channel_id)
+                )
             else:
                 logger.debug(
                     "Mattermost send_message_chain skipped unsupported segment: %s",
@@ -300,7 +395,156 @@ class MattermostClient:
             "".join(text_parts).strip(),
             file_ids=file_ids or None,
             root_id=root_id,
+            props={"attachments": attachments} if attachments else None,
         )
+
+    def _sign_button_context(self, channel_id: str, callback_token: str) -> str:
+        """Sign the server-side button context returned by Mattermost."""
+        payload = json.dumps(
+            {
+                "callback": callback_token,
+                "callback_url": self.action_callback_url,
+                "channel_id": channel_id,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return hmac.new(
+            self.token.encode("utf-8"),
+            payload,
+            hashlib.sha256,
+        ).hexdigest()
+
+    def verify_button_context(
+        self,
+        channel_id: str,
+        callback_token: str,
+        signature: str | None,
+    ) -> bool:
+        """Check a Mattermost button callback context signature."""
+        if not signature:
+            return False
+        expected = self._sign_button_context(channel_id, callback_token)
+        return hmac.compare_digest(expected, signature)
+
+    async def verify_button_trigger(
+        self, trigger_id: str
+    ) -> tuple[str, str | None] | None:
+        """Verify a server-signed button trigger and return its actor and channel.
+
+        Args:
+            trigger_id: Signed ``trigger_id`` from a post action request.
+
+        Returns:
+            The signed actor and, for Mattermost 12 and newer, the signed
+            channel; ``None`` when the trigger cannot be verified.
+
+        Raises:
+            RuntimeError: If the Mattermost client config cannot be fetched.
+        """
+        if not trigger_id:
+            return None
+        public_key = await self._get_button_trigger_public_key()
+        if public_key is None:
+            return None
+        return verify_button_trigger_id(trigger_id, public_key)
+
+    async def _get_button_trigger_public_key(
+        self,
+    ) -> ec.EllipticCurvePublicKey | None:
+        if self._button_trigger_public_key is not None:
+            return self._button_trigger_public_key
+        if self._button_trigger_key_fetched:
+            return None
+        config = await self.get_json("config/client")
+        self._button_trigger_key_fetched = True
+        encoded = config.get("AsymmetricSigningPublicKey")
+        if not isinstance(encoded, str) or not encoded:
+            return None
+        try:
+            key = serialization.load_der_public_key(
+                base64.b64decode(encoded, validate=True)
+            )
+        except ValueError, UnsupportedAlgorithm:
+            return None
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            return None
+        self._button_trigger_public_key = key
+        return key
+
+    def _build_action_row_attachment(
+        self,
+        row: ActionRow,
+        row_index: int,
+        channel_id: str,
+    ) -> dict[str, Any]:
+        """Map one portable action row to a Mattermost attachment.
+
+        Args:
+            row: Portable button row to render.
+            row_index: Component index used to produce unique native action IDs.
+            channel_id: Channel that will own the posted message.
+
+        Returns:
+            Mattermost message attachment containing actions and link fallbacks.
+        """
+        actions: list[dict[str, Any]] = []
+        link_parts: list[str] = []
+        unavailable_callbacks: list[str] = []
+        for button_index, button in enumerate(row.buttons):
+            if isinstance(button.action, Button.UrlAction):
+                link_parts.append(f"[{button.label}]({button.action.url})")
+                continue
+            if not isinstance(button.action, Button.CallbackAction):
+                continue
+            if not self.action_callback_url:
+                unavailable_callbacks.append(button.label)
+                continue
+            callback_token = encode_button_callback(
+                button.id,
+                button.action.data,
+                expires_at=row.action_expires_at,
+            )
+            actions.append(
+                {
+                    "id": f"astrbot{row_index}b{button_index}",
+                    "type": "button",
+                    "name": button.label,
+                    "style": button.style.value,
+                    "integration": {
+                        "url": self.action_callback_url,
+                        "context": {
+                            "astrbot_callback": callback_token,
+                            "astrbot_signature": self._sign_button_context(
+                                channel_id,
+                                callback_token,
+                            ),
+                        },
+                    },
+                }
+            )
+
+        fallback = row.fallback_text or " / ".join(
+            button.label for button in row.buttons
+        )
+        attachment: dict[str, Any] = {"fallback": fallback}
+        attachment_text: list[str] = []
+        if row.fallback_text:
+            attachment_text.append(row.fallback_text)
+        if link_parts:
+            attachment_text.append(" · ".join(link_parts))
+        if unavailable_callbacks:
+            attachment_text.append(" / ".join(unavailable_callbacks))
+            logger.warning(
+                "Mattermost callback buttons require callback_api_base and "
+                "webhook_uuid; rendered labels as fallback text."
+            )
+        if attachment_text:
+            attachment["text"] = "\n".join(attachment_text)
+        if actions:
+            attachment["actions"] = actions
+        return attachment
 
     async def parse_post_attachments(
         self,

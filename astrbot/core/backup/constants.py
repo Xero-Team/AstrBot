@@ -11,6 +11,7 @@ from sqlmodel import SQLModel
 from astrbot.core.db.po import (
     ApiKey,
     Attachment,
+    ButtonCallbackRecord,
     ChatRequestStat,
     ChatUIProject,
     CommandConfig,
@@ -19,6 +20,8 @@ from astrbot.core.db.po import (
     ConversationV2,
     CronJob,
     DashboardTrustedDevice,
+    InteractiveViewActionRecord,
+    InteractiveViewRecord,
     PlatformMessageHistory,
     PlatformSession,
     PlatformStat,
@@ -74,6 +77,9 @@ MAIN_DB_MODELS: dict[str, type[SQLModel]] = {
     "umo_aliases": UmoAlias,
     "umo_senders": UmoSender,
     "api_keys": ApiKey,
+    "button_callbacks": ButtonCallbackRecord,
+    "interactive_views": InteractiveViewRecord,
+    "interactive_view_actions": InteractiveViewActionRecord,
 }
 
 # Device trust must be re-established after restore, never copied from a backup.

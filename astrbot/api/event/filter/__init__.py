@@ -1,4 +1,5 @@
 from astrbot.core.command.schema import GreedyStr, option
+from astrbot.core.star.filter.button_action import ButtonActionFilter
 from astrbot.core.star.filter.callback import CallbackFilter
 from astrbot.core.star.filter.custom_filter import CustomFilter
 from astrbot.core.star.filter.event_message_type import (
@@ -12,7 +13,9 @@ from astrbot.core.star.filter.platform_adapter_type import (
 )
 from astrbot.core.star.filter.platform_notice import PlatformNoticeFilter
 from astrbot.core.star.filter.telegram_callback import TelegramCallbackFilter
+from astrbot.core.star.filter.ui_action import UIActionFilter
 from astrbot.core.star.register import register_after_message_sent as after_message_sent
+from astrbot.core.star.register import register_button_action as button_action
 from astrbot.core.star.register import register_callback as callback
 from astrbot.core.star.register import register_command as command
 from astrbot.core.star.register import register_command_group as command_group
@@ -50,9 +53,12 @@ from astrbot.core.star.register import (
 from astrbot.core.star.register import register_platform_notice as platform_notice
 from astrbot.core.star.register import register_regex as regex
 from astrbot.core.star.register import register_telegram_callback as telegram_callback
+from astrbot.core.star.register import register_ui_action as ui_action
 
 __all__ = [
     "CustomFilter",
+    "ButtonActionFilter",
+    "UIActionFilter",
     "EventMessageType",
     "EventMessageTypeFilter",
     "GreedyStr",
@@ -61,6 +67,8 @@ __all__ = [
     "PlatformAdapterTypeFilter",
     "PlatformNoticeFilter",
     "after_message_sent",
+    "button_action",
+    "ui_action",
     "command",
     "command_group",
     "custom_filter",

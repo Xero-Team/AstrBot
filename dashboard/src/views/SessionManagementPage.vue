@@ -375,17 +375,6 @@
         @confirm="batchDeleteRules"
       />
 
-      <!-- 提示信息 -->
-      <v-snackbar
-        v-model="snackbar"
-        :timeout="3000"
-        elevation="4"
-        :color="snackbarColor"
-        location="top"
-      >
-        {{ snackbarText }}
-      </v-snackbar>
-
       <!-- 快速编辑备注名对话框 -->
       <SessionQuickEditNameDialog
         v-model="quickEditNameDialog"
@@ -417,6 +406,7 @@ import {
   askForConfirmation as askForConfirmationDialog,
   useConfirmDialog,
 } from '@/utils/confirmDialog';
+import { useToast } from '@/utils/toast';
 import SessionGroupDialog from './session-management/SessionGroupDialog.vue';
 import SessionAddRuleDialog from './session-management/SessionAddRuleDialog.vue';
 import SessionRuleEditorDialog from './session-management/SessionRuleEditorDialog.vue';
@@ -468,7 +458,6 @@ import {
   type SessionRuleItem,
   type SessionRuleSet,
   type SessionServiceConfig,
-  type SnackbarColor,
   type TableOptionsLike,
   type UmoDisplayInfo,
 } from './session-management/sessionRuleHelpers';
@@ -582,10 +571,6 @@ const editingGroup = reactive<GroupEditorState>({
 });
 const groupMemberSearch = ref('');
 const groupSelectedSearch = ref('');
-
-const snackbar = ref(false);
-const snackbarText = ref('');
-const snackbarColor = ref<SnackbarColor>('success');
 
 const headers = computed(() => [
   {
@@ -1407,16 +1392,14 @@ async function batchDeleteRules() {
   }
 }
 
+const { success: showSuccessToast, error: showErrorToast } = useToast();
+
 function showSuccess(message: string) {
-  snackbarText.value = message;
-  snackbarColor.value = 'success';
-  snackbar.value = true;
+  showSuccessToast(message);
 }
 
 function showError(message: string) {
-  snackbarText.value = message;
-  snackbarColor.value = 'error';
-  snackbar.value = true;
+  showErrorToast(message);
 }
 
 function openQuickEditName(item: SessionRuleItem) {

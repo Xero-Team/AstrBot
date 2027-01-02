@@ -215,6 +215,8 @@ PLATFORM_CONFIG_TEMPLATE = {
         "mattermost_url": "https://chat.example.com",
         "mattermost_bot_token": "",
         "mattermost_reconnect_delay": 5.0,
+        "unified_webhook_mode": True,
+        "webhook_uuid": "",
     },
     # "WebChat": {
     #     "id": "webchat",
@@ -415,4 +417,5 @@ WEBHOOK_SUPPORTED_PLATFORMS = [
     "slack",
     "lark",
     "line",
+    "mattermost",
 ]

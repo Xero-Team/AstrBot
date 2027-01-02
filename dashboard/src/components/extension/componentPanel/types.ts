@@ -32,13 +32,6 @@ export interface DetailsDialogState {
   command: CommandItem | null;
 }
 
-/** Toast 消息状态 */
-export interface SnackbarState {
-  show: boolean;
-  message: string;
-  color: string;
-}
-
 /** 类型信息展示 */
 export interface TypeInfo {
   text: string;

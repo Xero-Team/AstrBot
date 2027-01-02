@@ -36,6 +36,7 @@
           :is-touch-device="isTouchDevice"
           variant="thread"
           @configure-models="emit('configureModels')"
+          @button-click="handleButtonClick"
         />
       </div>
 
@@ -64,7 +65,7 @@
 
 <script setup lang="ts">
 import '@/components/chat/chatPanelTransition.css';
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, provide, ref, watch } from 'vue';
 import { chatApi } from '@/api/v1';
 import { fetchWithAuth } from '@/api/http';
 import {
@@ -89,6 +90,7 @@ import type {
   StreamPayload,
 } from '@/domain/chat';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
+import { streamViewAction, viewActionKey } from '@/utils/chatViews';
 import ChatMessageList from '@/components/chat/ChatMessageList.vue';
 
 const props = defineProps<{
@@ -121,6 +123,40 @@ const draft = ref('');
 const sending = ref(false);
 const messagesEl = ref<HTMLElement | null>(null);
 let activeAbort: AbortController | null = null;
+
+provide(viewActionKey, (viewId, input, signal) => {
+  if (sending.value) {
+    return Promise.reject(new Error('Wait for the current reply to finish.'));
+  }
+  const botRecord: ChatRecord = {
+    id: `local-view-${input.interaction_id}`,
+    created_at: new Date().toISOString(),
+    content: { type: 'bot', message: [], reasoning: '', isLoading: true },
+  };
+  let visible = false;
+  sending.value = true;
+  return streamViewAction(
+    viewId,
+    input,
+    (payload) => {
+      if (payload.type === 'run_started') return;
+      if (
+        !visible &&
+        payload.type !== 'end' &&
+        payload.type !== 'user_message_saved'
+      ) {
+        messages.value.push(botRecord);
+        visible = true;
+      }
+      processPayload(botRecord, undefined, payload);
+      if (visible) scrollToBottom();
+    },
+    () => {
+      sending.value = false;
+    },
+    signal,
+  );
+});
 
 watch(
   [() => props.modelValue, () => props.thread?.thread_id] as const,
@@ -244,6 +280,81 @@ async function send() {
   }
 }
 
+async function handleButtonClick(payload: {
+  message: ChatRecord;
+  callbackData: string;
+}) {
+  if (!props.thread || sending.value || !payload.callbackData) return;
+  const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+  const botRecord: ChatRecord = {
+    id: `local-thread-button-bot-${messageId}`,
+    created_at: new Date().toISOString(),
+    content: {
+      type: 'bot',
+      message: [],
+      reasoning: '',
+      isLoading: true,
+    },
+  };
+  let visible = false;
+  const showBotRecord = () => {
+    if (visible) return;
+    messages.value.push(botRecord);
+    visible = true;
+    scrollToBottom();
+  };
+
+  sending.value = true;
+  const stepUpTokens = props.webChatStepUpTokens || undefined;
+  const selection = props.getProviderSelection?.() ?? {
+    providerId: '',
+    modelName: '',
+  };
+  try {
+    const response = await fetchWithAuth(
+      chatApi.sendThreadMessageUrl(props.thread.thread_id),
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: [
+            {
+              type: 'button_interaction',
+              callback_data: payload.callbackData,
+              source_message_id: payload.message.id,
+            },
+          ],
+          enable_streaming: true,
+          locale: locale.value,
+          selected_provider: selection.providerId,
+          selected_model: selection.modelName,
+          _webchat_step_up_tokens: stepUpTokens,
+        }),
+      },
+    );
+    if (!response.ok || !response.body) {
+      throw new Error(`Thread button request failed: ${response.status}`);
+    }
+    emit('consume-step-up');
+    await readSseStream(response.body, (streamPayload) => {
+      const type = streamPayload?.type || streamPayload?.t;
+      if (type !== 'end' && type !== 'user_message_saved') {
+        showBotRecord();
+      }
+      processPayload(botRecord, undefined, streamPayload);
+      scrollToBottom();
+    });
+  } catch (error) {
+    showBotRecord();
+    appendPlain(botRecord, `\n\n${String((error as Error)?.message || error)}`);
+    console.error('Failed to send thread button interaction:', error);
+  } finally {
+    sending.value = false;
+  }
+}
+
 function normalizeRecord(record: HistoryRecord): ChatRecord {
   const content = record.content || {};
   const normalizedMessage = normalizeMessageParts(
@@ -313,7 +424,11 @@ function asMessageData(data: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function applyUserMessageSaved(userRecord: ChatRecord, data: unknown) {
+function applyUserMessageSaved(
+  userRecord: ChatRecord | undefined,
+  data: unknown,
+) {
+  if (!userRecord) return;
   const messageData = asMessageData(data);
   userRecord.id =
     (messageData?.id as string | number | undefined) || userRecord.id;
@@ -431,7 +546,7 @@ function applyMediaPayload(botRecord: ChatRecord, type: string, data: unknown) {
 
 function processPayload(
   botRecord: ChatRecord,
-  userRecord: ChatRecord,
+  userRecord: ChatRecord | undefined,
   payload: StreamPayload,
 ) {
   const { type, chainType, data, streaming } = normalizeStreamPayload(payload);
@@ -473,6 +588,24 @@ function processPayload(
 
   if (type === 'plain') {
     applyPlainPayload(botRecord, chainType, data, streaming);
+    return;
+  }
+
+  if (type === 'actionrow' && data && typeof data === 'object') {
+    markMessageStarted(botRecord);
+    botRecord.content.message.push({
+      type: 'actionrow',
+      ...(data as Record<string, unknown>),
+    });
+    return;
+  }
+
+  if (type === 'view' && data && typeof data === 'object') {
+    markMessageStarted(botRecord);
+    botRecord.content.message.push({
+      type: 'view',
+      ...(data as Record<string, unknown>),
+    });
     return;
   }
 

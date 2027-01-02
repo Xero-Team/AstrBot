@@ -76,7 +76,7 @@ const editorOptions = computed(() => ({
     :aria-label="skillName"
     @update:model-value="emit('update:show', $event)"
   >
-    <v-card class="skill-editor-dialog">
+    <v-card class="skill-editor-dialog app-dialog">
       <v-card-title class="skill-editor-dialog__header">
         <div>
           <div class="text-headline-small font-weight-bold">
@@ -113,34 +113,47 @@ const editorOptions = computed(() => ({
               color="primary"
             />
 
-            <div v-else class="skill-editor__file-list">
-              <button
+            <v-list
+              v-else
+              density="compact"
+              nav
+              bg-color="transparent"
+              class="skill-editor__file-list"
+            >
+              <v-list-item
                 v-for="entry in entries"
                 :key="`${entry.type}:${entry.path}`"
-                class="skill-editor__file-row"
-                :class="{
-                  'skill-editor__file-row--active': filePath === entry.path,
-                }"
-                type="button"
+                link
+                color="primary"
+                rounded="md"
+                :active="filePath === entry.path"
+                role="button"
+                tabindex="0"
+                :aria-label="entry.path"
                 @click="emit('openEntry', entry)"
               >
-                <v-icon size="18">
-                  {{
-                    entry.type === 'directory'
-                      ? 'mdi-folder-outline'
-                      : 'mdi-file-document-outline'
-                  }}
-                </v-icon>
-                <span>{{ entry.name }}</span>
-                <v-chip
+                <template #prepend>
+                  <v-icon size="18">
+                    {{
+                      entry.type === 'directory'
+                        ? 'mdi-folder-outline'
+                        : 'mdi-file-document-outline'
+                    }}
+                  </v-icon>
+                </template>
+                <v-list-item-title class="text-truncate">{{
+                  entry.name
+                }}</v-list-item-title>
+                <template
                   v-if="entry.type === 'file' && !entry.editable"
-                  size="x-small"
-                  variant="tonal"
+                  #append
                 >
-                  {{ tm('skills.readonly') }}
-                </v-chip>
-              </button>
-            </div>
+                  <v-chip size="x-small" variant="tonal">
+                    {{ tm('skills.readonly') }}
+                  </v-chip>
+                </template>
+              </v-list-item>
+            </v-list>
           </div>
 
           <div class="skill-editor__content">
@@ -232,7 +245,7 @@ const editorOptions = computed(() => ({
 }
 
 .skill-editor-dialog__actions {
-  border-top: 1px solid var(--v-theme-border);
+  border-top: 1px solid rgb(var(--v-theme-outline-variant));
   padding: 12px 22px;
 }
 
@@ -246,8 +259,8 @@ const editorOptions = computed(() => ({
 }
 
 .skill-editor__files {
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  border-radius: 10px;
+  border: 1px solid rgb(var(--v-theme-outline-variant));
+  border-radius: 8px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -256,7 +269,7 @@ const editorOptions = computed(() => ({
 
 .skill-editor__files-header {
   align-items: center;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.28);
+  border-bottom: 1px solid rgb(var(--v-theme-outline-variant));
   display: flex;
   gap: 8px;
   min-height: 44px;
@@ -270,43 +283,9 @@ const editorOptions = computed(() => ({
 }
 
 .skill-editor__file-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
-  padding: 6px;
-}
-
-.skill-editor__file-row {
-  align-items: center;
-  appearance: none;
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  color: rgb(var(--v-theme-on-surface));
-  cursor: pointer;
-  display: grid;
-  font: inherit;
-  gap: 8px;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  min-height: 34px;
-  padding: 6px 8px;
-  text-align: left;
-}
-
-.skill-editor__file-row:hover,
-.skill-editor__file-row--active {
-  background: rgba(var(--v-theme-on-surface), 0.06);
-}
-
-.skill-editor__file-row--active {
-  background: rgba(var(--v-theme-on-surface), 0.1);
-}
-
-.skill-editor__file-row span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .skill-editor__content {
@@ -331,8 +310,8 @@ const editorOptions = computed(() => ({
 }
 
 .skill-editor__monaco {
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  border-radius: 10px;
+  border: 1px solid rgb(var(--v-theme-outline-variant));
+  border-radius: 8px;
   flex: 1 1 auto;
   margin-top: 12px;
   min-height: 520px;

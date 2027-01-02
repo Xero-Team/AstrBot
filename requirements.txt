@@ -63,7 +63,7 @@ python-pptx>=1.0.2
 python-telegram-bot>=22.8
 pywin32>=312; sys_platform == 'win32'
 pyyaml>=6.0.5
-qq-botpy==1.2.1
+qq-bot-python-sdk==0.1.0
 qrcode>=8.3.1
 rank-bm25>=0.2.2
 rapidfuzz>=4.0.1

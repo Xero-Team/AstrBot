@@ -6,6 +6,7 @@ import {
   profileUpdateHeaders,
   type RequestDashboardStepUp,
 } from '@/utils/stepUp';
+import { useToast } from '@/utils/toast';
 
 interface ConfigSaveMessages {
   success: string;
@@ -84,14 +85,10 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
   const saving = ref(false);
   const twoFactorOpen = ref(false);
   const twoFactorError = ref('');
-  const snackbar = ref(false);
-  const snackMessage = ref('');
-  const snackColor = ref<'success' | 'error'>('success');
+  const { toast } = useToast();
 
   function showSnack(message: string, color: 'success' | 'error') {
-    snackMessage.value = message;
-    snackColor.value = color;
-    snackbar.value = true;
+    toast(message, color);
   }
 
   function snapshot(value: OpenConfig) {
@@ -269,9 +266,6 @@ export function useConfigProfileSave(options: UseConfigProfileSaveOptions) {
     saving,
     twoFactorOpen,
     twoFactorError,
-    snackbar,
-    snackMessage,
-    snackColor,
     loadProfile,
     hasUnsavedChanges,
     saveProfile,

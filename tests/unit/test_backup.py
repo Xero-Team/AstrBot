@@ -48,6 +48,7 @@ from astrbot.core.db.po import (
     UmoSender,
 )
 from astrbot.core.db.sqlite import SQLiteDatabase
+from astrbot.core.platform import button_interaction
 from astrbot.dashboard.api.backups import list_backups
 from astrbot.dashboard.services.backup_service import (
     BackupService,
@@ -1797,6 +1798,54 @@ class TestBackupIntegration:
             restored = await target.list_cron_jobs()
             assert len(restored) == 1
             assert restored[0].model_dump() == job.model_dump()
+        finally:
+            await source.engine.dispose()
+            await target.engine.dispose()
+
+    @pytest.mark.asyncio
+    async def test_button_callbacks_roundtrip(self, tmp_path, monkeypatch):
+        """Preserve outstanding button callback tokens through backup restore."""
+        source = SQLiteDatabase(str(tmp_path / "source.db"))
+        target = SQLiteDatabase(str(tmp_path / "target.db"))
+        try:
+            await source.initialize()
+            await target.initialize()
+            source_registry = button_interaction._ButtonCallbackRegistry()
+            source_registry.configure(source.db_path)
+            monkeypatch.setattr(
+                button_interaction,
+                "_button_callback_registry",
+                source_registry,
+            )
+            token = button_interaction.encode_button_callback(
+                "approve",
+                {"item": 42},
+            )
+            exporter = AstrBotExporter(
+                main_db=source, config_path=str(tmp_path / "missing-config.json")
+            )
+            with patch(
+                "astrbot.core.backup.exporter.get_backup_directories", return_value={}
+            ):
+                zip_path = await exporter.export_all(
+                    output_dir=str(tmp_path / "backups")
+                )
+
+            result = await AstrBotImporter(main_db=target).import_all(zip_path)
+            assert result.success, result.errors
+            assert result.imported_tables["button_callbacks"] == 1
+
+            target_registry = button_interaction._ButtonCallbackRegistry()
+            target_registry.configure(target.db_path)
+            monkeypatch.setattr(
+                button_interaction,
+                "_button_callback_registry",
+                target_registry,
+            )
+            assert button_interaction.decode_button_callback(token) == (
+                "approve",
+                {"item": 42},
+            )
         finally:
             await source.engine.dispose()
             await target.engine.dispose()

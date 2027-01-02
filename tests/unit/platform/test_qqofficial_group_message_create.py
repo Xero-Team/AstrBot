@@ -1,15 +1,24 @@
 import asyncio
 import base64
 import re
+from itertools import count
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import botpy
-import botpy.message
 import pytest
-from botpy import ConnectionSession
 from PIL import Image as PILImage
+from qqbot import (
+    APIError,
+    C2CMessage,
+    ChannelMessage,
+    Client,
+    DirectMessage,
+    GroupMessage,
+    ProtocolError,
+    parse_event,
+)
+from qqofficial_helpers import deliver
 
 from astrbot.api.event import MessageChain
 from astrbot.api.message_components import (
@@ -22,6 +31,7 @@ from astrbot.api.message_components import (
     Reply,
     Video,
 )
+from astrbot.api.platform import AstrBotMessage, Group, MessageMember, PlatformMetadata
 from astrbot.core.assistant_history import make_projection
 from astrbot.core.message.mention_render import follow_up_text
 from astrbot.core.message.message_event_result import (
@@ -31,28 +41,23 @@ from astrbot.core.message.message_event_result import (
 from astrbot.core.pipeline.respond.stage import RespondStage
 from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
-from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
-from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.platform.send_result import DeliveryReceipt, PlatformSendResult
-from astrbot.core.platform.sources.qqofficial import qqofficial_message_event
+from astrbot.core.platform.sources.qqofficial import (
+    qqofficial_group_info,
+    qqofficial_message_event,
+)
+from astrbot.core.platform.sources.qqofficial.qqofficial_group_info import get_qq_group
 from astrbot.core.platform.sources.qqofficial.qqofficial_message_event import (
     QQOfficialMessageEvent,
 )
 from astrbot.core.platform.sources.qqofficial.qqofficial_platform_adapter import (
-    PatchedMessage,
+    QQOfficialClient,
     QQOfficialPlatformAdapter,
-    _ensure_group_message_create_parser,
-)
-from astrbot.core.platform.sources.qqofficial.qqofficial_platform_adapter import (
-    botClient as QQOfficialBotClient,
 )
 from astrbot.core.platform.sources.qqofficial_webhook.qo_webhook_adapter import (
     QQOfficialWebhookPlatformAdapter,
-)
-from astrbot.core.platform.sources.qqofficial_webhook.qo_webhook_adapter import (
-    botClient as QQOfficialWebhookBotClient,
 )
 
 
@@ -63,10 +68,10 @@ def _make_group_payload(
     mentions: list[dict] | None = None,
     member_openid: str = "member-1",
     group_openid: str = "group-1",
-    group_name: str | None = None,
     message_type: int | None = None,
     msg_elements: list[dict] | None = None,
     message_reference: dict | None = None,
+    group_name: str | None = None,
 ) -> dict:
     data = {
         "id": f"event-{message_id}",
@@ -79,31 +84,27 @@ def _make_group_payload(
             "attachments": [],
         },
     }
-    if group_name is not None:
-        data["d"]["group_name"] = group_name
     if message_type is not None:
         data["d"]["message_type"] = message_type
     if msg_elements is not None:
         data["d"]["msg_elements"] = msg_elements
     if message_reference is not None:
         data["d"]["message_reference"] = message_reference
+    if group_name is not None:
+        data["d"]["group_name"] = group_name
     return data
 
 
 def _dispatch_group_message(
     payload: dict, event_name: str = "group_message_create"
-) -> tuple[str, botpy.message.GroupMessage]:
-    dispatched: list[tuple[str, botpy.message.GroupMessage]] = []
-    _ensure_group_message_create_parser()
-    connection = ConnectionSession(
-        max_async=1,
-        connect=lambda: None,
-        dispatch=lambda event, message: dispatched.append((event, message)),
-        loop=asyncio.get_event_loop(),
-        api=None,
-    )
-    connection.parser[event_name](payload)
-    return dispatched[0]
+) -> tuple[str, GroupMessage]:
+    message = parse_event({"op": 0, "t": event_name.upper(), **payload})
+    assert isinstance(message, GroupMessage)
+    return message.name.lower(), message
+
+
+def _source(event_name: str, event_id: str, data: dict[str, Any]):
+    return parse_event({"op": 0, "t": event_name, "id": event_id, "d": data})
 
 
 @pytest.mark.asyncio
@@ -123,14 +124,18 @@ async def test_group_message_create_parser_is_registered_and_dispatches_group_me
     event_name, message = _dispatch_group_message(_make_group_payload())
 
     assert event_name == "group_message_create"
-    assert isinstance(message, botpy.message.GroupMessage)
+    assert isinstance(message, GroupMessage)
     assert message.group_openid == "group-1"
 
 
 @pytest.mark.asyncio
-async def test_parse_group_message_create_plain_message_has_no_at_component():
+@pytest.mark.parametrize("content", ["plain group message", ""])
+async def test_parse_group_message_create_plain_message_has_no_at_component(content):
     _, message = _dispatch_group_message(
-        _make_group_payload(content="plain group message")
+        _make_group_payload(
+            content=content,
+            group_name="Incoming Group",
+        )
     )
 
     abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
@@ -141,11 +146,13 @@ async def test_parse_group_message_create_plain_message_has_no_at_component():
     assert abm.type == MessageType.GROUP_MESSAGE
     assert abm.sender.user_id == "member-1"
     assert abm.group_id == "group-1"
-    assert abm.message_str == "plain group message"
+    assert abm.group is not None
+    assert abm.group.group_name == "Incoming Group"
+    assert abm.message_str == content
     assert not any(isinstance(component, Mention) for component in abm.message)
     assert [
         component.text for component in abm.message if isinstance(component, Plain)
-    ] == ["plain group message"]
+    ] == [content]
 
 
 @pytest.mark.asyncio
@@ -251,129 +258,27 @@ def test_strip_bot_mention_markup_preserves_word_boundaries(
 @pytest.mark.asyncio
 async def test_parse_to_qqofficial_preserves_at_component_order():
     parsed = await QQOfficialMessageEvent._parse_to_qqofficial(
-        MessageChain(
-            chain=[Mention(target="member-1"), Plain(" hello"), Mention(target="all")]
-        )
-    )
-
-    assert parsed[0] == '<qqbot-at-user id="member-1" /> hello'
-
-
-@pytest.mark.asyncio
-async def test_parse_to_qqofficial_emits_at_everyone_only_when_allowed():
-    chain = MessageChain(chain=[Plain("hello"), MentionAll()])
-
-    allowed = await QQOfficialMessageEvent._parse_to_qqofficial(
-        chain,
+        MessageChain(chain=[Mention(target="member-1"), Plain(" hello"), MentionAll()]),
         allow_at_everyone=True,
     )
-    default = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
 
-    assert allowed[0] == "hello<qqbot-at-everyone />"
-    assert default[0] == "hello"
+    assert parsed[0] == '<qqbot-at-user id="member-1" /> hello<qqbot-at-everyone />'
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("scene", "expected"),
-    [
-        ("group", "hello<qqbot-at-everyone />"),
-        ("guild", "hello<qqbot-at-everyone />"),
-        ("c2c", "hello"),
-        ("direct", "hello"),
-    ],
-)
-async def test_post_send_one_scopes_at_everyone_to_supported_destinations(
-    scene: str,
-    expected: str,
-):
-    api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-group"}),
-        post_message=AsyncMock(return_value={"id": "sent-guild"}),
-        post_dms=AsyncMock(return_value={"id": "sent-direct"}),
+async def test_parse_to_qqofficial_ignores_at_everyone_by_default():
+    parsed = await QQOfficialMessageEvent._parse_to_qqofficial(
+        MessageChain(chain=[Plain("hello"), MentionAll()])
     )
-    if scene == "group":
-        source = botpy.message.GroupMessage(
-            None,
-            "evt-group",
-            {
-                "id": "msg-group",
-                "group_openid": "group-1",
-                "author": {"member_openid": "member-1"},
-            },
-        )
-    elif scene == "guild":
-        source = botpy.message.Message(
-            None,
-            "evt-guild",
-            {
-                "id": "msg-guild",
-                "channel_id": "channel-1",
-                "author": {"id": "user-1", "username": "User"},
-                "content": "hello",
-            },
-        )
-    elif scene == "c2c":
-        source = botpy.message.C2CMessage(
-            None,
-            "evt-c2c",
-            {
-                "id": "msg-c2c",
-                "author": {"user_openid": "user-1"},
-                "content": "hello",
-            },
-        )
-    else:
-        source = botpy.message.DirectMessage(
-            None,
-            "evt-direct",
-            {
-                "id": "msg-direct",
-                "guild_id": "guild-1",
-                "channel_id": "dm-channel-1",
-                "author": {"id": "user-1", "username": "User"},
-                "content": "hello",
-            },
-        )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event._bot = SimpleNamespace(api=api)
-    event.message_obj = SimpleNamespace(
-        raw_message=source,
-        message_id="msg-1",
-        message_str="hello",
-    )
-    event.send_buffer = MessageChain(
-        [Plain("hello"), MentionAll()], use_markdown_=False
-    )
-    event.track_temporary_local_file = MagicMock()
-    event._send_c2c_payload = AsyncMock()
 
-    async def send_with_markdown_fallback(
-        *, send_func, payload, plain_text, stream=None
-    ):
-        return await send_func(payload)
-
-    event._send_with_markdown_fallback = send_with_markdown_fallback
-
-    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
-        await event._post_send_one(event.send_buffer)
-
-    if scene == "group":
-        kwargs = api.post_group_message.await_args.kwargs
-    elif scene == "guild":
-        kwargs = api.post_message.await_args.kwargs
-    elif scene == "c2c":
-        kwargs = event._send_c2c_payload.await_args.args[1]
-    else:
-        kwargs = api.post_dms.await_args.kwargs
-    assert kwargs["content"] == expected
+    assert parsed[0] == "hello"
 
 
-@pytest.mark.parametrize("target", [None, ""])
+@pytest.mark.parametrize("qq", [None, ""])
 @pytest.mark.asyncio
-async def test_parse_to_qqofficial_ignores_empty_at_component(target: str | None):
+async def test_parse_to_qqofficial_ignores_empty_at_component(qq: str | None):
     mention = Mention(target="placeholder")
-    mention.target = cast(Any, target)
+    mention.target = cast(Any, qq)
     chain = MessageChain(chain=[mention, Plain("hello")])
 
     parsed = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
@@ -382,51 +287,90 @@ async def test_parse_to_qqofficial_ignores_empty_at_component(target: str | None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "client_class",
-    [QQOfficialBotClient, QQOfficialWebhookBotClient],
-    ids=["qq_official", "qq_official_webhook"],
-)
-async def test_group_at_message_create_delegates_to_group_message_create(
-    client_class,
-):
-    _, message = _dispatch_group_message(_make_group_payload())
-    committed: list = []
-    remembered_scenes: list[tuple[str, str]] = []
-
-    class PlatformStub:
-        def remember_session_scene(self, session_id: str, scene: str) -> None:
-            remembered_scenes.append((session_id, scene))
-
-        def remember_session_message_id(self, session_id: str, message_id: str) -> None:
-            pass
-
-        def create_event(self, message_obj):
-            return message_obj
-
-        def commit_event(self, event) -> None:
-            committed.append(event)
-
-    client = client_class(
-        intents=botpy.Intents(public_messages=True),
-        bot_log=False,
+@pytest.mark.parametrize("scene", ["c2c", "direct", "guild"])
+async def test_reply_at_everyone_respects_destination(scene: str):
+    if scene == "c2c":
+        raw = C2CMessage(
+            {
+                "op": 0,
+                "t": "C2C_MESSAGE_CREATE",
+                "id": "event-c2c",
+                "d": {
+                    "id": "msg-c2c",
+                    "author": {"user_openid": "user-1"},
+                    "content": "ping",
+                    "timestamp": "0",
+                },
+            }
+        )
+    elif scene == "direct":
+        raw = DirectMessage(
+            {
+                "op": 0,
+                "t": "DIRECT_MESSAGE_CREATE",
+                "id": "event-direct",
+                "d": {
+                    "id": "msg-direct",
+                    "guild_id": "guild-1",
+                    "channel_id": "dm-channel-1",
+                    "author": {"id": "user-1", "username": "User"},
+                    "content": "ping",
+                },
+            }
+        )
+    else:
+        raw = ChannelMessage(
+            {
+                "op": 0,
+                "t": "AT_MESSAGE_CREATE",
+                "id": "event-guild",
+                "d": {
+                    "id": "msg-guild",
+                    "channel_id": "channel-1",
+                    "author": {"id": "user-1", "username": "User"},
+                    "content": "ping",
+                },
+            }
+        )
+    abm = AstrBotMessage()
+    abm.type = (
+        MessageType.GROUP_MESSAGE if scene == "guild" else MessageType.FRIEND_MESSAGE
     )
-    client.set_platform(cast(Any, PlatformStub()))
+    abm.raw_message = raw
+    abm.message_id = raw.id
+    abm.session_id = "user-1" if scene == "c2c" else "channel-1"
+    api = SimpleNamespace(
+        send_channel=AsyncMock(),
+        send_dm=AsyncMock(),
+    )
+    event = QQOfficialMessageEvent(
+        "",
+        abm,
+        PlatformMetadata(name="qq_official", description="test", id="test"),
+        abm.session_id,
+        cast(Any, SimpleNamespace(messages=api)),
+    )
+    event.post_c2c_message = AsyncMock()
+    chain = MessageChain(
+        chain=[Plain("hello"), MentionAll()],
+        use_markdown_=False,
+    )
+    event.send_buffer = chain
 
-    await client.on_group_at_message_create(message)
+    await event._post_send_one(chain)
 
-    assert remembered_scenes == [("group-1", "group")]
-    assert committed[0].group_id == "group-1"
-    assert committed[0].session_id == "group-1"
-    assert committed[0].message[0] == Mention(target="qq_official", name="")
+    if scene == "c2c":
+        kwargs = event.post_c2c_message.await_args.kwargs
+    elif scene == "direct":
+        kwargs = api.send_dm.await_args.kwargs
+    else:
+        kwargs = api.send_channel.await_args.kwargs
+    expected = "hello<qqbot-at-everyone />" if scene == "guild" else "hello"
+    assert kwargs["content"] == expected
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "client_class",
-    [QQOfficialBotClient, QQOfficialWebhookBotClient],
-    ids=["qq_official", "qq_official_webhook"],
-)
+@pytest.mark.parametrize("webhook", [False, True])
 @pytest.mark.parametrize(
     ("event_name", "content", "mentions", "expected_chain"),
     [
@@ -447,25 +391,17 @@ async def test_group_at_message_create_delegates_to_group_message_create(
             "group_at_message_create",
             "before <@bot-1> after",
             [{"id": "bot-1", "is_you": True, "username": "Bot"}],
-            [
-                Plain("before "),
-                Mention(target="bot-1", name="Bot"),
-                Plain(" after"),
-            ],
+            [Plain("before "), Mention(target="bot-1", name="Bot"), Plain(" after")],
         ),
     ],
 )
 async def test_group_message_handler_maps_group_session_and_mentions(
-    client_class,
-    event_name,
-    content,
-    mentions,
-    expected_chain,
+    webhook, event_name, content, mentions, expected_chain
 ):
     payload = _make_group_payload(content=content, mentions=mentions)
     if mentions is None:
         payload["d"].pop("mentions")
-    dispatched_event, message = _dispatch_group_message(payload, event_name)
+    _event, message = _dispatch_group_message(payload, event_name)
     committed: list = []
     remembered_scenes: list[tuple[str, str]] = []
     remembered_ids: list[tuple[str, str]] = []
@@ -483,16 +419,9 @@ async def test_group_message_handler_maps_group_session_and_mentions(
         def commit_event(self, event) -> None:
             committed.append(event)
 
-    client = client_class(
-        intents=botpy.Intents(public_messages=True),
-        bot_log=False,
-    )
-    client.api = SimpleNamespace(
-        _http=SimpleNamespace(request=AsyncMock(return_value={}))
-    )
-    client.set_platform(cast(Any, PlatformStub()))
-
-    await getattr(client, f"on_{dispatched_event}")(message)
+    async with QQOfficialClient("123", "secret", cast(Any, PlatformStub())) as client:
+        client.groups.get = AsyncMock(return_value={})
+        await deliver(client, message.raw, webhook=webhook)
 
     assert remembered_scenes == [("group-1", "group")]
     assert remembered_ids == [("group-1", "msg-1")]
@@ -508,6 +437,286 @@ async def test_group_message_handler_maps_group_session_and_mentions(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("use_webhook", [False, True])
+async def test_get_group_uses_authenticated_client_for_ws_and_webhook(use_webhook):
+    _, message = _dispatch_group_message(
+        _make_group_payload(group_name="Incoming Group")
+    )
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message,
+        MessageType.GROUP_MESSAGE,
+    )
+    abm.session_id = abm.group_id
+
+    if use_webhook:
+        adapter = QQOfficialWebhookPlatformAdapter(
+            {
+                "id": "qq-official-webhook-test",
+                "appid": "123",
+                "secret": "secret",
+            },
+            {},
+            asyncio.Queue(),
+        )
+    else:
+        adapter = QQOfficialPlatformAdapter(
+            {
+                "id": "qq-official-test",
+                "appid": "123",
+                "secret": "secret",
+                "enable_group_c2c": True,
+                "enable_guild_direct_message": False,
+            },
+            {},
+            asyncio.Queue(),
+        )
+
+    request = AsyncMock(
+        return_value={
+            "group_openid": "group-1",
+            "group_name": "API Group",
+            "group_member_num": 42,
+        }
+    )
+    adapter.client.groups.get = request
+    event = adapter.create_event(abm)
+
+    group = await event.get_group()
+
+    assert group is abm.group
+    assert group.group_id == "group-1"
+    assert group.group_name == "API Group"
+    assert group.member_count == 42
+    request.assert_awaited_once_with("group-1")
+
+
+@pytest.mark.asyncio
+async def test_get_group_keeps_incoming_metadata_when_group_info_api_fails():
+    _, message = _dispatch_group_message(
+        _make_group_payload(group_name="Incoming Group")
+    )
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message,
+        MessageType.GROUP_MESSAGE,
+    )
+    abm.session_id = abm.group_id
+    bot = SimpleNamespace(
+        groups=SimpleNamespace(get=AsyncMock(side_effect=PermissionError))
+    )
+    event = QQOfficialMessageEvent(
+        abm.message_str,
+        abm,
+        SimpleNamespace(name="qq_official", id="qq-official-test"),
+        abm.session_id,
+        cast(Any, bot),
+    )
+
+    group = await event.get_group()
+
+    assert group is abm.group
+    assert group.group_id == "group-1"
+    assert group.group_name == "Incoming Group"
+    assert group.member_count is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_webhook", [False, True])
+@pytest.mark.parametrize(
+    "handler_name", ["on_group_message_create", "on_group_at_message_create"]
+)
+async def test_group_name_is_cached_before_event_creation(
+    use_webhook, handler_name, monkeypatch
+):
+    """Enrich both QQ transports before creating and committing inbound events."""
+    adapter_class = (
+        QQOfficialWebhookPlatformAdapter if use_webhook else QQOfficialPlatformAdapter
+    )
+    adapter = adapter_class(
+        {
+            "id": "qq-test",
+            "appid": "123",
+            "secret": "secret",
+            "enable_group_c2c": True,
+            "enable_guild_direct_message": False,
+        },
+        {},
+        asyncio.Queue(),
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fetch(_route):
+        started.set()
+        await release.wait()
+        return {"group_name": "API Group", "group_member_num": 42}
+
+    request = AsyncMock(side_effect=fetch)
+    adapter.client.groups.get = request
+    events = []
+    create_event = adapter.create_event
+
+    def create_enriched_event(abm):
+        assert abm.group.group_name == "API Group"
+        assert abm.group.member_count == 42
+        return create_event(abm)
+
+    monkeypatch.setattr(adapter, "create_event", create_enriched_event)
+    monkeypatch.setattr(adapter, "commit_event", events.append)
+    messages = [
+        _dispatch_group_message(_make_group_payload(message_id=f"msg-{i}"))[1]
+        for i in range(3)
+    ]
+    tasks = [
+        asyncio.create_task(getattr(adapter.client, handler_name)(message))
+        for message in messages
+    ]
+    await started.wait()
+    assert not events
+    release.set()
+    await asyncio.gather(*tasks)
+
+    assert len(events) == 3
+    assert request.await_count == 1
+    assert all(event.message_obj.group.group_name == "API Group" for event in events)
+    assert (await events[0].get_group()).group_name == "API Group"
+    assert request.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_group_info_cache_expiry_failure_and_client_isolation(monkeypatch):
+    """Retry cached failures after five minutes and keep successful bot caches separate."""
+    clock = [100.0]
+    monkeypatch.setattr(qqofficial_group_info, "monotonic", lambda: clock[0])
+    request = AsyncMock(
+        side_effect=[
+            PermissionError("not allowlisted"),
+            {"group_name": "API Group"},
+            {"group_name": "Renamed Group"},
+        ]
+    )
+    bot = SimpleNamespace(groups=SimpleNamespace(get=request))
+    for _ in range(2):
+        group = Group(group_id="group-1", group_name="Incoming Group")
+        assert (await get_qq_group(bot, group)).group_name == "Incoming Group"
+    assert request.await_count == 1
+
+    clock[0] += qqofficial_group_info.GROUP_INFO_FAILURE_TTL
+    assert (
+        await get_qq_group(bot, Group(group_id="group-1"))
+    ).group_name == "API Group"
+    clock[0] += qqofficial_group_info.GROUP_INFO_CACHE_TTL - 1
+    assert (
+        await get_qq_group(bot, Group(group_id="group-1"))
+    ).group_name == "API Group"
+    assert request.await_count == 2
+    clock[0] += 1
+    assert (
+        await get_qq_group(bot, Group(group_id="group-1"))
+    ).group_name == "Renamed Group"
+    assert request.await_count == 3
+
+    other_request = AsyncMock(return_value={"group_name": "Other Bot Group"})
+    other_bot = SimpleNamespace(groups=SimpleNamespace(get=other_request))
+    assert (
+        await get_qq_group(other_bot, Group(group_id="group-1"))
+    ).group_name == "Other Bot Group"
+    other_request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_group_info_cache_is_bounded_and_timeout_preserves_messages(monkeypatch):
+    """Evict least-recently-used groups and bound delays from unavailable APIs."""
+    monkeypatch.setattr(qqofficial_group_info, "GROUP_INFO_CACHE_MAX_SIZE", 2)
+    request = AsyncMock(return_value={"group_name": "Cached Group"})
+    bot = SimpleNamespace(groups=SimpleNamespace(get=request))
+    for group_id in ("1", "2", "1", "3"):
+        await get_qq_group(bot, Group(group_id=group_id))
+    assert list(bot._astrbot_group_info_cache) == ["1", "3"]
+    assert request.await_count == 3
+
+    monkeypatch.setattr(qqofficial_group_info, "GROUP_INFO_REQUEST_TIMEOUT", 0.01)
+
+    async def never_responds(_route):
+        await asyncio.Event().wait()
+
+    request.side_effect = never_responds
+    group = Group(group_id="timeout", group_name="Incoming Group")
+    assert await get_qq_group(bot, group) is group
+    assert group.group_name == "Incoming Group"
+    await get_qq_group(bot, group)
+    assert request.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_get_group_loads_channel_and_parent_guild_metadata():
+    message = ChannelMessage(
+        {
+            "op": 0,
+            "t": "AT_MESSAGE_CREATE",
+            "id": "event-channel-1",
+            "d": {
+                "id": "channel-message-1",
+                "content": "<@!bot-1> hello channel",
+                "author": {"id": "user-1", "username": "Alice"},
+                "channel_id": "channel-1",
+                "channel_name": "Incoming Channel",
+                "guild_id": "guild-1",
+                "mentions": [{"id": "bot-1", "is_you": True}],
+                "attachments": [],
+            },
+        }
+    )
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message,
+        MessageType.GROUP_MESSAGE,
+    )
+    abm.session_id = abm.group_id
+    api = SimpleNamespace(
+        get_channel=AsyncMock(
+            return_value={
+                "id": "channel-1",
+                "guild_id": "guild-1",
+                "name": "API Channel",
+            }
+        ),
+        get_guild=AsyncMock(
+            return_value={
+                "id": "guild-1",
+                "icon": "https://example.com/guild.png",
+                "owner_id": "owner-1",
+                "member_count": "128",
+            }
+        ),
+    )
+    event = QQOfficialMessageEvent(
+        abm.message_str,
+        abm,
+        SimpleNamespace(name="qq_official", id="qq-official-test"),
+        abm.session_id,
+        cast(
+            Any,
+            SimpleNamespace(
+                channels=SimpleNamespace(get=api.get_channel),
+                guilds=SimpleNamespace(get=api.get_guild),
+            ),
+        ),
+    )
+
+    assert abm.group is not None
+    assert abm.group.group_name == "Incoming Channel"
+
+    group = await event.get_group()
+
+    assert group.group_id == "channel-1"
+    assert group.group_name == "API Channel"
+    assert group.group_avatar == "https://example.com/guild.png"
+    assert group.group_owner == "owner-1"
+    assert group.member_count == 128
+    api.get_channel.assert_awaited_once_with("channel-1")
+    api.get_guild.assert_awaited_once_with("guild-1")
+
+
+@pytest.mark.asyncio
 async def test_ws_group_send_by_session_without_cached_msg_id_omits_msg_id():
     adapter = QQOfficialPlatformAdapter(
         {
@@ -520,19 +729,19 @@ async def test_ws_group_send_by_session_without_cached_msg_id_omits_msg_id():
         {},
         asyncio.Queue(),
     )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-1"}),
-        post_message=AsyncMock(),
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-1"}),
+        send_channel=AsyncMock(),
     )
     adapter._session_scene["group-1"] = "group"
 
-    result = await adapter.send_by_session(
+    await adapter.send_by_session(
         MessageSession("qq_official", MessageType.GROUP_MESSAGE, "group-1"),
         MessageChain(chain=[Plain("proactive hello")]),
     )
 
-    adapter.client.api.post_group_message.assert_awaited_once()
-    kwargs = adapter.client.api.post_group_message.await_args.kwargs
+    adapter.client.messages.send_group.assert_awaited_once()
+    kwargs = adapter.client.messages.send_group.await_args.kwargs
     assert kwargs["group_openid"] == "group-1"
     assert kwargs["markdown"]["content"] == "proactive hello"
     assert kwargs["msg_type"] == 2
@@ -540,85 +749,6 @@ async def test_ws_group_send_by_session_without_cached_msg_id_omits_msg_id():
     assert "msg_id" not in kwargs
     assert "msg_seq" in kwargs
     assert adapter._session_last_message_id["group-1"] == "sent-1"
-    assert result.message_ids == ("sent-1",)
-    assert result.status == "accepted"
-
-
-@pytest.mark.asyncio
-async def test_ws_group_send_by_session_aggregates_split_message_receipts(monkeypatch):
-    adapter = QQOfficialPlatformAdapter(
-        {
-            "id": "qq-official-test",
-            "appid": "123",
-            "secret": "secret",
-            "enable_group_c2c": True,
-            "enable_guild_direct_message": False,
-        },
-        {},
-        asyncio.Queue(),
-    )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(side_effect=[{"id": "sent-1"}, {"id": "sent-2"}]),
-        post_message=AsyncMock(),
-    )
-    adapter._session_scene["group-1"] = "group"
-    root = MessageChain(chain=[Plain("first"), Plain("second")])
-    split = [
-        MessageChain(chain=[Plain("first")]),
-        MessageChain(chain=[Plain("second")]),
-    ]
-
-    def split_by_media(message_chain):
-        return split if message_chain is root else [message_chain]
-
-    monkeypatch.setattr(
-        QQOfficialMessageEvent,
-        "_split_message_chain_by_media",
-        staticmethod(split_by_media),
-    )
-
-    result = await adapter.send_by_session(
-        MessageSession("qq_official", MessageType.GROUP_MESSAGE, "group-1"),
-        root,
-    )
-
-    assert adapter.client.api.post_group_message.await_count == 2
-    assert result.status == "accepted"
-    assert result.message_ids == ("sent-1", "sent-2")
-
-
-@pytest.mark.asyncio
-async def test_ws_group_send_by_session_strips_unique_session_suffix():
-    adapter = QQOfficialPlatformAdapter(
-        {
-            "id": "qq-official-test",
-            "appid": "123",
-            "secret": "secret",
-            "enable_group_c2c": True,
-            "enable_guild_direct_message": False,
-        },
-        {},
-        asyncio.Queue(),
-    )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-unique"}),
-        post_message=AsyncMock(),
-    )
-    adapter._session_scene["group-1"] = "group"
-
-    await adapter.send_by_session(
-        MessageSession(
-            "qq_official",
-            MessageType.GROUP_MESSAGE,
-            "user-1_group-1",
-        ),
-        MessageChain(chain=[Plain("unique session hello")]),
-    )
-
-    adapter.client.api.post_group_message.assert_awaited_once()
-    kwargs = adapter.client.api.post_group_message.await_args.kwargs
-    assert kwargs["group_openid"] == "group-1"
-    assert kwargs["markdown"]["content"] == "unique session hello"
 
 
 @pytest.mark.asyncio
@@ -634,9 +764,9 @@ async def test_ws_group_send_by_session_with_cached_msg_id_reuses_the_passive_re
         {},
         asyncio.Queue(),
     )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-2"}),
-        post_message=AsyncMock(),
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-2"}),
+        send_channel=AsyncMock(),
     )
     adapter._session_scene["group-1"] = "group"
     adapter._session_last_message_id["group-1"] = "stale-msg-id"
@@ -646,8 +776,8 @@ async def test_ws_group_send_by_session_with_cached_msg_id_reuses_the_passive_re
         MessageChain(chain=[Plain("proactive with cache")]),
     )
 
-    adapter.client.api.post_group_message.assert_awaited_once()
-    kwargs = adapter.client.api.post_group_message.await_args.kwargs
+    adapter.client.messages.send_group.assert_awaited_once()
+    kwargs = adapter.client.messages.send_group.await_args.kwargs
     assert kwargs["group_openid"] == "group-1"
     assert kwargs["markdown"]["content"] == "proactive with cache"
     assert kwargs["msg_type"] == 2
@@ -669,9 +799,9 @@ async def test_ws_group_send_by_session_with_at_uses_text_chain_markup():
         {},
         asyncio.Queue(),
     )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-at"}),
-        post_message=AsyncMock(),
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-at"}),
+        send_channel=AsyncMock(),
     )
     adapter._session_scene["group-1"] = "group"
     chain = MessageChain(
@@ -684,7 +814,7 @@ async def test_ws_group_send_by_session_with_at_uses_text_chain_markup():
         chain,
     )
 
-    kwargs = adapter.client.api.post_group_message.await_args.kwargs
+    kwargs = adapter.client.messages.send_group.await_args.kwargs
     assert (
         kwargs["content"]
         == '<qqbot-at-user id="member-1" /> hello<qqbot-at-everyone />'
@@ -693,22 +823,16 @@ async def test_ws_group_send_by_session_with_at_uses_text_chain_markup():
 
 
 @pytest.mark.asyncio
-async def test_media_upload_propagates_qq_api_error(monkeypatch):
+async def test_media_upload_propagates_qq_api_error():
     """QQ upload errors propagate so callers cannot report a false success."""
     request = AsyncMock(
-        side_effect=botpy.errors.ServerError("413 Request Entity Too Large")
+        side_effect=APIError("413 Request Entity Too Large", status=413)
     )
     send_helper = SimpleNamespace(
-        _bot=SimpleNamespace(
-            api=SimpleNamespace(_http=SimpleNamespace(request=request))
-        )
-    )
-    monkeypatch.setattr(
-        "astrbot.core.platform.sources.qqofficial.qqofficial_message_event._qqofficial_retry",
-        lambda *args, **kwargs: lambda func: func,
+        bot=SimpleNamespace(files=SimpleNamespace(upload_group=request))
     )
 
-    with pytest.raises(botpy.errors.ServerError, match="413 Request Entity Too Large"):
+    with pytest.raises(APIError, match="413 Request Entity Too Large"):
         await QQOfficialMessageEvent.upload_group_and_c2c_media(
             send_helper,
             "https://example.com/large.bin",
@@ -728,9 +852,9 @@ async def test_webhook_group_send_by_session_without_cached_msg_id_omits_msg_id(
         {},
         asyncio.Queue(),
     )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-1"}),
-        post_message=AsyncMock(),
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-1"}),
+        send_channel=AsyncMock(),
     )
     adapter._session_scene["group-1"] = "group"
 
@@ -739,8 +863,8 @@ async def test_webhook_group_send_by_session_without_cached_msg_id_omits_msg_id(
         MessageChain(chain=[Plain("webhook proactive hello")]),
     )
 
-    adapter.client.api.post_group_message.assert_awaited_once()
-    kwargs = adapter.client.api.post_group_message.await_args.kwargs
+    adapter.client.messages.send_group.assert_awaited_once()
+    kwargs = adapter.client.messages.send_group.await_args.kwargs
     assert kwargs["group_openid"] == "group-1"
     assert kwargs["markdown"]["content"] == "webhook proactive hello"
     assert kwargs["msg_type"] == 2
@@ -769,14 +893,15 @@ async def test_webhook_send_by_session_sends_every_split_media_chain(tmp_path):
         images.append(Image(file=str(image_path)))
         image_ids[image_path.read_bytes()] = color
 
-    async def upload(_route, *, json):
-        image_id = image_ids[base64.b64decode(json["file_data"])]
+    async def upload(group_openid, file_type, *, file_data, file_name):
+        assert group_openid == "group-1" and file_type == 1 and file_name == "image.png"
+        image_id = image_ids[base64.b64decode(file_data)]
         return {"file_uuid": image_id, "file_info": image_id, "ttl": 0}
 
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-1"}),
-        _http=SimpleNamespace(request=upload),
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-1"}),
     )
+    adapter.client.files.upload_group = upload
     adapter._session_scene["group-1"] = "group"
 
     await adapter.send_by_session(
@@ -784,1285 +909,11 @@ async def test_webhook_send_by_session_sends_every_split_media_chain(tmp_path):
         MessageChain(chain=images),
     )
 
-    calls = adapter.client.api.post_group_message.await_args_list
+    calls = adapter.client.messages.send_group.await_args_list
     assert [call.kwargs["media"]["file_uuid"] for call in calls] == ["red", "blue"]
     for call in calls:
         assert call.kwargs["group_openid"] == "group-1"
         assert call.kwargs["msg_type"] == 7
-
-
-@pytest.mark.asyncio
-async def test_append_attachments_normalizes_schema_less_urls_and_skips_empty_attachments():
-    msg = []
-
-    await QQOfficialPlatformAdapter._append_attachments(
-        msg,
-        [
-            SimpleNamespace(
-                content_type="image/png",
-                url="cdn.example/image.png",
-                filename="image.png",
-            ),
-            SimpleNamespace(
-                content_type="",
-                url="cdn.example/archive.bin",
-                filename="archive.bin",
-            ),
-            SimpleNamespace(content_type="image/png", url="", filename="ignored.png"),
-        ],
-    )
-
-    assert len(msg) == 2
-    assert isinstance(msg[0], Image)
-    assert msg[0].file == "https://cdn.example/image.png"
-    assert isinstance(msg[1], File)
-    assert msg[1].name == "archive.bin"
-    assert msg[1].file_ == "https://cdn.example/archive.bin"
-
-
-@pytest.mark.asyncio
-async def test_append_attachments_keeps_audio_attachment_lazy():
-    msg = []
-    await QQOfficialPlatformAdapter._append_attachments(
-        msg,
-        [
-            SimpleNamespace(
-                content_type="audio/ogg",
-                url="cdn.example/voice.ogg",
-                filename="voice.ogg",
-            )
-        ],
-    )
-
-    assert len(msg) == 1
-    assert isinstance(msg[0], Record)
-    assert msg[0].file == ""
-    assert msg[0].url == ""
-
-
-def test_parse_face_message_decodes_ext_text_and_falls_back_on_invalid_payload():
-    encoded = "eyJ0ZXh0IjoiW+a7oeWktOmXruWPt10ifQ=="
-
-    assert (
-        QQOfficialPlatformAdapter._parse_face_message(
-            f'before <faceType=4,faceId="",ext="{encoded}"> after'
-        )
-        == "before [表情:[满头问号]] after"
-    )
-    assert (
-        QQOfficialPlatformAdapter._parse_face_message(
-            '<faceType=4,faceId="",ext="not-base64">'
-        )
-        == "[表情]"
-    )
-
-
-@pytest.mark.asyncio
-async def test_ws_channel_send_by_session_without_cached_msg_id_skips_send():
-    adapter = QQOfficialPlatformAdapter(
-        {
-            "id": "qq-official-test",
-            "appid": "123",
-            "secret": "secret",
-            "enable_group_c2c": True,
-            "enable_guild_direct_message": False,
-        },
-        {},
-        asyncio.Queue(),
-    )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(),
-        post_message=AsyncMock(),
-    )
-    adapter._session_scene["channel-1"] = "channel"
-
-    result = await adapter.send_by_session(
-        MessageSession("qq_official", MessageType.GROUP_MESSAGE, "channel-1"),
-        MessageChain(chain=[Plain("channel proactive hello")]),
-    )
-
-    adapter.client.api.post_group_message.assert_not_called()
-    adapter.client.api.post_message.assert_not_called()
-    assert not result.success
-    assert result.status == "failed"
-
-
-@pytest.mark.asyncio
-async def test_send_with_markdown_fallback_retries_streaming_newline_fix(monkeypatch):
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    payloads: list[dict] = []
-
-    async def flaky_send(payload: dict):
-        payloads.append(dict(payload))
-        if len(payloads) == 1:
-            raise RuntimeError(QQOfficialMessageEvent.STREAM_MARKDOWN_NEWLINE_ERROR)
-        return payload
-
-    monkeypatch.setattr(
-        qqofficial_message_event, "_QQOFFICIAL_SEND_API_ERRORS", (RuntimeError,)
-    )
-    monkeypatch.setattr(
-        qqofficial_message_event.botpy.errors, "ServerError", RuntimeError
-    )
-
-    result = await event._send_with_markdown_fallback(
-        send_func=flaky_send,
-        payload={"markdown": {"content": "hello"}, "content": "hello"},
-        plain_text="hello",
-        stream={"state": 10},
-    )
-
-    assert result["content"] == "hello\n"
-    assert payloads[1]["content"] == "hello\n"
-    assert payloads[1]["markdown"]["content"] == "hello\n"
-
-
-@pytest.mark.asyncio
-async def test_send_with_markdown_fallback_downgrades_to_plain_content(monkeypatch):
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    payloads: list[dict] = []
-
-    async def flaky_send(payload: dict):
-        payloads.append(dict(payload))
-        if len(payloads) == 1:
-            raise RuntimeError(QQOfficialMessageEvent.MARKDOWN_NOT_ALLOWED_ERROR)
-        return payload
-
-    monkeypatch.setattr(
-        qqofficial_message_event, "_QQOFFICIAL_SEND_API_ERRORS", (RuntimeError,)
-    )
-    monkeypatch.setattr(
-        qqofficial_message_event.botpy.errors, "ServerError", RuntimeError
-    )
-
-    result = await event._send_with_markdown_fallback(
-        send_func=flaky_send,
-        payload={"markdown": {"content": "hello"}, "msg_type": 2},
-        plain_text="hello",
-    )
-
-    assert result["content"] == "hello"
-    assert "markdown" not in payloads[1]
-    assert payloads[1]["msg_type"] == 0
-
-
-@pytest.mark.asyncio
-async def test_post_c2c_message_drops_none_msg_id_and_stream_id(monkeypatch):
-    request = AsyncMock(return_value=None)
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event._bot = SimpleNamespace(
-        api=SimpleNamespace(_http=SimpleNamespace(request=request))
-    )
-    monkeypatch.setattr(
-        qqofficial_message_event,
-        "_qqofficial_retry",
-        lambda *args, **kwargs: lambda func: func,
-    )
-
-    with pytest.raises(qqofficial_message_event.APIReturnNoneError):
-        await event.post_c2c_message(
-            openid="friend-1",
-            content="hello",
-            msg_id=None,
-            stream={"state": 1, "id": None, "index": 0},
-        )
-
-    sent_json = request.await_args.kwargs["json"]
-    assert "msg_id" not in sent_json
-    assert sent_json["stream"] == {"state": 1, "index": 0}
-
-
-@pytest.mark.asyncio
-async def test_post_c2c_message_parses_json_string_and_rejects_invalid_payloads():
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    request = AsyncMock(return_value='{"id": "resp-1"}')
-    event._bot = SimpleNamespace(
-        api=SimpleNamespace(_http=SimpleNamespace(request=request))
-    )
-
-    result = await event.post_c2c_message(openid="friend-1", content="hello")
-
-    assert result["id"] == "resp-1"
-
-    request.return_value = "not-json"
-    with pytest.raises(RuntimeError, match="invalid JSON"):
-        await event.post_c2c_message(openid="friend-1", content="hello")
-
-    request.return_value = 42
-    with pytest.raises(RuntimeError, match="unexpected response type"):
-        await event.post_c2c_message(openid="friend-1", content="hello")
-
-
-@pytest.mark.asyncio
-async def test_split_message_chain_by_media_separates_each_additional_media_component():
-    chunks = QQOfficialMessageEvent._split_message_chain_by_media(
-        MessageChain(
-            chain=[
-                Plain("before "),
-                Image.fromURL("https://example.com/1.png"),
-                Plain("middle "),
-                File(name="doc.txt", url="https://example.com/doc.txt"),
-                Plain("after"),
-            ]
-        )
-    )
-
-    assert len(chunks) == 2
-    assert [
-        component.text for component in chunks[0].chain if isinstance(component, Plain)
-    ] == [
-        "before ",
-        "middle ",
-    ]
-    assert isinstance(chunks[0].chain[1], Image)
-    assert [
-        component.text for component in chunks[1].chain if isinstance(component, Plain)
-    ] == ["after"]
-    assert isinstance(chunks[1].chain[0], File)
-
-
-@pytest.mark.asyncio
-async def test_post_send_splits_send_buffer_and_clears_it_after_last_chunk():
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.send_buffer = MessageChain(
-        chain=[
-            Plain("before "),
-            Image.fromURL("https://example.com/1.png"),
-            Plain("middle "),
-            File(name="doc.txt", url="https://example.com/doc.txt"),
-            Plain("after"),
-        ]
-    )
-    sent_calls = []
-
-    async def fake_post_send_one(message_chain, stream):
-        sent_calls.append((message_chain, stream))
-        return f"ret-{len(sent_calls)}"
-
-    event._post_send_one = fake_post_send_one
-
-    result = await event._post_send(stream={"state": 1})
-
-    assert result == "ret-2"
-    assert len(sent_calls) == 2
-    assert sent_calls[0][1] is None
-    assert sent_calls[1][1] is None
-    assert event.send_buffer is None
-
-
-@pytest.mark.asyncio
-async def test_post_send_scopes_buffer_cleanup_to_current_send():
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    original = MessageChain([Plain("first")])
-    replacement = MessageChain([Plain("next")])
-    event.send_buffer = original
-
-    async def fake_post_send_one(message_chain, stream):
-        event.send_buffer = replacement
-        return "ret"
-
-    event._post_send_one = fake_post_send_one
-
-    result = await event._post_send()
-
-    assert result == "ret"
-    assert event.send_buffer is replacement
-
-
-@pytest.mark.asyncio
-async def test_post_send_clears_buffer_when_send_raises():
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.send_buffer = MessageChain([Plain("first")])
-    event._post_send_one = AsyncMock(side_effect=RuntimeError("send failed"))
-
-    with pytest.raises(RuntimeError, match="send failed"):
-        await event._post_send()
-
-    assert event.send_buffer is None
-
-
-@pytest.mark.asyncio
-async def test_post_send_one_c2c_stream_downgrades_rich_media_to_non_stream(
-    monkeypatch,
-):
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    message_obj = SimpleNamespace(
-        raw_message=source,
-        message_id="msg-1",
-        self_id="bot-1",
-        session_id="user-1",
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = message_obj
-    event.send_buffer = MessageChain(
-        [Plain("hello"), Image.fromURL("https://img/1.png")]
-    )
-    event.track_temporary_local_file = MagicMock()
-    event.upload_group_and_c2c_image = AsyncMock(return_value={"file_uuid": "file-1"})
-    event.upload_group_and_c2c_media = AsyncMock()
-    event.post_c2c_message = AsyncMock(return_value={"id": "sent-1"})
-
-    async def fake_parse(_message, **_kwargs):
-        return ("hello", "base64://img", None, None, None, None, None)
-
-    monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
-    with patch.object(
-        AstrMessageEvent,
-        "_record_send",
-        AsyncMock(return_value=None),
-    ) as parent_send:
-        await event._post_send_one(event.send_buffer, stream={"state": 1, "id": None})
-
-    event.post_c2c_message.assert_awaited_once()
-    assert "stream" not in event.post_c2c_message.await_args.kwargs
-    assert event.post_c2c_message.await_args.kwargs["media"] == {"file_uuid": "file-1"}
-    parent_send.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("source", "api_method", "target_key", "target_value"),
-    [
-        (
-            botpy.message.GroupMessage(
-                None,
-                "evt-group",
-                {
-                    "id": "msg-group",
-                    "group_openid": "group-1",
-                    "author": {"member_openid": "member-1"},
-                },
-            ),
-            "post_group_message",
-            "group_openid",
-            "group-1",
-        ),
-        (
-            botpy.message.C2CMessage(
-                None,
-                "evt-c2c",
-                {"id": "msg-c2c", "author": {"user_openid": "user-1"}},
-            ),
-            "post_c2c_message",
-            "openid",
-            "user-1",
-        ),
-        (
-            botpy.message.Message(
-                None,
-                "evt-channel",
-                {"id": "msg-channel", "channel_id": "channel-1"},
-            ),
-            "post_message",
-            "channel_id",
-            "channel-1",
-        ),
-        (
-            botpy.message.DirectMessage(
-                None,
-                "evt-dm",
-                {"id": "msg-dm", "guild_id": "guild-1"},
-            ),
-            "post_dms",
-            "guild_id",
-            "guild-1",
-        ),
-    ],
-)
-async def test_post_send_one_routes_text_for_every_qq_message_source(
-    source,
-    api_method,
-    target_key,
-    target_value,
-):
-    api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "group-sent"}),
-        post_message=AsyncMock(return_value={"id": "channel-sent"}),
-        post_dms=AsyncMock(return_value={"id": "dm-sent"}),
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event._bot = SimpleNamespace(api=api)
-    event.message_obj = SimpleNamespace(raw_message=source, message_id="msg-1")
-    event.send_buffer = MessageChain([Plain("hello")], use_markdown_=False)
-    event.track_temporary_local_file = MagicMock()
-    event.post_c2c_message = AsyncMock(return_value={"id": "c2c-sent"})
-
-    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
-        await event._post_send_one(
-            event.send_buffer,
-            stream={"state": 10, "id": None},
-        )
-
-    sender = (
-        event.post_c2c_message
-        if api_method == "post_c2c_message"
-        else getattr(api, api_method)
-    )
-    if api_method == "post_c2c_message":
-        sent_kwargs = sender.await_args.kwargs
-        assert sent_kwargs["stream"] == {"state": 10, "id": None}
-        assert sent_kwargs["content"] == "hello\n"
-    else:
-        sent_kwargs = sender.await_args.kwargs
-        assert sent_kwargs[target_key] == target_value
-        if api_method == "post_group_message":
-            assert sent_kwargs["msg_type"] == 0
-            assert "msg_seq" in sent_kwargs
-        else:
-            assert "msg_type" not in sent_kwargs
-
-
-@pytest.mark.parametrize(
-    ("raw_data", "expected"),
-    [
-        ({"message_scene": {"ext": ["msg_idx=REFIDX_abc", "other=1"]}}, "REFIDX_abc"),
-        ({"message_scene": {"ext": ["other=1"]}}, ""),
-        ({"message_scene": {}}, ""),
-        ({}, ""),
-        (None, ""),
-    ],
-)
-def test_extract_self_ref_idx(raw_data, expected):
-    message = SimpleNamespace(raw_data=raw_data)
-
-    assert QQOfficialMessageEvent._extract_self_ref_idx(message) == expected
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("reply_id", "self_ref", "expected_ref"),
-    [
-        ("REFIDX_target", "", "REFIDX_target"),
-        ("ROBOT1.0_msgid", "REFIDX_self", "REFIDX_self"),
-        ("ROBOT1.0_msgid", "", None),
-    ],
-)
-async def test_post_send_one_fills_message_reference_for_reply(
-    reply_id, self_ref, expected_ref, monkeypatch
-):
-    api = SimpleNamespace(post_group_message=AsyncMock(return_value={"id": "sent"}))
-    source = botpy.message.GroupMessage(
-        None, "evt", {"id": "msg-1", "group_openid": "g1", "author": {"id": "u1"}}
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event._bot = SimpleNamespace(api=api)
-    event.message_obj = SimpleNamespace(raw_message=source, message_id="msg-1")
-    event.send_buffer = MessageChain([Plain("hi")], use_markdown_=False)
-    event.track_temporary_local_file = MagicMock()
-    monkeypatch.setattr(
-        QQOfficialMessageEvent,
-        "_extract_self_ref_idx",
-        staticmethod(lambda _message: self_ref),
-    )
-
-    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
-        await event._post_send_one(
-            MessageChain([Plain("hi"), Reply(id=reply_id, message_str="")])
-        )
-
-    sent_kwargs = api.post_group_message.await_args.kwargs
-    if expected_ref is None:
-        assert "message_reference" not in sent_kwargs
-    else:
-        assert sent_kwargs["message_reference"] == {"message_id": expected_ref}
-
-
-@pytest.mark.asyncio
-async def test_post_send_one_group_media_uses_group_target_and_last_media_wins(
-    monkeypatch,
-):
-    source = botpy.message.GroupMessage(
-        None,
-        "evt-group",
-        {
-            "id": "msg-group",
-            "group_openid": "group-1",
-            "author": {"member_openid": "member-1"},
-        },
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event._bot = SimpleNamespace(
-        api=SimpleNamespace(post_group_message=AsyncMock(return_value={"id": "sent"}))
-    )
-    event.message_obj = SimpleNamespace(raw_message=source, message_id="msg-1")
-    event.send_buffer = MessageChain([Plain("caption")])
-    event.track_temporary_local_file = MagicMock()
-    event.upload_group_and_c2c_image = AsyncMock(return_value="image-media")
-    event.upload_group_and_c2c_media = AsyncMock(
-        side_effect=["record-media", "video-media", "file-media"]
-    )
-
-    async def fake_parse(_message, **_kwargs):
-        return (
-            "caption",
-            "base64://image",
-            None,
-            "voice.silk",
-            "video.mp4",
-            "file.txt",
-            "file.txt",
-        )
-
-    monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
-    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
-        await event._post_send_one(event.send_buffer, stream={"state": 1})
-
-    event.upload_group_and_c2c_image.assert_awaited_once_with(
-        "base64://image",
-        event.IMAGE_FILE_TYPE,
-        group_openid="group-1",
-    )
-    assert event.upload_group_and_c2c_media.await_count == 3
-    for call in event.upload_group_and_c2c_media.await_args_list:
-        assert call.kwargs["group_openid"] == "group-1"
-    sent_kwargs = event._bot.api.post_group_message.await_args.kwargs
-    assert sent_kwargs["media"] == "file-media"
-    assert sent_kwargs["msg_type"] == 7
-    assert sent_kwargs["content"] == "caption"
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_c2c_break_ends_previous_segment_and_resets_state():
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    sent_streams: list[dict | None] = []
-    times = iter([0.0, 0.2])
-
-    async def fake_post_send(stream=None):
-        sent_streams.append(dict(stream) if stream else None)
-        return {"id": f"resp-{len(sent_streams)}"}
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    loop = asyncio.get_running_loop()
-    original_time = loop.time
-    loop.time = lambda: next(times, 2.0)
-
-    async def generator():
-        yield MessageChain([Plain("first")])
-        yield MessageChain(type="break")
-        yield MessageChain([Plain("second")])
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        await event.send_streaming(generator())
-    loop.time = original_time
-
-    assert sent_streams == [
-        {"state": 10, "id": None, "index": 0, "reset": False},
-        {"state": 10, "id": None, "index": 0, "reset": False},
-    ]
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_c2c_keeps_delivered_result_across_trailing_break():
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    event.platform_meta = PlatformMetadata(
-        name="qq_official",
-        description="QQ",
-        id="qq-official-test",
-    )
-    event._has_send_oper = False
-    sent_streams: list[dict | None] = []
-    times = iter([2.0, 0.5, 0.5])
-
-    async def fake_post_send(stream=None):
-        sent_streams.append(dict(stream) if stream else None)
-        if stream and stream.get("state") == 1:
-            return PlatformSendResult(
-                platform_id="qq-official-test",
-                success=True,
-                target="user-1",
-                status="accepted",
-                message_count=1,
-                message_id="resp-1",
-            )
-        return None
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    loop = asyncio.get_running_loop()
-    original_time = loop.time
-    loop.time = lambda: next(times, 2.0)
-
-    async def generator():
-        yield MessageChain([Plain("first")])
-        yield MessageChain(type="break")
-        yield MessageChain([Plain("second")])
-
-    try:
-        result = await event.send_streaming(generator())
-    finally:
-        loop.time = original_time
-
-    assert sent_streams == [
-        {"state": 1, "id": None, "index": 0, "reset": False},
-        {"state": 10, "id": "resp-1", "index": 1, "reset": False},
-        {"state": 10, "id": None, "index": 0, "reset": False},
-    ]
-    assert isinstance(result, PlatformSendResult)
-    assert result.status == "accepted"
-    assert event._has_send_oper is True
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_c2c_keeps_accepted_result_across_empty_intermediate_send():
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    event.platform_meta = PlatformMetadata(
-        name="qq_official",
-        description="QQ",
-        id="qq-official-test",
-    )
-    event._has_send_oper = False
-    times = iter([2.0, 2.1, 2.2, 2.3, 2.4])
-
-    async def fake_post_send(stream=None):
-        if stream and stream.get("state") == 1 and stream.get("index") == 0:
-            return PlatformSendResult(
-                platform_id="qq-official-test",
-                success=True,
-                target="user-1",
-                status="accepted",
-                message_count=1,
-                message_id="resp-1",
-            )
-        return None
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    loop = asyncio.get_running_loop()
-    original_time = loop.time
-    loop.time = lambda: next(times, 9.0)
-
-    async def generator():
-        yield MessageChain([Plain("first")])
-        yield MessageChain(type="break")
-        yield MessageChain([Plain("")])
-
-    try:
-        result = await event.send_streaming(generator())
-    finally:
-        loop.time = original_time
-
-    assert isinstance(result, PlatformSendResult)
-    assert result.status == "accepted"
-    assert event._has_send_oper is True
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_c2c_throttled_updates_reuse_returned_message_id(
-    monkeypatch,
-):
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    stream_calls: list[dict | None] = []
-
-    async def fake_post_send(stream=None):
-        stream_calls.append(dict(stream) if stream else None)
-        return {"id": "stream-msg"}
-
-    times = iter([0.0, 2.0, 2.0])
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    loop = asyncio.get_running_loop()
-    monkeypatch.setattr(loop, "time", lambda: next(times, 9.0))
-
-    async def generator():
-        yield MessageChain([Plain("hello ")])
-        yield MessageChain([Plain("world")])
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        await event.send_streaming(generator())
-
-    assert stream_calls == [
-        {"state": 1, "id": None, "index": 0, "reset": False},
-        {"state": 10, "id": "stream-msg", "index": 1, "reset": False},
-    ]
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_non_c2c_batches_and_posts_once_at_end():
-    source = botpy.message.GroupMessage(
-        None,
-        "evt-2",
-        {
-            "id": "msg-2",
-            "group_openid": "group-1",
-            "author": {"member_openid": "member-1"},
-            "content": "hello",
-        },
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-
-    async def fake_post_send():
-        buffered = event.send_buffer
-        event.send_buffer = None
-        return buffered
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-
-    async def generator():
-        yield MessageChain([Plain("hello ")])
-        yield MessageChain([Plain("world")])
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        await event.send_streaming(generator())
-
-    event._post_send.assert_awaited_once_with()
-    buffered_chain = event._post_send.await_args_list[0]
-    assert buffered_chain.args == ()
-    assert event.send_buffer is None
-
-
-def test_append_stream_delta_owns_reused_plain_components():
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.send_buffer = None
-    shared = MessageChain([Plain("不")])
-
-    event._append_stream_delta(shared)
-    shared.chain[0].text = "稀"
-    event._append_stream_delta(shared)
-    shared.chain[0].text = "罕"
-    event._append_stream_delta(shared)
-
-    assert (
-        "".join(
-            component.text
-            for component in event.send_buffer.chain
-            if isinstance(component, Plain)
-        )
-        == "不稀罕"
-    )
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_group_use_fallback_sends_sentence_segments(monkeypatch):
-    source = botpy.message.GroupMessage(
-        None,
-        "evt-group",
-        {
-            "id": "msg-group",
-            "group_openid": "group-1",
-            "author": {"member_openid": "member-1"},
-            "content": "hello",
-        },
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.platform_meta = SimpleNamespace(id="qq-official-test")
-    event.route_identity = SimpleNamespace(target_id="group-1")
-    event.send_buffer = None
-    sent: list[str] = []
-
-    async def fake_send(message: MessageChain):
-        sent.append(
-            "".join(
-                component.text
-                for component in message.chain
-                if isinstance(component, Plain)
-            )
-        )
-        return PlatformSendResult(
-            platform_id="qq-official-test",
-            success=True,
-            target="group-1",
-            message_count=1,
-            message_id=f"sent-{len(sent)}",
-        )
-
-    event.send = AsyncMock(side_effect=fake_send)
-    monkeypatch.setattr(
-        qqofficial_message_event.asyncio,
-        "sleep",
-        AsyncMock(return_value=None),
-    )
-
-    async def generator():
-        yield MessageChain([Plain("你好。")])
-        yield MessageChain([Plain("世界！还有")])
-        yield MessageChain([Plain("尾巴")])
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(
-            return_value=PlatformSendResult(
-                platform_id="qq-official-test",
-                success=True,
-                target="group-1",
-                status="accepted",
-            )
-        ),
-    ):
-        result = await event.send_streaming(generator(), use_fallback=True)
-
-    assert isinstance(result, PlatformSendResult)
-    assert result.status == "accepted"
-    assert result.success is True
-    assert result.message_ids == ("sent-1", "sent-2", "sent-3")
-    assert sent == ["你好。", "世界！", "还有尾巴"]
-    receipt = DeliveryReceipt.aggregate(
-        result.to_delivery_attempts(),
-        platform_id=result.platform_id,
-        target=result.target,
-    )
-    projection = make_projection(receipt)
-    assert projection is not None
-    assert projection.text == "你好。世界！还有尾巴"
-    assert projection.message_count == 3
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_group_use_fallback_flushes_text_before_media(monkeypatch):
-    source = botpy.message.GroupMessage(
-        None,
-        "evt-group",
-        {
-            "id": "msg-group",
-            "group_openid": "group-1",
-            "author": {"member_openid": "member-1"},
-            "content": "hello",
-        },
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.platform_meta = SimpleNamespace(id="qq-official-test")
-    event.route_identity = SimpleNamespace(target_id="group-1")
-    event.send_buffer = None
-    sent: list[tuple[str, bool]] = []
-
-    async def fake_send(message: MessageChain):
-        text = "".join(
-            component.text
-            for component in message.chain
-            if isinstance(component, Plain)
-        )
-        sent.append((text, any(isinstance(c, Image) for c in message.chain)))
-        return PlatformSendResult(
-            platform_id="qq-official-test",
-            success=True,
-            target="group-1",
-            message_count=len(message.chain),
-            message_id=f"sent-{len(sent)}",
-        )
-
-    event.send = AsyncMock(side_effect=fake_send)
-    monkeypatch.setattr(
-        qqofficial_message_event.asyncio,
-        "sleep",
-        AsyncMock(return_value=None),
-    )
-
-    async def generator():
-        yield MessageChain([Plain("前文"), Image.fromURL("https://img/1.png")])
-        yield MessageChain(type="break")
-        yield MessageChain([Plain("尾句")])
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(
-            return_value=PlatformSendResult(
-                platform_id="qq-official-test",
-                success=True,
-                target="group-1",
-                status="accepted",
-            )
-        ),
-    ):
-        result = await event.send_streaming(generator(), use_fallback=True)
-
-    assert isinstance(result, PlatformSendResult)
-    assert result.status == "accepted"
-    assert sent == [("前文", False), ("", True), ("尾句", False)]
-    receipt = DeliveryReceipt.aggregate(
-        result.to_delivery_attempts(),
-        platform_id=result.platform_id,
-        target=result.target,
-    )
-    projection = make_projection(receipt)
-    assert projection is not None
-    assert projection.text == "前文[Image]尾句"
-    assert projection.message_count == 3
-
-
-def test_qqofficial_event_streaming_support_depends_on_source():
-    c2c_source = botpy.message.C2CMessage(
-        None,
-        "evt-c2c",
-        {"id": "msg-c2c", "author": {"user_openid": "user-1"}},
-    )
-    group_source = botpy.message.GroupMessage(
-        None,
-        "evt-group",
-        {
-            "id": "msg-group",
-            "group_openid": "group-1",
-            "author": {"member_openid": "member-1"},
-        },
-    )
-    c2c_meta = PlatformMetadata(
-        name="qq_official",
-        description="QQ",
-        id="qq-official-test",
-        support_streaming_message=True,
-    )
-    group_meta = PlatformMetadata(
-        name="qq_official",
-        description="QQ",
-        id="qq-official-test",
-        support_streaming_message=True,
-    )
-    bot = cast(Any, SimpleNamespace())
-
-    c2c_event = QQOfficialMessageEvent(
-        "hello",
-        cast(
-            Any,
-            SimpleNamespace(
-                type=MessageType.FRIEND_MESSAGE,
-                raw_message=c2c_source,
-                group_id="",
-                sender=None,
-                message=[],
-            ),
-        ),
-        c2c_meta,
-        "session-c2c",
-        bot,
-    )
-    group_event = QQOfficialMessageEvent(
-        "hello",
-        cast(
-            Any,
-            SimpleNamespace(
-                type=MessageType.GROUP_MESSAGE,
-                raw_message=group_source,
-                group_id="group-1",
-                sender=None,
-                message=[],
-            ),
-        ),
-        group_meta,
-        "session-group",
-        bot,
-    )
-
-    assert c2c_event.platform_meta.support_streaming_message is True
-    assert group_event.platform_meta.support_streaming_message is False
-    assert c2c_meta.support_streaming_message is True
-    assert group_meta.support_streaming_message is True
-    assert c2c_event.requires_stream_break_on_tool_start is True
-    assert group_event.requires_stream_break_on_tool_start is False
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_non_c2c_keeps_reused_delta_text():
-    source = botpy.message.GroupMessage(
-        None,
-        "evt-2",
-        {
-            "id": "msg-2",
-            "group_openid": "group-1",
-            "author": {"member_openid": "member-1"},
-            "content": "hello",
-        },
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    sent_text: list[str] = []
-
-    async def fake_post_send():
-        sent_text.append(
-            "".join(
-                component.text
-                for component in event.send_buffer.chain
-                if isinstance(component, Plain)
-            )
-        )
-        event.send_buffer = None
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    shared = MessageChain([Plain("不")])
-
-    async def generator():
-        shared.chain[0].text = "不"
-        yield shared
-        shared.chain[0].text = "稀"
-        yield shared
-        shared.chain[0].text = "罕"
-        yield shared
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        await event.send_streaming(generator())
-
-    assert sent_text == ["不稀罕"]
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_c2c_keeps_reused_delta_before_final_flush(monkeypatch):
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    sent_text: list[str] = []
-
-    async def fake_post_send(stream=None):
-        assert stream == {"state": 10, "id": None, "index": 0, "reset": False}
-        sent_text.append(
-            "".join(
-                component.text
-                for component in event.send_buffer.chain
-                if isinstance(component, Plain)
-            )
-        )
-        event.send_buffer = None
-        return {"id": "out-1"}
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    shared = MessageChain([Plain("不")])
-    loop = asyncio.get_running_loop()
-    monkeypatch.setattr(loop, "time", lambda: 0.5)
-
-    async def generator():
-        shared.chain[0].text = "不"
-        yield shared
-        shared.chain[0].text = "稀"
-        yield shared
-        shared.chain[0].text = "罕"
-        yield shared
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        await event.send_streaming(generator())
-
-    assert sent_text == ["不稀罕"]
-
-
-@pytest.mark.asyncio
-async def test_c2c_stream_closes_with_state10_when_tail_buffer_empty(monkeypatch):
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    frames: list[tuple[int | None, str]] = []
-
-    async def fake_post_send(stream=None):
-        parts = []
-        if event.send_buffer:
-            for component in event.send_buffer.chain:
-                if isinstance(component, Plain) and component.text:
-                    parts.append(component.text)
-        frames.append((stream.get("state") if stream else None, "".join(parts)))
-        event.send_buffer = None
-        return {"id": "stream-1"}
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    times = iter([0.5, 2.0, 2.0, 2.0])
-    loop = asyncio.get_running_loop()
-    monkeypatch.setattr(loop, "time", lambda: next(times, 9.0))
-
-    async def generator():
-        yield MessageChain().message("不")
-        yield MessageChain().message("稀")
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        await event.send_streaming(generator())
-
-    assert (1, "不稀") in frames
-    assert frames[-1] == (10, "\n")
-
-
-@pytest.mark.asyncio
-async def test_c2c_stream_break_closes_open_segment_with_empty_buffer(monkeypatch):
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    frames: list[tuple[int | None, str]] = []
-
-    async def fake_post_send(stream=None):
-        parts = []
-        if event.send_buffer:
-            for component in event.send_buffer.chain:
-                if isinstance(component, Plain) and component.text:
-                    parts.append(component.text)
-        frames.append((stream.get("state") if stream else None, "".join(parts)))
-        event.send_buffer = None
-        return {"id": "stream-1"}
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    times = iter([2.0, 2.0, 2.0, 2.0])
-    loop = asyncio.get_running_loop()
-    monkeypatch.setattr(loop, "time", lambda: next(times, 9.0))
-
-    async def generator():
-        yield MessageChain().message("首段文本")
-        yield MessageChain(type="break")
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        await event.send_streaming(generator())
-
-    assert frames[0] == (1, "首段文本")
-    assert frames[1] == (10, "\n")
-    assert len(frames) == 2
-
-
-@pytest.mark.asyncio
-async def test_c2c_stream_closes_when_tail_is_empty_plain(monkeypatch):
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    frames: list[tuple[int | None, str]] = []
-
-    async def fake_post_send(stream=None):
-        parts = []
-        if event.send_buffer:
-            for component in event.send_buffer.chain:
-                if isinstance(component, Plain) and component.text:
-                    parts.append(component.text)
-        frames.append((stream.get("state") if stream else None, "".join(parts)))
-        event.send_buffer = None
-        return {"id": "stream-1"}
-
-    event._post_send = AsyncMock(side_effect=fake_post_send)
-    times = iter([0.5, 2.0, 2.0, 2.0])
-    loop = asyncio.get_running_loop()
-    monkeypatch.setattr(loop, "time", lambda: next(times, 9.0))
-
-    async def generator():
-        yield MessageChain().message("不")
-        yield MessageChain().message("稀")
-        yield MessageChain(chain=[Plain("")])
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        await event.send_streaming(generator())
-
-    assert frames[0] == (1, "不稀")
-    assert frames[-1] == (10, "\n")
-
-
-@pytest.mark.asyncio
-async def test_send_streaming_clears_buffer_when_post_send_raises():
-    source = botpy.message.C2CMessage(
-        None,
-        "evt-1",
-        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
-    )
-    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
-    event.message_obj = SimpleNamespace(raw_message=source)
-    event.send_buffer = None
-    event._post_send = AsyncMock(side_effect=RuntimeError("network down"))
-
-    async def generator():
-        yield MessageChain([Plain("hello")])
-
-    with patch.object(
-        AstrMessageEvent,
-        "send_streaming",
-        AsyncMock(return_value=None),
-    ):
-        with pytest.raises(RuntimeError, match="network down"):
-            await event.send_streaming(generator())
-
-    assert event.send_buffer is None
-
-
-@pytest.mark.asyncio
-async def test_parse_to_qqofficial_extracts_at_video_and_first_file_source():
-    parsed = await QQOfficialMessageEvent._parse_to_qqofficial(
-        MessageChain(
-            chain=[
-                Mention(target="user-1"),
-                MentionAll(),
-                Plain(" hello"),
-                Video(file="https://example.com/video.mp4"),
-                File(name="doc.txt", url="https://example.com/doc.txt"),
-                File(name="ignored.txt", url="https://example.com/ignored.txt"),
-            ]
-        )
-    )
-
-    assert parsed[0] == '<qqbot-at-user id="user-1" /> hello'
-    assert parsed[4] == "https://example.com/video.mp4"
-    assert parsed[5] == "https://example.com/doc.txt"
-    assert parsed[6] == "doc.txt"
 
 
 def test_qqofficial_ws_is_not_excluded_from_segmented_reply():
@@ -2161,154 +1012,6 @@ async def test_result_decorate_segments_qqofficial_ws_plain_result():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("use_webhook", [False, True])
-async def test_get_group_uses_authenticated_client_for_ws_and_webhook(use_webhook):
-    _, message = _dispatch_group_message(
-        _make_group_payload(group_name="Incoming Group")
-    )
-    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
-        message,
-        MessageType.GROUP_MESSAGE,
-    )
-    abm.session_id = abm.group_id
-    inbound = abm.group
-
-    request = AsyncMock(
-        return_value={
-            "group_openid": "group-1",
-            "group_name": "API Group",
-            "group_member_num": 42,
-        }
-    )
-    bot = SimpleNamespace(api=SimpleNamespace(_http=SimpleNamespace(request=request)))
-    if use_webhook:
-        from astrbot.core.platform.sources.qqofficial_webhook.qo_webhook_event import (
-            QQOfficialWebhookMessageEvent,
-        )
-
-        event = QQOfficialWebhookMessageEvent(
-            abm.message_str,
-            abm,
-            SimpleNamespace(name="qq_official_webhook", id="qq-official-webhook-test"),
-            abm.session_id,
-            cast(Any, bot),
-        )
-    else:
-        event = QQOfficialMessageEvent(
-            abm.message_str,
-            abm,
-            SimpleNamespace(name="qq_official", id="qq-official-test"),
-            abm.session_id,
-            cast(Any, bot),
-        )
-
-    group = await event.get_group()
-
-    assert group is not inbound
-    assert group.group_id == "group-1"
-    assert group.group_name == "API Group"
-    assert group.member_count == 42
-    assert inbound.group_name == "Incoming Group"
-    route = request.await_args.args[0]
-    assert route.method == "GET"
-    assert route.path == "/v2/groups/{group_openid}/info"
-    assert route.parameters == {"group_openid": "group-1"}
-
-
-@pytest.mark.asyncio
-async def test_get_group_keeps_incoming_metadata_when_group_info_api_fails():
-    _, message = _dispatch_group_message(
-        _make_group_payload(group_name="Incoming Group")
-    )
-    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
-        message,
-        MessageType.GROUP_MESSAGE,
-    )
-    abm.session_id = abm.group_id
-    inbound = abm.group
-    bot = SimpleNamespace(
-        api=SimpleNamespace(
-            _http=SimpleNamespace(request=AsyncMock(side_effect=PermissionError))
-        )
-    )
-    event = QQOfficialMessageEvent(
-        abm.message_str,
-        abm,
-        SimpleNamespace(name="qq_official", id="qq-official-test"),
-        abm.session_id,
-        cast(Any, bot),
-    )
-
-    group = await event.get_group()
-
-    assert group is not inbound
-    assert group.group_id == "group-1"
-    assert group.group_name == "Incoming Group"
-    assert group.member_count is None
-
-
-@pytest.mark.asyncio
-async def test_get_group_loads_channel_and_parent_guild_metadata():
-    message = PatchedMessage(
-        None,
-        "event-channel-1",
-        {
-            "id": "channel-message-1",
-            "content": "<@!bot-1> hello channel",
-            "author": {"id": "user-1", "username": "Alice"},
-            "channel_id": "channel-1",
-            "channel_name": "Incoming Channel",
-            "guild_id": "guild-1",
-            "mentions": [{"id": "bot-1", "is_you": True}],
-            "attachments": [],
-        },
-    )
-    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
-        message,
-        MessageType.GROUP_MESSAGE,
-    )
-    abm.session_id = abm.group_id
-    api = SimpleNamespace(
-        get_channel=AsyncMock(
-            return_value={
-                "id": "channel-1",
-                "guild_id": "guild-1",
-                "name": "API Channel",
-            }
-        ),
-        get_guild=AsyncMock(
-            return_value={
-                "id": "guild-1",
-                "icon": "https://example.com/guild.png",
-                "owner_id": "owner-1",
-                "member_count": "128",
-            }
-        ),
-    )
-    event = QQOfficialMessageEvent(
-        abm.message_str,
-        abm,
-        SimpleNamespace(name="qq_official", id="qq-official-test"),
-        abm.session_id,
-        cast(Any, SimpleNamespace(api=api)),
-    )
-
-    assert abm.group is not None
-    assert abm.group.group_name == "Incoming Channel"
-
-    group = await event.get_group()
-
-    assert group is not abm.group
-    assert group.group_id == "channel-1"
-    assert group.group_name == "API Channel"
-    assert group.group_avatar == "https://example.com/guild.png"
-    assert group.group_owner == "owner-1"
-    assert group.member_count == 128
-    api.get_channel.assert_awaited_once_with("channel-1")
-    api.get_guild.assert_awaited_once_with("guild-1")
-
-
-@pytest.mark.asyncio
 async def test_ws_group_send_by_session_use_markdown_false_sends_content():
     adapter = QQOfficialPlatformAdapter(
         {
@@ -2321,9 +1024,9 @@ async def test_ws_group_send_by_session_use_markdown_false_sends_content():
         {},
         asyncio.Queue(),
     )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-1"}),
-        post_message=AsyncMock(),
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-1"}),
+        send_channel=AsyncMock(),
     )
     adapter._session_scene["group-1"] = "group"
 
@@ -2332,14 +1035,14 @@ async def test_ws_group_send_by_session_use_markdown_false_sends_content():
         MessageChain(chain=[Plain("plain content")], use_markdown_=False),
     )
 
-    kwargs = adapter.client.api.post_group_message.await_args.kwargs
+    kwargs = adapter.client.messages.send_group.await_args.kwargs
     assert kwargs["content"] == "plain content"
     assert "markdown" not in kwargs
     assert "msg_type" not in kwargs
 
 
 @pytest.mark.asyncio
-async def test_ws_group_send_by_session_with_media_uses_msg_type_7(monkeypatch):
+async def test_ws_group_send_by_session_with_media_uses_msg_type_7(tmp_path):
     adapter = QQOfficialPlatformAdapter(
         {
             "id": "qq-official-test",
@@ -2351,29 +1054,28 @@ async def test_ws_group_send_by_session_with_media_uses_msg_type_7(monkeypatch):
         {},
         asyncio.Queue(),
     )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-media"}),
-        post_message=AsyncMock(),
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-media"}),
+        send_channel=AsyncMock(),
     )
     adapter._session_scene["group-1"] = "group"
 
-    async def fake_parse(message_chain, **_kwargs):
-        return ("caption", "fake-base64", None, None, None, None, None)
-
-    async def fake_upload_image(self_, image_base64, file_type, **kwargs):
-        return {"file_uuid": "u-1", "file_info": "i-1", "ttl": 0}
-
-    monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
-    monkeypatch.setattr(
-        QQOfficialMessageEvent, "upload_group_and_c2c_image", fake_upload_image
-    )
-
+    path = tmp_path / "image.png"
+    PILImage.new("RGB", (2, 2), "red").save(path)
+    upload = AsyncMock(return_value={"file_uuid": "u-1", "file_info": "i-1", "ttl": 0})
+    adapter.client.files.upload_group = upload
     await adapter.send_by_session(
         MessageSession("qq_official", MessageType.GROUP_MESSAGE, "group-1"),
-        MessageChain(chain=[Plain("caption")]),
+        MessageChain(chain=[Plain("caption"), Image(file=str(path))]),
     )
 
-    kwargs = adapter.client.api.post_group_message.await_args.kwargs
+    upload.assert_awaited_once_with(
+        "group-1",
+        1,
+        file_data=base64.b64encode(path.read_bytes()).decode(),
+        file_name="image.png",
+    )
+    kwargs = adapter.client.messages.send_group.await_args.kwargs
     assert kwargs["msg_type"] == 7
     assert "markdown" not in kwargs
     assert kwargs["content"] == "caption"
@@ -2394,7 +1096,7 @@ async def test_friend_send_by_session_renders_markdown():
         asyncio.Queue(),
     )
     request = AsyncMock(return_value={"id": "sent-c2c"})
-    adapter.client.api = SimpleNamespace(_http=SimpleNamespace(request=request))
+    adapter.client.messages.send_c2c = request
 
     await adapter.send_by_session(
         MessageSession("qq_official", MessageType.FRIEND_MESSAGE, "user-1"),
@@ -2402,7 +1104,8 @@ async def test_friend_send_by_session_renders_markdown():
     )
 
     request.assert_awaited_once()
-    json_payload = request.await_args.kwargs["json"]
+    json_payload = request.await_args.kwargs
+    assert request.await_args.args == ("user-1",)
     assert json_payload["markdown"]["content"] == "hello friend"
     assert json_payload["msg_type"] == 2
 
@@ -2420,9 +1123,9 @@ async def test_guild_channel_split_send_uses_original_msg_id(tmp_path):
         {},
         asyncio.Queue(),
     )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(),
-        post_message=AsyncMock(return_value={"id": "sent-guild"}),
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(),
+        send_channel=AsyncMock(return_value={"id": "sent-guild"}),
     )
     adapter._session_scene["guild-channel-1"] = "channel"
     adapter._session_last_message_id["guild-channel-1"] = "cached-msg-id"
@@ -2437,7 +1140,7 @@ async def test_guild_channel_split_send_uses_original_msg_id(tmp_path):
         MessageChain(chain=[Plain("guild text"), MentionAll(), *images]),
     )
 
-    first, second = adapter.client.api.post_message.await_args_list
+    first, second = adapter.client.messages.send_channel.await_args_list
     assert first.kwargs["markdown"]["content"] == "guild text<qqbot-at-everyone />"
     for call in (first, second):
         assert call.kwargs["msg_id"] == "cached-msg-id"
@@ -2446,6 +1149,9 @@ async def test_guild_channel_split_send_uses_original_msg_id(tmp_path):
 
 
 def test_split_message_chain_by_media_preserves_use_markdown():
+    # Splitting a mixed text/media chain must keep use_markdown_ on every chunk,
+    # otherwise _send_by_session_common would treat text chunks as Markdown even
+    # when markdown was explicitly disabled. Regression test for the sourcery review.
     chain = MessageChain(
         chain=[
             Plain("text before"),
@@ -2462,6 +1168,9 @@ def test_split_message_chain_by_media_preserves_use_markdown():
 
 @pytest.mark.asyncio
 async def test_group_send_by_session_falls_back_to_content_when_markdown_rejected():
+    # When QQ rejects a markdown payload, the proactive send must retry in content
+    # mode instead of propagating the exception. Regression test for the sourcery
+    # review of the proactive markdown payload.
     adapter = QQOfficialPlatformAdapter(
         {
             "id": "qq-official-test",
@@ -2475,13 +1184,13 @@ async def test_group_send_by_session_falls_back_to_content_when_markdown_rejecte
     )
     posting = AsyncMock(
         side_effect=[
-            botpy.errors.ServerError("不允许发送原生 markdown"),
+            APIError("不允许发送原生 markdown", status=400, code=40034012),
             {"id": "sent-fallback"},
         ]
     )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=posting,
-        post_message=AsyncMock(),
+    adapter.client.messages = SimpleNamespace(
+        send_group=posting,
+        send_channel=AsyncMock(),
     )
     adapter._session_scene["group-1"] = "group"
 
@@ -2500,36 +1209,6 @@ async def test_group_send_by_session_falls_back_to_content_when_markdown_rejecte
     assert second["msg_type"] == 0
 
 
-@pytest.mark.asyncio
-async def test_ws_group_send_by_session_missing_use_markdown_defaults_to_markdown():
-    adapter = QQOfficialPlatformAdapter(
-        {
-            "id": "qq-official-test",
-            "appid": "123",
-            "secret": "secret",
-            "enable_group_c2c": True,
-            "enable_guild_direct_message": False,
-        },
-        {},
-        asyncio.Queue(),
-    )
-    adapter.client.api = SimpleNamespace(
-        post_group_message=AsyncMock(return_value={"id": "sent-1"}),
-        post_message=AsyncMock(),
-    )
-    adapter._session_scene["group-1"] = "group"
-
-    await adapter.send_by_session(
-        MessageSession("qq_official", MessageType.GROUP_MESSAGE, "group-1"),
-        MessageChain(chain=[Plain("legacy archive")]),
-    )
-
-    kwargs = adapter.client.api.post_group_message.await_args.kwargs
-    assert kwargs["markdown"]["content"] == "legacy archive"
-    assert kwargs["msg_type"] == 2
-    assert "content" not in kwargs
-
-
 @pytest.mark.parametrize("platform", ["qq_official", "qq_official_webhook"])
 @pytest.mark.asyncio
 async def test_group_message_without_tag_keeps_plain_text(platform):
@@ -2540,7 +1219,9 @@ async def test_group_message_without_tag_keeps_plain_text(platform):
         message, MessageType.GROUP_MESSAGE
     )
 
-    assert abm.message == [Plain("plain group text")]
+    assert len(abm.message) == 1
+    assert isinstance(abm.message[0], Plain)
+    assert abm.message[0].text == "plain group text"
     event = QQOfficialMessageEvent(
         abm.message_str,
         abm,
@@ -2552,72 +1233,33 @@ async def test_group_message_without_tag_keeps_plain_text(platform):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("raw_message", "expected_error"),
-    [
-        (None, "unsupported raw_message type"),
-        (
-            botpy.message.GroupMessage(
-                None,
-                "evt-group",
-                {
-                    "id": "msg-group",
-                    "group_openid": "",
-                    "author": {"member_openid": "member-1"},
-                },
-            ),
-            "Group reply has no group_openid",
-        ),
-        (
-            botpy.message.C2CMessage(
-                None,
-                "evt-c2c",
-                {"id": "msg-c2c", "author": {}},
-            ),
-            "C2C reply has no user_openid",
-        ),
-        (
-            botpy.message.Message(
-                None,
-                "evt-guild",
-                {
-                    "id": "msg-guild",
-                    "channel_id": "",
-                    "author": {"id": "user-1"},
-                },
-            ),
-            "Channel reply has no channel_id",
-        ),
-        (
-            botpy.message.DirectMessage(
-                None,
-                "evt-direct",
-                {
-                    "id": "msg-direct",
-                    "guild_id": "",
-                    "channel_id": "dm-channel-1",
-                    "author": {"id": "user-1"},
-                },
-            ),
-            "Direct message reply has no guild_id",
-        ),
-    ],
-)
-async def test_send_raises_for_unroutable_targets(raw_message, expected_error):
-    abm = AstrBotMessage()
-    abm.type = MessageType.FRIEND_MESSAGE
-    abm.self_id, abm.session_id, abm.message_id = "bot", "u1", "m1"
-    abm.sender = MessageMember("u1", "User")
-    abm.message, abm.message_str, abm.raw_message = [Plain("hi")], "hi", raw_message
-    event = QQOfficialMessageEvent(
-        "hi", abm, SimpleNamespace(name="qq_official", id="qq"), "u1", MagicMock()
+async def test_guild_channel_does_not_generate_placeholder_mention():
+    message = ChannelMessage(
+        {
+            "op": 0,
+            "t": "AT_MESSAGE_CREATE",
+            "id": "event-channel",
+            "d": {
+                "id": "channel-message",
+                "channel_id": "channel-1",
+                "content": "<@bot-123> channel text",
+                "author": {"id": "user-1", "username": "User"},
+                "mentions": [{"id": "bot-123", "username": "AstrBot"}],
+            },
+        }
     )
-
-    with pytest.raises(ValueError, match=expected_error):
-        await event.send(MessageChain([Plain("reply")]))
-
-    assert event.send_buffer is None
-    assert event._has_send_oper is False
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message, MessageType.GROUP_MESSAGE
+    )
+    assert abm.message == [Plain("channel text")]
+    event = QQOfficialMessageEvent(
+        abm.message_str,
+        abm,
+        SimpleNamespace(name="qq_official", id="qq"),
+        "channel-1",
+        None,
+    )
+    assert follow_up_text(event) == ("channel text", None)
 
 
 @pytest.mark.asyncio
@@ -2678,27 +1320,1662 @@ async def test_qqofficial_unroutable_send_skips_after_message_sent_hook(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_guild_channel_does_not_generate_placeholder_mention():
-    message = botpy.message.Message(
-        None,
-        "event-channel",
+@pytest.mark.parametrize("webhook", [False, True])
+async def test_session_send_preserves_virtual_dm_and_inbound_context(webhook):
+    adapter_type = (
+        QQOfficialWebhookPlatformAdapter if webhook else QQOfficialPlatformAdapter
+    )
+    adapter = adapter_type(
         {
-            "id": "channel-message",
-            "channel_id": "channel-1",
-            "content": "<@bot-123> channel text",
-            "author": {"id": "user-1", "username": "User"},
-            "mentions": [{"id": "bot-123", "username": "AstrBot"}],
+            "id": "qq-test",
+            "appid": "123",
+            "secret": "secret",
+            "enable_group_c2c": True,
+            "enable_guild_direct_message": True,
+        },
+        {},
+        asyncio.Queue(),
+    )
+    client = adapter.client
+    client.messages.send_dm = AsyncMock(return_value={"id": "outgoing"})
+    client.messages.send_c2c = AsyncMock(return_value={"id": "sent"})
+    adapter.commit_event = MagicMock()
+    try:
+        await deliver(
+            client,
+            {
+                "op": 0,
+                "t": "DIRECT_MESSAGE_CREATE",
+                "d": {
+                    "id": "dm-input",
+                    "guild_id": "virtual-dm-guild",
+                    "channel_id": "dm-channel",
+                    "author": {"id": "user-1", "username": "User"},
+                    "content": "ping",
+                },
+            },
+            webhook=webhook,
+        )
+        session = MessageSession(
+            adapter.meta().name, MessageType.FRIEND_MESSAGE, "user-1"
+        )
+        for text in ("one", "two"):
+            await adapter.send_by_session(session, MessageChain(chain=[Plain(text)]))
+        assert client.messages.send_dm.await_count == 2
+        for call in client.messages.send_dm.await_args_list:
+            assert call.kwargs["guild_id"] == "virtual-dm-guild"
+            assert call.kwargs["msg_id"] == "dm-input"
+            assert "msg_seq" not in call.kwargs
+            assert "msg_type" not in call.kwargs
+        client.messages.send_c2c.assert_not_awaited()
+        await deliver(
+            client,
+            {
+                "op": 0,
+                "t": "C2C_MESSAGE_CREATE",
+                "d": {
+                    "id": "c2c-input",
+                    "author": {"user_openid": "user-1"},
+                    "content": "ping",
+                },
+            },
+            webhook=webhook,
+        )
+        await adapter.send_by_session(session, MessageChain(chain=[Plain("third")]))
+        client.messages.send_c2c.assert_awaited_once()
+        assert client.messages.send_c2c.await_args.args == ("user-1",)
+        assert client.messages.send_dm.await_count == 2
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_plugin_client_preserves_chat_targets_and_reply_arguments():
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    received = []
+
+    async def handle(request):
+        if request.path == "/app/getAppAccessToken":
+            return web.json_response({"access_token": "token", "expires_in": 1800})
+        received.append((request.path, await request.json()))
+        return web.json_response({"id": str(len(received))})
+
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", handle)
+    config = {"id": "qq-test", "appid": "123", "secret": "secret"}
+    adapter = QQOfficialWebhookPlatformAdapter(config, {}, asyncio.Queue())
+    await adapter.client.close()
+    async with (
+        TestServer(app) as server,
+        QQOfficialClient(
+            "123", "secret", adapter, base_url=str(server.make_url("/"))
+        ) as client,
+    ):
+        adapter.client = client
+        api = adapter.get_client().api
+        group = await api.post_group_message("group", 0, "hello", msg_id="incoming")
+        dm = await api.post_c2c_message(
+            openid="friend", msg_type=7, media={"file_info": "uploaded"}, msg_seq="2"
+        )
+        assert (group["id"], dm["id"]) == ("1", "2")
+    assert received == [
+        (
+            "/v2/groups/group/messages",
+            {"msg_type": 0, "content": "hello", "msg_id": "incoming", "msg_seq": 1},
+        ),
+        (
+            "/v2/users/friend/messages",
+            {"msg_type": 7, "media": {"file_info": "uploaded"}, "msg_seq": 2},
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_parse_to_qqofficial_emits_at_everyone_only_when_allowed():
+    chain = MessageChain(chain=[Plain("hello"), MentionAll()])
+
+    allowed = await QQOfficialMessageEvent._parse_to_qqofficial(
+        chain,
+        allow_at_everyone=True,
+    )
+    default = await QQOfficialMessageEvent._parse_to_qqofficial(chain)
+
+    assert allowed[0] == "hello<qqbot-at-everyone />"
+    assert default[0] == "hello"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scene", "expected"),
+    [
+        ("group", "hello<qqbot-at-everyone />"),
+        ("guild", "hello<qqbot-at-everyone />"),
+        ("c2c", "hello"),
+        ("direct", "hello"),
+    ],
+)
+async def test_post_send_one_scopes_at_everyone_to_supported_destinations(
+    scene: str,
+    expected: str,
+):
+    messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-group"}),
+        send_channel=AsyncMock(return_value={"id": "sent-guild"}),
+        send_dm=AsyncMock(return_value={"id": "sent-direct"}),
+        send_c2c=AsyncMock(return_value={"id": "sent-c2c"}),
+    )
+    if scene == "group":
+        source = _source(
+            "GROUP_MESSAGE_CREATE",
+            "evt-group",
+            {
+                "id": "msg-group",
+                "group_openid": "group-1",
+                "author": {"member_openid": "member-1"},
+            },
+        )
+    elif scene == "guild":
+        source = _source(
+            "AT_MESSAGE_CREATE",
+            "evt-guild",
+            {
+                "id": "msg-guild",
+                "channel_id": "channel-1",
+                "author": {"id": "user-1", "username": "User"},
+                "content": "hello",
+            },
+        )
+    elif scene == "c2c":
+        source = _source(
+            "C2C_MESSAGE_CREATE",
+            "evt-c2c",
+            {
+                "id": "msg-c2c",
+                "author": {"user_openid": "user-1"},
+                "content": "hello",
+            },
+        )
+    else:
+        source = _source(
+            "DIRECT_MESSAGE_CREATE",
+            "evt-direct",
+            {
+                "id": "msg-direct",
+                "guild_id": "guild-1",
+                "channel_id": "dm-channel-1",
+                "author": {"id": "user-1", "username": "User"},
+                "content": "hello",
+            },
+        )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.bot = SimpleNamespace(messages=messages)
+    event._reply_numbers = count(1)
+    event.message_obj = SimpleNamespace(
+        raw_message=source,
+        message_id="msg-1",
+        message_str="hello",
+    )
+    event.send_buffer = MessageChain(
+        [Plain("hello"), MentionAll()], use_markdown_=False
+    )
+    event.track_temporary_local_file = MagicMock()
+    event.post_c2c_message = AsyncMock(return_value={"id": "sent-c2c"})
+
+    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
+        await event._post_send_one(event.send_buffer)
+
+    if scene == "group":
+        kwargs = messages.send_group.await_args.kwargs
+    elif scene == "guild":
+        kwargs = messages.send_channel.await_args.kwargs
+    elif scene == "c2c":
+        kwargs = event.post_c2c_message.await_args.kwargs
+    else:
+        kwargs = messages.send_dm.await_args.kwargs
+    assert kwargs["content"] == expected
+
+
+@pytest.mark.asyncio
+async def test_ws_group_send_by_session_aggregates_split_message_receipts(monkeypatch):
+    adapter = QQOfficialPlatformAdapter(
+        {
+            "id": "qq-official-test",
+            "appid": "123",
+            "secret": "secret",
+            "enable_group_c2c": True,
+            "enable_guild_direct_message": False,
+        },
+        {},
+        asyncio.Queue(),
+    )
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(side_effect=[{"id": "sent-1"}, {"id": "sent-2"}]),
+        send_channel=AsyncMock(),
+    )
+    adapter._session_scene["group-1"] = "group"
+    root = MessageChain(chain=[Plain("first"), Plain("second")])
+    split = [
+        MessageChain(chain=[Plain("first")]),
+        MessageChain(chain=[Plain("second")]),
+    ]
+
+    def split_by_media(message_chain):
+        return split if message_chain is root else [message_chain]
+
+    monkeypatch.setattr(
+        QQOfficialMessageEvent,
+        "_split_message_chain_by_media",
+        staticmethod(split_by_media),
+    )
+
+    result = await adapter.send_by_session(
+        MessageSession("qq_official", MessageType.GROUP_MESSAGE, "group-1"),
+        root,
+    )
+
+    assert adapter.client.messages.send_group.await_count == 2
+    assert result.status == "accepted"
+    assert result.message_ids == ("sent-1", "sent-2")
+
+
+@pytest.mark.asyncio
+async def test_ws_group_send_by_session_strips_unique_session_suffix():
+    adapter = QQOfficialPlatformAdapter(
+        {
+            "id": "qq-official-test",
+            "appid": "123",
+            "secret": "secret",
+            "enable_group_c2c": True,
+            "enable_guild_direct_message": False,
+        },
+        {},
+        asyncio.Queue(),
+    )
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-unique"}),
+        send_channel=AsyncMock(),
+    )
+    adapter._session_scene["group-1"] = "group"
+
+    await adapter.send_by_session(
+        MessageSession(
+            "qq_official",
+            MessageType.GROUP_MESSAGE,
+            "user-1_group-1",
+        ),
+        MessageChain(chain=[Plain("unique session hello")]),
+    )
+
+    adapter.client.messages.send_group.assert_awaited_once()
+    kwargs = adapter.client.messages.send_group.await_args.kwargs
+    assert kwargs["group_openid"] == "group-1"
+    assert kwargs["markdown"]["content"] == "unique session hello"
+
+
+@pytest.mark.asyncio
+async def test_append_attachments_normalizes_schema_less_urls_and_skips_empty_attachments():
+    msg = []
+
+    await QQOfficialPlatformAdapter._append_attachments(
+        msg,
+        [
+            SimpleNamespace(
+                content_type="image/png",
+                url="cdn.example/image.png",
+                filename="image.png",
+            ),
+            SimpleNamespace(
+                content_type="",
+                url="cdn.example/archive.bin",
+                filename="archive.bin",
+            ),
+            SimpleNamespace(content_type="image/png", url="", filename="ignored.png"),
+        ],
+    )
+
+    assert len(msg) == 2
+    assert isinstance(msg[0], Image)
+    assert msg[0].file == "https://cdn.example/image.png"
+    assert isinstance(msg[1], File)
+    assert msg[1].name == "archive.bin"
+    assert msg[1].file_ == "https://cdn.example/archive.bin"
+
+
+@pytest.mark.asyncio
+async def test_append_attachments_keeps_audio_attachment_lazy():
+    msg = []
+    await QQOfficialPlatformAdapter._append_attachments(
+        msg,
+        [
+            SimpleNamespace(
+                content_type="audio/ogg",
+                url="cdn.example/voice.ogg",
+                filename="voice.ogg",
+            )
+        ],
+    )
+
+    assert len(msg) == 1
+    assert isinstance(msg[0], Record)
+    assert msg[0].file == ""
+    assert msg[0].url == ""
+
+
+def test_parse_face_message_decodes_ext_text_and_falls_back_on_invalid_payload():
+    encoded = "eyJ0ZXh0IjoiW+a7oeWktOmXruWPt10ifQ=="
+
+    assert (
+        QQOfficialPlatformAdapter._parse_face_message(
+            f'before <faceType=4,faceId="",ext="{encoded}"> after'
+        )
+        == "before [表情:[满头问号]] after"
+    )
+    assert (
+        QQOfficialPlatformAdapter._parse_face_message(
+            '<faceType=4,faceId="",ext="not-base64">'
+        )
+        == "[表情]"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ws_channel_send_by_session_without_cached_msg_id_skips_send():
+    adapter = QQOfficialPlatformAdapter(
+        {
+            "id": "qq-official-test",
+            "appid": "123",
+            "secret": "secret",
+            "enable_group_c2c": True,
+            "enable_guild_direct_message": False,
+        },
+        {},
+        asyncio.Queue(),
+    )
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(),
+        send_channel=AsyncMock(),
+    )
+    adapter._session_scene["channel-1"] = "channel"
+
+    result = await adapter.send_by_session(
+        MessageSession("qq_official", MessageType.GROUP_MESSAGE, "channel-1"),
+        MessageChain(chain=[Plain("channel proactive hello")]),
+    )
+
+    adapter.client.messages.send_group.assert_not_awaited()
+    adapter.client.messages.send_channel.assert_not_awaited()
+    assert not result.success
+    assert result.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_send_with_markdown_fallback_retries_streaming_newline_fix(monkeypatch):
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    payloads: list[dict] = []
+
+    async def flaky_send(payload: dict):
+        payloads.append(dict(payload))
+        if len(payloads) == 1:
+            raise APIError(
+                "stream markdown newline",
+                status=400,
+                code=QQOfficialMessageEvent.STREAM_MARKDOWN_NEWLINE_ERROR,
+            )
+        return payload
+
+    result = await event._send_with_markdown_fallback(
+        send_func=flaky_send,
+        payload={"markdown": {"content": "hello"}, "content": "hello"},
+        plain_text="hello",
+        stream={"state": 10},
+    )
+
+    assert result["content"] == "hello\n"
+    assert payloads[1]["content"] == "hello\n"
+    assert payloads[1]["markdown"]["content"] == "hello\n"
+
+
+@pytest.mark.asyncio
+async def test_send_with_markdown_fallback_downgrades_to_plain_content(monkeypatch):
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    payloads: list[dict] = []
+
+    async def flaky_send(payload: dict):
+        payloads.append(dict(payload))
+        if len(payloads) == 1:
+            raise APIError(
+                "markdown not allowed",
+                status=400,
+                code=QQOfficialMessageEvent.MARKDOWN_NOT_ALLOWED_ERROR,
+            )
+        return payload
+
+    result = await event._send_with_markdown_fallback(
+        send_func=flaky_send,
+        payload={"markdown": {"content": "hello"}, "msg_type": 2},
+        plain_text="hello",
+    )
+
+    assert result["content"] == "hello"
+    assert "markdown" not in payloads[1]
+    assert payloads[1]["msg_type"] == 0
+
+
+@pytest.mark.asyncio
+async def test_post_c2c_message_drops_none_msg_id_and_stream_id():
+    client = Client("123", "secret")
+    request = AsyncMock(return_value={"id": "resp-1"})
+    client._http.request = request
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.bot = client
+    stream = {"state": 1, "id": None, "index": 0}
+
+    await event.post_c2c_message(
+        openid="friend-1",
+        content="hello",
+        msg_id=None,
+        stream=stream,
+    )
+
+    sent_json = request.await_args.kwargs["json"]
+    assert "msg_id" not in sent_json
+    assert "stream_msg_id" not in sent_json
+    assert sent_json["index"] == 0
+    assert sent_json["input_state"] == 1
+    assert sent_json["content_raw"] == "hello"
+    assert sent_json["content_type"] == "text"
+    assert stream["content_type"] == "text"
+
+
+@pytest.mark.asyncio
+async def test_post_c2c_message_returns_sdk_receipt_and_propagates_protocol_errors():
+    client = Client("123", "secret")
+    request = AsyncMock(return_value={"id": "resp-1"})
+    client._http.request = request
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.bot = client
+
+    result = await event.post_c2c_message(openid="friend-1", content="hello")
+
+    assert result["id"] == "resp-1"
+
+    request.return_value = '{"id": "resp-1"}'
+    with pytest.raises(ProtocolError, match="Expected a JSON object"):
+        await event.post_c2c_message(openid="friend-1", content="hello")
+
+    request.return_value = 42
+    with pytest.raises(ProtocolError, match="Expected a JSON object"):
+        await event.post_c2c_message(openid="friend-1", content="hello")
+
+
+@pytest.mark.asyncio
+async def test_split_message_chain_by_media_separates_each_additional_media_component():
+    chunks = QQOfficialMessageEvent._split_message_chain_by_media(
+        MessageChain(
+            chain=[
+                Plain("before "),
+                Image.fromURL("https://example.com/1.png"),
+                Plain("middle "),
+                File(name="doc.txt", url="https://example.com/doc.txt"),
+                Plain("after"),
+            ]
+        )
+    )
+
+    assert len(chunks) == 2
+    assert [
+        component.text for component in chunks[0].chain if isinstance(component, Plain)
+    ] == [
+        "before ",
+        "middle ",
+    ]
+    assert isinstance(chunks[0].chain[1], Image)
+    assert [
+        component.text for component in chunks[1].chain if isinstance(component, Plain)
+    ] == ["after"]
+    assert isinstance(chunks[1].chain[0], File)
+
+
+@pytest.mark.asyncio
+async def test_post_send_splits_send_buffer_and_clears_it_after_last_chunk():
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.send_buffer = MessageChain(
+        chain=[
+            Plain("before "),
+            Image.fromURL("https://example.com/1.png"),
+            Plain("middle "),
+            File(name="doc.txt", url="https://example.com/doc.txt"),
+            Plain("after"),
+        ]
+    )
+    sent_calls = []
+
+    async def fake_post_send_one(message_chain, stream):
+        sent_calls.append((message_chain, stream))
+        return f"ret-{len(sent_calls)}"
+
+    event._post_send_one = fake_post_send_one
+
+    result = await event._post_send(stream={"state": 1})
+
+    assert result == "ret-2"
+    assert len(sent_calls) == 2
+    assert sent_calls[0][1] is None
+    assert sent_calls[1][1] is None
+    assert event.send_buffer is None
+
+
+@pytest.mark.asyncio
+async def test_post_send_scopes_buffer_cleanup_to_current_send():
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    original = MessageChain([Plain("first")])
+    replacement = MessageChain([Plain("next")])
+    event.send_buffer = original
+
+    async def fake_post_send_one(message_chain, stream):
+        event.send_buffer = replacement
+        return "ret"
+
+    event._post_send_one = fake_post_send_one
+
+    result = await event._post_send()
+
+    assert result == "ret"
+    assert event.send_buffer is replacement
+
+
+@pytest.mark.asyncio
+async def test_post_send_clears_buffer_when_send_raises():
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.send_buffer = MessageChain([Plain("first")])
+    event._post_send_one = AsyncMock(side_effect=RuntimeError("send failed"))
+
+    with pytest.raises(RuntimeError, match="send failed"):
+        await event._post_send()
+
+    assert event.send_buffer is None
+
+
+@pytest.mark.asyncio
+async def test_post_send_one_c2c_stream_downgrades_rich_media_to_non_stream(
+    monkeypatch,
+):
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    message_obj = SimpleNamespace(
+        raw_message=source,
+        message_id="msg-1",
+        self_id="bot-1",
+        session_id="user-1",
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event._reply_numbers = count(1)
+    event.message_obj = message_obj
+    event.send_buffer = MessageChain(
+        [Plain("hello"), Image.fromURL("https://img/1.png")]
+    )
+    event.track_temporary_local_file = MagicMock()
+    event.upload_group_and_c2c_image = AsyncMock(return_value={"file_uuid": "file-1"})
+    event.upload_group_and_c2c_media = AsyncMock()
+    event.post_c2c_message = AsyncMock(return_value={"id": "sent-1"})
+
+    async def fake_parse(_message, **_kwargs):
+        return ("hello", "base64://img", None, None, None, None, None)
+
+    monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
+    with patch.object(
+        AstrMessageEvent,
+        "_record_send",
+        AsyncMock(return_value=None),
+    ) as parent_send:
+        await event._post_send_one(event.send_buffer, stream={"state": 1, "id": None})
+
+    event.post_c2c_message.assert_awaited_once()
+    assert "stream" not in event.post_c2c_message.await_args.kwargs
+    assert event.post_c2c_message.await_args.kwargs["media"] == {"file_uuid": "file-1"}
+    parent_send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "route_method", "target_key", "target_value"),
+    [
+        (
+            _source(
+                "GROUP_MESSAGE_CREATE",
+                "evt-group",
+                {
+                    "id": "msg-group",
+                    "group_openid": "group-1",
+                    "author": {"member_openid": "member-1"},
+                },
+            ),
+            "send_group",
+            "group_openid",
+            "group-1",
+        ),
+        (
+            _source(
+                "C2C_MESSAGE_CREATE",
+                "evt-c2c",
+                {"id": "msg-c2c", "author": {"user_openid": "user-1"}},
+            ),
+            "post_c2c_message",
+            "openid",
+            "user-1",
+        ),
+        (
+            _source(
+                "AT_MESSAGE_CREATE",
+                "evt-channel",
+                {"id": "msg-channel", "channel_id": "channel-1"},
+            ),
+            "send_channel",
+            "channel_id",
+            "channel-1",
+        ),
+        (
+            _source(
+                "DIRECT_MESSAGE_CREATE",
+                "evt-dm",
+                {"id": "msg-dm", "guild_id": "guild-1"},
+            ),
+            "send_dm",
+            "guild_id",
+            "guild-1",
+        ),
+    ],
+)
+async def test_post_send_one_routes_text_for_every_qq_message_source(
+    source,
+    route_method,
+    target_key,
+    target_value,
+):
+    messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "group-sent"}),
+        send_channel=AsyncMock(return_value={"id": "channel-sent"}),
+        send_dm=AsyncMock(return_value={"id": "dm-sent"}),
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.bot = SimpleNamespace(messages=messages)
+    event._reply_numbers = count(1)
+    event.message_obj = SimpleNamespace(raw_message=source, message_id="msg-1")
+    event.send_buffer = MessageChain([Plain("hello")], use_markdown_=False)
+    event.track_temporary_local_file = MagicMock()
+    event.post_c2c_message = AsyncMock(return_value={"id": "c2c-sent"})
+
+    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
+        await event._post_send_one(
+            event.send_buffer,
+            stream={"state": 10, "id": None},
+        )
+
+    sender = (
+        event.post_c2c_message
+        if route_method == "post_c2c_message"
+        else getattr(messages, route_method)
+    )
+    sent_kwargs = sender.await_args.kwargs
+    if route_method == "post_c2c_message":
+        assert sent_kwargs["stream"] == {"state": 10, "id": None}
+        assert sent_kwargs["content"] == "hello\n"
+    else:
+        assert sent_kwargs[target_key] == target_value
+        if route_method == "send_group":
+            assert sent_kwargs["msg_type"] == 0
+            assert "msg_seq" in sent_kwargs
+        else:
+            assert "msg_type" not in sent_kwargs
+
+
+@pytest.mark.parametrize(
+    ("raw_data", "expected"),
+    [
+        ({"message_scene": {"ext": ["msg_idx=REFIDX_abc", "other=1"]}}, "REFIDX_abc"),
+        ({"message_scene": {"ext": ["other=1"]}}, ""),
+        ({"message_scene": {}}, ""),
+        ({}, ""),
+        (None, ""),
+    ],
+)
+def test_extract_self_ref_idx(raw_data, expected):
+    message = SimpleNamespace(raw_data=raw_data)
+
+    assert QQOfficialMessageEvent._extract_self_ref_idx(message) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply_id", "self_ref", "expected_ref"),
+    [
+        ("REFIDX_target", "", "REFIDX_target"),
+        ("ROBOT1.0_msgid", "REFIDX_self", "REFIDX_self"),
+        ("ROBOT1.0_msgid", "", None),
+    ],
+)
+async def test_post_send_one_fills_message_reference_for_reply(
+    reply_id, self_ref, expected_ref, monkeypatch
+):
+    messages = SimpleNamespace(send_group=AsyncMock(return_value={"id": "sent"}))
+    source = _source(
+        "GROUP_MESSAGE_CREATE",
+        "evt",
+        {"id": "msg-1", "group_openid": "g1", "author": {"id": "u1"}},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.bot = SimpleNamespace(messages=messages)
+    event._reply_numbers = count(1)
+    event.message_obj = SimpleNamespace(raw_message=source, message_id="msg-1")
+    event.send_buffer = MessageChain([Plain("hi")], use_markdown_=False)
+    event.track_temporary_local_file = MagicMock()
+    monkeypatch.setattr(
+        QQOfficialMessageEvent,
+        "_extract_self_ref_idx",
+        staticmethod(lambda _message: self_ref),
+    )
+
+    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
+        await event._post_send_one(
+            MessageChain([Plain("hi"), Reply(id=reply_id, message_str="")])
+        )
+
+    sent_kwargs = messages.send_group.await_args.kwargs
+    if expected_ref is None:
+        assert "message_reference" not in sent_kwargs
+    else:
+        assert sent_kwargs["message_reference"] == {"message_id": expected_ref}
+
+
+@pytest.mark.asyncio
+async def test_post_send_one_group_media_uses_group_target_and_last_media_wins(
+    monkeypatch,
+):
+    source = _source(
+        "GROUP_MESSAGE_CREATE",
+        "evt-group",
+        {
+            "id": "msg-group",
+            "group_openid": "group-1",
+            "author": {"member_openid": "member-1"},
         },
     )
-    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
-        message, MessageType.GROUP_MESSAGE
+    messages = SimpleNamespace(send_group=AsyncMock(return_value={"id": "sent"}))
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.bot = SimpleNamespace(messages=messages)
+    event._reply_numbers = count(1)
+    event.message_obj = SimpleNamespace(raw_message=source, message_id="msg-1")
+    event.send_buffer = MessageChain([Plain("caption")])
+    event.track_temporary_local_file = MagicMock()
+    event.upload_group_and_c2c_image = AsyncMock(return_value="image-media")
+    event.upload_group_and_c2c_media = AsyncMock(
+        side_effect=["record-media", "video-media", "file-media"]
     )
-    assert abm.message == [Plain("channel text")]
+
+    async def fake_parse(_message, **_kwargs):
+        return (
+            "caption",
+            "base64://image",
+            None,
+            "voice.silk",
+            "video.mp4",
+            "file.txt",
+            "file.txt",
+        )
+
+    monkeypatch.setattr(QQOfficialMessageEvent, "_parse_to_qqofficial", fake_parse)
+    with patch.object(AstrMessageEvent, "_record_send", AsyncMock(return_value=None)):
+        await event._post_send_one(event.send_buffer, stream={"state": 1})
+
+    event.upload_group_and_c2c_image.assert_awaited_once_with(
+        "base64://image",
+        event.IMAGE_FILE_TYPE,
+        group_openid="group-1",
+    )
+    assert event.upload_group_and_c2c_media.await_count == 3
+    for call in event.upload_group_and_c2c_media.await_args_list:
+        assert call.kwargs["group_openid"] == "group-1"
+    sent_kwargs = messages.send_group.await_args.kwargs
+    assert sent_kwargs["media"] == "file-media"
+    assert sent_kwargs["msg_type"] == 7
+    assert sent_kwargs["content"] == "caption"
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_c2c_break_ends_previous_segment_and_resets_state():
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    sent_streams: list[dict | None] = []
+    times = iter([0.0, 0.2])
+
+    async def fake_post_send(stream=None):
+        sent_streams.append(dict(stream) if stream else None)
+        return {"id": f"resp-{len(sent_streams)}"}
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    loop = asyncio.get_running_loop()
+    original_time = loop.time
+    loop.time = lambda: next(times, 2.0)
+
+    async def generator():
+        yield MessageChain([Plain("first")])
+        yield MessageChain(type="break")
+        yield MessageChain([Plain("second")])
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        await event.send_streaming(generator())
+    loop.time = original_time
+
+    assert sent_streams == [
+        {"state": 10, "id": None, "index": 0, "reset": False},
+        {"state": 10, "id": None, "index": 0, "reset": False},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_c2c_keeps_delivered_result_across_trailing_break():
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    event.platform_meta = PlatformMetadata(
+        name="qq_official",
+        description="QQ",
+        id="qq-official-test",
+    )
+    event._has_send_oper = False
+    sent_streams: list[dict | None] = []
+    times = iter([2.0, 0.5, 0.5])
+
+    async def fake_post_send(stream=None):
+        sent_streams.append(dict(stream) if stream else None)
+        if stream and stream.get("state") == 1:
+            return PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="user-1",
+                status="accepted",
+                message_count=1,
+                message_id="resp-1",
+            )
+        return None
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    loop = asyncio.get_running_loop()
+    original_time = loop.time
+    loop.time = lambda: next(times, 2.0)
+
+    async def generator():
+        yield MessageChain([Plain("first")])
+        yield MessageChain(type="break")
+        yield MessageChain([Plain("second")])
+
+    try:
+        result = await event.send_streaming(generator())
+    finally:
+        loop.time = original_time
+
+    assert sent_streams == [
+        {"state": 1, "id": None, "index": 0, "reset": False},
+        {"state": 10, "id": "resp-1", "index": 1, "reset": False},
+        {"state": 10, "id": None, "index": 0, "reset": False},
+    ]
+    assert isinstance(result, PlatformSendResult)
+    assert result.status == "accepted"
+    assert event._has_send_oper is True
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_c2c_keeps_accepted_result_across_empty_intermediate_send():
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    event.platform_meta = PlatformMetadata(
+        name="qq_official",
+        description="QQ",
+        id="qq-official-test",
+    )
+    event._has_send_oper = False
+    times = iter([2.0, 2.1, 2.2, 2.3, 2.4])
+
+    async def fake_post_send(stream=None):
+        if stream and stream.get("state") == 1 and stream.get("index") == 0:
+            return PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="user-1",
+                status="accepted",
+                message_count=1,
+                message_id="resp-1",
+            )
+        return None
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    loop = asyncio.get_running_loop()
+    original_time = loop.time
+    loop.time = lambda: next(times, 9.0)
+
+    async def generator():
+        yield MessageChain([Plain("first")])
+        yield MessageChain(type="break")
+        yield MessageChain([Plain("")])
+
+    try:
+        result = await event.send_streaming(generator())
+    finally:
+        loop.time = original_time
+
+    assert isinstance(result, PlatformSendResult)
+    assert result.status == "accepted"
+    assert event._has_send_oper is True
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_c2c_throttled_updates_reuse_returned_message_id(
+    monkeypatch,
+):
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    stream_calls: list[dict | None] = []
+
+    async def fake_post_send(stream=None):
+        stream_calls.append(dict(stream) if stream else None)
+        return {"id": "stream-msg"}
+
+    times = iter([0.0, 2.0, 2.0])
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "time", lambda: next(times, 9.0))
+
+    async def generator():
+        yield MessageChain([Plain("hello ")])
+        yield MessageChain([Plain("world")])
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        await event.send_streaming(generator())
+
+    assert stream_calls == [
+        {"state": 1, "id": None, "index": 0, "reset": False},
+        {"state": 10, "id": "stream-msg", "index": 1, "reset": False},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_non_c2c_batches_and_posts_once_at_end():
+    source = _source(
+        "GROUP_MESSAGE_CREATE",
+        "evt-2",
+        {
+            "id": "msg-2",
+            "group_openid": "group-1",
+            "author": {"member_openid": "member-1"},
+            "content": "hello",
+        },
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+
+    async def fake_post_send():
+        buffered = event.send_buffer
+        event.send_buffer = None
+        return buffered
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+
+    async def generator():
+        yield MessageChain([Plain("hello ")])
+        yield MessageChain([Plain("world")])
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        await event.send_streaming(generator())
+
+    event._post_send.assert_awaited_once_with()
+    buffered_chain = event._post_send.await_args_list[0]
+    assert buffered_chain.args == ()
+    assert event.send_buffer is None
+
+
+def test_append_stream_delta_owns_reused_plain_components():
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.send_buffer = None
+    shared = MessageChain([Plain("不")])
+
+    event._append_stream_delta(shared)
+    shared.chain[0].text = "稀"
+    event._append_stream_delta(shared)
+    shared.chain[0].text = "罕"
+    event._append_stream_delta(shared)
+
+    assert (
+        "".join(
+            component.text
+            for component in event.send_buffer.chain
+            if isinstance(component, Plain)
+        )
+        == "不稀罕"
+    )
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_group_use_fallback_sends_sentence_segments(monkeypatch):
+    source = _source(
+        "GROUP_MESSAGE_CREATE",
+        "evt-group",
+        {
+            "id": "msg-group",
+            "group_openid": "group-1",
+            "author": {"member_openid": "member-1"},
+            "content": "hello",
+        },
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.platform_meta = SimpleNamespace(id="qq-official-test")
+    event.route_identity = SimpleNamespace(target_id="group-1")
+    event.send_buffer = None
+    sent: list[str] = []
+
+    async def fake_send(message: MessageChain):
+        sent.append(
+            "".join(
+                component.text
+                for component in message.chain
+                if isinstance(component, Plain)
+            )
+        )
+        return PlatformSendResult(
+            platform_id="qq-official-test",
+            success=True,
+            target="group-1",
+            message_count=1,
+            message_id=f"sent-{len(sent)}",
+        )
+
+    event.send = AsyncMock(side_effect=fake_send)
+    monkeypatch.setattr(
+        qqofficial_message_event.asyncio,
+        "sleep",
+        AsyncMock(return_value=None),
+    )
+
+    async def generator():
+        yield MessageChain([Plain("你好。")])
+        yield MessageChain([Plain("世界！还有")])
+        yield MessageChain([Plain("尾巴")])
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(
+            return_value=PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="group-1",
+                status="accepted",
+            )
+        ),
+    ):
+        result = await event.send_streaming(generator(), use_fallback=True)
+
+    assert isinstance(result, PlatformSendResult)
+    assert result.status == "accepted"
+    assert result.success is True
+    assert result.message_ids == ("sent-1", "sent-2", "sent-3")
+    assert sent == ["你好。", "世界！", "还有尾巴"]
+    receipt = DeliveryReceipt.aggregate(
+        result.to_delivery_attempts(),
+        platform_id=result.platform_id,
+        target=result.target,
+    )
+    projection = make_projection(receipt)
+    assert projection is not None
+    assert projection.text == "你好。世界！还有尾巴"
+    assert projection.message_count == 3
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_group_use_fallback_flushes_text_before_media(monkeypatch):
+    source = _source(
+        "GROUP_MESSAGE_CREATE",
+        "evt-group",
+        {
+            "id": "msg-group",
+            "group_openid": "group-1",
+            "author": {"member_openid": "member-1"},
+            "content": "hello",
+        },
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.platform_meta = SimpleNamespace(id="qq-official-test")
+    event.route_identity = SimpleNamespace(target_id="group-1")
+    event.send_buffer = None
+    sent: list[tuple[str, bool]] = []
+
+    async def fake_send(message: MessageChain):
+        text = "".join(
+            component.text
+            for component in message.chain
+            if isinstance(component, Plain)
+        )
+        sent.append((text, any(isinstance(c, Image) for c in message.chain)))
+        return PlatformSendResult(
+            platform_id="qq-official-test",
+            success=True,
+            target="group-1",
+            message_count=len(message.chain),
+            message_id=f"sent-{len(sent)}",
+        )
+
+    event.send = AsyncMock(side_effect=fake_send)
+    monkeypatch.setattr(
+        qqofficial_message_event.asyncio,
+        "sleep",
+        AsyncMock(return_value=None),
+    )
+
+    async def generator():
+        yield MessageChain([Plain("前文"), Image.fromURL("https://img/1.png")])
+        yield MessageChain(type="break")
+        yield MessageChain([Plain("尾句")])
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(
+            return_value=PlatformSendResult(
+                platform_id="qq-official-test",
+                success=True,
+                target="group-1",
+                status="accepted",
+            )
+        ),
+    ):
+        result = await event.send_streaming(generator(), use_fallback=True)
+
+    assert isinstance(result, PlatformSendResult)
+    assert result.status == "accepted"
+    assert sent == [("前文", False), ("", True), ("尾句", False)]
+    receipt = DeliveryReceipt.aggregate(
+        result.to_delivery_attempts(),
+        platform_id=result.platform_id,
+        target=result.target,
+    )
+    projection = make_projection(receipt)
+    assert projection is not None
+    assert projection.text == "前文[Image]尾句"
+    assert projection.message_count == 3
+
+
+def test_qqofficial_event_streaming_support_depends_on_source():
+    c2c_source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-c2c",
+        {"id": "msg-c2c", "author": {"user_openid": "user-1"}},
+    )
+    group_source = _source(
+        "GROUP_MESSAGE_CREATE",
+        "evt-group",
+        {
+            "id": "msg-group",
+            "group_openid": "group-1",
+            "author": {"member_openid": "member-1"},
+        },
+    )
+    c2c_meta = PlatformMetadata(
+        name="qq_official",
+        description="QQ",
+        id="qq-official-test",
+        support_streaming_message=True,
+    )
+    group_meta = PlatformMetadata(
+        name="qq_official",
+        description="QQ",
+        id="qq-official-test",
+        support_streaming_message=True,
+    )
+    bot = cast(Any, SimpleNamespace())
+
+    c2c_event = QQOfficialMessageEvent(
+        "hello",
+        cast(
+            Any,
+            SimpleNamespace(
+                type=MessageType.FRIEND_MESSAGE,
+                raw_message=c2c_source,
+                group_id="",
+                sender=None,
+                message=[],
+            ),
+        ),
+        c2c_meta,
+        "session-c2c",
+        bot,
+    )
+    group_event = QQOfficialMessageEvent(
+        "hello",
+        cast(
+            Any,
+            SimpleNamespace(
+                type=MessageType.GROUP_MESSAGE,
+                raw_message=group_source,
+                group_id="group-1",
+                sender=None,
+                message=[],
+            ),
+        ),
+        group_meta,
+        "session-group",
+        bot,
+    )
+
+    assert c2c_event.platform_meta.support_streaming_message is True
+    assert group_event.platform_meta.support_streaming_message is False
+    assert c2c_meta.support_streaming_message is True
+    assert group_meta.support_streaming_message is True
+    assert c2c_event.requires_stream_break_on_tool_start is True
+    assert group_event.requires_stream_break_on_tool_start is False
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_non_c2c_keeps_reused_delta_text():
+    source = _source(
+        "GROUP_MESSAGE_CREATE",
+        "evt-2",
+        {
+            "id": "msg-2",
+            "group_openid": "group-1",
+            "author": {"member_openid": "member-1"},
+            "content": "hello",
+        },
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    sent_text: list[str] = []
+
+    async def fake_post_send():
+        sent_text.append(
+            "".join(
+                component.text
+                for component in event.send_buffer.chain
+                if isinstance(component, Plain)
+            )
+        )
+        event.send_buffer = None
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    shared = MessageChain([Plain("不")])
+
+    async def generator():
+        shared.chain[0].text = "不"
+        yield shared
+        shared.chain[0].text = "稀"
+        yield shared
+        shared.chain[0].text = "罕"
+        yield shared
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        await event.send_streaming(generator())
+
+    assert sent_text == ["不稀罕"]
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_c2c_keeps_reused_delta_before_final_flush(monkeypatch):
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    sent_text: list[str] = []
+
+    async def fake_post_send(stream=None):
+        assert stream == {"state": 10, "id": None, "index": 0, "reset": False}
+        sent_text.append(
+            "".join(
+                component.text
+                for component in event.send_buffer.chain
+                if isinstance(component, Plain)
+            )
+        )
+        event.send_buffer = None
+        return {"id": "out-1"}
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    shared = MessageChain([Plain("不")])
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "time", lambda: 0.5)
+
+    async def generator():
+        shared.chain[0].text = "不"
+        yield shared
+        shared.chain[0].text = "稀"
+        yield shared
+        shared.chain[0].text = "罕"
+        yield shared
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        await event.send_streaming(generator())
+
+    assert sent_text == ["不稀罕"]
+
+
+@pytest.mark.asyncio
+async def test_c2c_stream_closes_with_state10_when_tail_buffer_empty(monkeypatch):
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    frames: list[tuple[int | None, str]] = []
+
+    async def fake_post_send(stream=None):
+        parts = []
+        if event.send_buffer:
+            for component in event.send_buffer.chain:
+                if isinstance(component, Plain) and component.text:
+                    parts.append(component.text)
+        frames.append((stream.get("state") if stream else None, "".join(parts)))
+        event.send_buffer = None
+        return {"id": "stream-1"}
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    times = iter([0.5, 2.0, 2.0, 2.0])
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "time", lambda: next(times, 9.0))
+
+    async def generator():
+        yield MessageChain().message("不")
+        yield MessageChain().message("稀")
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        await event.send_streaming(generator())
+
+    assert (1, "不稀") in frames
+    assert frames[-1] == (10, "\n")
+
+
+@pytest.mark.asyncio
+async def test_c2c_stream_break_closes_open_segment_with_empty_buffer(monkeypatch):
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    frames: list[tuple[int | None, str]] = []
+
+    async def fake_post_send(stream=None):
+        parts = []
+        if event.send_buffer:
+            for component in event.send_buffer.chain:
+                if isinstance(component, Plain) and component.text:
+                    parts.append(component.text)
+        frames.append((stream.get("state") if stream else None, "".join(parts)))
+        event.send_buffer = None
+        return {"id": "stream-1"}
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    times = iter([2.0, 2.0, 2.0, 2.0])
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "time", lambda: next(times, 9.0))
+
+    async def generator():
+        yield MessageChain().message("首段文本")
+        yield MessageChain(type="break")
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        await event.send_streaming(generator())
+
+    assert frames[0] == (1, "首段文本")
+    assert frames[1] == (10, "\n")
+    assert len(frames) == 2
+
+
+@pytest.mark.asyncio
+async def test_c2c_stream_closes_when_tail_is_empty_plain(monkeypatch):
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    frames: list[tuple[int | None, str]] = []
+
+    async def fake_post_send(stream=None):
+        parts = []
+        if event.send_buffer:
+            for component in event.send_buffer.chain:
+                if isinstance(component, Plain) and component.text:
+                    parts.append(component.text)
+        frames.append((stream.get("state") if stream else None, "".join(parts)))
+        event.send_buffer = None
+        return {"id": "stream-1"}
+
+    event._post_send = AsyncMock(side_effect=fake_post_send)
+    times = iter([0.5, 2.0, 2.0, 2.0])
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "time", lambda: next(times, 9.0))
+
+    async def generator():
+        yield MessageChain().message("不")
+        yield MessageChain().message("稀")
+        yield MessageChain(chain=[Plain("")])
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        await event.send_streaming(generator())
+
+    assert frames[0] == (1, "不稀")
+    assert frames[-1] == (10, "\n")
+
+
+@pytest.mark.asyncio
+async def test_send_streaming_clears_buffer_when_post_send_raises():
+    source = _source(
+        "C2C_MESSAGE_CREATE",
+        "evt-1",
+        {"id": "msg-1", "author": {"user_openid": "user-1"}, "content": "hello"},
+    )
+    event = QQOfficialMessageEvent.__new__(QQOfficialMessageEvent)
+    event.message_obj = SimpleNamespace(raw_message=source)
+    event.send_buffer = None
+    event._post_send = AsyncMock(side_effect=RuntimeError("network down"))
+
+    async def generator():
+        yield MessageChain([Plain("hello")])
+
+    with patch.object(
+        AstrMessageEvent,
+        "send_streaming",
+        AsyncMock(return_value=None),
+    ):
+        with pytest.raises(RuntimeError, match="network down"):
+            await event.send_streaming(generator())
+
+    assert event.send_buffer is None
+
+
+@pytest.mark.asyncio
+async def test_parse_to_qqofficial_extracts_at_video_and_first_file_source():
+    parsed = await QQOfficialMessageEvent._parse_to_qqofficial(
+        MessageChain(
+            chain=[
+                Mention(target="user-1"),
+                MentionAll(),
+                Plain(" hello"),
+                Video(file="https://example.com/video.mp4"),
+                File(name="doc.txt", url="https://example.com/doc.txt"),
+                File(name="ignored.txt", url="https://example.com/ignored.txt"),
+            ]
+        )
+    )
+
+    assert parsed[0] == '<qqbot-at-user id="user-1" /> hello'
+    assert parsed[4] == "https://example.com/video.mp4"
+    assert parsed[5] == "https://example.com/doc.txt"
+    assert parsed[6] == "doc.txt"
+
+
+@pytest.mark.asyncio
+async def test_ws_group_send_by_session_missing_use_markdown_defaults_to_markdown():
+    adapter = QQOfficialPlatformAdapter(
+        {
+            "id": "qq-official-test",
+            "appid": "123",
+            "secret": "secret",
+            "enable_group_c2c": True,
+            "enable_guild_direct_message": False,
+        },
+        {},
+        asyncio.Queue(),
+    )
+    adapter.client.messages = SimpleNamespace(
+        send_group=AsyncMock(return_value={"id": "sent-1"}),
+        send_channel=AsyncMock(),
+    )
+    adapter._session_scene["group-1"] = "group"
+
+    await adapter.send_by_session(
+        MessageSession("qq_official", MessageType.GROUP_MESSAGE, "group-1"),
+        MessageChain(chain=[Plain("legacy archive")]),
+    )
+
+    kwargs = adapter.client.messages.send_group.await_args.kwargs
+    assert kwargs["markdown"]["content"] == "legacy archive"
+    assert kwargs["msg_type"] == 2
+    assert "content" not in kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw_message", "expected_error"),
+    [
+        (None, "unsupported raw_message type"),
+        (
+            _source(
+                "GROUP_MESSAGE_CREATE",
+                "evt-group",
+                {
+                    "id": "msg-group",
+                    "group_openid": "",
+                    "author": {"member_openid": "member-1"},
+                },
+            ),
+            "Group reply has no group_openid",
+        ),
+        (
+            _source("C2C_MESSAGE_CREATE", "evt-c2c", {"id": "msg-c2c", "author": {}}),
+            "C2C reply has no user_openid",
+        ),
+        (
+            _source(
+                "AT_MESSAGE_CREATE",
+                "evt-guild",
+                {
+                    "id": "msg-guild",
+                    "channel_id": "",
+                    "author": {"id": "user-1"},
+                },
+            ),
+            "Channel reply has no channel_id",
+        ),
+        (
+            _source(
+                "DIRECT_MESSAGE_CREATE",
+                "evt-direct",
+                {
+                    "id": "msg-direct",
+                    "guild_id": "",
+                    "channel_id": "dm-channel-1",
+                    "author": {"id": "user-1"},
+                },
+            ),
+            "Direct message reply has no guild_id",
+        ),
+    ],
+)
+async def test_send_raises_for_unroutable_targets(raw_message, expected_error):
+    abm = AstrBotMessage()
+    abm.type = MessageType.FRIEND_MESSAGE
+    abm.self_id, abm.session_id, abm.message_id = "bot", "u1", "m1"
+    abm.sender = MessageMember("u1", "User")
+    abm.message, abm.message_str, abm.raw_message = [Plain("hi")], "hi", raw_message
     event = QQOfficialMessageEvent(
-        abm.message_str,
-        abm,
-        SimpleNamespace(name="qq_official", id="qq_official"),
-        "channel-1",
-        None,
+        "hi", abm, SimpleNamespace(name="qq_official", id="qq"), "u1", MagicMock()
     )
-    assert follow_up_text(event) == ("channel text", None)
+
+    with pytest.raises(ValueError, match=expected_error):
+        await event.send(MessageChain([Plain("reply")]))
+
+    assert event.send_buffer is None
+    assert event._has_send_oper is False

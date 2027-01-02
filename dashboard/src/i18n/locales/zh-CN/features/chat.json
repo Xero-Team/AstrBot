@@ -312,5 +312,9 @@
     },
     "configureModels": "配置模型",
     "details": "查看详情"
+  },
+  "pluginView": {
+    "loading": "正在加载交互视图…",
+    "unavailable": "该交互视图当前不可用。"
   }
 }

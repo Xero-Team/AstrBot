@@ -26,6 +26,7 @@
           Boolean(currSessionId && isSessionRunning(currSessionId))
         "
         @configure-models="openModelConfiguration"
+        @button-click="handleButtonClick"
       />
     </section>
 
@@ -104,7 +105,7 @@ import { useDragUpload } from '@/composables/useDragUpload';
 import { useMediaHandling } from '@/composables/useMediaHandling';
 import { useMessages, type TransportMode } from '@/composables/useMessages';
 import { useRouter } from 'vue-router';
-import type { MessagePart } from '@/domain/chat';
+import type { ChatRecord, MessagePart } from '@/domain/chat';
 import type { Session } from '@/composables/useSessions';
 import { useModuleI18n } from '@/i18n/composables';
 import { useCustomizerStore } from '@/stores/customizer';
@@ -192,6 +193,7 @@ const {
   isSessionRunning,
   createLocalExchange,
   sendMessageStream,
+  sendButtonInteraction,
   stopSession,
   cleanupConnections,
 } = useMessages({
@@ -203,6 +205,18 @@ const {
     }
   },
 });
+
+function handleButtonClick(payload: {
+  message: ChatRecord;
+  callbackData: string;
+}) {
+  if (!currSessionId.value) return;
+  sendButtonInteraction({
+    sessionId: currSessionId.value,
+    sourceMessageId: payload.message.id,
+    callbackData: payload.callbackData,
+  });
+}
 
 const {
   dialogOpen: stepUpDialogOpen,

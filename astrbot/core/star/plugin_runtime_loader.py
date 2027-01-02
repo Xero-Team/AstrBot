@@ -36,7 +36,7 @@ from .command_management import (
     persist_scoped_command_conflicts,
     sync_command_configs,
 )
-from .dashboard_extension import validate_dashboard_manifest
+from .dashboard_extension import load_view_specs, validate_dashboard_manifest
 from .filter.permission import ActionPermissionFilter
 from .plugin_catalog import PluginCatalog
 from .plugin_context import PluginContext
@@ -345,6 +345,7 @@ class PluginRuntimeLoader:
             )
         plugin_root = Path(plugin_path).resolve(strict=True)
         dashboard = validate_dashboard_manifest(metadata, plugin_root)
+        views = load_view_specs(metadata, plugin_root)
         authorization_actions = cls._load_authorization_actions(metadata)
         contributors = cls._load_contributors(metadata)
         links = cls._load_links(metadata)
@@ -376,6 +377,7 @@ class PluginRuntimeLoader:
             ),
             dashboard=dashboard,
             dashboard_root=plugin_root,
+            views=views,
             i18n=cls.load_i18n(plugin_path),
             authorization_actions=authorization_actions,
             contributors=contributors,
@@ -851,6 +853,7 @@ class PluginRuntimeLoader:
         metadata.astrbot_version = metadata_yaml.astrbot_version
         metadata.dashboard = metadata_yaml.dashboard
         metadata.dashboard_root = metadata_yaml.dashboard_root
+        metadata.views = metadata_yaml.views
         metadata.i18n = metadata_yaml.i18n
         metadata.authorization_actions = metadata_yaml.authorization_actions
         metadata.contributors = metadata_yaml.contributors

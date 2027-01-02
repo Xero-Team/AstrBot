@@ -260,6 +260,23 @@
                       :is-streaming="isMessageStreaming(msg, msgIndex)"
                     />
 
+                    <ButtonActionRow
+                      v-else-if="part.type === 'actionrow'"
+                      :part="part"
+                      @callback="
+                        emit('buttonClick', {
+                          message: msg,
+                          callbackData: $event,
+                        })
+                      "
+                    />
+
+                    <ChatViewCard
+                      v-else-if="part.type === 'view'"
+                      :part="part"
+                      :is-dark="isDark"
+                    />
+
                     <button
                       v-else-if="part.type === 'image'"
                       class="image-part"
@@ -538,6 +555,8 @@ import RefsSidebar from '@/components/chat/message_list_comps/RefsSidebar.vue';
 import RefNode from '@/components/chat/message_list_comps/RefNode.vue';
 import ThreadNode from '@/components/chat/message_list_comps/ThreadNode.vue';
 import ActionRef from '@/components/chat/message_list_comps/ActionRef.vue';
+import ButtonActionRow from '@/components/chat/ButtonActionRow.vue';
+import ChatViewCard from '@/components/chat/ChatViewCard.vue';
 import MarkdownMessagePart from '@/components/chat/message_list_comps/MarkdownMessagePart.vue';
 import ThemeAwareMarkdownCodeBlock from '@/components/shared/ThemeAwareMarkdownCodeBlock.vue';
 import StyledMenu from '@/components/shared/StyledMenu.vue';
@@ -619,6 +638,7 @@ const emit = defineEmits<{
   openReasoning: [payload: { message: ChatRecord; blockIndex: number }];
   openRefs: [refs: unknown];
   selectBranch: [groupId: string, index: number];
+  buttonClick: [payload: { message: ChatRecord; callbackData: string }];
 }>();
 
 setCustomComponents('chat-message', {

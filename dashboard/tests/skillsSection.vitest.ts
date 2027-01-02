@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SkillsSection from '@/components/extension/SkillsSection.vue';
 import SkillEditorDialog from '@/components/extension/SkillEditorDialog.vue';
 import SkillUploadDialog from '@/components/extension/SkillUploadDialog.vue';
+import { useToastStore } from '@/stores/toast';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const skillsSection = readFileSync(
@@ -249,11 +250,13 @@ describe('SkillsSection editor dialog behavior', () => {
     expect(dialog.props('saving')).toBe(false);
     expect(dialog.props('fileDirty')).toBe(true);
     expect(dialog.props('content')).toBe('second edit');
-    expect(document.body.textContent).not.toContain('Saved successfully');
+    expect(useToastStore().current?.message ?? '').not.toContain(
+      'Saved successfully',
+    );
     wrapper.unmount();
   });
 
-  it('shows an inline error and snackbar when the active file save fails', async () => {
+  it('shows an inline error and toast when the active file save fails', async () => {
     api.updateFile.mockResolvedValue({
       data: { status: 'error', message: 'disk full' },
     });
@@ -270,6 +273,7 @@ describe('SkillsSection editor dialog behavior', () => {
     expect(dialog.props('fileDirty')).toBe(true);
     expect(dialog.props('error')).toBe('disk full');
     expect(document.body.textContent).toContain('disk full');
+    expect(useToastStore().current?.message).toBe('disk full');
     wrapper.unmount();
   });
 
@@ -313,7 +317,7 @@ describe('SkillsSection editor dialog behavior', () => {
     await flushPromises();
 
     const notesButton = Array.from(
-      document.body.querySelectorAll('button'),
+      document.body.querySelectorAll('button, [role="button"]'),
     ).find(
       (item) => item.textContent?.replace(/\s+/g, ' ').trim() === 'NOTES.md',
     );
@@ -326,7 +330,53 @@ describe('SkillsSection editor dialog behavior', () => {
     await flushPromises();
     expect(dialog.props('filePath')).toBe('NOTES.md');
     expect(dialog.props('error')).toBe('');
-    expect(document.body.textContent).toContain('SKILL.md: disk full');
+    expect(useToastStore().current?.message).toBe('SKILL.md: disk full');
+    wrapper.unmount();
+  });
+
+  it('opens skill file entries with Enter and Space from the keyboard', async () => {
+    const entries = [
+      { name: 'SKILL.md', path: 'SKILL.md', type: 'file', editable: true },
+      { name: 'notes', path: 'notes', type: 'directory', editable: false },
+    ];
+    const wrapper = mountWithVuetify(SkillEditorDialog, {
+      props: {
+        show: true,
+        fullscreen: false,
+        skillName: 'local-one',
+        currentDir: '',
+        entries,
+        filePath: '',
+        content: '',
+        fileEditable: false,
+        fileDirty: false,
+        loadingFiles: false,
+        loadingFile: false,
+        saving: false,
+        error: '',
+      },
+      global: {
+        stubs: { VueMonacoEditor: { template: '<div />' } },
+      },
+    });
+    await flushPromises();
+
+    const file = document.body.querySelector(
+      '[role="button"][aria-label="SKILL.md"]',
+    );
+    expect(file).toBeTruthy();
+    file!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    expect(wrapper.emitted('openEntry')?.[0]?.[0]).toMatchObject({
+      path: 'SKILL.md',
+    });
+    file!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+    );
+    expect(wrapper.emitted('openEntry')?.[1]?.[0]).toMatchObject({
+      path: 'SKILL.md',
+    });
     wrapper.unmount();
   });
 });
@@ -395,7 +445,7 @@ describe('SkillsSection batch delete behavior', () => {
       'local-one',
       'local-two',
     ]);
-    expect(document.body.textContent).toContain(
+    expect(useToastStore().current?.message).toContain(
       'Deleted 1; failed to delete 1',
     );
     const leftover = wrapper.get('[aria-label="Select Skill local-two"]');
@@ -517,7 +567,7 @@ describe('SkillsSection upload batch chunking', () => {
     await flushPromises();
 
     expect(api.uploadBatch).toHaveBeenCalledTimes(2);
-    expect(document.body.textContent).toContain(
+    expect(useToastStore().current?.message).toContain(
       '2 of 10 file(s) uploaded, 8 failed, 0 skipped',
     );
     wrapper.unmount();

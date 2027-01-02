@@ -2,7 +2,7 @@ from typing import Any
 
 from astrbot import logger
 from astrbot.core.message.message_event_result import MessageChain
-from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astr_message_event import AstrMessageEvent, MessageSession
 from astrbot.core.platform.send_result import PlatformSendResult
 
 
@@ -27,10 +27,21 @@ class DingtalkMessageEvent(AstrMessageEvent):
                 "DingTalk adapter unavailable",
                 message_count=len(message.chain),
             )
-        await self._adapter.send_message_chain_with_incoming(
-            incoming_message=self.message_obj.raw_message,
-            message_chain=message,
-        )
+        raw_message = self.message_obj.raw_message
+        if hasattr(raw_message, "conversation_type"):
+            await self._adapter.send_message_chain_with_incoming(
+                incoming_message=raw_message,
+                message_chain=message,
+            )
+        else:
+            await self._adapter.send_by_session(
+                MessageSession(
+                    platform_name=self.platform_meta.id,
+                    message_type=self.get_message_type(),
+                    session_id=self.session_id,
+                ),
+                message,
+            )
         return await super().send(message)
 
     async def send_streaming(self, generator, use_fallback: bool = False):

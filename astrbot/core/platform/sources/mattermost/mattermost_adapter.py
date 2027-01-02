@@ -4,11 +4,17 @@ import re
 import time
 from collections import deque
 from typing import Any, cast
+from urllib.parse import urlparse
 
 import aiohttp
 
 from astrbot import logger
-from astrbot.core.message.components import Mention, MentionAll, Plain
+from astrbot.core.message.components import (
+    ButtonInteraction,
+    Mention,
+    MentionAll,
+    Plain,
+)
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import (
     AstrBotMessage,
@@ -19,6 +25,8 @@ from astrbot.core.platform import (
     PlatformMetadata,
 )
 from astrbot.core.platform.astr_message_event import MessageSession
+from astrbot.core.platform.button_interaction import decode_button_callback
+from astrbot.core.utils.webhook_utils import get_callback_api_base, log_webhook_info
 
 from ...register import register_platform_adapter
 from .client import MattermostClient
@@ -50,7 +58,26 @@ class MattermostPlatformAdapter(Platform):
         if not self.bot_token:
             raise ValueError("Mattermost bot token 是必需的")
 
-        self.client = MattermostClient(self.base_url, self.bot_token)
+        callback_base = get_callback_api_base()
+        webhook_uuid = str(self.config.get("webhook_uuid", "")).strip()
+        parsed_callback_base = urlparse(callback_base)
+        if (
+            self.config.get("unified_webhook_mode", False)
+            and parsed_callback_base.scheme in {"http", "https"}
+            and parsed_callback_base.netloc
+            and webhook_uuid
+        ):
+            action_callback_url = (
+                f"{callback_base.rstrip('/')}/api/v1/webhooks/platforms/{webhook_uuid}"
+            )
+        else:
+            action_callback_url = ""
+
+        self.client = MattermostClient(
+            self.base_url,
+            self.bot_token,
+            action_callback_url=action_callback_url,
+        )
         self.metadata = PlatformMetadata(
             name="mattermost",
             description="Mattermost 平台适配器",
@@ -63,6 +90,8 @@ class MattermostPlatformAdapter(Platform):
         self._running = True
         self._seen_post_ids: dict[str, float] = {}
         self._seen_post_queue: deque[tuple[str, float]] = deque()
+        self._seen_trigger_ids: dict[str, float] = {}
+        self._seen_trigger_queue: deque[tuple[str, float]] = deque()
         self._dedup_ttl = 300.0
         self._ws_payload_tasks: set[asyncio.Task[None]] = set()
 
@@ -90,6 +119,14 @@ class MattermostPlatformAdapter(Platform):
             self.bot_username,
             self.bot_self_id,
         )
+        webhook_uuid = str(self.config.get("webhook_uuid", "")).strip()
+        if self.client.action_callback_url:
+            log_webhook_info(f"{self.meta().id}(Mattermost)", webhook_uuid)
+        else:
+            logger.warning(
+                "Mattermost callback buttons are disabled because callback_api_base "
+                "or webhook_uuid is not configured."
+            )
 
         while self._running:
             try:
@@ -194,23 +231,38 @@ class MattermostPlatformAdapter(Platform):
             await self.handle_msg(abm)
 
     def _is_duplicate_post(self, post_id: str) -> bool:
-        now = time.monotonic()
-        self._prune_seen_posts(now)
-        if post_id in self._seen_post_ids:
-            return True
-        self._seen_post_ids[post_id] = now
-        self._seen_post_queue.append((post_id, now))
-        return False
+        return self._remember_identifier(
+            self._seen_post_ids,
+            self._seen_post_queue,
+            post_id,
+        )
 
-    def _prune_seen_posts(self, now: float) -> None:
-        while self._seen_post_queue:
-            queued_post_id, seen_at = self._seen_post_queue[0]
+    def _claim_button_trigger(self, trigger_id: str) -> bool:
+        return not self._remember_identifier(
+            self._seen_trigger_ids,
+            self._seen_trigger_queue,
+            trigger_id,
+        )
+
+    def _remember_identifier(
+        self,
+        seen: dict[str, float],
+        queue: deque[tuple[str, float]],
+        identifier: str,
+    ) -> bool:
+        now = time.monotonic()
+        while queue:
+            queued_id, seen_at = queue[0]
             if now - seen_at <= self._dedup_ttl:
                 break
-            self._seen_post_queue.popleft()
-            current_seen_at = self._seen_post_ids.get(queued_post_id)
-            if current_seen_at == seen_at:
-                del self._seen_post_ids[queued_post_id]
+            queue.popleft()
+            if seen.get(queued_id) == seen_at:
+                del seen[queued_id]
+        if identifier in seen:
+            return True
+        seen[identifier] = now
+        queue.append((identifier, now))
+        return False
 
     async def convert_message(
         self,
@@ -266,6 +318,209 @@ class MattermostPlatformAdapter(Platform):
             self.bot_self_id,
         )
         return abm
+
+    def _authenticate_button_context(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[str, str] | None:
+        """Verify the server-issued button context in a Mattermost callback.
+
+        Mattermost does not sign interactive callback requests, so the HMAC
+        authenticates only the callback token, callback URL, and channel. The
+        actor is bound by the server-signed ``trigger_id`` and the post is
+        validated through the Mattermost API.
+        """
+        context = payload.get("context")
+        if not isinstance(context, dict):
+            return None
+        encoded_callback = context.get("astrbot_callback")
+        signature = context.get("astrbot_signature")
+        channel_id = str(payload.get("channel_id", "")).strip()
+        if (
+            not isinstance(encoded_callback, str)
+            or not isinstance(signature, str)
+            or not channel_id
+            or not self.client.verify_button_context(
+                channel_id,
+                encoded_callback,
+                signature,
+            )
+        ):
+            return None
+        return channel_id, encoded_callback
+
+    async def convert_button_interaction(
+        self,
+        payload: dict[str, Any],
+    ) -> AstrBotMessage | None:
+        """Convert a Mattermost post action into a portable button interaction.
+
+        Args:
+            payload: Mattermost PostActionIntegrationRequest payload.
+
+        Returns:
+            Converted message, or ``None`` for non-AstrBot button actions.
+        """
+        authenticated = self._authenticate_button_context(payload)
+        if authenticated is None:
+            return None
+        channel_id, encoded_callback = authenticated
+        try:
+            action_id, callback_data = decode_button_callback(
+                encoded_callback, allow_expired=True
+            )
+        except ValueError:
+            return None
+
+        user_id = str(payload.get("user_id", "")).strip()
+        trigger_id = str(payload.get("trigger_id", "")).strip()
+        source_message_id = str(payload.get("post_id", "")).strip()
+        if not user_id or not trigger_id or not source_message_id:
+            return None
+        try:
+            signed_identity = await self.client.verify_button_trigger(trigger_id)
+        except Exception as exc:
+            logger.warning(
+                "Mattermost could not verify button trigger %s: %s",
+                trigger_id,
+                exc,
+            )
+            return None
+        if signed_identity is None:
+            logger.warning(
+                "Mattermost rejected button interaction with an unverified trigger."
+            )
+            return None
+        signed_user_id, signed_channel_id = signed_identity
+        if signed_user_id != user_id or (
+            signed_channel_id is not None and signed_channel_id != channel_id
+        ):
+            logger.warning(
+                "Mattermost rejected button interaction whose signed trigger does "
+                "not match its actor or signed channel."
+            )
+            return None
+        if not self._claim_button_trigger(trigger_id):
+            logger.warning(
+                "Mattermost rejected a replayed button trigger %s.", trigger_id
+            )
+            return None
+        try:
+            user = await self.client.get_user(user_id)
+            await self.client.get_channel_member(channel_id, user_id)
+        except Exception as exc:
+            logger.warning(
+                "Mattermost rejected button interaction for unverified user %s "
+                "in channel %s: %s",
+                user_id,
+                channel_id,
+                exc,
+            )
+            return None
+        sender_name = (
+            str(user.get("username") or user.get("nickname") or "").strip() or user_id
+        )
+
+        try:
+            post = await self.client.get_post(source_message_id)
+        except Exception as exc:
+            logger.warning(
+                "Mattermost rejected button interaction with unverified post %s: %s",
+                source_message_id,
+                exc,
+            )
+            return None
+        if str(post.get("channel_id", "")).strip() != channel_id:
+            logger.warning(
+                "Mattermost rejected button interaction whose post %s does not "
+                "belong to the signed channel.",
+                source_message_id,
+            )
+            return None
+
+        is_direct = False
+        try:
+            channel = await self.client.get_channel(channel_id)
+            is_direct = str(channel.get("type", "")) == "D"
+        except Exception as exc:
+            logger.debug(
+                "Mattermost could not resolve interaction channel %s: %s",
+                channel_id,
+                exc,
+            )
+
+        interaction_id = trigger_id
+
+        abm = AstrBotMessage()
+        abm.self_id = self.bot_self_id
+        abm.sender = MessageMember(
+            user_id=user_id,
+            nickname=sender_name,
+        )
+        abm.type = (
+            MessageType.FRIEND_MESSAGE if is_direct else MessageType.GROUP_MESSAGE
+        )
+        abm.group_id = None if is_direct else channel_id
+        abm.session_id = channel_id
+        abm.message_id = interaction_id
+        abm.message_str = ""
+        abm.timestamp = int(time.time())
+        abm.message = [
+            ButtonInteraction(
+                action_id=action_id,
+                data=callback_data,
+                interaction_id=interaction_id,
+                source_message_id=source_message_id,
+                callback_data=encoded_callback,
+            )
+        ]
+        abm.raw_message = payload
+        return abm
+
+    async def _dispatch_button_interaction(self, payload: dict[str, Any]) -> None:
+        """Resolve and dispatch an acknowledged Mattermost button callback.
+
+        Args:
+            payload: Mattermost PostActionIntegrationRequest payload.
+        """
+        message = await self.convert_button_interaction(payload)
+        if message is not None:
+            await self.handle_msg(message)
+
+    async def webhook_callback(self, request: Any) -> Any:
+        """Acknowledge a Mattermost post action and dispatch it asynchronously.
+
+        Args:
+            request: Dashboard webhook request wrapper.
+
+        Returns:
+            An empty JSON object accepted by Mattermost.
+        """
+        try:
+            payload = await request.get_json(silent=False)
+        except Exception as exc:
+            logger.warning("Mattermost received invalid action callback JSON: %s", exc)
+            return {"error": {"message": "Invalid callback payload."}}, 400
+        if not isinstance(payload, dict):
+            return {"error": {"message": "Invalid callback payload."}}, 400
+        if self._authenticate_button_context(payload) is None:
+            logger.warning(
+                "Mattermost rejected button callback with an invalid signature."
+            )
+            return {"error": {"message": "Invalid callback signature."}}, 400
+
+        task = asyncio.create_task(self._dispatch_button_interaction(payload))
+        task.add_done_callback(
+            lambda done: (
+                logger.error(
+                    "Mattermost button interaction failed: %s",
+                    done.exception(),
+                )
+                if not done.cancelled() and done.exception()
+                else None
+            )
+        )
+        return {}
 
     def _parse_text_components(self, message_text: str) -> list[Any]:
         if not message_text:

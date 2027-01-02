@@ -63,7 +63,7 @@ dependencies = [
   "qrcode>=8.3.1",
   "python-telegram-bot>=22.8",
   "pywin32>=312; sys_platform == 'win32'",
-  "qq-botpy==1.2.1",
+  "qq-bot-python-sdk==0.1.0",
   "rapidfuzz>=4.0.1",
   "rich>=15.0.0",
   "silk-python @ git+https://github.com/synodriver/pysilk.git@b0fbba74506bb8be23ef5e120b983bbb2f70ac19",

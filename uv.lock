@@ -250,7 +250,7 @@ dependencies = [
     { name = "python-telegram-bot" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pyyaml" },
-    { name = "qq-botpy" },
+    { name = "qq-bot-python-sdk" },
     { name = "qrcode" },
     { name = "rank-bm25" },
     { name = "rapidfuzz" },
@@ -363,7 +363,7 @@ requires-dist = [
     { name = "python-telegram-bot", specifier = ">=22.8" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
     { name = "pyyaml", specifier = ">=6.0.5" },
-    { name = "qq-botpy", specifier = "==1.2.1" },
+    { name = "qq-bot-python-sdk", specifier = "==0.1.0" },
     { name = "qrcode", specifier = ">=8.3.1" },
     { name = "rank-bm25", specifier = ">=0.2.2" },
     { name = "rapidfuzz", specifier = ">=4.0.1" },
@@ -2936,17 +2936,17 @@ wheels = [
 ]
 
 [[package]]
-name = "qq-botpy"
-version = "1.2.1"
+name = "qq-bot-python-sdk"
+version = "0.1.0"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "aiohttp" },
-    { name = "apscheduler" },
-    { name = "pyyaml" },
+    { name = "cryptography" },
+    { name = "yarl" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/1f/b7/1b13569f9cf784d1d37caa2d7bc27246922fe50adb62c3dac0d53d7d38ee/qq-botpy-1.2.1.tar.gz", hash = "sha256:442172a0557a9b43d2777d1c5e072090a9d1a54d588d1c5da8d3efc014f4887f" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/6a/e1/40357c2b8d13d9e25a7a58f50742b3f0a71d29f3e51601668f581d29b0ee/qq_bot_python_sdk-0.1.0.tar.gz", hash = "sha256:f46546e3367748cf8160ca205b576a9e4eb0c7111ea66ad76d71e68507dd7768" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/94/2e/cf662566627f1c3508924ef5a0f8277ffc4ac033d6c3a05d1ead6e76f60b/qq_botpy-1.2.1-py3-none-any.whl", hash = "sha256:18b215690dfed88f711322136ec54b6760040b9b1608eb5db7a44e00f59e4f01" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/67/84/8b68173f102d01eff48460f113e6376051cad62c2be6edc28ae0eb3e603e/qq_bot_python_sdk-0.1.0-py3-none-any.whl", hash = "sha256:f6c3cb38d1e5651a702bf36850c33849d431fb3ef4ca1f9775a3c2e3d4277002" },
 ]
 
 [[package]]

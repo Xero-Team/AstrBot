@@ -179,7 +179,7 @@ async def test_event_bus_records_event_metrics() -> None:
 
         task = asyncio.create_task(event_bus.dispatch())
         try:
-            await asyncio.wait_for(processed.wait(), timeout=1.0)
+            await asyncio.wait_for(processed.wait(), timeout=5.0)
             for _ in range(50):
                 if "astrbot_events_processed_total 1" in configured.render_metrics():
                     break

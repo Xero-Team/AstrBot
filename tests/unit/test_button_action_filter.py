@@ -138,7 +138,10 @@ async def test_expired_button_notifies_before_any_plugin_filter(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_button_click_only_activates_button_handlers():
+async def test_button_click_only_activates_button_handlers(monkeypatch):
+    registry = button_interaction._ButtonCallbackRegistry()
+    monkeypatch.setattr(button_interaction, "_button_callback_registry", registry)
+    token = button_interaction.encode_button_callback("approve")
     ordinary_filter = MagicMock()
     ordinary_filter.filter.return_value = True
     ordinary_handler = SimpleNamespace(
@@ -159,6 +162,7 @@ async def test_button_click_only_activates_button_handlers():
     interaction = ButtonInteraction(
         action_id="approve",
         interaction_id="interaction-1",
+        callback_data=token,
     )
     event = make_button_event(interaction)
 
@@ -170,3 +174,30 @@ async def test_button_click_only_activates_button_handlers():
     assert event.get_extra("route_kind") == "passthrough"
     assert event.is_wake is True
     assert "button_action" in event.get_extra("wake_reasons")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("callback_data", [None, "approve", "astrbot:" + "0" * 32])
+async def test_button_interaction_without_valid_callback_token_is_rejected(
+    monkeypatch, callback_data
+):
+    button_handler = SimpleNamespace(
+        event_filters=[ButtonActionFilter("approve")],
+        handler_module_path="test.button",
+        handler_full_name="test.button.handler",
+        handler_name="button",
+        handler=MagicMock(),
+    )
+    stage = await make_stage([button_handler])
+    interaction = ButtonInteraction(
+        action_id="approve",
+        interaction_id="interaction-1",
+        callback_data=callback_data,
+    )
+    event = make_button_event(interaction)
+
+    await stage.process(event)
+
+    assert event.is_stopped()
+    assert event.get_extra("activated_handlers") is None
+    assert event.is_wake is False

@@ -479,15 +479,13 @@ def test_qq_interaction_is_normalized_to_portable_component() -> None:
     assert component.source_message_id == "source-message-1"
 
 
-def test_qq_interaction_falls_back_to_native_button_fields() -> None:
-    abm = QQOfficialPlatformAdapter._parse_interaction_from_qqofficial(
-        _make_interaction(button_id="template-button", button_data="native-data")
+def test_qq_interaction_rejects_non_astrbot_button_data() -> None:
+    interaction = _make_interaction(
+        button_id="template-button", button_data="native-data"
     )
 
-    component = abm.message[0]
-    assert isinstance(component, ButtonInteraction)
-    assert component.action_id == "template-button"
-    assert component.data == "native-data"
+    with pytest.raises(ValueError, match="Not an AstrBot button callback"):
+        QQOfficialPlatformAdapter._parse_interaction_from_qqofficial(interaction)
 
 
 @pytest.mark.asyncio
@@ -523,7 +521,9 @@ async def test_send_error_does_not_trigger_an_unsolicited_proactive_message(code
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("webhook", [False, True])
-async def test_quick_menu_and_feedback_use_different_ack_rules(webhook):
+async def test_quick_menu_and_feedback_without_callback_tokens_are_not_dispatched(
+    webhook,
+):
     platform = SimpleNamespace(
         remember_session_scene=Mock(),
         create_event=Mock(side_effect=lambda message: message),
@@ -536,11 +536,8 @@ async def test_quick_menu_and_feedback_use_different_ack_rules(webhook):
             payload["d"]["type"] = kind
             payload["d"]["data"] = {"type": kind, "resolved": {"feature_id": "help"}}
             await deliver(client, payload, webhook=webhook)
-        client.interactions.ack.assert_awaited_once_with("interaction-1", 0)
-        platform.commit_event.assert_called_once()
-        event = platform.commit_event.call_args.args[0]
-        assert event.message[0].action_id == "help"
-        assert event.session_id == "user-1"
+        client.interactions.ack.assert_awaited_once_with("interaction-1", 1)
+        platform.commit_event.assert_not_called()
 
 
 @pytest.mark.asyncio

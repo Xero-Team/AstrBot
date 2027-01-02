@@ -371,12 +371,9 @@ class DiscordPlatformAdapter(Platform):
                         "Failed to send Discord button expiry notice: %s", exc
                     )
                 return None
-            except TypeError, ValueError:
-                if callback_payload.startswith("astrbot:"):
-                    logger.debug("Ignored an expired or invalid AstrBot button action.")
-                    return None
-                # Legacy DiscordButton custom IDs were sent without an AstrBot envelope.
-                action_id, callback_data = callback_payload, None
+            except ValueError:
+                logger.debug("Ignored a Discord button not created by AstrBot.")
+                return None
 
             user = interaction.user
             if user is None:
@@ -408,9 +405,7 @@ class DiscordPlatformAdapter(Platform):
                     source_message_id=(
                         str(source_message.id) if source_message is not None else None
                     ),
-                    callback_data=callback_payload
-                    if callback_payload.startswith("astrbot:")
-                    else None,
+                    callback_data=callback_payload,
                 )
             ]
             abm.raw_message = interaction

@@ -545,19 +545,11 @@ class QQOfficialPlatformAdapter(Platform):
             Normalized AstrBot message carrying a ButtonInteraction component.
 
         Raises:
-            ValueError: The interaction lacks a routable button or session target.
+            ValueError: The interaction is not a registered AstrBot callback or
+                lacks a routable session target.
         """
-        button_id = (
-            interaction.feature_id if interaction.type == 12 else interaction.button_id
-        )
         button_data = interaction.button_data
-        try:
-            action_id, data = decode_button_callback(button_data, allow_expired=True)
-        except ValueError:
-            if button_data.startswith("astrbot:"):
-                raise
-            action_id = button_id or button_data
-            data = button_data or None
+        action_id, data = decode_button_callback(button_data, allow_expired=True)
         if not action_id:
             raise ValueError("QQ button interaction has no button identifier.")
 
@@ -588,7 +580,7 @@ class QQOfficialPlatformAdapter(Platform):
             data=data,
             interaction_id=str(interaction.id),
             source_message_id=interaction.message_id or None,
-            callback_data=button_data if button_data.startswith("astrbot:") else None,
+            callback_data=button_data,
         )
         abm.sender = MessageMember(sender_id)
         abm.message = [component]

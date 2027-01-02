@@ -186,7 +186,14 @@ class WakingCheckStage(Stage):
             strip_inbound_flush_flags(extras)
         await self._resolve_reply_senders(event)
         interaction = event.get_button_interaction()
-        if isinstance(interaction, ButtonInteraction) and interaction.callback_data:
+        if isinstance(interaction, ButtonInteraction):
+            # Portable button clicks are authenticated by their opaque token.
+            # Reject any interaction that did not arrive through a registered
+            # callback so forged platform identifiers cannot invoke handlers.
+            if not interaction.callback_data:
+                logger.debug("Ignored a button interaction without a callback token.")
+                event.stop_event()
+                return
             try:
                 await decode_button_callback_async(interaction.callback_data)
             except ButtonActionExpiredError:
@@ -196,8 +203,6 @@ class WakingCheckStage(Stage):
             except ValueError:
                 event.stop_event()
                 return
-        if isinstance(interaction, ButtonInteraction):
-            # Portable button clicks are authenticated by their opaque token.
             # They are plugin surfaces, never implicit LLM turns.
             event.set_extra("should_run_command", False)
             event.set_extra("should_run_llm", False)

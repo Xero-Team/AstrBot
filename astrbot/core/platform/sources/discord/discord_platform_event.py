@@ -6,7 +6,6 @@ from typing import cast
 from urllib.parse import unquote, urlparse
 
 import discord
-from discord.types.interactions import ComponentInteractionData
 
 from astrbot import logger
 from astrbot.core.message.components import (
@@ -518,20 +517,9 @@ class DiscordPlatformEvent(AstrMessageEvent):
         )
 
     def get_interaction_custom_id(self) -> str:
-        """Return the portable action ID, with legacy raw-data fallback."""
+        """Return the portable button action ID for this event."""
         button_interaction = self.get_button_interaction()
-        if button_interaction is not None:
-            return button_interaction.action_id
-        if self.is_button_interaction():
-            try:
-                return cast(
-                    ComponentInteractionData,
-                    cast(discord.Interaction, self.message_obj.raw_message).data,
-                ).get("custom_id", "")
-            except AttributeError, TypeError:
-                # Absent interaction data yields an empty id.
-                pass
-        return ""
+        return button_interaction.action_id if button_interaction is not None else ""
 
     def is_mentioned(self) -> bool:
         """判断机器人是否被@"""

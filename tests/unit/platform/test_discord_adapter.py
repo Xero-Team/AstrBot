@@ -8,10 +8,20 @@ import aiohttp
 import discord
 import pytest
 
-from astrbot.api.message_components import File, Image, Plain, Record, Reply, Video
+from astrbot.api.message_components import (
+    ButtonInteraction,
+    File,
+    Image,
+    Plain,
+    Record,
+    Reply,
+    Video,
+)
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform import button_interaction
 from astrbot.core.platform.astr_message_event import MessageSession
 from astrbot.core.platform.astrbot_message import Group
+from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.route_identity import PlatformRouteIdentity
 from astrbot.core.platform.sources.discord import (
@@ -474,6 +484,62 @@ async def test_discord_convert_message_strips_nickname_mention_prefix():
     assert abm.message_str == "please summarize"
     assert len(abm.message) == 1
     assert abm.message[0].text == "please summarize"
+
+
+def _discord_interaction(custom_id: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        data={"custom_id": custom_id},
+        user=SimpleNamespace(id=123, display_name="Tester"),
+        guild_id=None,
+        channel_id=456,
+        id=789,
+        message=None,
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_discord_interaction_uses_registered_button_callback(monkeypatch):
+    registry = button_interaction._ButtonCallbackRegistry()
+    monkeypatch.setattr(button_interaction, "_button_callback_registry", registry)
+    token = encode_button_callback("approve", {"item": 42})
+    adapter = DiscordPlatformAdapter.__new__(DiscordPlatformAdapter)
+    adapter.bot_self_id = "1"
+    interaction = _discord_interaction(token)
+
+    abm = await adapter.convert_message(
+        {"type": "interaction", "interaction": interaction}
+    )
+
+    assert abm is not None
+    component = abm.message[0]
+    assert isinstance(component, ButtonInteraction)
+    assert component.action_id == "approve"
+    assert component.data == {"item": 42}
+    assert component.callback_data == token
+    assert component.interaction_id == "789"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "custom_id",
+    ["approve", "astrbot:not-a-token", "astrbot:" + "0" * 32],
+)
+async def test_discord_interaction_rejects_unregistered_custom_id(
+    monkeypatch, custom_id
+):
+    registry = button_interaction._ButtonCallbackRegistry()
+    monkeypatch.setattr(button_interaction, "_button_callback_registry", registry)
+    adapter = DiscordPlatformAdapter.__new__(DiscordPlatformAdapter)
+    adapter.bot_self_id = "1"
+    interaction = _discord_interaction(custom_id)
+
+    abm = await adapter.convert_message(
+        {"type": "interaction", "interaction": interaction}
+    )
+
+    assert abm is None
+    interaction.followup.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio

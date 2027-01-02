@@ -910,6 +910,21 @@ async def test_mattermost_button_interaction_rejects_missing_or_mismatched_signa
 
 
 @pytest.mark.asyncio
+async def test_mattermost_button_interaction_requires_actor_trigger_and_post():
+    adapter = _build_adapter()
+    _mock_mattermost_callback_client(adapter)
+
+    for field in ("user_id", "trigger_id", "post_id"):
+        payload = _mattermost_callback_payload(adapter)
+        payload.pop(field)
+        assert await adapter.convert_button_interaction(payload) is None
+
+    adapter.client.get_user.assert_not_awaited()
+    adapter.client.get_channel_member.assert_not_awaited()
+    adapter.client.get_post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_mattermost_button_interaction_rejects_unverified_user_or_post():
     adapter = _build_adapter()
     _mock_mattermost_callback_client(adapter)

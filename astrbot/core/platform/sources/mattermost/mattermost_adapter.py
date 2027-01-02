@@ -2,7 +2,6 @@ import asyncio
 import json
 import re
 import time
-import uuid
 from collections import deque
 from typing import Any, cast
 from urllib.parse import urlparse
@@ -307,6 +306,12 @@ class MattermostPlatformAdapter(Platform):
         self,
         payload: dict[str, Any],
     ) -> tuple[str, str] | None:
+        """Verify the server-issued button context in a Mattermost callback.
+
+        Mattermost does not sign interactive callback requests, so the HMAC
+        authenticates only the callback token, callback URL, and channel. The
+        actor and post are validated separately through the Mattermost API.
+        """
         context = payload.get("context")
         if not isinstance(context, dict):
             return None
@@ -350,7 +355,9 @@ class MattermostPlatformAdapter(Platform):
             return None
 
         user_id = str(payload.get("user_id", "")).strip()
-        if not user_id:
+        trigger_id = str(payload.get("trigger_id", "")).strip()
+        source_message_id = str(payload.get("post_id", "")).strip()
+        if not user_id or not trigger_id or not source_message_id:
             return None
         try:
             user = await self.client.get_user(user_id)
@@ -368,24 +375,22 @@ class MattermostPlatformAdapter(Platform):
             str(user.get("username") or user.get("nickname") or "").strip() or user_id
         )
 
-        source_message_id = str(payload.get("post_id", "")).strip() or None
-        if source_message_id is not None:
-            try:
-                post = await self.client.get_post(source_message_id)
-            except Exception as exc:
-                logger.warning(
-                    "Mattermost rejected button interaction with unverified post %s: %s",
-                    source_message_id,
-                    exc,
-                )
-                return None
-            if str(post.get("channel_id", "")).strip() != channel_id:
-                logger.warning(
-                    "Mattermost rejected button interaction whose post %s does not "
-                    "belong to the signed channel.",
-                    source_message_id,
-                )
-                return None
+        try:
+            post = await self.client.get_post(source_message_id)
+        except Exception as exc:
+            logger.warning(
+                "Mattermost rejected button interaction with unverified post %s: %s",
+                source_message_id,
+                exc,
+            )
+            return None
+        if str(post.get("channel_id", "")).strip() != channel_id:
+            logger.warning(
+                "Mattermost rejected button interaction whose post %s does not "
+                "belong to the signed channel.",
+                source_message_id,
+            )
+            return None
 
         is_direct = False
         try:
@@ -398,7 +403,7 @@ class MattermostPlatformAdapter(Platform):
                 exc,
             )
 
-        interaction_id = str(payload.get("trigger_id", "")).strip() or uuid.uuid4().hex
+        interaction_id = trigger_id
 
         abm = AstrBotMessage()
         abm.self_id = self.bot_self_id

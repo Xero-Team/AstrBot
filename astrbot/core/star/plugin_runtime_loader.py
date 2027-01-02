@@ -24,7 +24,6 @@ import yaml
 from astrbot import logger
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.execution_context import CoreExecutionContext
-from astrbot.core.message.interactive_ui import load_view_specs
 from astrbot.core.utils.error_redaction import redact_sensitive_text, safe_error
 from astrbot.core.utils.plugin_scope import plugin_scope
 from astrbot.core.utils.requirements_utils import plan_missing_requirements_install
@@ -37,7 +36,7 @@ from .command_management import (
     persist_scoped_command_conflicts,
     sync_command_configs,
 )
-from .dashboard_extension import validate_dashboard_manifest
+from .dashboard_extension import load_view_specs, validate_dashboard_manifest
 from .filter.permission import ActionPermissionFilter
 from .plugin_catalog import PluginCatalog
 from .plugin_context import PluginContext

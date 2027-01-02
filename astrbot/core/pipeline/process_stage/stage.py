@@ -154,6 +154,7 @@ class ProcessStage(Stage):
     async def _ui_action_results(
         self,
         event: AstrMessageEvent,
+        deadline: float,
     ) -> AsyncIterator[ViewResult | ProviderRequest | None]:
         """Run the owning plugin's action handlers for one view interaction."""
         async with aclosing(self.star_request_sub_stage.process(event)) as results:
@@ -161,9 +162,7 @@ class ProcessStage(Stage):
                 try:
                     yield await asyncio.wait_for(
                         anext(results),
-                        timeout=max(
-                            0, self._ui_deadline - asyncio.get_running_loop().time()
-                        ),
+                        timeout=max(0, deadline - asyncio.get_running_loop().time()),
                     )
                 except StopAsyncIteration:
                     break
@@ -182,7 +181,7 @@ class ProcessStage(Stage):
             return
         update: dict | None = None
         request: ProviderRequest | None = None
-        self._ui_deadline = asyncio.get_running_loop().time() + 120
+        deadline = asyncio.get_running_loop().time() + 120
         try:
             resolve_view_spec(
                 event.get_extra("ui_plugin_module"),
@@ -192,7 +191,7 @@ class ProcessStage(Stage):
             )
             if not event.get_extra("activated_handlers"):
                 raise ValueError("No UI action handler was activated.")
-            async for result in self._ui_action_results(event):
+            async for result in self._ui_action_results(event, deadline):
                 if isinstance(result, ViewResult):
                     if update is not None:
                         raise ValueError(

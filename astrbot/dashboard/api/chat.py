@@ -398,7 +398,7 @@ async def run_chat_view_action(
                 ui_interaction=interaction,
                 ui_plugin_module=record["module"],
             )
-        except BaseException:
+        except asyncio.CancelledError, Exception:
             await asyncio.to_thread(
                 view_store.finish,
                 view_id,

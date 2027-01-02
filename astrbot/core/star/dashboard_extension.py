@@ -22,6 +22,8 @@ from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from astrbot.core.message.interactive_ui_types import ViewSpec
+
 from .dashboard_extension_types import (
     DashboardExtensionManifest,
     DashboardPageAsset,
@@ -606,6 +608,42 @@ def build_bundle_assets(
     if len(styles) != len(set(styles)):
         raise DashboardExtensionError("Bundle styles contain duplicates")
     return MappingProxyType(assets)
+
+
+def load_view_specs(metadata: Mapping[str, Any], plugin_root: Path) -> list[ViewSpec]:
+    """Validate the ``views`` section of a plugin manifest.
+
+    Args:
+        metadata: Parsed ``metadata.yaml`` mapping.
+        plugin_root: Resolved root directory of the plugin package.
+
+    Returns:
+        Declared view specifications in declaration order.
+
+    Raises:
+        ValueError: If a declaration is malformed, repeated, or its frontend
+            bundle violates Protocol v1 asset rules.
+    """
+    raw = metadata.get("views")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("views must be a list")
+    specs: list[ViewSpec] = []
+    names: set[str] = set()
+    for item in raw:
+        spec = ViewSpec.model_validate(item)
+        if spec.name in names:
+            raise ValueError(f"duplicate view name: {spec.name!r}")
+        names.add(spec.name)
+        build_bundle_assets(
+            plugin_root,
+            module=spec.module,
+            styles=spec.styles,
+            assets_manifest=spec.assets_manifest,
+        )
+        specs.append(spec)
+    return specs
 
 
 def _build_page_manifest(

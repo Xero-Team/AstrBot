@@ -23,7 +23,6 @@ from astrbot.core.message.interactive_ui import (
     ViewResult,
     ViewSpec,
     ViewStore,
-    load_view_specs,
     resolve_view_spec,
 )
 from astrbot.core.pipeline.scheduler import PipelineScheduler
@@ -32,6 +31,7 @@ from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.runtime_catalogs import RuntimeCatalogs
+from astrbot.core.star.dashboard_extension import load_view_specs
 from astrbot.core.star.filter.ui_action import UIActionFilter
 from astrbot.core.star.star import PluginRegistry, StarMetadata
 from astrbot.core.utils.active_event_registry import ActiveEventRegistry
@@ -759,3 +759,83 @@ async def test_scheduler_settles_unacknowledged_ui_interaction(
     ordinary = _make_event([])
     await scheduler._settle_ui_interaction(ordinary)
     assert ordinary.sent == []
+
+
+@pytest.mark.asyncio
+async def test_ui_action_process_stage_keeps_deadline_per_action(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import asyncio
+
+    from astrbot.core.pipeline.process_stage import stage as process_stage_module
+
+    store = _store(tmp_path)
+    first_record = _create_view(store)
+    second_record = _create_view(store)
+    store.begin(first_record["id"], _action_request(first_record["id"]))
+    store.begin(second_record["id"], _action_request(second_record["id"]))
+    monkeypatch.setattr(process_stage_module, "view_store", store)
+
+    clock = [100.0]
+    timeouts: list[float] = []
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+
+    class FakeLoop:
+        def time(self) -> float:
+            return clock[0]
+
+    class AsyncioProxy:
+        def get_running_loop(self) -> FakeLoop:
+            return FakeLoop()
+
+        def wait_for(self, awaitable, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return asyncio.wait_for(awaitable, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+    class StarSubStage:
+        async def process(self, event):
+            if event.get_ui_interaction().view.id == first_record["id"]:
+                first_started.set()
+                await release_first.wait()
+            yield ViewResult(name=None, data={"count": 2})
+
+    class AgentSubStage:
+        async def process(self, event):
+            if False:
+                yield None
+
+    stage = process_stage_module.ProcessStage.__new__(process_stage_module.ProcessStage)
+    stage.ctx = SimpleNamespace(plugins=_registry())
+    stage.star_request_sub_stage = StarSubStage()
+    stage.agent_sub_stage = AgentSubStage()
+    monkeypatch.setattr(process_stage_module, "asyncio", AsyncioProxy())
+
+    first_event = _make_event([_ui_interaction(first_record["id"])])
+    second_event = _make_event([_ui_interaction(second_record["id"])])
+    for event in (first_event, second_event):
+        event.set_extra("ui_plugin_module", "tests.plugin")
+        event.set_extra("activated_handlers", [SimpleNamespace(name="approve")])
+
+    async def consume(event) -> None:
+        async for _ in stage._process_ui_interaction(event):
+            pass
+
+    first_task = asyncio.create_task(consume(first_event))
+    await asyncio.wait_for(first_started.wait(), timeout=1.0)
+    clock[0] = 200.0
+    second_task = asyncio.create_task(consume(second_event))
+    await asyncio.wait_for(second_task, timeout=1.0)
+    release_first.set()
+    await asyncio.wait_for(first_task, timeout=1.0)
+
+    assert timeouts[0] == 120.0
+    assert timeouts[-1] == 20.0
+    assert first_event.get_extra("ui_action_acknowledged") is True
+    assert second_event.get_extra("ui_action_acknowledged") is True
+    assert store.get(first_record["id"])["data"] == {"count": 2}
+    assert store.get(second_record["id"])["data"] == {"count": 2}

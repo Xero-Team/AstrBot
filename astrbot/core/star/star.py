@@ -10,7 +10,7 @@ from astrbot.core.config import AstrBotConfig
 from .base import StarDeclaration
 
 if TYPE_CHECKING:
-    from astrbot.core.message.interactive_ui import ViewSpec
+    from astrbot.core.message.interactive_ui_types import ViewSpec
 
     from .base import Star
     from .dashboard_extension_types import DashboardExtensionManifest

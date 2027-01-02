@@ -27,7 +27,7 @@ from astrbot.dashboard.responses import ApiError
 from astrbot.dashboard.services.auth_service import derive_dashboard_secret
 
 if TYPE_CHECKING:
-    from astrbot.core.message.interactive_ui import ViewSpec
+    from astrbot.core.message.interactive_ui_types import ViewSpec
     from astrbot.core.star.star import PluginRegistry, StarMetadata
 
 CHAT_VIEW_SESSION_COOKIE_NAME = "astrbot_chat_view"

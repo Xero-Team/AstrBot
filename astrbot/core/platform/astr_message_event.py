@@ -46,6 +46,7 @@ from astrbot.core.message.components import (
     Video,
     Xml,
 )
+from astrbot.core.message.interactive_ui_types import ViewResult
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
 from astrbot.core.message.qq_face import format_qq_face
 from astrbot.core.platform.message_type import MessageType
@@ -455,8 +456,6 @@ class AstrMessageEvent:
         Raises:
             ValueError: If an update lacks an interaction or data is invalid.
         """
-        from astrbot.core.message.interactive_ui import ViewResult
-
         if name is None and (self.get_ui_interaction() is None or text):
             raise ValueError("A view update requires a UI interaction and no text.")
         if name is not None and (not name or not text.strip()):

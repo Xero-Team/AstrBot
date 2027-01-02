@@ -7,7 +7,7 @@ import time
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, Protocol, cast
 
 import aiohttp
 from qqbot import (
@@ -28,9 +28,6 @@ from qqbot import (
     WebSocketOptions,
 )
 from qqbot.types import Markdown
-
-if TYPE_CHECKING:
-    from ..qqofficial_webhook.qo_webhook_adapter import QQOfficialWebhookPlatformAdapter
 
 from astrbot import logger
 from astrbot.core.message.components import (
@@ -93,6 +90,20 @@ async def _handle_interaction_create(client: Any, interaction: Interaction) -> N
     client.platform.commit_event(client.platform.create_event(abm))
 
 
+class _QQOfficialClientPlatform(Protocol):
+    """Platform operations shared by the QQ WebSocket and webhook adapters."""
+
+    def clear_errors(self) -> None: ...
+
+    def remember_session_scene(self, session_id: str, scene: str) -> None: ...
+
+    def remember_session_message_id(self, session_id: str, message_id: str) -> None: ...
+
+    def create_event(self, message: AstrBotMessage) -> Any: ...
+
+    def commit_event(self, event: Any) -> bool: ...
+
+
 class QQOfficialClient(Client):
     """Use one event mapping for WebSocket and signed HTTP callbacks."""
 
@@ -100,7 +111,7 @@ class QQOfficialClient(Client):
         self,
         app_id: str,
         secret: str,
-        platform: QQOfficialPlatformAdapter | QQOfficialWebhookPlatformAdapter,
+        platform: _QQOfficialClientPlatform,
         **client_options: Any,
     ) -> None:
         client_options.setdefault("timeout", 20)

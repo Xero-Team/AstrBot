@@ -104,7 +104,7 @@ async def _render_token(
             "token",
             action_callback_url="https://bot.example.com/callback",
         )
-        attachment = client._build_action_row_attachment(row, 0)
+        attachment = client._build_action_row_attachment(row, 0, "channel-1")
         return attachment["actions"][0]["integration"]["context"]["astrbot_callback"]
     if platform == "kook":
         event = object.__new__(KookEvent)

@@ -7,6 +7,7 @@ import pytest
 
 import astrbot.api.message_components as Comp
 from astrbot.api.event import MessageChain
+from astrbot.api.message_components import ActionRow, Button
 from astrbot.api.platform import MessageType
 from astrbot.core.platform.astrbot_message import Group
 from astrbot.core.platform.sources.mattermost.client import MattermostClient
@@ -811,3 +812,147 @@ def test_mattermost_create_event_does_not_promote_channel_roles():
     event = adapter.create_event(message)
     assert event.platform_member_role == "member"
     assert event.platform_role_source == "none"
+
+
+def _mattermost_button_context(
+    adapter: MattermostPlatformAdapter,
+    *,
+    channel_id: str = "channel-1",
+) -> dict:
+    adapter.client.action_callback_url = (
+        "https://bot.example.com/api/v1/webhooks/platforms/webhook-1"
+    )
+    row = ActionRow(
+        buttons=[
+            Button(
+                id="approve",
+                label="Approve",
+                action=Button.CallbackAction(data={"item": 42}),
+            )
+        ]
+    )
+    attachment = adapter.client._build_action_row_attachment(row, 0, channel_id)
+    return dict(attachment["actions"][0]["integration"]["context"])
+
+
+def _mattermost_callback_payload(
+    adapter: MattermostPlatformAdapter,
+    *,
+    channel_id: str = "channel-1",
+    user_id: str = "user-1",
+    post_id: str = "post-1",
+) -> dict:
+    return {
+        "channel_id": channel_id,
+        "user_id": user_id,
+        "user_name": "mallory",
+        "post_id": post_id,
+        "trigger_id": "trigger-1",
+        "context": _mattermost_button_context(adapter, channel_id=channel_id),
+    }
+
+
+def _mock_mattermost_callback_client(adapter: MattermostPlatformAdapter) -> None:
+    adapter.client.get_user = AsyncMock(
+        return_value={"id": "user-1", "username": "alice"}
+    )
+    adapter.client.get_channel_member = AsyncMock(
+        return_value={"channel_id": "channel-1", "user_id": "user-1"}
+    )
+    adapter.client.get_post = AsyncMock(
+        return_value={"id": "post-1", "channel_id": "channel-1"}
+    )
+    adapter.client.get_channel = AsyncMock(
+        return_value={"id": "channel-1", "type": "O"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_mattermost_button_interaction_uses_signed_context_and_server_identity():
+    adapter = _build_adapter()
+    _mock_mattermost_callback_client(adapter)
+
+    result = await adapter.convert_button_interaction(
+        _mattermost_callback_payload(adapter)
+    )
+
+    assert result is not None
+    assert result.sender.user_id == "user-1"
+    assert result.sender.nickname == "alice"
+    assert result.session_id == "channel-1"
+    assert result.group_id == "channel-1"
+    assert result.type is MessageType.GROUP_MESSAGE
+    component = result.message[0]
+    assert isinstance(component, Comp.ButtonInteraction)
+    assert component.action_id == "approve"
+    assert component.data == {"item": 42}
+    adapter.client.get_channel_member.assert_awaited_once_with("channel-1", "user-1")
+    adapter.client.get_post.assert_awaited_once_with("post-1")
+
+
+@pytest.mark.asyncio
+async def test_mattermost_button_interaction_rejects_missing_or_mismatched_signature():
+    adapter = _build_adapter()
+    _mock_mattermost_callback_client(adapter)
+
+    missing_signature = _mattermost_callback_payload(adapter)
+    missing_signature["context"].pop("astrbot_signature")
+    assert await adapter.convert_button_interaction(missing_signature) is None
+
+    wrong_signature = _mattermost_callback_payload(adapter)
+    wrong_signature["context"]["astrbot_signature"] = "0" * 64
+    assert await adapter.convert_button_interaction(wrong_signature) is None
+
+    changed_channel = _mattermost_callback_payload(adapter)
+    changed_channel["channel_id"] = "channel-2"
+    assert await adapter.convert_button_interaction(changed_channel) is None
+    adapter.client.get_user.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mattermost_button_interaction_rejects_unverified_user_or_post():
+    adapter = _build_adapter()
+    _mock_mattermost_callback_client(adapter)
+    payload = _mattermost_callback_payload(adapter)
+
+    adapter.client.get_channel_member = AsyncMock(
+        side_effect=RuntimeError("not a member")
+    )
+    assert await adapter.convert_button_interaction(payload) is None
+
+    _mock_mattermost_callback_client(adapter)
+    adapter.client.get_post = AsyncMock(
+        return_value={"id": "post-1", "channel_id": "other-channel"}
+    )
+    assert await adapter.convert_button_interaction(payload) is None
+
+    _mock_mattermost_callback_client(adapter)
+    adapter.client.get_post = AsyncMock(side_effect=RuntimeError("missing post"))
+    assert await adapter.convert_button_interaction(payload) is None
+
+
+@pytest.mark.asyncio
+async def test_mattermost_webhook_callback_rejects_invalid_signature():
+    adapter = _build_adapter()
+    adapter._dispatch_button_interaction = AsyncMock()
+    request = SimpleNamespace(
+        get_json=AsyncMock(
+            return_value={
+                "channel_id": "channel-1",
+                "user_id": "user-1",
+                "context": {
+                    "astrbot_callback": "token",
+                    "astrbot_signature": "bad",
+                },
+            }
+        )
+    )
+
+    with patch(
+        "astrbot.core.platform.sources.mattermost.mattermost_adapter.asyncio.create_task"
+    ) as create_task:
+        result = await adapter.webhook_callback(request)
+
+    assert result == ({"error": {"message": "Invalid callback signature."}}, 400)
+    create_task.assert_not_called()
+    adapter._dispatch_button_interaction.assert_not_awaited()

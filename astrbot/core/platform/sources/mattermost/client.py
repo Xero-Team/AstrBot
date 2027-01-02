@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import hmac
 import json
 import mimetypes
 from pathlib import Path
@@ -90,6 +92,19 @@ class MattermostClient:
 
     async def get_channel(self, channel_id: str) -> dict[str, Any]:
         return await self.get_json(f"channels/{channel_id}")
+
+    async def get_user(self, user_id: str) -> dict[str, Any]:
+        return await self.get_json(f"users/{user_id}")
+
+    async def get_post(self, post_id: str) -> dict[str, Any]:
+        return await self.get_json(f"posts/{post_id}")
+
+    async def get_channel_member(
+        self,
+        channel_id: str,
+        user_id: str,
+    ) -> dict[str, Any]:
+        return await self.get_json(f"channels/{channel_id}/members/{user_id}")
 
     async def get_channel_stats(self, channel_id: str) -> dict[str, Any]:
         """Gets aggregate statistics for a channel.
@@ -304,7 +319,7 @@ class MattermostClient:
                 )
             elif isinstance(segment, ActionRow):
                 attachments.append(
-                    self._build_action_row_attachment(segment, row_index)
+                    self._build_action_row_attachment(segment, row_index, channel_id)
                 )
             else:
                 logger.debug(
@@ -320,16 +335,48 @@ class MattermostClient:
             props={"attachments": attachments} if attachments else None,
         )
 
+    def _sign_button_context(self, channel_id: str, callback_token: str) -> str:
+        """Sign the server-side button context returned by Mattermost."""
+        payload = json.dumps(
+            {
+                "callback": callback_token,
+                "callback_url": self.action_callback_url,
+                "channel_id": channel_id,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return hmac.new(
+            self.token.encode("utf-8"),
+            payload,
+            hashlib.sha256,
+        ).hexdigest()
+
+    def verify_button_context(
+        self,
+        channel_id: str,
+        callback_token: str,
+        signature: str | None,
+    ) -> bool:
+        """Check a Mattermost button callback context signature."""
+        if not signature:
+            return False
+        expected = self._sign_button_context(channel_id, callback_token)
+        return hmac.compare_digest(expected, signature)
+
     def _build_action_row_attachment(
         self,
         row: ActionRow,
         row_index: int,
+        channel_id: str,
     ) -> dict[str, Any]:
         """Map one portable action row to a Mattermost attachment.
 
         Args:
             row: Portable button row to render.
             row_index: Component index used to produce unique native action IDs.
+            channel_id: Channel that will own the posted message.
 
         Returns:
             Mattermost message attachment containing actions and link fallbacks.
@@ -346,6 +393,11 @@ class MattermostClient:
             if not self.action_callback_url:
                 unavailable_callbacks.append(button.label)
                 continue
+            callback_token = encode_button_callback(
+                button.id,
+                button.action.data,
+                expires_at=row.action_expires_at,
+            )
             actions.append(
                 {
                     "id": f"astrbot{row_index}b{button_index}",
@@ -355,10 +407,10 @@ class MattermostClient:
                     "integration": {
                         "url": self.action_callback_url,
                         "context": {
-                            "astrbot_callback": encode_button_callback(
-                                button.id,
-                                button.action.data,
-                                expires_at=row.action_expires_at,
+                            "astrbot_callback": callback_token,
+                            "astrbot_signature": self._sign_button_context(
+                                channel_id,
+                                callback_token,
                             ),
                         },
                     },

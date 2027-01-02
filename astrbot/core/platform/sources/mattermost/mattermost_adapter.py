@@ -303,6 +303,29 @@ class MattermostPlatformAdapter(Platform):
         )
         return abm
 
+    def _authenticate_button_context(
+        self,
+        payload: dict[str, Any],
+    ) -> tuple[str, str] | None:
+        context = payload.get("context")
+        if not isinstance(context, dict):
+            return None
+        encoded_callback = context.get("astrbot_callback")
+        signature = context.get("astrbot_signature")
+        channel_id = str(payload.get("channel_id", "")).strip()
+        if (
+            not isinstance(encoded_callback, str)
+            or not isinstance(signature, str)
+            or not channel_id
+            or not self.client.verify_button_context(
+                channel_id,
+                encoded_callback,
+                signature,
+            )
+        ):
+            return None
+        return channel_id, encoded_callback
+
     async def convert_button_interaction(
         self,
         payload: dict[str, Any],
@@ -315,12 +338,10 @@ class MattermostPlatformAdapter(Platform):
         Returns:
             Converted message, or ``None`` for non-AstrBot button actions.
         """
-        context = payload.get("context")
-        if not isinstance(context, dict):
+        authenticated = self._authenticate_button_context(payload)
+        if authenticated is None:
             return None
-        encoded_callback = context.get("astrbot_callback")
-        if not isinstance(encoded_callback, str):
-            return None
+        channel_id, encoded_callback = authenticated
         try:
             action_id, callback_data = decode_button_callback(
                 encoded_callback, allow_expired=True
@@ -328,10 +349,43 @@ class MattermostPlatformAdapter(Platform):
         except ValueError:
             return None
 
-        channel_id = str(payload.get("channel_id", "")).strip()
         user_id = str(payload.get("user_id", "")).strip()
-        if not channel_id or not user_id:
+        if not user_id:
             return None
+        try:
+            user = await self.client.get_user(user_id)
+            await self.client.get_channel_member(channel_id, user_id)
+        except Exception as exc:
+            logger.warning(
+                "Mattermost rejected button interaction for unverified user %s "
+                "in channel %s: %s",
+                user_id,
+                channel_id,
+                exc,
+            )
+            return None
+        sender_name = (
+            str(user.get("username") or user.get("nickname") or "").strip() or user_id
+        )
+
+        source_message_id = str(payload.get("post_id", "")).strip() or None
+        if source_message_id is not None:
+            try:
+                post = await self.client.get_post(source_message_id)
+            except Exception as exc:
+                logger.warning(
+                    "Mattermost rejected button interaction with unverified post %s: %s",
+                    source_message_id,
+                    exc,
+                )
+                return None
+            if str(post.get("channel_id", "")).strip() != channel_id:
+                logger.warning(
+                    "Mattermost rejected button interaction whose post %s does not "
+                    "belong to the signed channel.",
+                    source_message_id,
+                )
+                return None
 
         is_direct = False
         try:
@@ -345,13 +399,12 @@ class MattermostPlatformAdapter(Platform):
             )
 
         interaction_id = str(payload.get("trigger_id", "")).strip() or uuid.uuid4().hex
-        source_message_id = str(payload.get("post_id", "")).strip() or None
 
         abm = AstrBotMessage()
         abm.self_id = self.bot_self_id
         abm.sender = MessageMember(
             user_id=user_id,
-            nickname=str(payload.get("user_name", "")).strip() or user_id,
+            nickname=sender_name,
         )
         abm.type = (
             MessageType.FRIEND_MESSAGE if is_direct else MessageType.GROUP_MESSAGE
@@ -399,6 +452,11 @@ class MattermostPlatformAdapter(Platform):
             return {"error": {"message": "Invalid callback payload."}}, 400
         if not isinstance(payload, dict):
             return {"error": {"message": "Invalid callback payload."}}, 400
+        if self._authenticate_button_context(payload) is None:
+            logger.warning(
+                "Mattermost rejected button callback with an invalid signature."
+            )
+            return {"error": {"message": "Invalid callback signature."}}, 400
 
         task = asyncio.create_task(self._dispatch_button_interaction(payload))
         task.add_done_callback(

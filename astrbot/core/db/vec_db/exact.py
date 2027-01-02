@@ -73,6 +73,10 @@ class ExactEmbeddingStorage:
                 f"向量维度不匹配, 期望: {self.dimension}, 实际: {vectors.shape[1]}",
             )
 
+    async def initialize(self) -> None:
+        """The exact index is loaded eagerly, so no async setup is required."""
+        return None
+
     async def insert(self, vector: np.ndarray, id: int) -> None:
         matrix = np.asarray(vector, dtype=np.float32).reshape(1, -1)
         self._validate(matrix)

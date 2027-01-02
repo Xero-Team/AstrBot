@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import CronJobPage from '@/views/CronJobPage.vue';
+import { useToastStore } from '@/stores/toast';
 import { mountWithVuetify } from './utils/mountWithVuetify';
 
 const api = vi.hoisted(() => ({
@@ -116,6 +117,27 @@ describe('CronJobPage', () => {
     await flushPromises();
 
     expect(api.list).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it('shows load failures through the shared toast with the 2600ms duration', async () => {
+    api.list.mockResolvedValueOnce({
+      data: { status: 'error', message: 'cannot load jobs' },
+    });
+    const wrapper = mountWithVuetify(CronJobPage, {
+      global: {
+        stubs: {
+          VListItem: listItemStub,
+          VListItemTitle: { template: '<span><slot /></span>' },
+        },
+      },
+    });
+    await flushPromises();
+
+    const current = useToastStore().current;
+    expect(current?.message).toBe('cannot load jobs');
+    expect(current?.color).toBe('error');
+    expect(current?.timeout).toBe(2600);
     wrapper.unmount();
   });
 });

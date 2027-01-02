@@ -98,6 +98,33 @@ describe('DataFilesPage selection races', () => {
     expect(wrapper.text()).toContain('b.txt');
     wrapper.unmount();
   });
+
+  it('activates entries with Enter and Space from the keyboard', async () => {
+    api.content.mockImplementation(async (path: string) => ({
+      data: {
+        data: {
+          content: `${path} content`,
+          etag: `etag-${path}`,
+          writable: true,
+        },
+      },
+    }));
+    const wrapper = mountWithVuetify(DataFilesPage);
+    await flushPromises();
+
+    await wrapper
+      .find('[role="button"][aria-label="a.txt"]')
+      .trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(wrapper.find('.editor-value').text()).toBe('a.txt content');
+
+    await wrapper
+      .find('[role="button"][aria-label="b.txt"]')
+      .trigger('keydown', { key: ' ' });
+    await flushPromises();
+    expect(wrapper.find('.editor-value').text()).toBe('b.txt content');
+    wrapper.unmount();
+  });
 });
 
 describe('DataFilesPage stale failures', () => {

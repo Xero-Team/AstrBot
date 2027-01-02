@@ -107,4 +107,72 @@ describe('ProjectView layout', () => {
       { timeout: 10_000 },
     );
   });
+
+  it('opens workspace entries with Enter and Space from the keyboard', async () => {
+    const entries = [
+      {
+        name: 'notes.txt',
+        path: 'notes.txt',
+        type: 'file',
+        size: 5,
+        readable: true,
+      },
+      {
+        name: 'other.txt',
+        path: 'other.txt',
+        type: 'file',
+        size: 4,
+        readable: true,
+      },
+    ];
+    vi.mocked(chatApi.listProjectWorkspaceFiles).mockResolvedValueOnce({
+      data: { status: 'ok', data: { entries } },
+    } as never);
+    vi.mocked(chatApi.previewProjectWorkspaceFile)
+      .mockResolvedValueOnce({
+        data: {
+          status: 'ok',
+          data: {
+            path: 'notes.txt',
+            content: '',
+            size: 5,
+            binary: false,
+          },
+        },
+      } as never)
+      .mockResolvedValueOnce({
+        data: {
+          status: 'ok',
+          data: {
+            path: 'other.txt',
+            content: '',
+            size: 4,
+            binary: false,
+          },
+        },
+      } as never);
+    const wrapper = mountWithVuetify(ProjectView, {
+      props: {
+        project: { project_id: 'project-1', title: 'Planning', emoji: 'P' },
+        sessions: [],
+      },
+    });
+
+    await flushPromises();
+    const items = wrapper.findAll('.workspace-list .v-list-item');
+    await items[0].trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(chatApi.previewProjectWorkspaceFile).toHaveBeenCalledWith(
+      'project-1',
+      'notes.txt',
+    );
+
+    await items[1].trigger('keydown', { key: ' ' });
+    await flushPromises();
+    expect(chatApi.previewProjectWorkspaceFile).toHaveBeenCalledWith(
+      'project-1',
+      'other.txt',
+    );
+    wrapper.unmount();
+  });
 });

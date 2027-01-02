@@ -37,10 +37,10 @@ class _ButtonCallbackRegistry:
         self._lock = threading.RLock()
 
     def configure(self, db_path: str | Path) -> None:
-        """Enable persistent callback lookup using the callback database.
+        """Enable persistent callback lookup in the main SQLite database.
 
         Args:
-            db_path: Path to the button callback SQLite database.
+            db_path: Path to AstrBot's main SQLite database.
         """
         resolved_path = Path(db_path)
         with (
@@ -49,7 +49,7 @@ class _ButtonCallbackRegistry:
         ):
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS button_callbacks ("
-                "token TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+                "token VARCHAR(32) PRIMARY KEY, payload TEXT NOT NULL)"
             )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS ix_button_callbacks_expiry "
@@ -122,6 +122,11 @@ class _ButtonCallbackRegistry:
             self._trim_cache()
         return token
 
+    def clear_cache(self) -> None:
+        """Forget cached payloads while keeping the configured database."""
+        with self._lock:
+            self._cache.clear()
+
     def _trim_cache(self) -> None:
         """Drop the oldest cached callbacks while holding the registry lock."""
         while len(self._cache) > _MAX_CACHED_CALLBACKS:
@@ -183,20 +188,20 @@ _button_callback_registry = _ButtonCallbackRegistry()
 
 
 def configure_button_callback_registry(db_path: str | Path) -> None:
-    """Persist callbacks separately from the asynchronous application database.
+    """Point the callback registry at AstrBot's main SQLite database.
 
-    Rendering buttons is synchronous. Sharing the main database can block its
-    event loop while waiting for an asynchronous transaction to release a write
-    lock.
+    Button callback tokens share the main store with interactive view rows so
+    backup, restore, and retention cover outstanding button state.
 
     Args:
-        db_path: Path to AstrBot's SQLite database.
+        db_path: Path to AstrBot's main SQLite database.
     """
-    main_db_path = Path(db_path)
-    callback_db_path = main_db_path.with_name(
-        f"{main_db_path.stem}_button_callbacks.db"
-    )
-    _button_callback_registry.configure(callback_db_path)
+    _button_callback_registry.configure(Path(db_path))
+
+
+def invalidate_button_callback_cache() -> None:
+    """Drop cached callback payloads after the main database is replaced."""
+    _button_callback_registry.clear_cache()
 
 
 def encode_button_callback(

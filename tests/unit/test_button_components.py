@@ -138,6 +138,40 @@ def test_callback_codec_uses_compact_opaque_token():
     assert decode_button_callback(payload) == ("approve", None)
 
 
+def test_invalidating_cache_forgets_cached_callbacks(monkeypatch):
+    registry = button_interaction._ButtonCallbackRegistry()
+    monkeypatch.setattr(button_interaction, "_button_callback_registry", registry)
+    payload = encode_button_callback("approve", {"item": 42})
+    assert decode_button_callback(payload) == ("approve", {"item": 42})
+
+    button_interaction.invalidate_button_callback_cache()
+
+    with pytest.raises(ValueError, match="Unknown"):
+        decode_button_callback(payload)
+
+
+def test_callback_registry_persists_in_main_database(tmp_path, monkeypatch):
+    main_db = tmp_path / "astrbot.db"
+    registry = button_interaction._ButtonCallbackRegistry()
+    monkeypatch.setattr(button_interaction, "_button_callback_registry", registry)
+    button_interaction.configure_button_callback_registry(main_db)
+    payload = button_interaction.encode_button_callback(
+        "approve",
+        {"request_id": "req-main-db"},
+    )
+
+    assert not main_db.with_name("astrbot_button_callbacks.db").exists()
+    with sqlite3.connect(main_db) as connection:
+        assert (
+            connection.execute("SELECT COUNT(*) FROM button_callbacks").fetchone()[0]
+            == 1
+        )
+    assert button_interaction.decode_button_callback(payload) == (
+        "approve",
+        {"request_id": "req-main-db"},
+    )
+
+
 def test_callback_registry_survives_process_restart(tmp_path, monkeypatch):
     registry = button_interaction._ButtonCallbackRegistry()
     registry.configure(tmp_path / "callbacks.db")

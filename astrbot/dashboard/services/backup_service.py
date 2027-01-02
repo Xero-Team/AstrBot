@@ -15,6 +15,7 @@ from astrbot.core.backup.importer import AstrBotImporter
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db.protocols import DatabaseSessionStore
 from astrbot.core.knowledge_base.kb_mgr import KnowledgeBaseManager
+from astrbot.core.platform.button_interaction import invalidate_button_callback_cache
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_backups_path,
     get_astrbot_data_path,
@@ -341,8 +342,9 @@ class BackupService:
         ):
             await preferences.flush()
 
-    def _invalidate_preferences_cache(self) -> None:
-        """Drop stale preference overlay values after a committed restore."""
+    def _invalidate_restored_caches(self) -> None:
+        """Drop database-backed caches after a committed restore."""
+        invalidate_button_callback_cache()
         preferences = self.preferences
         if (
             preferences is not None
@@ -621,7 +623,7 @@ class BackupService:
                 zip_path=zip_path,
                 mode="replace",
                 progress_callback=self._make_progress_callback(task_id),
-                on_main_db_imported=self._invalidate_preferences_cache,
+                on_main_db_imported=self._invalidate_restored_caches,
             )
 
             if result.success:

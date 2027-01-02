@@ -125,6 +125,16 @@ async def _add_interactive_views(conn: AsyncConnection) -> None:
     await conn.run_sync(SQLModel.metadata.create_all)
 
 
+async def _add_button_callbacks(conn: AsyncConnection) -> None:
+    """Create the button callback table on an upgraded store.
+
+    ``create_all`` is idempotent, so it adds only the missing table. Fresh
+    stores already create it in revision 1.
+    """
+    import_all_models()
+    await conn.run_sync(SQLModel.metadata.create_all)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "create current schema", _initial_schema),
     Migration(2, "add conversation shares", _add_conversation_shares),
@@ -140,4 +150,5 @@ MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration(9, "add permission usage", _add_permission_usage),
     Migration(10, "add interactive views", _add_interactive_views),
+    Migration(11, "add button callbacks", _add_button_callbacks),
 )

@@ -14,6 +14,7 @@ from astrbot.core.db.po.auth import (
     DashboardTrustedDevice,
     PermissionUsage,
 )
+from astrbot.core.db.po.button_callbacks import ButtonCallbackRecord
 from astrbot.core.db.po.commands import CommandConfig, CommandConflict
 from astrbot.core.db.po.conversations import (
     ConversationCompressionSnapshot,
@@ -55,6 +56,7 @@ TABLE_MODELS: tuple[type, ...] = (
     AuthPolicyOverride,
     AuthRoleBinding,
     AuthStepUpCredential,
+    ButtonCallbackRecord,
     ChatRequestStat,
     ChatUIProject,
     CommandConfig,

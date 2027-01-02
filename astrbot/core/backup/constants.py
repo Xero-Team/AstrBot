@@ -11,6 +11,7 @@ from sqlmodel import SQLModel
 from astrbot.core.db.po import (
     ApiKey,
     Attachment,
+    ButtonCallbackRecord,
     ChatRequestStat,
     ChatUIProject,
     CommandConfig,
@@ -76,6 +77,7 @@ MAIN_DB_MODELS: dict[str, type[SQLModel]] = {
     "umo_aliases": UmoAlias,
     "umo_senders": UmoSender,
     "api_keys": ApiKey,
+    "button_callbacks": ButtonCallbackRecord,
     "interactive_views": InteractiveViewRecord,
     "interactive_view_actions": InteractiveViewActionRecord,
 }

@@ -2877,7 +2877,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     **copy.deepcopy(valid_params),  # 只传递有效的参数
                 )
 
-                empty_result_error: bool | None = None
+                empty_result_error = False
                 _final_resp: CallToolResult | None = None
                 async for resp in self._iter_tool_executor_results(executor):  # type: ignore
                     if isinstance(resp, CallToolResult):
@@ -2964,12 +2964,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 except Exception as e:
                     logger.error(f"Error in on_tool_end hook: {e}", exc_info=True)
 
-                # Empty chunks can precede real output. Use the status captured
-                # before the hook and add a notice only if this call has no reply.
-                if (
-                    empty_result_error is not None
-                    and len(tool_call_result_blocks) == tool_result_blocks_start
-                ):
+                # An executor can finish without yielding, or yield empty chunks
+                # before real output. Add a reply only if this call still lacks one.
+                if len(tool_call_result_blocks) == tool_result_blocks_start:
                     message = (
                         "error: The tool failed without returning any content."
                         if empty_result_error

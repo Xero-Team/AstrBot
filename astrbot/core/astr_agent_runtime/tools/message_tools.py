@@ -33,7 +33,8 @@ from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 
 
-def _file_send_allowed_roots(umo: str | None) -> tuple[Path, ...]:
+def file_send_allowed_roots(umo: str | None) -> tuple[Path, ...]:
+    """Return trusted roots for outbound local file paths in one session."""
     roots = []
     if umo:
         roots.append(workspace_root(umo))
@@ -49,9 +50,13 @@ def _is_path_within(path: Path, roots: tuple[Path, ...]) -> bool:
 def _can_send_local_file(
     context: ContextWrapper[AstrAgentContext],
     local_path: Path,
+    *,
+    extra_allowed_roots: tuple[Path, ...] = (),
+    extra_allowed_files: tuple[Path, ...] = (),
 ) -> bool:
     umo = context.context.event.unified_msg_origin
-    if not _is_path_within(local_path, _file_send_allowed_roots(umo)):
+    roots = file_send_allowed_roots(umo) + extra_allowed_roots
+    if not _is_path_within(local_path, roots) and local_path not in extra_allowed_files:
         return False
     try:
         reject_secret_path(local_path)
@@ -111,6 +116,11 @@ async def _authorize_cross_session_send(
 @builtin_tool(required_actions=("agent.manage",))
 @dataclass
 class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
+    @staticmethod
+    def allowed_roots_for_umo(umo: str | None) -> tuple[Path, ...]:
+        """Return trusted outbound file roots for one unified message origin."""
+        return file_send_allowed_roots(umo)
+
     name: str = "send_message_to_user"
     description: str = (
         "Send message to the user. "
@@ -173,6 +183,8 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
         path: str,
         *,
         component_type: str = "file",
+        extra_allowed_roots: tuple[Path, ...] = (),
+        extra_allowed_files: tuple[Path, ...] = (),
     ) -> tuple[str, bool]:
         path = str(path).strip()
         if not path:
@@ -198,15 +210,24 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
             local_candidate = Path(path).expanduser().resolve(strict=False)
             if local_candidate.is_file():
                 reject_secret_path(local_candidate)
-                if _can_send_local_file(context, local_candidate):
+                if _can_send_local_file(
+                    context,
+                    local_candidate,
+                    extra_allowed_roots=extra_allowed_roots,
+                    extra_allowed_files=extra_allowed_files,
+                ):
                     return str(local_candidate), False
                 # This fork has no remote sandbox runtime, so every host path
                 # outside the allowed roots is denied here instead of falling
                 # through to a sandbox probe.
                 allowed = ", ".join(
-                    str(root)
-                    for root in _file_send_allowed_roots(
-                        context.context.event.unified_msg_origin
+                    str(path)
+                    for path in (
+                        file_send_allowed_roots(
+                            context.context.event.unified_msg_origin
+                        )
+                        + extra_allowed_roots
+                        + extra_allowed_files
                     )
                 )
                 raise PermissionError(

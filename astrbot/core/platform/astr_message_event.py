@@ -545,9 +545,18 @@ class AstrMessageEvent:
         logger.info(f"清除 {self.get_platform_name()} 的额外信息: {self._extras}")
         self._extras.clear()
 
-    def track_temporary_local_file(self, path: str) -> None:
+    def track_temporary_local_file(self, path: str, *, own_media: bool = True) -> None:
+        """Track a temporary local file and optionally own it as event media.
+
+        Args:
+            path: Temporary local file path owned for cleanup.
+            own_media: Whether to also register the path as event-owned media.
+                Pass False when ownership depends on a later content check.
+        """
         if path and path not in self._temporary_local_files:
             self._temporary_local_files.append(path)
+        if path and own_media:
+            self._media.register_owned_path(path)
 
     def has_temporary_local_file(self, path: str) -> bool:
         return bool(path) and path in self._temporary_local_files
@@ -572,9 +581,10 @@ class AstrMessageEvent:
     def cleanup_temporary_local_files(self) -> None:
         if media := getattr(self, "_media", None):
             media.clear()
-        for path in getattr(self.message_obj, "temporary_file_paths", []):
-            self.track_temporary_local_file(path)
         paths = list(self._temporary_local_files)
+        for path in getattr(self.message_obj, "temporary_file_paths", []):
+            if path and path not in paths:
+                paths.append(path)
         self._temporary_local_files.clear()
         for path in paths:
             try:

@@ -271,6 +271,7 @@ async def test_build_webchat_message_parts_preserves_payload_filename(tmp_path):
         ],
         get_attachment_by_id=get_attachment_by_id,
         strict=True,
+        attachment_roots=(tmp_path,),
     )
 
     assert parts == [
@@ -282,6 +283,106 @@ async def test_build_webchat_message_parts_preserves_payload_filename(tmp_path):
             "stored_filename": "uuid.txt",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_webchat_convert_message_records_confined_attachment_paths(tmp_path):
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    attachments_dir = tmp_path / "attachments"
+    attachments_dir.mkdir()
+    attachment = attachments_dir / "upload"
+    attachment.write_bytes(b"upload")
+    adapter = WebChatAdapter.__new__(WebChatAdapter)
+    adapter.metadata = SimpleNamespace(id="webchat", name="webchat")
+    adapter._webchat_queue_manager = WebChatQueueManager()
+    adapter.attachments_dir = attachments_dir
+    adapter.database = None
+
+    message = await adapter.convert_message(
+        (
+            "admin",
+            "conv-1",
+            {
+                "message_id": "m1",
+                "message": [
+                    {
+                        "type": "image",
+                        "attachment_id": "attachment-1",
+                        "filename": "upload",
+                        "path": str(attachment),
+                    }
+                ],
+            },
+        )
+    )
+
+    assert getattr(message, "attachment_file_paths") == [str(attachment.resolve())]
+
+    event = adapter.create_event(message)
+    assert event._media.resolve_owned_path(attachment) is None
+
+
+@pytest.mark.asyncio
+async def test_webchat_convert_message_ignores_attachment_path_outside_storage(
+    tmp_path,
+):
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    attachments_dir = tmp_path / "attachments"
+    attachments_dir.mkdir()
+    outside = tmp_path / "host-secret.png"
+    outside.write_bytes(b"secret")
+    adapter = WebChatAdapter.__new__(WebChatAdapter)
+    adapter.metadata = SimpleNamespace(id="webchat", name="webchat")
+    adapter._webchat_queue_manager = WebChatQueueManager()
+    adapter.attachments_dir = attachments_dir
+    adapter.database = None
+
+    message = await adapter.convert_message(
+        (
+            "admin",
+            "conv-1",
+            {
+                "message_id": "m1",
+                "message": [
+                    {
+                        "type": "image",
+                        "attachment_id": "attachment-1",
+                        "filename": "host-secret.png",
+                        "path": str(outside),
+                    }
+                ],
+            },
+        )
+    )
+
+    assert not getattr(message, "attachment_file_paths", None)
+    assert message.message == []
+
+
+@pytest.mark.asyncio
+async def test_build_webchat_message_parts_rejects_attachment_path_outside_storage(
+    tmp_path,
+):
+    outside = tmp_path / "host-secret.png"
+    outside.write_bytes(b"secret")
+    attachment = SimpleNamespace(
+        attachment_id="attachment-1",
+        path=str(outside),
+        type="image",
+    )
+
+    async def get_attachment_by_id(_attachment_id):
+        return attachment
+
+    with pytest.raises(ValueError, match="attachment path is unavailable"):
+        await build_webchat_message_parts(
+            [{"type": "image", "attachment_id": "attachment-1"}],
+            get_attachment_by_id=get_attachment_by_id,
+            strict=True,
+            attachment_roots=(tmp_path / "attachments",),
+        )
 
 
 def test_webchat_create_event_does_not_promote_declared_username(tmp_path):

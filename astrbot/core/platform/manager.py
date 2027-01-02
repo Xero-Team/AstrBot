@@ -91,7 +91,6 @@ class PlatformManager:
         self.handler_registry = handler_registry
         self.plugin_registry = plugin_registry
         self.metrics = metrics
-        self.platforms_config = config["platform"]
         self.settings = config["platform_settings"]
         """NOTE: 这里是 default 的配置文件，以保证最大的兼容性；
         这个配置中的 unique_session 需要特殊处理，
@@ -103,6 +102,11 @@ class PlatformManager:
         self.database: WebChatStorageStore | None = None
         self.preferences: SharedPreferences | None = None
         self.typing_signal: Callable[[str, int], None] | None = None
+
+    @property
+    def platforms_config(self) -> list[dict]:
+        """Return the live platform list from the committed configuration."""
+        return self.astrbot_config.get("platform", [])
 
     def _create_platform_instance(
         self,
@@ -141,6 +145,10 @@ class PlatformManager:
             return False
         # A dashboard edit can replace the entry before the old adapter stops.
         if not any(row is config for row in self.astrbot_config.get("platform", [])):
+            logger.warning(
+                "Rejected state persistence for platform %s: its config row was replaced.",
+                config.get("id"),
+            )
             return False
         previous = {key: copy.deepcopy(config[key]) for key in state if key in config}
         attempted = copy.deepcopy(dict(state))

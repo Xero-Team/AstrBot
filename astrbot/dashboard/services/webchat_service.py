@@ -1315,6 +1315,7 @@ class WebChatService:
             message,
             get_attachment_by_id=self.db.get_attachment_by_id,
             strict=False,
+            attachment_roots=(self.attachments_dir, self.webchat_img_dir),
         )
 
 

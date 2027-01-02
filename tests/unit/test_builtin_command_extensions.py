@@ -120,7 +120,8 @@ class DummyEvent:
     def set_extra(self, key: str, value: object) -> None:
         self.extras[key] = value
 
-    def track_temporary_local_file(self, path: str) -> None:
+    def track_temporary_local_file(self, path: str, *, own_media: bool = True) -> None:
+        del own_media
         self.temporary_files.append(path)
 
     def should_call_llm(self, call_llm: bool) -> None:

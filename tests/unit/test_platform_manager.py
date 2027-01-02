@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform import Platform, PlatformMetadata, discovery
@@ -17,6 +18,7 @@ from astrbot.core.platform.send_result import PlatformSendResult
 from astrbot.core.star.star import PluginRegistry
 from astrbot.core.star.star_handler import HandlerRegistry
 from astrbot.core.webchat.queue_manager import WebChatQueueManager
+from astrbot.dashboard.services.config_service import BotConfigService
 
 pytestmark = pytest.mark.platform
 
@@ -1694,3 +1696,48 @@ async def test_stateful_platform_state_persistence_rejects_replaced_owners(
     assert await adapter.persist_state({"weixin_oc_token": "stale-token"}) is False
     assert replacement_row["weixin_oc_token"] == "dashboard-token"
     config.save_config_async.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_bot_save_keeps_state_persistence_enabled(
+    tmp_path, monkeypatch
+):
+    config = AstrBotConfig(str(tmp_path / "cmd_config.json"))
+    config["platform"] = []
+    assert await config.save_config_async()
+    manager = PlatformManager(
+        config,
+        asyncio.Queue(),
+        WebChatQueueManager(),
+        PlatformCatalog(),
+        *_make_registries(),
+        metrics=_make_metrics(),
+    )
+    monkeypatch.setattr(
+        "astrbot.core.platform.manager.discover_platform_adapter",
+        lambda _adapter_type, _catalog: _StatefulFakeAdapter,
+    )
+    monkeypatch.setattr(manager, "_start_platform_task", MagicMock())
+    service = BotConfigService(config, PlatformCatalog(), manager)
+
+    await service.create_bot(
+        {"id": "weixin-test", "type": "stateful-fake", "enable": True}
+    )
+    adapter = manager._inst_map["weixin-test"]["inst"]
+    assert await adapter.persist_state({"weixin_oc_token": "created-token"}) is True
+    created_row = next(row for row in config["platform"] if row["id"] == "weixin-test")
+    assert created_row["weixin_oc_token"] == "created-token"
+
+    await service.update_bot(
+        "weixin-test",
+        {
+            "id": "weixin-test",
+            "type": "stateful-fake",
+            "enable": True,
+            "weixin_oc_token": "updated-token",
+        },
+    )
+    adapter = manager._inst_map["weixin-test"]["inst"]
+    assert await adapter.persist_state({"weixin_oc_token": "persisted-token"}) is True
+    updated_row = next(row for row in config["platform"] if row["id"] == "weixin-test")
+    assert updated_row["weixin_oc_token"] == "persisted-token"

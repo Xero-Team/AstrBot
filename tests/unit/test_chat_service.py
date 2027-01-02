@@ -457,6 +457,21 @@ async def test_resolve_attachment_file_rejects_missing_attachment(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_resolve_attachment_file_rejects_path_outside_storage(tmp_path):
+    service = _service()
+    service.attachments_dir = str(tmp_path / "attachments")
+    service.webchat_img_dir = str(tmp_path / "imgs")
+    outside = tmp_path / "host-secret.png"
+    outside.write_bytes(b"secret")
+    service.db.get_attachment_by_id = AsyncMock(
+        return_value=SimpleNamespace(path=str(outside), mime_type="image/png")
+    )
+
+    with pytest.raises(ChatServiceError, match="Attachment path is unavailable"):
+        await service.resolve_attachment_file("att-1")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("suffix", "expected_mime_type"),
     WEBCHAT_AUDIO_MIME_TYPES.items(),

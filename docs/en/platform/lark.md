@@ -122,6 +122,8 @@ The following steps vary depending on the subscription method you selected above
 
 ### `socket` Long Connection Method
 
+After the connection is established, socket mode stays running and sends periodic heartbeats to keep the Lark connection alive. If the initial connection fails, AstrBot logs the error and exits the adapter instead of running heartbeats without a connection. Check the network, domain, `app_id`, and `app_secret` settings, then restart.
+
 Next, click on "Events & Callbacks," select "Receive events using long connection," and click Save. **If the previous step didn't start successfully, you won't be able to save here.**
 
 ![Configure Events & Callbacks](https://files.astrbot.app/docs/source/images/lark/image-6.png)

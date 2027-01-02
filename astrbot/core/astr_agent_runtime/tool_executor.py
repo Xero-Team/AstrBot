@@ -1,6 +1,8 @@
 import asyncio
+import base64
 import inspect
 import json
+import mimetypes
 import time
 import typing as T
 import uuid
@@ -10,6 +12,7 @@ from collections.abc import Set as AbstractSet
 from contextlib import aclosing, suppress
 from copy import copy
 from dataclasses import replace
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from astrbot import logger
@@ -83,7 +86,13 @@ from astrbot.core.utils.image_ref_utils import (
     is_supported_image_ref,
     normalize_external_image_url,
 )
-from astrbot.core.utils.media_utils import file_uri_to_path, is_file_uri
+from astrbot.core.utils.media_utils import (
+    EventMediaStore,
+    describe_media_ref,
+    detect_image_mime_type,
+    file_uri_to_path,
+    is_file_uri,
+)
 from astrbot.core.utils.plugin_scope import plugin_id_for_callback, plugin_scope
 from astrbot.core.utils.string_utils import (
     interpolate_placeholders,
@@ -231,16 +240,122 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
         return urls
 
     @classmethod
+    def _event_media_store(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+    ) -> EventMediaStore | None:
+        event = getattr(run_context.context, "event", None)
+        return getattr(event, "_media", None)
+
+    @classmethod
+    def _event_owned_media_file(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+        candidate_path: str,
+    ) -> Path | None:
+        """Return the resolved path when the current event owns this media file.
+
+        Shared directories such as the AstrBot temp root or ``data/attachments``
+        hold files for every session, so event images are authorized per file
+        through media ownership recorded by adapters and preprocessing.
+        """
+        media_store = cls._event_media_store(run_context)
+        if media_store is None:
+            return None
+        return media_store.resolve_owned_path(candidate_path)
+
+    @staticmethod
+    def _local_image_data_url(path: str | Path, data: bytes) -> str:
+        """Encode authorized local image bytes as a stable inline data URL."""
+        mime_type = detect_image_mime_type(data, default_mime_type=None)
+        if mime_type is None:
+            mime_type = mimetypes.guess_type(str(path))[0]
+        if not mime_type or not mime_type.startswith("image/"):
+            mime_type = "application/octet-stream"
+        encoded = base64.b64encode(data).decode("ascii")
+        return f"data:{mime_type};base64,{encoded}"
+
+    @staticmethod
+    def _wake_tool_args(tool_args: dict[str, T.Any]) -> dict[str, T.Any]:
+        """Return background wake tool args without inline media payloads."""
+        image_urls = tool_args.get("image_urls")
+        if not isinstance(image_urls, list):
+            return tool_args
+        sanitized_urls = [
+            describe_media_ref(url)
+            if isinstance(url, str) and url.startswith(("data:", "base64://"))
+            else url
+            for url in image_urls
+        ]
+        if sanitized_urls == image_urls:
+            return tool_args
+        return {**tool_args, "image_urls": sanitized_urls}
+
+    @classmethod
+    async def _resolve_handoff_local_image_path(
+        cls,
+        run_context: ContextWrapper[AstrAgentContext],
+        item: str,
+        *,
+        resolver: SendMessageToUserTool,
+        extensionless_local_roots: tuple[str, ...],
+        extensionless_local_files: tuple[str, ...] = (),
+        extra_allowed_files: tuple[Path, ...] = (),
+    ) -> str | None:
+        candidate_path = item
+        try:
+            if is_file_uri(item):
+                parsed = urlsplit(item)
+                netloc = parsed.netloc
+                is_windows_drive = (
+                    len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha()
+                )
+                if netloc and netloc.lower() != "localhost" and not is_windows_drive:
+                    logger.warning("Blocked remote file URI in handoff image_urls.")
+                    return None
+                candidate_path = file_uri_to_path(item)
+
+            if candidate_path.startswith(("\\\\", "//")):
+                logger.warning("Blocked UNC network path in handoff image_urls.")
+                return None
+
+            if not is_supported_image_ref(
+                candidate_path,
+                allow_extensionless_existing_local_file=True,
+                extensionless_local_roots=extensionless_local_roots,
+                extensionless_local_files=extensionless_local_files,
+            ):
+                return None
+
+            resolved_path, _ = await resolver._resolve_component_path(
+                run_context,
+                candidate_path,
+                component_type="image",
+                extra_allowed_files=extra_allowed_files,
+            )
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning(
+                "Blocked or unresolved local path in handoff image_urls (%s).",
+                type(exc).__name__,
+            )
+            return None
+        return resolved_path
+
+    @classmethod
     async def _collect_handoff_image_urls(
         cls,
         run_context: ContextWrapper[AstrAgentContext],
         image_urls_raw: T.Any,
     ) -> list[str]:
         extensionless_local_roots = (get_astrbot_temp_path(),)
+        event = getattr(run_context.context, "event", None)
+        resolver = SendMessageToUserTool()
+        allowed_roots = resolver.allowed_roots_for_umo(
+            getattr(event, "unified_msg_origin", None)
+        )
         raw_args = normalize_and_dedupe_strings(
             cls._collect_image_urls_from_args(image_urls_raw)
         )
-        resolver = SendMessageToUserTool()
         sanitized: list[str] = []
         dropped_count = 0
 
@@ -257,63 +372,59 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                 dropped_count += 1
                 continue
 
-            candidate_path = item
-            try:
-                if is_file_uri(item):
-                    parsed = urlsplit(item)
-                    netloc = parsed.netloc
-                    is_windows_drive = (
-                        len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha()
-                    )
-                    if (
-                        netloc
-                        and netloc.lower() != "localhost"
-                        and not is_windows_drive
-                    ):
-                        logger.warning("Blocked remote file URI in handoff image_urls.")
-                        dropped_count += 1
-                        continue
-                    candidate_path = file_uri_to_path(item)
-
-                if candidate_path.startswith(("\\\\", "//")):
-                    logger.warning("Blocked UNC network path in handoff image_urls.")
-                    dropped_count += 1
-                    continue
-
-                if not is_supported_image_ref(
-                    candidate_path,
-                    allow_extensionless_existing_local_file=True,
-                    extensionless_local_roots=extensionless_local_roots,
-                ):
-                    dropped_count += 1
-                    continue
-
-                resolved_path, _ = await resolver._resolve_component_path(
-                    run_context,
-                    candidate_path,
-                    component_type="image",
-                )
-            except (OSError, ValueError, RuntimeError) as exc:
-                logger.warning(
-                    "Blocked or unresolved local path in handoff image_urls (%s).",
-                    type(exc).__name__,
-                )
+            resolved_path = await cls._resolve_handoff_local_image_path(
+                run_context,
+                item,
+                resolver=resolver,
+                extensionless_local_roots=extensionless_local_roots,
+            )
+            if resolved_path is None:
                 dropped_count += 1
                 continue
-            sanitized.append(resolved_path)
+            media_bytes = await asyncio.to_thread(
+                EventMediaStore.read_safe_local_file,
+                resolved_path,
+                allowed_roots=allowed_roots,
+            )
+            if media_bytes is None:
+                dropped_count += 1
+                continue
+            sanitized.append(cls._local_image_data_url(resolved_path, media_bytes))
 
+        media_store = cls._event_media_store(run_context)
         event_candidates = normalize_and_dedupe_strings(
             await cls._collect_image_urls_from_message(run_context)
         )
         for item in event_candidates:
-            if is_supported_image_ref(
-                item,
-                allow_extensionless_existing_local_file=True,
-                extensionless_local_roots=extensionless_local_roots,
-            ):
-                sanitized.append(item)
-            else:
+            if media_store is None:
                 dropped_count += 1
+                continue
+            owned_file = cls._event_owned_media_file(run_context, item)
+            if owned_file is None:
+                dropped_count += 1
+                continue
+            resolved_path = await cls._resolve_handoff_local_image_path(
+                run_context,
+                str(owned_file),
+                resolver=resolver,
+                extensionless_local_roots=extensionless_local_roots,
+                extensionless_local_files=(str(owned_file),),
+                extra_allowed_files=(owned_file,),
+            )
+            if (
+                resolved_path is None
+                or cls._event_owned_media_file(run_context, resolved_path) != owned_file
+            ):
+                dropped_count += 1
+                continue
+            media_bytes = await asyncio.to_thread(
+                media_store.read_owned_file,
+                resolved_path,
+            )
+            if media_bytes is None:
+                dropped_count += 1
+                continue
+            sanitized.append(cls._local_image_data_url(resolved_path, media_bytes))
 
         if dropped_count > 0:
             logger.debug(
@@ -826,7 +937,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
             task_id=task_id,
             tool_name=tool.name,
             result_text=result_text,
-            tool_args=tool_args,
+            tool_args=cls._wake_tool_args(tool_args),
             is_error=is_error,
             note=(
                 event.get_extra("background_note")

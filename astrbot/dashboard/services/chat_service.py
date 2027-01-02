@@ -39,6 +39,7 @@ from astrbot.core.webchat.message_parts import (
     bind_view_message_parts,
     build_webchat_message_parts,
     create_attachment_part_from_existing_file,
+    resolve_webchat_attachment_path,
     strip_message_parts_path_fields,
     webchat_message_parts_have_content,
 )
@@ -665,6 +666,7 @@ class ChatService:
             message,
             get_attachment_by_id=self.db.get_attachment_by_id,
             strict=False,
+            attachment_roots=(self.attachments_dir, self.webchat_img_dir),
         )
 
     async def create_attachment_from_file(
@@ -726,7 +728,12 @@ class ChatService:
         if not attachment:
             raise ChatServiceError("Attachment not found")
 
-        file_path = Path(attachment.path).resolve(strict=False)
+        file_path = resolve_webchat_attachment_path(
+            attachment.path,
+            roots=(self.attachments_dir, self.webchat_img_dir),
+        )
+        if file_path is None:
+            raise ChatServiceError("Attachment path is unavailable")
         if not file_path.exists():
             raise ChatServiceError("File access error")
         return str(file_path), attachment.mime_type

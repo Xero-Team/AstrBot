@@ -28,6 +28,7 @@ from astrbot.core.platform.button_interaction import (
     decode_button_callback,
     encode_button_callback,
 )
+from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 if TYPE_CHECKING:
     from astrbot.core.message.interactive_ui import ViewStore
@@ -42,6 +43,49 @@ ReplyHistoryGetter = Callable[
 ]
 
 MEDIA_PART_TYPES = {"image", "record", "file", "video"}
+
+
+def webchat_attachment_roots() -> tuple[Path, ...]:
+    """Return trusted directories that may store WebChat attachment files."""
+    data_path = Path(get_astrbot_data_path())
+    return (
+        (data_path / "attachments").resolve(strict=False),
+        (data_path / "webchat" / "imgs").resolve(strict=False),
+    )
+
+
+def resolve_webchat_attachment_path(
+    path: str | Path,
+    *,
+    roots: Sequence[str | Path] | None = None,
+) -> Path | None:
+    """Resolve an attachment file only when it stays inside trusted storage.
+
+    Args:
+        path: Candidate stored attachment path.
+        roots: Trusted attachment directories. Defaults to AstrBot's WebChat
+            attachment storage.
+
+    Returns:
+        The resolved path inside a trusted root, otherwise None.
+    """
+    try:
+        resolved = Path(path).resolve(strict=False)
+    except OSError, ValueError, RuntimeError:
+        return None
+    candidate_roots = (
+        tuple(Path(root) for root in roots)
+        if roots is not None
+        else webchat_attachment_roots()
+    )
+    for root in candidate_roots:
+        try:
+            resolved_root = root.resolve(strict=False)
+        except OSError, ValueError, RuntimeError:
+            continue
+        if resolved.is_relative_to(resolved_root):
+            return resolved
+    return None
 
 
 def _message_part_or_skip(value: Any, *, strict: bool) -> MessagePart | None:
@@ -182,6 +226,7 @@ async def parse_webchat_message_parts(
     strict: bool = False,
     include_empty_plain: bool = False,
     verify_media_path_exists: bool = True,
+    attachment_roots: Sequence[str | Path] | None = None,
     reply_history_getter: ReplyHistoryGetter | None = None,
     current_depth: int = 0,
     max_reply_depth: int = 0,
@@ -243,6 +288,7 @@ async def parse_webchat_message_parts(
                         strict=strict,
                         include_empty_plain=include_empty_plain,
                         verify_media_path_exists=verify_media_path_exists,
+                        attachment_roots=attachment_roots,
                         reply_history_getter=reply_history_getter,
                         current_depth=current_depth + 1,
                         max_reply_depth=max_reply_depth,
@@ -305,7 +351,18 @@ async def parse_webchat_message_parts(
                 raise ValueError(f"{part_type} part missing path")
             continue
 
-        file_path = Path(str(path))
+        if attachment_roots is not None:
+            confined_path = resolve_webchat_attachment_path(
+                str(path),
+                roots=attachment_roots,
+            )
+            if confined_path is None:
+                if strict:
+                    raise ValueError(f"{part_type} part path is unavailable")
+                continue
+            file_path = confined_path
+        else:
+            file_path = Path(str(path))
         if verify_media_path_exists and not file_path.exists():
             if strict:
                 raise ValueError(f"file not found: {file_path!s}")
@@ -333,6 +390,7 @@ async def build_webchat_message_parts(
     *,
     get_attachment_by_id: AttachmentGetter,
     strict: bool = False,
+    attachment_roots: Sequence[str | Path] | None = None,
 ) -> list[MessagePart]:
     if isinstance(message_payload, str):
         text = message_payload.strip()
@@ -410,7 +468,14 @@ async def build_webchat_message_parts(
                 raise ValueError(f"attachment not found: {attachment_id}")
             continue
 
-        attachment_path = Path(attachment.path)
+        attachment_path = resolve_webchat_attachment_path(
+            attachment.path,
+            roots=attachment_roots,
+        )
+        if attachment_path is None:
+            if strict:
+                raise ValueError(f"attachment path is unavailable: {attachment_id}")
+            continue
         display_name = (
             _safe_display_filename(part.get("filename")) or attachment_path.name
         )
@@ -433,15 +498,18 @@ async def build_message_chain_from_payload(
     *,
     get_attachment_by_id: AttachmentGetter,
     strict: bool = True,
+    attachment_roots: Sequence[str | Path] | None = None,
 ) -> MessageChain:
     message_parts = await build_webchat_message_parts(
         message_payload,
         get_attachment_by_id=get_attachment_by_id,
         strict=strict,
+        attachment_roots=attachment_roots,
     )
     components, _, has_content = await parse_webchat_message_parts(
         message_parts,
         strict=strict,
+        attachment_roots=attachment_roots,
     )
     if strict and (not components or not has_content):
         raise ValueError("Message content is empty (reply only is not allowed)")

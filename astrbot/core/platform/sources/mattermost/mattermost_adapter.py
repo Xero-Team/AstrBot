@@ -90,6 +90,8 @@ class MattermostPlatformAdapter(Platform):
         self._running = True
         self._seen_post_ids: dict[str, float] = {}
         self._seen_post_queue: deque[tuple[str, float]] = deque()
+        self._seen_trigger_ids: dict[str, float] = {}
+        self._seen_trigger_queue: deque[tuple[str, float]] = deque()
         self._dedup_ttl = 300.0
         self._ws_payload_tasks: set[asyncio.Task[None]] = set()
 
@@ -229,23 +231,38 @@ class MattermostPlatformAdapter(Platform):
             await self.handle_msg(abm)
 
     def _is_duplicate_post(self, post_id: str) -> bool:
-        now = time.monotonic()
-        self._prune_seen_posts(now)
-        if post_id in self._seen_post_ids:
-            return True
-        self._seen_post_ids[post_id] = now
-        self._seen_post_queue.append((post_id, now))
-        return False
+        return self._remember_identifier(
+            self._seen_post_ids,
+            self._seen_post_queue,
+            post_id,
+        )
 
-    def _prune_seen_posts(self, now: float) -> None:
-        while self._seen_post_queue:
-            queued_post_id, seen_at = self._seen_post_queue[0]
+    def _claim_button_trigger(self, trigger_id: str) -> bool:
+        return not self._remember_identifier(
+            self._seen_trigger_ids,
+            self._seen_trigger_queue,
+            trigger_id,
+        )
+
+    def _remember_identifier(
+        self,
+        seen: dict[str, float],
+        queue: deque[tuple[str, float]],
+        identifier: str,
+    ) -> bool:
+        now = time.monotonic()
+        while queue:
+            queued_id, seen_at = queue[0]
             if now - seen_at <= self._dedup_ttl:
                 break
-            self._seen_post_queue.popleft()
-            current_seen_at = self._seen_post_ids.get(queued_post_id)
-            if current_seen_at == seen_at:
-                del self._seen_post_ids[queued_post_id]
+            queue.popleft()
+            if seen.get(queued_id) == seen_at:
+                del seen[queued_id]
+        if identifier in seen:
+            return True
+        seen[identifier] = now
+        queue.append((identifier, now))
+        return False
 
     async def convert_message(
         self,
@@ -310,7 +327,8 @@ class MattermostPlatformAdapter(Platform):
 
         Mattermost does not sign interactive callback requests, so the HMAC
         authenticates only the callback token, callback URL, and channel. The
-        actor and post are validated separately through the Mattermost API.
+        actor is bound by the server-signed ``trigger_id`` and the post is
+        validated through the Mattermost API.
         """
         context = payload.get("context")
         if not isinstance(context, dict):
@@ -358,6 +376,31 @@ class MattermostPlatformAdapter(Platform):
         trigger_id = str(payload.get("trigger_id", "")).strip()
         source_message_id = str(payload.get("post_id", "")).strip()
         if not user_id or not trigger_id or not source_message_id:
+            return None
+        try:
+            signed_identity = await self.client.verify_button_trigger(trigger_id)
+        except Exception as exc:
+            logger.warning(
+                "Mattermost could not verify button trigger %s: %s",
+                trigger_id,
+                exc,
+            )
+            return None
+        if signed_identity is None:
+            logger.warning(
+                "Mattermost rejected button interaction with an unverified trigger."
+            )
+            return None
+        if signed_identity != (user_id, channel_id):
+            logger.warning(
+                "Mattermost rejected button interaction whose signed trigger does "
+                "not match its actor or signed channel."
+            )
+            return None
+        if not self._claim_button_trigger(trigger_id):
+            logger.warning(
+                "Mattermost rejected a replayed button trigger %s.", trigger_id
+            )
             return None
         try:
             user = await self.client.get_user(user_id)

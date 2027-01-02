@@ -1,12 +1,17 @@
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
 import mimetypes
+import time
 from pathlib import Path
 from typing import Any
 
 import aiohttp
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from astrbot import logger
 from astrbot.core.message.components import (
@@ -26,6 +31,60 @@ from astrbot.core.platform.button_interaction import encode_button_callback
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.media_utils import detect_image_mime_type_async
 
+# Mattermost bounds integration requests with OutgoingIntegrationRequestsTimeout,
+# which defaults to 15 seconds. Allow clock skew and slower deliveries here while
+# still rejecting old triggers; callers also reject reused trigger IDs.
+_BUTTON_TRIGGER_MAX_AGE_SECONDS = 300.0
+
+
+def verify_button_trigger_id(
+    trigger_id: str,
+    public_key: ec.EllipticCurvePublicKey,
+    *,
+    now: float | None = None,
+) -> tuple[str, str] | None:
+    """Verify a Mattermost-signed button trigger and return its actor and channel.
+
+    Mattermost signs the ``trigger_id`` it sends to integrations with the server
+    asymmetric signing key published as ``AsymmetricSigningPublicKey`` in the
+    client config. The signed payload is
+    ``{client_trigger_id}:{user_id}:{timestamp_ms}:{channel_id}:``.
+
+    Args:
+        trigger_id: Signed ``trigger_id`` from a post action request.
+        public_key: Mattermost server signing public key.
+        now: Current UNIX timestamp in seconds; defaults to ``time.time()``.
+
+    Returns:
+        The signed ``(user_id, channel_id)`` pair, or ``None`` when the trigger
+        is malformed, expired, or not signed by the server key.
+    """
+    try:
+        decoded = base64.b64decode(trigger_id, validate=True).decode("utf-8")
+    except ValueError:
+        return None
+    parts = decoded.split(":")
+    if len(parts) < 5:
+        return None
+    user_id = parts[1]
+    channel_id = parts[3]
+    if not user_id or not channel_id:
+        return None
+    signed_data = (":".join(parts[:-1]) + ":").encode("utf-8")
+    try:
+        timestamp_ms = int(parts[2])
+        signature = base64.b64decode(parts[-1], validate=True)
+    except ValueError:
+        return None
+    current = time.time() if now is None else now
+    if abs(current - timestamp_ms / 1000) > _BUTTON_TRIGGER_MAX_AGE_SECONDS:
+        return None
+    try:
+        public_key.verify(signature, signed_data, ec.ECDSA(hashes.SHA256()))
+    except InvalidSignature, ValueError:
+        return None
+    return user_id, channel_id
+
 
 class MattermostClient:
     def __init__(
@@ -38,6 +97,8 @@ class MattermostClient:
         self.token = token
         self.action_callback_url = action_callback_url
         self._session: aiohttp.ClientSession | None = None
+        self._button_trigger_public_key: ec.EllipticCurvePublicKey | None = None
+        self._button_trigger_key_fetched = False
 
     async def ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -364,6 +425,49 @@ class MattermostClient:
             return False
         expected = self._sign_button_context(channel_id, callback_token)
         return hmac.compare_digest(expected, signature)
+
+    async def verify_button_trigger(self, trigger_id: str) -> tuple[str, str] | None:
+        """Verify a server-signed button trigger and return its actor and channel.
+
+        Args:
+            trigger_id: Signed ``trigger_id`` from a post action request.
+
+        Returns:
+            The signed ``(user_id, channel_id)`` pair, or ``None`` when the
+            trigger cannot be verified.
+
+        Raises:
+            RuntimeError: If the Mattermost client config cannot be fetched.
+        """
+        if not trigger_id:
+            return None
+        public_key = await self._get_button_trigger_public_key()
+        if public_key is None:
+            return None
+        return verify_button_trigger_id(trigger_id, public_key)
+
+    async def _get_button_trigger_public_key(
+        self,
+    ) -> ec.EllipticCurvePublicKey | None:
+        if self._button_trigger_public_key is not None:
+            return self._button_trigger_public_key
+        if self._button_trigger_key_fetched:
+            return None
+        config = await self.get_json("config/client")
+        self._button_trigger_key_fetched = True
+        encoded = config.get("AsymmetricSigningPublicKey")
+        if not isinstance(encoded, str) or not encoded:
+            return None
+        try:
+            key = serialization.load_der_public_key(
+                base64.b64decode(encoded, validate=True)
+            )
+        except ValueError, UnsupportedAlgorithm:
+            return None
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            return None
+        self._button_trigger_public_key = key
+        return key
 
     def _build_action_row_attachment(
         self,

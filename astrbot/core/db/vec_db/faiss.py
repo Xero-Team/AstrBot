@@ -14,6 +14,34 @@ from .embedding_storage import EmbeddingStorage
 from .result import Result
 
 
+async def _await_uninterruptible(awaitable):
+    """Run an awaitable to completion even if the caller is cancelled repeatedly.
+
+    Args:
+        awaitable: Coroutine or awaitable whose completion must not be abandoned.
+
+    Returns:
+        The result returned by ``awaitable``.
+
+    Raises:
+        asyncio.CancelledError: Re-raised after ``awaitable`` completes if the
+            caller was cancelled while waiting.
+    """
+    task = asyncio.ensure_future(awaitable)
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError:
+            cancelled = True
+            if task.done():
+                break
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
+
+
 class FaissVecDB:
     def __init__(
         self,
@@ -56,6 +84,7 @@ class FaissVecDB:
 
     async def initialize(self) -> None:
         await self.document_storage.initialize()
+        await self.embedding_storage.initialize()
 
     async def insert(
         self,
@@ -76,18 +105,20 @@ class FaissVecDB:
                 str_id, content, metadata
             )
 
-            # 插入向量到 FAISS；失败时撤销文档行，避免留下无向量文档。
+            # 插入向量到 FAISS；失败时撤销文档行和向量，避免留下无向量文档
+            # 或孤立向量。
             try:
                 await self.embedding_storage.insert(vector, int_id)
-            except Exception:
+            except BaseException:
                 try:
-                    await self.document_storage.delete_document_by_doc_id(str_id)
-                except Exception as rollback_exc:
-                    logger.warning(
-                        "Failed to roll back document storage entry %s: %s",
-                        str_id,
-                        rollback_exc,
+                    await _await_uninterruptible(
+                        self._rollback_partial_insert(
+                            ids=[str_id],
+                            int_ids=[int_id],
+                        )
                     )
+                except asyncio.CancelledError:
+                    pass
                 raise
             return int_id
 
@@ -226,8 +257,13 @@ class FaissVecDB:
                         },
                     )
                 await self.embedding_storage.insert_batch(vectors_array, int_ids)
-            except Exception:
-                await self._rollback_partial_insert(ids=ids, int_ids=int_ids)
+            except BaseException:
+                try:
+                    await _await_uninterruptible(
+                        self._rollback_partial_insert(ids=ids, int_ids=int_ids)
+                    )
+                except asyncio.CancelledError:
+                    pass
                 raise
             return int_ids
 
@@ -282,12 +318,14 @@ class FaissVecDB:
         )
         if len(indices[0]) == 0 or indices[0][0] == -1:
             return []
-        # normalize scores
-        scores[0] = 1.0 - (scores[0] / 2.0)
+        # Convert squared L2 distance of unit vectors to cosine similarity,
+        # clamping float32 rounding noise to [-1.0, 1.0].
+        scores[0] = np.clip(1.0 - (scores[0] / 2.0), -1.0, 1.0)
         # NOTE: maybe the size is less than k.
         fetched_docs = await self.document_storage.get_documents(
             metadata_filters=metadata_filters or {},
             ids=indices[0],
+            offset=None,
             # The ids already bound the result set. Without this, the storage
             # default limit silently drops ranked candidates when fetch_k > 100.
             limit=None,
@@ -331,9 +369,11 @@ class FaissVecDB:
             if int_id is None:
                 return
 
-            # 使用 DocumentStorage 的删除方法
-            await self.document_storage.delete_document_by_doc_id(doc_id)
-            await self.embedding_storage.delete([int_id])
+            async def _commit_delete() -> None:
+                await self.embedding_storage.delete([int_id])
+                await self.document_storage.delete_document_by_doc_id(doc_id)
+
+            await _await_uninterruptible(_commit_delete())
 
     async def close(self) -> None:
         await self.document_storage.close()
@@ -359,10 +399,14 @@ class FaissVecDB:
                 limit=None,
             )
             doc_ids: list[int] = [doc["id"] for doc in docs]
-            await self.embedding_storage.delete(doc_ids)
-            await self.document_storage.delete_documents(
-                metadata_filters=metadata_filters
-            )
+
+            async def _commit_delete() -> None:
+                await self.embedding_storage.delete(doc_ids)
+                await self.document_storage.delete_documents(
+                    metadata_filters=metadata_filters
+                )
+
+            await _await_uninterruptible(_commit_delete())
 
     @property
     def dimension(self) -> int:

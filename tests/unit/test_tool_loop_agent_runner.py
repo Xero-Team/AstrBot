@@ -874,6 +874,7 @@ async def test_tool_loop_next_request_includes_tool_result(
 @pytest.mark.parametrize(
     ("chunks", "expected_prefix"),
     [
+        (("no_yield",), "The tool returned no content."),
         (("empty_text",), "The tool returned no content."),
         (("empty_error",), "error: The tool failed without returning any content."),
         (("empty_text", "text"), "工具执行结果"),
@@ -894,6 +895,8 @@ async def test_tool_loop_keeps_tool_call_paired_when_result_text_is_empty(
         def execute(self, tool, run_context, **tool_args):
             async def generator():
                 for chunk in chunks:
+                    if chunk == "no_yield":
+                        return
                     if chunk == "empty_text":
                         yield CallToolResult(
                             content=[TextContent(type="text", text="")]

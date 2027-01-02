@@ -35,6 +35,9 @@ python .agents/skills/sync-upstream/scripts/audit_upstream_decisions.py \
 Account for every upstream commit in the window exactly once: it has a ledger record, and a
 `cherry-pick`, `adapt`, or `replay` decision maps to one or more provenance-bearing fork
 commits that are reachable from the fork head. A `skip` or `revisit` maps to none.
+Under the recorded 2027-01-02 maintainer policy exception, a rebuild of a never-pushed branch
+may leave pre-rebuild SHAs only in superseded ledger revisions; the rebuilt SHAs are the
+reachable integration commits.
 
 ## What this review checks that per-commit review cannot
 
@@ -56,6 +59,10 @@ commits that are reachable from the fork head. A `skip` or `revisit` maps to non
    A test weakened or skipped by a later commit invalidates an earlier `pass`.
 6. **Review-fix integrity:** fixes applied after a review are appended commits, not rewritten
    history; every SHA recorded in the ledger exists and is reachable from the fork head.
+   Exception: for a rebuild of a never-pushed sync branch authorized by a recorded maintainer
+   policy decision (2027-01-02), pre-rebuild SHAs kept only in superseded ledger revisions are
+   `authorized-rebuild-superseded`, provided the rebuilt commits keep the same patch, author,
+   author date, and commit message as the reviewed commits.
 7. **Cursor readiness:** `upstream-sync.yaml` still points at the marker until the window is
    fully decided; it names the full upstream head SHA, UTC time, source PR provenance, and an
    honest summary of adaptations, skips, replays, conflicts, and tests before it advances.

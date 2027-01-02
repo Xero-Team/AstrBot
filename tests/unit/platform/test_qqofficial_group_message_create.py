@@ -1251,7 +1251,10 @@ async def test_guild_channel_does_not_generate_placeholder_mention():
     abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
         message, MessageType.GROUP_MESSAGE
     )
-    assert abm.message == [Plain("channel text")]
+    assert abm.message == [
+        Mention(target="bot-123", name="AstrBot"),
+        Plain(" channel text"),
+    ]
     event = QQOfficialMessageEvent(
         abm.message_str,
         abm,
@@ -1259,7 +1262,74 @@ async def test_guild_channel_does_not_generate_placeholder_mention():
         "channel-1",
         None,
     )
-    assert follow_up_text(event) == ("channel text", None)
+    text, reminder = follow_up_text(event)
+    assert text == "@AstrBot channel text"
+    assert reminder and "bot-123" in reminder
+
+
+@pytest.mark.asyncio
+async def test_guild_channel_supplies_bot_mention_from_self_metadata():
+    message = ChannelMessage(
+        {
+            "op": 0,
+            "t": "AT_MESSAGE_CREATE",
+            "id": "event-channel-self",
+            "d": {
+                "id": "channel-message-self",
+                "channel_id": "channel-1",
+                "content": "channel text",
+                "author": {"id": "user-1", "username": "User"},
+                "mentions": [{"id": "bot-123", "is_you": True, "username": "AstrBot"}],
+            },
+        }
+    )
+
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message, MessageType.GROUP_MESSAGE
+    )
+
+    assert abm.self_id == "bot-123"
+    assert abm.message == [
+        Mention(target="bot-123", name="AstrBot"),
+        Plain(" "),
+        Plain("channel text"),
+    ]
+    assert abm.message_str == "channel text"
+
+
+@pytest.mark.asyncio
+async def test_guild_channel_keeps_ambiguous_mentions_out_of_bot_identity():
+    message = ChannelMessage(
+        {
+            "op": 0,
+            "t": "AT_MESSAGE_CREATE",
+            "id": "event-channel-ambiguous",
+            "d": {
+                "id": "channel-message-ambiguous",
+                "channel_id": "channel-1",
+                "content": "<@bot-123> and <@bot-456>",
+                "author": {"id": "user-1", "username": "User"},
+                "mentions": [
+                    {"id": "bot-123", "username": "AstrBot"},
+                    {"id": "bot-456", "username": "OtherBot"},
+                ],
+            },
+        }
+    )
+
+    abm = await QQOfficialPlatformAdapter._parse_from_qqofficial(
+        message, MessageType.GROUP_MESSAGE
+    )
+
+    assert abm.self_id == "qq_official"
+    assert abm.message == [
+        Mention(target="qq_official", name=""),
+        Plain(" "),
+        Mention(target="bot-123", name="AstrBot"),
+        Plain(" and "),
+        Mention(target="bot-456", name="OtherBot"),
+    ]
+    assert abm.message_str == "@bot-123 and @bot-456"
 
 
 @pytest.mark.asyncio

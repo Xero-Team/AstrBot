@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import re
 import time
 from dataclasses import replace
 from itertools import count
@@ -65,6 +66,7 @@ from .qqofficial_message_event import QQOfficialMediaSender, QQOfficialMessageEv
 from .qqofficial_plugin_api import QQOfficialPluginAPI
 
 LOGIN_RETRY_DELAY = 5
+_CHANNEL_MENTION = re.compile(r'<qqbot-at-user\s+id="([\w-]+)"\s*/>|<@!?([\w-]+)>')
 
 
 async def _handle_interaction_create(client: Any, interaction: Interaction) -> None:
@@ -719,7 +721,6 @@ class QQOfficialPlatformAdapter(Platform):
         """
         import base64
         import json
-        import re
 
         def replace_face(match):
             face_tag = match.group(0)
@@ -753,8 +754,6 @@ class QQOfficialPlatformAdapter(Platform):
         Returns:
             Message content with current and legacy bot mention markup removed.
         """
-        import re
-
         escaped_id = re.escape(mention_id)
         markup_pattern = (
             rf'(?:<qqbot-at-user\s+id="{escaped_id}"\s*/>|<@!?{escaped_id}>)'
@@ -766,7 +765,7 @@ class QQOfficialPlatformAdapter(Platform):
         content: str | None,
         mention_names: dict[str, str],
     ) -> list[BaseMessageComponent]:
-        """Split group text into ordered Plain/At components at mention tags.
+        """Split QQ text into ordered Plain/At components at mention tags.
 
         Args:
             content: Raw QQ message content containing mention markup.
@@ -775,8 +774,6 @@ class QQOfficialPlatformAdapter(Platform):
         Returns:
             Ordered components with each confirmed mention kept at its original position.
         """
-        import re
-
         content = content or ""
         if not mention_names:
             components: list[BaseMessageComponent] = []
@@ -966,16 +963,32 @@ class QQOfficialPlatformAdapter(Platform):
             abm.message = msg
 
         elif isinstance(message, ChannelMessage | DirectMessage):
-            if isinstance(message, ChannelMessage):
-                abm.self_id = (
-                    str(message.mentions[0].id) if message.mentions else "qq_official"
-                )
-            else:
-                abm.self_id = ""
+            is_channel_at = message.name == EventType.AT_MESSAGE_CREATE
+            mention_names: dict[str, str] = {}
+            content = message.content
+            abm.self_id = ""
+            if is_channel_at:
+                mentions = [m for m in message.mentions if m.id]
+                mention_names = {m.id: m.username for m in mentions}
+                candidates = {m.id for m in mentions if m.is_you} or {
+                    m.id for m in mentions if m.bot
+                }
+                if not candidates:
+                    # Channel events may carry inline tags without mention metadata.
+                    for modern, legacy in _CHANNEL_MENTION.findall(content):
+                        mention_names.setdefault(modern or legacy, "")
+                    candidates = set(mention_names)
+
+                if len(candidates) == 1:
+                    abm.self_id = next(iter(candidates))
+                else:
+                    # Preserve ambiguous mentions without assigning a user's ID to the bot.
+                    abm.self_id = "qq_official"
+                    content = _CHANNEL_MENTION.sub(r"@\1\2", content)
 
             plain_content = QQOfficialPlatformAdapter._parse_face_message(
                 QQOfficialPlatformAdapter._strip_bot_mention_markup(
-                    message.content,
+                    content,
                     str(abm.self_id),
                 ).strip()
             )
@@ -989,9 +1002,31 @@ class QQOfficialPlatformAdapter(Platform):
                 str(message.author.id),
                 str(message.author.username),
             )
-            if isinstance(message, DirectMessage):
-                msg.append(Mention(target="qq_official"))
-            msg.append(Plain(plain_content))
+            if is_channel_at:
+                components = QQOfficialPlatformAdapter._parse_ordered_mentions(
+                    message.content, mention_names
+                )
+                # The event itself confirms the mention even without inline markup.
+                if not any(
+                    isinstance(component, Mention) and component.target == abm.self_id
+                    for component in components
+                ):
+                    msg.append(
+                        Mention(
+                            target=abm.self_id, name=mention_names.get(abm.self_id, "")
+                        )
+                    )
+                    # Mention rendering joins adjacent components verbatim.
+                    if components and not (
+                        isinstance(components[0], Plain)
+                        and components[0].text[:1].isspace()
+                    ):
+                        msg.append(Plain(" "))
+                msg.extend(components)
+            else:
+                if isinstance(message, DirectMessage):
+                    msg.append(Mention(target="qq_official"))
+                msg.append(Plain(plain_content))
 
             if isinstance(message, ChannelMessage):
                 raw_data = getattr(message, "raw_data", {})

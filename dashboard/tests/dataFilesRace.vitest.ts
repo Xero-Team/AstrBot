@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   metadata: vi.fn(),
   save: vi.fn(),
   download: vi.fn(),
+  search: vi.fn(),
 }));
 
 vi.mock('@/api/v1', () => ({ dataFilesApi: api }));
@@ -123,6 +124,28 @@ describe('DataFilesPage selection races', () => {
       .trigger('keydown', { key: ' ' });
     await flushPromises();
     expect(wrapper.find('.editor-value').text()).toBe('b.txt content');
+    wrapper.unmount();
+  });
+
+  it('shows search results even when the root tree is empty', async () => {
+    api.tree.mockResolvedValueOnce({
+      data: { data: { entries: [] } },
+    });
+    api.search.mockResolvedValueOnce({
+      data: { data: { results: [file('match.txt')] } },
+    });
+    const wrapper = mountWithVuetify(DataFilesPage);
+    await flushPromises();
+
+    expect(wrapper.find('.data-files-tree .empty-state').exists()).toBe(true);
+
+    const input = wrapper.find('.control-search input');
+    await input.setValue('match');
+    await input.trigger('keyup', { key: 'Enter' });
+    await flushPromises();
+
+    expect(api.search).toHaveBeenCalledWith('match');
+    expect(wrapper.find('.search-results').text()).toContain('match.txt');
     wrapper.unmount();
   });
 });

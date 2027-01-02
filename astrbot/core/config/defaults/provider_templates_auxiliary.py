@@ -482,7 +482,7 @@ PROVIDER_TEMPLATES_AUXILIARY = {
         "rerank_api_base": "http://127.0.0.1:8080",
         "timeout": 20,
         "tei_rerank_truncate": False,
-        "tei_rerank_truncation_direction": "Right",
+        "tei_rerank_truncation_direction": "right",
         "tei_rerank_raw_scores": False,
         "tei_rerank_return_text": False,
     },

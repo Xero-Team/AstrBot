@@ -625,6 +625,42 @@ async def test_delete_restores_in_memory_index_when_disk_save_fails(
 
 
 @pytest.mark.asyncio
+async def test_delete_recovery_reload_failure_invalidates_in_memory_index(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Failed delete save plus failed reload discards the stale in-memory index."""
+    import faiss
+
+    storage = EmbeddingStorage(2, str(tmp_path / "del_reload_fail.faiss"))
+    await storage.initialize()
+    await storage.insert(np.array([1.0, 0.0], dtype=np.float32), 1)
+
+    def failing_write(_index, _path):
+        raise OSError("disk full")
+
+    original_load = EmbeddingStorage._load_from_disk_sync
+    load_attempts = 0
+
+    def flaky_load(self, path, disk_state):
+        nonlocal load_attempts
+        load_attempts += 1
+        if load_attempts == 1:
+            raise OSError("index temporarily unreadable")
+        return original_load(self, path, disk_state)
+
+    monkeypatch.setattr(faiss, "write_index", failing_write)
+    monkeypatch.setattr(EmbeddingStorage, "_load_from_disk_sync", flaky_load)
+
+    with pytest.raises(OSError, match="disk full"):
+        await storage.delete([1])
+
+    assert storage._index is None
+    _, indices = await storage.search(np.array([1.0, 0.0], dtype=np.float32), k=1)
+    assert load_attempts == 2
+    assert int(indices[0][0]) == 1
+
+
+@pytest.mark.asyncio
 async def test_migration_write_runtime_error_keeps_in_memory_normalized_index(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -536,8 +536,14 @@ class EmbeddingStorage:
                             self._read_disk_state(),
                         )
                     except Exception as reload_exc:
+                        # Discard the uncommitted in-memory deletion so the
+                        # next operation reloads the on-disk index instead of
+                        # serving or persisting the stale mutated one.
+                        self._index = None
+                        self._last_disk_state = (None, 0)
                         logger.warning(
-                            "Failed to reload FAISS index after delete save error %s: %s",
+                            "Failed to reload FAISS index after delete save error %s: %s; "
+                            "discarding in-memory index for retry",
                             self._resolved_path,
                             reload_exc,
                         )
